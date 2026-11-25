@@ -11,13 +11,17 @@ from pathlib import Path
 
 DEFAULT_ROOT = Path(__file__).resolve().parents[2]
 SCRIPT_ROOT = Path(__file__).resolve().parents[1]
+if str(DEFAULT_ROOT) not in sys.path:
+    sys.path.insert(0, str(DEFAULT_ROOT))
+
+from scripts.delivery.orchestrate import compose_files
 
 
 def compose(install_path: str, project: str, env_file: str, *args: str,
             frontend_port: int, backend_port: int,
             ollama_volume: str) -> subprocess.CompletedProcess:
     root = Path(install_path).resolve()
-    override = root / "deploy" / "delivery" / "compose.override.yml"
+    file_args = [argument for file in compose_files(root) for argument in ("-f", str(file))]
     environment = os.environ.copy()
     environment["COMPOSE_PROJECT_NAME"] = project
     environment["DELIVERY_FRONTEND_PORT"] = str(frontend_port)
@@ -31,8 +35,7 @@ def compose(install_path: str, project: str, env_file: str, *args: str,
     environment["DELIVERY_OLLAMA_VOLUME"] = ollama_volume
     return subprocess.run(
         ["docker", "compose", "--project-directory", str(root), "--project-name", project,
-         "--env-file", env_file, "-f", str(root / "docker-compose.yml"),
-         "-f", str(override), *args],
+         "--env-file", env_file, *file_args, *args],
         cwd=root, text=True, encoding="utf-8", errors="replace",
         capture_output=True, check=True, env=environment)
 

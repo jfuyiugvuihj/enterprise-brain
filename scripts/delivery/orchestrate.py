@@ -14,12 +14,22 @@ if str(SOURCE_ROOT) not in sys.path:
     sys.path.insert(0, str(SOURCE_ROOT))
 
 
+def compose_files(root: Path) -> list[Path]:
+    files = [root / "docker-compose.yml", root / "deploy" / "delivery" / "compose.override.yml"]
+    device = os.environ.get("DELIVERY_OLLAMA_DEVICE", "nvidia")
+    if device == "cpu":
+        files.append(root / "deploy" / "delivery" / "compose.cpu.yml")
+    elif device != "nvidia":
+        raise ValueError("DELIVERY_OLLAMA_DEVICE must be 'cpu' or 'nvidia'")
+    return files
+
+
 def compose(install_path: str, project: str, env_file: str, *args: str,
             frontend_port: int, backend_port: int,
             backend_image: str, frontend_image: str, ollama_volume: str,
             check: bool = True) -> subprocess.CompletedProcess:
     root = Path(install_path).resolve()
-    override = root / "deploy" / "delivery" / "compose.override.yml"
+    file_args = [argument for file in compose_files(root) for argument in ("-f", str(file))]
     environment = os.environ.copy()
     environment["COMPOSE_PROJECT_NAME"] = project
     environment["DELIVERY_FRONTEND_PORT"] = str(frontend_port)
@@ -31,8 +41,7 @@ def compose(install_path: str, project: str, env_file: str, *args: str,
     environment["DELIVERY_OLLAMA_VOLUME"] = ollama_volume
     return subprocess.run(
         ["docker", "compose", "--project-directory", str(root), "--project-name", project,
-         "--env-file", env_file, "-f", str(root / "docker-compose.yml"),
-         "-f", str(override), *args],
+         "--env-file", env_file, *file_args, *args],
         cwd=root, text=True, encoding="utf-8", errors="replace",
         capture_output=True, check=check, env=environment,
     )
@@ -49,8 +58,7 @@ def target(args) -> dict:
         "backend_image": args.backend_image,
         "frontend_image": args.frontend_image,
         "ollama_volume": args.ollama_volume,
-        "compose_files": [str(install / "docker-compose.yml"),
-                          str(install / "deploy" / "delivery" / "compose.override.yml")],
+        "compose_files": [str(file) for file in compose_files(install)],
     }
 
 

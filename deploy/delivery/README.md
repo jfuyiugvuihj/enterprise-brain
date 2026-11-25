@@ -81,6 +81,10 @@ python scripts/delivery/orchestrate.py apply \
 卷，并在卷已含任何文件时拒绝覆盖。导入后还需实际调用一次本地模型，不能把
 `ollama list` 有名字当成业务推理已通过。
 
+没有 NVIDIA 显卡的 Linux 主机，先在终端执行 `export DELIVERY_OLLAMA_DEVICE=cpu`。
+安装、升级、回滚和恢复均使用同一设置。需使用支持 `!reset` 的 Docker Compose，
+并按本机可用内存选择本地模型。选 CPU 后，模型仍在客户主机上运行。
+
 ## 5. 升级、重启、回滚
 
 升级前先完成第 7 节备份。然后：

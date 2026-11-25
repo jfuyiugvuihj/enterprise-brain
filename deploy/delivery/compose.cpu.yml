@@ -1,0 +1,8 @@
+services:
+  ollama:
+    deploy:
+      resources:
+        reservations:
+          devices: !reset []
+    environment:
+      NVIDIA_VISIBLE_DEVICES: void
