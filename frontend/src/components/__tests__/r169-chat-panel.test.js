@@ -35,7 +35,7 @@ vi.mock('../../lib/health.js', async (importOriginal) => {
 
 import { authedFetch, http } from '../../lib/http'
 import ChatPanel from '../ChatPanel.vue'
-import { activeId, hitl, loading, messages } from '../../lib/sessions'
+import { activeId, beginStream, endStream, hitl, loading, messages } from '../../lib/sessions'
 
 /** 面板的 setup 在挂载期会读 window / 写 localStorage（node 环境两样都没有），给最小替身。 */
 function installDomStubs() {
@@ -422,6 +422,26 @@ describe('R169 Q3 · 取消是两步，且四种结果四张脸（跑真 request
     expect(hitl.value).toBe(null)
     expect(loading.value).toBe(false)
     expect(b.streamNote.value).toContain('服务端已结束本次待确认状态')
+  })
+
+  it('取消正在执行的确认时保留结果流，等待服务端收尾', async () => {
+    installDomStubs()
+    const b = await mountPanel()
+    activeId.value = 'r169-running-approval'
+    hitl.value = { pending: { action: 'export_report' }, labels: [] }
+    b.deciding.value = true
+    const signal = beginStream()
+    mockDecisionLookup('awaiting')
+    authedFetch.mockResolvedValue(jsonResponse({ cancelled: true }))
+    try {
+      await b.confirmCancel()
+      expect(signal.aborted).toBe(false)
+      expect(loading.value).toBe(true)
+      expect(hitl.value.interrupted).toBeUndefined()
+    } finally {
+      endStream()
+      hitl.value = null
+    }
   })
 })
 

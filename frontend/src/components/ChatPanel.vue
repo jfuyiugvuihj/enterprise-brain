@@ -1328,15 +1328,15 @@ function requestCancel() {
 
 async function confirmCancel() {
   cancelPhase.value = 'idle'
+  const sessionId = activeId.value
   const awaitingHitl = !!hitl.value
-  abortStream()
-  endStream()
+  const executingApproval = awaitingHitl && deciding.value && loading.value
 
   let cancelled = null
   let ok = false
   let status = 0
   try {
-    const response = await authedFetch(`/ask/${activeId.value}/cancel`, { method: 'POST' })
+    const response = await authedFetch(`/ask/${sessionId}/cancel`, { method: 'POST' })
     status = response.status
     ok = response.ok
     if (ok) {
@@ -1349,7 +1349,20 @@ async function confirmCancel() {
       cancelled = body?.cancelled
     }
   } catch (err) {
+    if (activeId.value !== sessionId) return
     note(`中断请求未能送达：${err.message || err}`, 'error')
+  }
+  if (activeId.value !== sessionId) return
+
+  // The approval stream carries the server's terminal decision. Keep it open until it settles.
+  if (executingApproval) {
+    if (deciding.value && ok && cancelled === true) note('已请求取消，正在等待本次操作结束。', 'info')
+    else if (deciding.value && status) note('暂未确认取消结果，请查看本次操作的状态。', 'warn')
+    return
+  }
+  if (ok && typeof cancelled === 'boolean') {
+    abortStream()
+    endStream()
   }
 
   if (ok && cancelled === true) {
@@ -1373,8 +1386,10 @@ async function confirmCancel() {
     let ledger = ''
     for (let attempt = 0; attempt < 10 && hitl.value; attempt += 1) {
       ledger = await refreshPendingDecision()
+      if (activeId.value !== sessionId) return
       if (!hitl.value || ledger !== 'awaiting') break
       await new Promise(resolve => setTimeout(resolve, 200))
+      if (activeId.value !== sessionId) return
     }
     if (hitl.value) {
       hitl.value = { ...hitl.value, interrupted: true }
