@@ -4188,6 +4188,7 @@ async def approve(request: ApproveRequest, http_request: FastAPIRequest):
         budget = RequestBudget(float(os.getenv("CHAT_REQUEST_TIMEOUT", "300")))
         heartbeat_interval = float(os.getenv("SSE_HEARTBEAT_INTERVAL", "15"))
         result_queue: qmod.Queue = qmod.Queue()
+        authority_failure = ""
 
         def _piece_sink(piece) -> None:
             """R31 差格 a：批准续跑腿的片入口，与 /ask 里的 ``_piece_sink`` 同一条形状。
@@ -4237,7 +4238,10 @@ async def approve(request: ApproveRequest, http_request: FastAPIRequest):
                 result_queue.put(("error", str(e)))
             finally:
                 try:
-                    if cancel_event.is_set():
+                    if authority_failure:
+                        # The response loop records the authorization failure before notifying the client.
+                        pass
+                    elif cancel_event.is_set():
                         _decide_pending_approval(request.session_id, pending_approvals.ABANDONED)
                         prior = _round_screen_answer(request.session_id)
                         notice = '本次操作已取消，未执行后续动作；已完成的动作不会撤销。'
@@ -4281,6 +4285,14 @@ async def approve(request: ApproveRequest, http_request: FastAPIRequest):
         approve_worker_started.set()
         agent_future = loop.run_in_executor(_executor, _run)
         _reap_agent_worker(agent_future, session_id=request.session_id, stage="approve")
+
+        def stop_for_authority_change(reason):
+            nonlocal authority_failure
+            authority_failure = reason
+            cancel_event.set()
+            agent_future.cancel()
+            _decide_pending_approval(request.session_id, pending_approvals.FAILED)
+            finish_trace('request.failed', 'failed', reason)
 
         start_time = time.time()
         last_emit = time.monotonic()
@@ -4420,8 +4432,7 @@ async def approve(request: ApproveRequest, http_request: FastAPIRequest):
                 authorization_checked_at = time.monotonic()
                 identity_reason = principal_current_reason(principal)
                 if identity_reason:
-                    cancel_event.set(); agent_future.cancel()
-                    finish_trace('request.failed','failed')
+                    stop_for_authority_change(identity_reason)
                     yield canonical_sse_event('request.failed',request_id=request_id,trace_id=trace_id,
                         task_id=task_id,sequence=sequence,status='failed',data={'error_code':identity_reason})
                     yield sse_event('error',{'type':'error','content':('身份服务暂时不可用，本次任务已停止，请稍后重试。' if identity_reason == 'storage_unavailable' else '账号状态或权限已变化，本次任务已停止。')})
@@ -4437,8 +4448,7 @@ async def approve(request: ApproveRequest, http_request: FastAPIRequest):
 
             identity_reason = principal_current_reason(principal)
             if identity_reason:
-                cancel_event.set(); agent_future.cancel()
-                finish_trace('request.failed','failed')
+                stop_for_authority_change(identity_reason)
                 yield canonical_sse_event('request.failed',request_id=request_id,trace_id=trace_id,
                     task_id=task_id,sequence=sequence,status='failed',data={'error_code':identity_reason})
                 yield sse_event('error',{'type':'error','content':('身份服务暂时不可用，本次任务已停止，请稍后重试。' if identity_reason == 'storage_unavailable' else '账号状态或权限已变化，本次任务已停止。')})
