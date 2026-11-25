@@ -544,4 +544,20 @@ describe('R169 Q4 · 报告那一腿的确认门（SSR 真产物 + 跑真 approv
     expect(hitl.value).toMatchObject({ decisionUnknown: true })
     expect(b.streamNote.value).toContain('确认决定暂时无法核实')
   })
+
+  it('撤权使已批准的图表执行失败时，只更新本次确认的图表步骤', async () => {
+    installDomStubs()
+    const b = await mountPanel()
+    messages.value = [{ role: 'assistant', content: '', mid: 'chart-revoked', steps: [
+      { tool: 'data', status: 'completed' },
+      { tool: 'chart', status: 'running' },
+      { tool: 'export', status: 'pending' },
+    ] }]
+    activeId.value = 'r169-chart-revoked'
+    hitl.value = { pending: ['chart'], labels: ['生成图表'] }
+    mockDecisionLookup('failed')
+    authedFetch.mockResolvedValue(sseResponse([sseFrame('error', { error_code: 'permission_denied' })]))
+    await b.approve(true)
+    expect(messages.value[0].steps.map(step => step.status)).toEqual(['completed', 'failed', 'pending'])
+  })
 })

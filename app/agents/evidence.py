@@ -475,7 +475,7 @@ def _terminal_status(bag: dict[str, Any] | None, answer: str) -> tuple[str, str]
     if not str(answer or "").strip():
         return "failed", "internal_error"
     evidence = evidence_from_bag(bag)
-    if not evidence:
+    if not evidence or "partial" in names:
         return "partial", ""
     return "success", ""
 
@@ -503,6 +503,8 @@ def build_agent_result(
     warnings: list[str] = []
     if status == "success":
         pass
+    elif status == "partial" and evidence:
+        warnings.append("本轮有部分问题缺少可核验的依据")
     elif status == "partial":
         warnings.append("该 Worker 未产生可核验的数据或文档来源")
     elif error_code:

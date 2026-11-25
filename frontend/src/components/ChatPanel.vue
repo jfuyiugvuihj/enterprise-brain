@@ -1498,12 +1498,16 @@ async function approve(approved) {
     adoptTerminalReads(turn, aiMsg, result)
     settleReportStepFromContent(aiMsg)
     if (approved && result.state.terminal === 'failed') {
-      const exportStep = Array.isArray(aiMsg.steps)
-        ? aiMsg.steps.find(step => step?.tool === 'export')
-        : null
-      if (exportStep && !['completed', 'success', 'rejected', 'cancelled'].includes(exportStep.status)) {
-        exportStep.status = 'failed'
-        exportStep.elapsed = exportStep.elapsed ?? 0
+      const approvedSteps = Array.isArray(pending.pending)
+        ? pending.pending
+        : [{ generate_chart: 'chart', export_report: 'export' }[pending.pending?.action]]
+      const failedSteps = (aiMsg.steps || []).filter(step =>
+        approvedSteps.includes(step.tool) && !['completed', 'success', 'rejected', 'cancelled'].includes(step.status))
+      for (const step of failedSteps) {
+        step.status = 'failed'
+        step.elapsed = step.elapsed ?? 0
+      }
+      if (failedSteps.length) {
         messages.value = [...messages.value]
       }
     }

@@ -1019,6 +1019,49 @@ def _doc_question_with_evidence(user_msg: HumanMessage, child_cfg: dict) -> Huma
     return HumanMessage(content=body)
 
 
+def _answer_scoped_documents(graph, questions, child_conf, *, mixed: bool) -> str:
+    from app.agents.task_review import document_selection_context
+    from app.rag.retrieval_pipeline import requested_document_names
+
+    answer_parts = []
+    parent_bag = child_conf["evidence_bag"]
+    parent_selection = child_conf.get("document_selection") or {}
+    selected = {row["filename"]: row for row in parent_selection.get("requested_documents", [])}
+    allowed_names = set(selected or child_conf.get("document_filenames") or [])
+    for label, question in questions:
+        names = requested_document_names(question)
+        item_bag = new_evidence_bag()
+        config = {"configurable": {**child_conf, "data_question": question,
+            "evidence_bag": item_bag, STREAM_PIECE_SINK_KEY: None}}
+        outside_selection = bool(names and allowed_names and not names <= allowed_names)
+        if names and not outside_selection:
+            config["configurable"]["document_selection"] = (
+                {"requested_documents": [selected[name] for name in sorted(names)]}
+                if selected else document_selection_context(sorted(names), {}))
+        prompt = None if outside_selection else _doc_question_with_evidence(HumanMessage(content=question), config)
+        unavailable = any(row["error_code"] == "validation_error" for row in item_bag["tool_statuses"])
+        if outside_selection or unavailable:
+            record_tool_status(parent_bag, tool="search_docs", status="partial" if mixed else "rejected")
+            answer = "无法核验此题。请确认指定文档及当前访问权限。"
+        else:
+            if item_bag["documents"]:
+                result = graph.invoke({"messages": [prompt]}, config=config)
+                answer = next((str(m.content) for m in reversed(result.get("messages", []))
+                    if isinstance(m, AIMessage) and m.content and not getattr(m, "tool_calls", None)), "")
+            else:
+                answer = "未找到足以回答此题的文档依据。"
+                if mixed:
+                    record_tool_status(item_bag, tool="search_docs", status="partial")
+            for key, rows in item_bag.items():
+                if isinstance(rows, list):
+                    parent_bag.setdefault(key, []).extend(rows)
+        # A requested file is not a citation. Echoing a blocked name in the
+        # assistant body would also withhold unrelated calculation results on reload.
+        heading = f"{label} {question if item_bag['documents'] else '制度问题'}\n\n" if label else ""
+        answer_parts.append(heading + (answer or "未生成可核验的文档答复。"))
+    return "\n\n".join(answer_parts)
+
+
 def _make_worker_wrapper(graph, name: str):
     def node(state: AgentState, config) -> dict:
         parent_conf = (config or {}).get("configurable", {}) or {}
@@ -1097,12 +1140,13 @@ def _make_worker_wrapper(graph, name: str):
         from app.agents.task_review import scoped_question_items
         subtasks = scoped_question_items(child_conf['data_question'])
         mixed = subtasks and len({kind for _, _, kind in subtasks}) > 1
-        if mixed and name == 'doc' and not child_conf.get('task_context'):
-            doc_questions = [(label, item) for label, item, kind in subtasks if kind == 'doc']
-            if doc_questions:
-                user_msg = HumanMessage(content='\n'.join(label + ' ' + item for label, item in doc_questions)
-                    + '\n只回答以上制度问题，逐题列出依据；不要推测经营数据或业务原因。')
-                child_conf['data_question'] = user_msg.content
+        doc_questions = []
+        if name == 'doc' and not child_conf.get('task_context'):
+            from app.rag.retrieval_pipeline import requested_document_names
+            if mixed:
+                doc_questions = [(label, item) for label, item, kind in subtasks if kind == 'doc']
+            elif requested_document_names(child_conf['data_question']):
+                doc_questions = [('', child_conf['data_question'])]
         if name == "export":
             chart_result = (state.get("agent_results") or {}).get("chart") or {}
             data_result = (state.get('agent_results') or {}).get('data') or {}
@@ -1214,6 +1258,8 @@ def _make_worker_wrapper(graph, name: str):
                         table_answer = generate_chart.invoke({'chart_type': 'line'}, config=child_cfg)
             if name == "export" and child_conf.get("data_filename"):
                 table_answer = export_report.invoke({"report_title": "制度核查简报" if child_conf.get("task_context") else "经营分析简报", "sections_json": "[]"}, config=child_cfg)
+            if doc_questions:
+                table_answer = _answer_scoped_documents(graph, doc_questions, child_conf, mixed=bool(mixed))
             if name == "doc" and child_conf.get("task_context"):
                 from app.agents.tools import search_docs
                 from app.agents.task_review import policy_review_text, policy_identity, _applicable_policy_documents, policy_question_reviews
@@ -1261,7 +1307,7 @@ def _make_worker_wrapper(graph, name: str):
             if isinstance(m, AIMessage) and m.content and not getattr(m, "tool_calls", None):
                 final = m.content
                 break
-        if mixed and name == 'doc':
+        if mixed and name == 'doc' and not doc_questions:
             doc_items = [(label, item) for label, item, kind in subtasks if kind == 'doc']
             if len(doc_items) == 1:
                 final = f'{doc_items[0][0]} {doc_items[0][1]}\n\n{final}'

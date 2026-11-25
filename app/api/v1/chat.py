@@ -3223,8 +3223,11 @@ async def ask(request: AskRequest, http_request: FastAPIRequest = None):
     # answer_cache_scope 任何分支都返回非空（最差是 user:anonymous），所以这里不会出现空作用域。
     # 真正要盯的是 cache._scope_part：谁要是漏传 scope，条目会落进历史全局键 answer:<hash>，那条键不属于
     # 任何授权输入；由 tests/test_answer_cache_scope.py 钉住「全局键谁都不许回读，带作用域的也不许被空 scope 读到」。
+    from app.rag.retrieval_pipeline import requested_document_names
     answer_scope = answer_cache_scope(request_principal, username=username)
-    use_answer_cache = bool(answer_scope) and not bool(request.data_filename) and not request.document_filenames
+    use_answer_cache = bool(answer_scope) and not (
+        request.data_filename or request.document_filenames or requested_document_names(rewritten_msg)
+    )
     cached = get_cached_answer(rewritten_msg, scope=answer_scope) if use_answer_cache else None
     if cached and not _answer_body(cached):
         # R439：缓存里躺着一句只剩内部交接标记的条目——改前的树真产过（run9 的 data-09 交回
