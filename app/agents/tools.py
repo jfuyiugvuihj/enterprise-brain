@@ -1703,6 +1703,10 @@ def search_docs(query: str, config: RunnableConfig) -> str:
         fitted = _pack_into_prompt_room(
             config, leg="doc", units=result_parts, keep_first_truncated=True
         )
+        access_error = _require_current_principal(config, tool="search_docs")
+        if access_error:
+            span.finish("rejected", error_code="permission_denied")
+            return access_error
         # R112 复验第 2 条：证据袋与这一发 span 只许说"模型真读到过的那几条"。这两件事以前在
         # 装箱之前结清，于是装进 3 条却对外报 5 条——答案引用一条被丢掉的材料时
         # evidence_coverage 仍显示它有出处，那是出处撒谎（R36 的诚实性边界）。summary 同时给
@@ -1923,6 +1927,11 @@ def _analyze_data(query: str, config: RunnableConfig) -> str:
             if df.attrs.get("filter_note"):
                 parts.append(f"📁 {fname}: {df.attrs['filter_note']}")
             if df.empty and not df.attrs.get('metric_result'):
+                access_error = _require_current_principal(
+                    config, tool="analyze_data", calculation_id=calculation_id
+                )
+                if access_error:
+                    return access_error
                 _finish_calculation(calculation_id, {"rows": 0, "columns": list(map(str, df.columns)),
                     "analysis_scope": _calculation_scope(df, question or query),
                     "filter_note": df.attrs.get("filter_note", ""), "sheet_name": df.attrs.get("sheet_name", ""),
@@ -2201,6 +2210,11 @@ def _query_data(query: str, config: RunnableConfig, *, expression: str | None = 
             _fail_calculation(calculation_id, "validation_error")
             return f"查询未完成：{exc}"
         if df.empty:
+            access_error = _require_current_principal(
+                config, tool="query_data", calculation_id=calculation_id
+            )
+            if access_error:
+                return access_error
             _finish_calculation(calculation_id, {"rows": 0, "query_result": None,
                 "columns": list(map(str, df.columns)),
                 "analysis_scope": dict(_calculation_scope(df, ''), kind='query_input'),
@@ -2214,19 +2228,27 @@ def _query_data(query: str, config: RunnableConfig, *, expression: str | None = 
                 code = compile_explicit_aggregate(df, question or query) or _llm_pandas_code(df, query)
             res = safe_query(df, code)
             if res.get('error') is not None and expression is None:
-                if conf.get('cancel_event') is not None:
-                    from app.agents.orchestrator import _raise_if_cancelled
-                    _raise_if_cancelled(conf['cancel_event'])
+                access_error = _require_current_principal(
+                    config, tool="query_data", calculation_id=calculation_id
+                )
+                if access_error:
+                    return access_error
                 correction = (query + '\n\n上一次表达式：' + code
                     + '\n执行错误：' + str(res['error'])
                     + '\n请修正表达式并保持原问题的指标与条件；布尔比较各自用括号。df已应用权限及显式筛选，不得扩大范围。')
                 code = _llm_pandas_code(df, correction)
                 res = safe_query(df, code)
         except RequestCancelled:
+            _fail_calculation(calculation_id, "task_cancelled")
             raise
         except Exception:
             _fail_calculation(calculation_id, "internal_error")
             raise
+        access_error = _require_current_principal(
+            config, tool="query_data", calculation_id=calculation_id
+        )
+        if access_error:
+            return access_error
         if res.get("error") is None:
             result = res["result"]
             access_error = _require_current_principal(
