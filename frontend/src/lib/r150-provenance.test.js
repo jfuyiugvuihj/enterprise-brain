@@ -90,6 +90,12 @@ describe('A · 出处那张脸：四态各说各的', () => {
     expect(face.headline).not.toContain('没有检索到')
   })
 
+  it('知识库连接故障显示服务故障和重试提示', () => {
+    const face = sourcesFace({ rows: [], hitCount: 0, hiddenCount: 0, scopeReasonCode: 'retrieval_unavailable' })
+    expect(face.headline).toBe('知识库检索暂不可用')
+    expect(face.reason).toContain('稍后重试')
+  })
+
   it('hit_count 与行数不等 = 线上出了我们没见过的形状：写进诊断，不静默取其一', () => {
     const face = sourcesFace({ rows: [row()], hitCount: 9, hiddenCount: 0, scopeReasonCode: '' })
     expect(face.diagnostics.length).toBe(1)

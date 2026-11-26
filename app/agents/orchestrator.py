@@ -1039,8 +1039,9 @@ def _answer_scoped_documents(graph, questions, child_conf, *, mixed: bool) -> st
                 {"requested_documents": [selected[name] for name in sorted(names)]}
                 if selected else document_selection_context(sorted(names), {}))
         prompt = None if outside_selection else _doc_question_with_evidence(HumanMessage(content=question), config)
-        unavailable = any(row["error_code"] == "validation_error" for row in item_bag["tool_statuses"])
-        if outside_selection or unavailable:
+        statuses = item_bag["tool_statuses"]
+        invalid_selection = any(row["error_code"] == "validation_error" for row in statuses)
+        if outside_selection or invalid_selection:
             record_tool_status(parent_bag, tool="search_docs", status="partial" if mixed else "rejected")
             answer = "无法核验此题。请确认指定文档及当前访问权限。"
         else:
@@ -1049,7 +1050,9 @@ def _answer_scoped_documents(graph, questions, child_conf, *, mixed: bool) -> st
                 answer = next((str(m.content) for m in reversed(result.get("messages", []))
                     if isinstance(m, AIMessage) and m.content and not getattr(m, "tool_calls", None)), "")
             else:
-                answer = "未找到足以回答此题的文档依据。"
+                answer = ("知识库检索暂不可用，无法核验此题。请稍后重试。"
+                          if any(row["status"] == "retrieval_unavailable" for row in statuses)
+                          else "未找到足以回答此题的文档依据。")
                 if mixed:
                     record_tool_status(item_bag, tool="search_docs", status="partial")
             for key, rows in item_bag.items():

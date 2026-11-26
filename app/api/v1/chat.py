@@ -3663,6 +3663,7 @@ async def ask(request: AskRequest, http_request: FastAPIRequest = None):
                     await asyncio.sleep(0)
                     break
 
+                terminal_event, terminal_status, terminal_error = _request_verdict(latest_agent_results, full_text, bool(intr))
                 _save_message(thread_id, "assistant", full_text, steps_log)
                 saved = True
                 if full_text:
@@ -3674,7 +3675,7 @@ async def ask(request: AskRequest, http_request: FastAPIRequest = None):
                     # 它同样不是这个客户问题的答案。落进缓存就等于让后来者在几毫秒内拿到一句假答案，
                     # 还带 [cached] 标注——比空正文更难查。识别函数由 app/agents/nodes.py 自己提供，
                     # 与日志和拒交付用的是同一个，不在这再枚举一遍句子。
-                    if use_answer_cache and not intr and not is_offline_reply_text(full_text):
+                    if use_answer_cache and not intr and not terminal_error and not is_offline_reply_text(full_text):
                         cache_answer(rewritten_msg, full_text, scope=answer_scope)
                         # 证据快照的写入排在下面发 sources 事件那一处：生效日期要先盖到行上，
                         # 存下的与发出去的必须是同一批对象。这里只记"答案确实进缓存了"。
@@ -3709,7 +3710,6 @@ async def ask(request: AskRequest, http_request: FastAPIRequest = None):
                     yield f"event: hitl\ndata: {json.dumps({'type': 'hitl', 'pending': intr['pending'], 'labels': intr['labels']}, ensure_ascii=False)}\n\n"
                     await asyncio.sleep(0)
 
-                terminal_event, terminal_status, terminal_error = _request_verdict(latest_agent_results, full_text, bool(intr))
                 yield canonical_sse_event(
                     terminal_event,
                     request_id=request_id,
@@ -3734,6 +3734,8 @@ async def ask(request: AskRequest, http_request: FastAPIRequest = None):
                 # done 之前：done 仍是"流结束"的唯一信号，旧客户端遇到认不得的事件名也
                 # 不会丢正文；request.started/completed 的 sequence 也不因本单漂移。
                 visible_rows, scope_reason_code = _authorized_source_rows(source_rows, request_principal)
+                if not source_rows and terminal_error == "retrieval_unavailable":
+                    scope_reason_code = terminal_error
                 # R154 判据②：出处行带生效日期；判据③：本轮答案进了缓存就把这份证据快照
                 # 一起存下，命中的那一轮才交得出来源清单。盖章先于存表，也先于发事件。
                 _stamp_source_publications(source_rows)

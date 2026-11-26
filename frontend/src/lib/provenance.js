@@ -104,8 +104,8 @@ export function sourcesFace(sources, { answerFailed = false } = {}) {
       ...base,
       kind: 'scope-error',
       tone: 'danger',
-      headline: '本轮未能按你的权限范围做文档检索',
-      reason: scopeError.message,
+      headline: reasonCode === 'retrieval_unavailable' ? '知识库检索暂不可用' : '本轮未能按你的权限范围做文档检索',
+      reason: reasonCode === 'retrieval_unavailable' ? '本轮未能核对文档依据，请稍后重试。' : scopeError.message,
       hiddenLine: '',
       searchable: false,
     }
