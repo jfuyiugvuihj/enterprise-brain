@@ -40,7 +40,7 @@ def get_redis():
         if _REDIS_URL:
             import redis
             _redis = redis.from_url(_REDIS_URL)
-            logger.info("使用外部 Redis: %s", _REDIS_URL)
+            logger.info("使用已配置的 Redis 作为缓存后端")
         else:
             if fakeredis is not None:
                 _redis = fakeredis.FakeRedis()

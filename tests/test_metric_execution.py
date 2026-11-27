@@ -94,6 +94,34 @@ def test_numeric_grouping_dimension_is_not_another_requested_metric():
     assert result['value'] == 3 and result['groups'] == [('2025', 1), ('2026', 2)]
 
 
+def test_checked_ratio_uses_aggregated_columns_and_explains_missing_and_zero_denominator():
+    from app.agents.tools import _report_chart_metric
+    from app.semantics.execution import metric_answer
+
+    formula = "SUM(利润（元）) / SUM(收入（元）)"
+    ratio = binding(metric_name="利润率", formula=formula, unit="%")
+    frame = pd.DataFrame({"部门": ["甲", "甲", "甲", "乙", "乙"], "状态": ["有效"] * 4 + ["作废"],
+        "利润（元）": [10., 40., None, 5., 1000.], "收入（元）": [100., 150., 900., 0., 1.]})
+    _, result = calculate_metric(frame, ratio, "按部门计算利润占比", dimension="部门")
+    assert result["value"] == 22 and result["groups"] == [("乙", None), ("甲", 20)]
+    assert result["rows"] == 4 and result["non_null"] == 3 and result["missing"] == 1
+    detail = metric_answer(result)
+    assert "利润率：22.00（%）" in detail and "分母合计为零" in detail and formula in detail
+    facts = [{"metric_result": result, "metrics": [{"groups": [("乙", 5), ("甲", 50)]}]}]
+    assert _report_chart_metric(facts) == (None, [], "")
+
+
+def test_checked_ratio_refuses_incompatible_source_units_and_other_formula_shapes():
+    formula = "SUM(利润（元）) / SUM(收入（万元）)"
+    frame = pd.DataFrame({"状态": ["有效"], "利润（元）": [1.], "收入（万元）": [2.]})
+    with pytest.raises(ValueError, match="单位"):
+        calculate_metric(frame, binding(formula=formula, unit="%"), "计算比例")
+    unknown = frame.rename(columns={"利润（元）": "利润", "收入（万元）": "收入"})
+    with pytest.raises(ValueError, match="须标注源字段单位"):
+        calculate_metric(unknown, binding(formula="SUM(利润) / SUM(收入)", unit="%"), "计算比例")
+    assert not execution_support(definition(formula="SUM(利润) + SUM(收入)", unit="元"))["supported"]
+
+
 def test_real_pg_metric_binding_records_execution_and_rejects_changed_definition(alert_pg, monkeypatch, tmp_path):
     from app.agents import tools
     from app.agents.contracts import Principal

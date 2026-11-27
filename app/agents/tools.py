@@ -3079,9 +3079,10 @@ def _report_sections(facts: list[dict], analysis: str, original_body: str) -> li
     """The answer the user saw comes first; verified fact tables remain underneath."""
     if len(facts) == 1 and facts[0].get('metric_result'):
         result = facts[0]['metric_result']
+        missing_value = '无法计算比率' if result['operation'] == 'RATIO' else '无非空数据'
         summary = {'type': 'summary', 'period': facts[0]['period'], 'cards': [
             {'label': result['binding']['metric_name'],
-             'value': f"{result['value']:,.2f}" if result['value'] is not None else '无非空数据',
+             'value': f"{result['value']:,.2f}" if result['value'] is not None else missing_value,
              'hint': result['binding']['unit']},
             {'label': '筛选后的记录', 'value': str(result['rows']), 'hint': '已应用权限、期间和口径筛选'},
             {'label': '缺失输入', 'value': str(result['missing']), 'hint': '空值未按零值填充'}]}
@@ -3107,7 +3108,7 @@ def _report_chart_metric(facts: list[dict], question: str = ''):
         if result and 2 <= len(result['groups']) <= 50 and all(value is not None for _, value in result['groups']):
             return {'column': result['binding']['metric_name'], 'unit': result['binding']['unit'],
                     'dimension': result['dimension']}, result['groups'], ''
-    if requires_query_calculation(question):
+    if any(source.get('metric_result') for source in facts) or requires_query_calculation(question):
         return None, [], ''
     mean = bool(re.search(r'平均|均值',question) and not re.search(r'合计|总计|总额|求和|汇总',question))
     for source in facts:

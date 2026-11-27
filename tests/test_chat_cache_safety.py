@@ -1,6 +1,18 @@
 import asyncio
 
 
+def test_external_cache_connection_does_not_log_credentials(monkeypatch):
+    from app.common import cache
+
+    messages = []
+    monkeypatch.setattr(cache, "_redis", None)
+    monkeypatch.setattr(cache, "_REDIS_URL", "redis://qa_user:qa-secret@localhost:6379/0")
+    monkeypatch.setattr(cache.logger, "info", lambda template, *args: messages.append(template % args))
+
+    assert cache.get_redis().connection_pool.connection_kwargs["password"] == "qa-secret"
+    assert messages and all("qa-secret" not in message and "qa_user" not in message for message in messages)
+
+
 def test_ask_does_not_return_stale_global_answer_cache(monkeypatch, tmp_path):
     from app.api.v1 import chat
     from app.common.identity import Principal
