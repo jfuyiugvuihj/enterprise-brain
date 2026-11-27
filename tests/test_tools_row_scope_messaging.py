@@ -21,6 +21,7 @@ from __future__ import annotations
 import inspect
 import io
 import re
+from uuid import uuid4
 
 import pandas as pd
 import pytest
@@ -28,6 +29,7 @@ import pytest
 from app.agents import tools
 from app.agents.tools import _analyze_data, _NO_VISIBLE_ROWS, _query_data
 from app.common import rbac
+from tests.test_alert_scan_scope import alert_pg
 
 # 判据①禁止出现在权限终态里的三个字样。
 EXECUTION_BLAME = ("代码", "沙箱", "执行未通过")
@@ -67,10 +69,18 @@ def _files(monkeypatch, tmp_path, *specs: tuple[str, str]) -> None:
 
     整张表能不能被这个账号碰到由另一条线（resource_scope）判，本单只盯行级口径，所以钉死它。
     """
+    from app.agents.contracts import Principal
+    from app.storage.datasets import dataset_registry
+
+    principal = Principal.from_user(
+        {"id": "7", "username": "tester", "role": "manager", "department": "sales"}
+    )
     resolved = []
     for filename, body in specs:
-        path = tmp_path / filename
+        stored_name = f"{uuid4().hex}-{filename}"
+        path = tmp_path / stored_name
         path.write_text(body, encoding="utf-8")
+        dataset_registry.register(path, filename=filename, principal=principal)
         resolved.append((filename, str(path)))
     monkeypatch.setattr(tools, "_authorized_dataset_files", lambda config: (resolved, None))
 
@@ -92,9 +102,18 @@ def _blamed(answer: str) -> list[str]:
 
 
 @pytest.fixture(autouse=True)
-def _offline(monkeypatch):
+def _offline(monkeypatch, tmp_path, alert_pg):
     """宿主模型与宿主 shell 里残留的灰度开关都不许参与本文件的判定。"""
     monkeypatch.delenv(rbac.ROW_DEPARTMENT_SCOPE_ENV, raising=False)
+    from app.storage import calculations, datasets
+    from app.storage.persistence import PostgresPersistenceAdapter
+
+    registry = datasets.DatasetRegistry(
+        root=tmp_path, store=datasets.PostgresDatasetTableStore(connection_factory=alert_pg)
+    )
+    monkeypatch.setattr(datasets, "dataset_registry", registry)
+    persistence = PostgresPersistenceAdapter(alert_pg)
+    monkeypatch.setattr(calculations, "calculation_storage", calculations.CalculationStorage(persistence))
 
     def _never_call_the_model(df, query):
         raise AssertionError("_llm_pandas_code 被调用了：这条用例不该去请模型生成东西")
@@ -151,7 +170,7 @@ class TestQueryDataExecutionTerminal:
         _files(monkeypatch, tmp_path, ("sales.csv", OWN_DEPARTMENT_CSV))
         _fake_code(monkeypatch, 'df["营收"].sum()')
 
-        answer = _query_data("金额合计", _config(role="staff", department="sales"))
+        answer = _query_data("请基于原始明细核算金额合计", _config(role="staff", department="sales"))
 
         assert answer == EXECUTION_FAILURE, answer
 
@@ -171,7 +190,7 @@ class TestQueryDataExecutionTerminal:
 
         _files(monkeypatch, tmp_path, ("sales.csv", OWN_DEPARTMENT_CSV))
         _fake_code(monkeypatch, 'df["营收"].sum()')
-        failed = _query_data("金额合计", _config(role="staff", department="sales"))
+        failed = _query_data("请基于原始明细核算金额合计", _config(role="staff", department="sales"))
 
         assert hidden != failed, hidden
         assert not _blamed(hidden), hidden
@@ -192,7 +211,8 @@ class TestQueryDataOtherEmptyTerminals:
         assert "没有可分析的数据行" in answer, answer
 
     def test_a_file_that_cannot_be_read_is_not_blamed_on_the_question(self, tmp_path, monkeypatch):
-        missing = tmp_path / "gone.csv"
+        _files(monkeypatch, tmp_path, ("gone.csv", OWN_DEPARTMENT_CSV))
+        missing = tmp_path / "missing.csv"
         monkeypatch.setattr(tools, "_authorized_dataset_files", lambda config: ([("gone.csv", str(missing))], None))
 
         answer = _query_data("金额合计", _config(role="staff", department="sales"))
@@ -271,7 +291,7 @@ class TestSelectionIsUnchanged:
         _files(monkeypatch, tmp_path, ("sales.csv", MIXED_CSV))
         handed = _fake_code(monkeypatch, 'df["金额"].sum()')
 
-        _query_data("金额合计", _config(role="staff", department="sales"))
+        _query_data("请基于原始明细核算金额合计", _config(role="staff", department="sales"))
 
         assert handed == [expected], handed
 

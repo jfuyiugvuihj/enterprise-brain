@@ -251,9 +251,9 @@ def test_a_record_with_a_bare_string_error_keeps_the_exception_path(monkeypatch,
     request_id = ctx.message.request_id
     assert ctx.queue.status(request_id) == "queued"
     assert _list(ctx.queue, ctx.queue.dead_key) == []
-    assert "has no attribute" in ctx.queue.failure(request_id)["last_error"]
+    assert ctx.queue.failure(request_id)["last_error"] == "internal_error"
     messages = _messages(caplog)
-    assert any(f"[QueueWorker] 失败 request_id={request_id}:" in line for line in messages)
+    assert any(f"[QueueWorker] 失败 request_id={request_id}: AttributeError:" in line for line in messages)
     assert f"[QueueWorker] request_id={request_id} -> queued" in messages
     assert REASON not in " ".join(messages)
 
@@ -274,7 +274,8 @@ def test_an_unexpected_exception_still_uses_the_old_recovery_path(monkeypatch, c
     assert ctx.queue.status(request_id) == "queued"
     assert ctx.queue.reserve().request_id == request_id
     messages = _messages(caplog)
-    assert f"[QueueWorker] 失败 request_id={request_id}: temporary" in messages
+    assert ctx.queue.failure(request_id)["last_error"] == "internal_error"
+    assert f"[QueueWorker] 失败 request_id={request_id}: RuntimeError: temporary" in messages
     assert f"[QueueWorker] request_id={request_id} -> queued" in messages
     assert REASON not in " ".join(messages)
 
@@ -417,7 +418,8 @@ def _install(monkeypatch, *, name="worker:r81", max_attempts=3, record=None, pre
     calls = []
     recorded = []
 
-    def fake_run(user_message, thread_id="default", user=None):
+    def fake_run(user_message, thread_id="default", user=None, **execution):
+        assert execution["request_id"] == message.request_id
         if pre_run is not None:
             pre_run(queue, message)
         calls.append({"user_message": user_message, "thread_id": thread_id})

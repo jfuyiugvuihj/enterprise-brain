@@ -96,9 +96,13 @@ def document_store(monkeypatch, tmp_path):
     Rows are written through ``record_local_document_version`` so the authorization
     judgment under test reads the same shape a deployed catalog row carries.
     """
+    from app.api.v1 import chat
     from app.documents import catalog
 
     monkeypatch.setattr(catalog, "DOCUMENTS_DIR", str(tmp_path))
+    monkeypatch.setattr(catalog, "_database_available", lambda: False)
+    indexed_filenames = []
+    monkeypatch.setattr(chat.retriever, "list_documents", lambda: indexed_filenames.copy())
 
     def add(filename: str, *, department: str, owner: str, classification: int = 1) -> None:
         stored = tmp_path / catalog.build_storage_name(filename, 1)
@@ -109,6 +113,7 @@ def document_store(monkeypatch, tmp_path):
         catalog.record_local_document_version(
             filename, classification, department, str(stored), 1, owner_id=owner
         )
+        indexed_filenames.append(filename)
 
     return add
 

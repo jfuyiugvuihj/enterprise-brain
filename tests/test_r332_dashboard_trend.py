@@ -82,9 +82,12 @@ def offline_catalog(monkeypatch):
     Left unchosen, this file would count a real ``document_versions`` table on a machine
     that happens to have PostgreSQL and pass nowhere else.
     """
+    from app.api.v1 import chat
     from app.documents import catalog
 
     monkeypatch.setattr(catalog, "_database_available", lambda: False)
+    # These tests exercise catalog timestamps and scope, with a reachable vector index.
+    monkeypatch.setattr(chat.retriever, "list_documents", lambda: [])
 
 
 @pytest.fixture(autouse=True)

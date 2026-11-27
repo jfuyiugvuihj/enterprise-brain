@@ -178,6 +178,7 @@ def test_document_catalog_and_file_route_never_echo_absolute_paths(monkeypatch, 
     monkeypatch.setattr(catalog, "_database_available", lambda: True)
     monkeypatch.setattr(catalog, "_ensure", lambda: None)
     monkeypatch.setattr(catalog, "_conn", lambda: connection)
+    monkeypatch.setattr(chat.retriever, "list_documents", lambda: ["policy.txt"])
     monkeypatch.setattr(chat, "DOCUMENTS_DIR", str(workdir_dir))
     monkeypatch.setattr(auth, "get_user", lambda username: _user(username))
 
@@ -241,6 +242,8 @@ def test_local_catalog_rows_also_hide_the_documents_root(monkeypatch, workdir_di
 
 
 def test_public_storage_path_never_returns_an_absolute_path(monkeypatch):
+    from types import SimpleNamespace
+
     from app.documents import catalog
 
     inside = os.path.join(os.getcwd(), "documents", "resource-0001.txt")
@@ -258,7 +261,13 @@ def test_public_storage_path_never_returns_an_absolute_path(monkeypatch):
     def no_relative_form(*args, **kwargs):
         raise ValueError("path is on a different drive")
 
-    monkeypatch.setattr(catalog.os.path, "relpath", no_relative_form)
+    # pytest-xdist also uses os.path.relpath while reporting this test.
+    path_operations = SimpleNamespace(
+        isabs=os.path.isabs, basename=os.path.basename, relpath=no_relative_form,
+    )
+    monkeypatch.setattr(catalog, "os", SimpleNamespace(
+        path=path_operations, sep=os.sep, getcwd=os.getcwd,
+    ))
     escaped = catalog._public_storage_path(inside)
 
     assert escaped == "resource-0001.txt"
@@ -290,6 +299,7 @@ def test_dataset_file_and_preview_are_not_cacheable(monkeypatch, tmp_path):
     import pandas
     from fastapi import HTTPException, Response
 
+    from app.agents.contracts import Principal
     from app.api.v1 import data
 
     stored = tmp_path / "sales.csv"
@@ -303,16 +313,18 @@ def test_dataset_file_and_preview_are_not_cacheable(monkeypatch, tmp_path):
     )
     monkeypatch.setattr(data, "_authorized_dataset", lambda request, filename, action: record)
     monkeypatch.setattr(data, "load_excel", lambda path: pandas.read_csv(path))
+    principal = Principal.from_user(_user("research-manager", department="研发"))
+    request = SimpleNamespace(state=SimpleNamespace(principal=principal))
 
     response = Response()
-    body = asyncio.run(data.preview_data_file("sales.csv", request=None, response=response))
+    body = asyncio.run(data.preview_data_file("sales.csv", request=request, response=response))
 
     assert body["dataset_id"] == "ds-1"
     assert response.headers["cache-control"] == "no-store"
     assert response.headers["pragma"] == "no-cache"
     assert response.headers["expires"] == "0"
 
-    file_response = asyncio.run(data.get_data_file("sales.csv", request=None, inline=False))
+    file_response = asyncio.run(data.get_data_file("sales.csv", request=request, inline=False))
 
     assert file_response.headers["cache-control"] == "no-store"
     assert file_response.headers["pragma"] == "no-cache"

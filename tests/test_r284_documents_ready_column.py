@@ -86,7 +86,7 @@ def offline_stores(monkeypatch):
     and the two would answer for different corpora. The numbers below are about counting,
     not about which persistence path stored the row.
     """
-    from app.api.v1 import alerts
+    from app.api.v1 import alerts, chat
     from app.storage import pending_approvals as store
 
     monkeypatch.setattr(store, "_MEM_ROWS", {})
@@ -94,6 +94,7 @@ def offline_stores(monkeypatch):
     monkeypatch.setattr(alerts, "_MEM_ALERTS", [])
     monkeypatch.setattr(alerts, "_database_available", lambda: False)
     monkeypatch.setattr(catalog, "_database_available", lambda: False)
+    monkeypatch.setattr(chat.retriever, "list_documents", lambda: [])
 
 
 @pytest.fixture()
