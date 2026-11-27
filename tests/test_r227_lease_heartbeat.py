@@ -32,6 +32,7 @@ from app.common.reliable_queue import (
     connect_reliable_queue,
     lease_renew_budget,
 )
+from tests.test_reliable_queue import FakeRedis
 
 #: 现场那几枚数，本文件按抄本使用，出处是总控 09-25 的日志时序。
 FIELD_RUN_SECONDS = 311
@@ -59,7 +60,7 @@ class FakeClock:
         return self.now
 
 
-class TickingRedis:
+class TickingRedis(FakeRedis):
     """Redis 里带过期语义的那一小撮命令，全部按注入的钟判定到期。
 
     `ttl` 与真 Redis 同口径：-2 = 键不存在，-1 = 在但没设过期。`expire` 对不存在的键
@@ -67,10 +68,9 @@ class TickingRedis:
     """
 
     def __init__(self, clock: FakeClock | None = None):
+        super().__init__()
         self.clock = clock or FakeClock()
-        self.values: dict[str, str] = {}
         self.deadline: dict[str, float] = {}
-        self.lists: dict[str, list[str]] = {}
         self.expire_calls = 0
 
     # ---- keys ---------------------------------------------------------------
@@ -120,42 +120,6 @@ class TickingRedis:
             return -1
         return int(math.ceil(at - self.clock()))
 
-    # ---- lists --------------------------------------------------------------
-    def rpush(self, key: str, value):
-        self.lists.setdefault(key, []).append(str(value))
-        return len(self.lists[key])
-
-    def rpoplpush(self, source: str, destination: str):
-        items = self.lists.get(source, [])
-        if not items:
-            return None
-        value = items.pop()
-        self.lists.setdefault(destination, []).insert(0, value)
-        return value
-
-    def brpoplpush(self, source: str, destination: str, timeout: int = 0):
-        return self.rpoplpush(source, destination)
-
-    def lrem(self, key: str, count: int, value: str):
-        items = self.lists.get(key, [])
-        removed = 0
-        remaining = []
-        for item in items:
-            if item == value and (count == 0 or removed < count):
-                removed += 1
-                continue
-            remaining.append(item)
-        self.lists[key] = remaining
-        return removed
-
-    def lrange(self, key: str, start: int, end: int):
-        items = self.lists.get(key, [])
-        return items[start:] if end == -1 else items[start : end + 1]
-
-    def llen(self, key: str) -> int:
-        return len(self.lists.get(key, []))
-
-
 def _queue(*, lease_seconds: int = FIELD_LEASE_SECONDS, max_attempts: int = 3) -> tuple:
     clock = FakeClock()
     store = TickingRedis(clock)
@@ -173,14 +137,22 @@ def _reserved(*, lease_seconds: int = FIELD_LEASE_SECONDS) -> tuple:
     return queue, store, clock, message.request_id
 
 
+def _legacy_ack(queue: ReliableQueue, request_id: str) -> bool:
+    """Reproduce the old acknowledgement that did not check lease ownership."""
+    queue.redis.lrem(queue.processing_key, 1, request_id)
+    cancelled = queue.is_cancelled(request_id)
+    queue.redis.set(queue._status_key(request_id), "cancelled" if cancelled else "done")
+    return not cancelled
+
+
 def _legacy_complete(queue: ReliableQueue, request_id: str, result: str) -> bool:
     """R227 之前那枚 `complete()` 的逐字抄本，只用来复现当年的谎报。"""
     if queue.is_cancelled(request_id) or queue._lease_lost(request_id):
         queue.redis.delete(queue._result_key(request_id))
-        queue.ack(request_id)
+        _legacy_ack(queue, request_id)
         return False
     queue.redis.set(queue._result_key(request_id), result, ex=queue.result_ttl)
-    return queue.ack(request_id)
+    return _legacy_ack(queue, request_id)
 
 
 def _readout(queue: ReliableQueue, request_id: str) -> dict:
@@ -245,13 +217,13 @@ def test_the_lease_is_written_once_and_extended_only_by_the_beat():
     source = pathlib.Path(queue_module.__file__).read_text(encoding="utf-8")
 
     lease_writes = re.findall(
-        r"self\.redis\.set\(self\._lease_key\(request_id\)[^\n]*", source
+        r"(?:self\.redis|tx)\.set\(self\._lease_key\(request_id\)[^\n]*", source
     )
     lease_extends = re.findall(
         r"self\.redis\.expire\(self\._lease_key\(request_id\)[^\n]*", source
     )
     assert lease_writes == [
-        "self.redis.set(self._lease_key(request_id), \"1\", ex=self.lease_seconds)"
+        "tx.set(self._lease_key(request_id), token, ex=self.lease_seconds)"
     ], "reserve 之外再写租约 = 又一处无人认领的所有权"
     assert len(lease_extends) == 1
     assert source.count("def renew_lease(") == 1
@@ -373,7 +345,7 @@ def test_the_beat_refuses_to_resurrect_a_requeued_lease():
     assert heartbeat.renewals == 0
     assert heartbeat.refusals == 1
     assert heartbeat.stopped_reason == LeaseHeartbeat.STOP_LEASE_LOST
-    assert store.expire_calls == 1, "EXPIRE 真的打出去了，是 Redis 说不行"
+    assert store.expire_calls == 0, "失去租约后不能向 Redis 发送续期"
     assert store.ttl(queue._lease_key(request_id)) == -2
 
 

@@ -27,7 +27,7 @@ from app.common.reliable_queue import (
     ReliableQueue,
     RESULT_DISCARDED,
 )
-from tests.test_r227_lease_heartbeat import FakeClock, TickingRedis
+from tests.test_r227_lease_heartbeat import FakeClock, TickingRedis, _legacy_ack, _legacy_complete
 
 ANSWER = "本周差旅费用环比下降 4.2%，主要来源为华东区机票集中出票。" * 40
 RUN_SECONDS = 311
@@ -52,16 +52,6 @@ def _lost_lease(queue, store, clock, request_id) -> None:
     clock.advance(RUN_SECONDS)
     assert store.ttl(queue._lease_key(request_id)) == -2
     assert queue.is_cancelled(request_id) is False
-
-
-def _legacy_complete(queue: ReliableQueue, request_id: str, result: str) -> bool:
-    """R227 之前那枚 `complete()` 的逐字抄本，只给反证钉当对照物。"""
-    if queue.is_cancelled(request_id) or queue._lease_lost(request_id):
-        queue.redis.delete(queue._result_key(request_id))
-        queue.ack(request_id)
-        return False
-    queue.redis.set(queue._result_key(request_id), result, ex=queue.result_ttl)
-    return queue.ack(request_id)
 
 
 def _honest_discard_readings(queue, request_id) -> dict:
@@ -370,19 +360,12 @@ def test_counter_evidence_unwiring_the_beat_from_the_worker_loses_a_long_turn(mo
 def test_the_worker_falls_back_when_the_queue_cannot_renew(monkeypatch):
     import deploy.queue_worker as worker
 
-    class _LegacyStub:
-        def __init__(self):
-            self.completed = []
+    class QueueWithoutHeartbeat(ReliableQueue):
+        lease_heartbeat = None
 
-        def reserve(self, timeout=0):
-            return type("M", (), {"request_id": "req-stub", "payload": _worker_payload()})()
-
-        def complete(self, request_id, result, *, terminal=None):
-            self.completed.append((request_id, result))
-            return True
-
-    stub = _LegacyStub()
-    monkeypatch.setattr(worker, "_queue", stub)
+    queue = QueueWithoutHeartbeat(TickingRedis(), name="r227:without-heartbeat", lease_seconds=30)
+    request_id = queue.enqueue(_worker_payload(), "r227-without-heartbeat").request_id
+    monkeypatch.setattr(worker, "_queue", queue)
     monkeypatch.setattr(worker, "record_agent_result", lambda record, **kwargs: {})
     monkeypatch.setattr(
         "app.agents.orchestrator.run_orchestrator_result",
@@ -390,8 +373,8 @@ def test_the_worker_falls_back_when_the_queue_cannot_renew(monkeypatch):
     )
 
     assert worker.process_one() is True
-    assert stub.completed == [("req-stub", ANSWER)]
-    assert worker._lease_beat(object(), "req-stub").__enter__() is None
+    assert queue.status(request_id) == "done"
+    assert queue.result(request_id) == ANSWER
 
 
 def test_the_discard_line_and_the_cause_line_are_logged_together(monkeypatch, caplog):
@@ -491,7 +474,7 @@ def test_counter_evidence_a_lost_lease_discard_that_still_acks_lies_about_done()
 
     def _discard_then_ack(rid, result):
         queue.redis.delete(queue._result_key(rid))
-        queue.ack(rid)
+        _legacy_ack(queue, rid)
         return False
 
     queue.complete = _discard_then_ack  # type: ignore[method-assign]
@@ -522,7 +505,7 @@ def test_the_status_vocabulary_gained_no_new_terminal_word():
     """
     written = set(
         re.findall(
-            r'self\.redis\.set\(self\._status_key\(request_id\),\s*"([a-z_]+)"\)',
+            r'(?:self\.redis|tx)\.set\(self\._status_key\(request_id\),\s*"([a-z_]+)"\)',
             pathlib.Path(queue_module.__file__).read_text(encoding="utf-8"),
         )
     )

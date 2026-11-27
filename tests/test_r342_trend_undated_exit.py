@@ -172,14 +172,17 @@ def test_several_rows_for_one_file_let_the_newest_recorded_one_win(client, datas
     inside, _ = _shanghai_instants()
     dataset_store("finance.csv", owner="finance-manager", department="finance",
                   created_at=inside.astimezone(timezone.utc).isoformat())
-    monkeypatch.setattr(
-        "app.storage.datasets.DatasetRegistry.active_records",
-        lambda self: [
-            SimpleNamespace(filename="finance.csv", created_at=""),
-            SimpleNamespace(filename="finance.csv",
-                            created_at=inside.astimezone(timezone.utc).isoformat()),
-        ],
-    )
+    listing = client.get("/api/v1/data-files", headers=_headers("finance-manager"))
+    assert listing.status_code == 200 and len(listing.json()["files"]) == 1
+    current = data.dataset_registry.get_active_by_filename("finance.csv")
+
+    async def visible_files(request):
+        return listing.json()
+
+    monkeypatch.setattr(data, "list_data_files", visible_files)
+    monkeypatch.setattr(data.dataset_registry, "active_records", lambda: [
+        SimpleNamespace(filename=current.filename, created_at=""), current,
+    ])
 
     body = _trend(client, buckets=12).json()
 
