@@ -142,9 +142,15 @@ async function handleAsk(query) {
   nextTick(() => window.dispatchEvent(new CustomEvent('chat-ask', { detail: query })))
 }
 
+function accountReadCanRetry(error) {
+  return ['ECONNABORTED', 'ETIMEDOUT', 'ERR_NETWORK'].includes(error?.code)
+    || [502, 503, 504].includes(error?.response?.status)
+}
+
 async function checkAuth() {
   const read = ++accountReadSequence
   const token = getToken()
+  const stillCurrent = () => read === accountReadSequence && getToken() === token
   const rememberedUsername = localStorage.getItem(REMEMBER_KEY)
   if (rememberedUsername) {
     loginUser.value = rememberedUsername
@@ -154,8 +160,12 @@ async function checkAuth() {
   username.value = localStorage.getItem(USER_KEY) || ''
   userRole.value = localStorage.getItem(ROLE_KEY) || 'staff'
   try {
-    const { data } = await http.get('/account')
-    if (read !== accountReadSequence || getToken() !== token) return
+    const options = { timeout: 8000 }
+    const { data } = await http.get('/account', options).catch(error => {
+      if (!stillCurrent() || !accountReadCanRetry(error)) throw error
+      return http.get('/account', options)
+    })
+    if (!stillCurrent()) return
     if (!data?.username || typeof data.must_change_password !== 'boolean') {
       loginError.value = '账号状态未能确认，请重新登录。'
       return
@@ -166,8 +176,9 @@ async function checkAuth() {
     if (passwordChangeRequired.value) isLoggedIn.value = true
     else enterWorkspace()
   } catch (reason) {
-    if (read !== accountReadSequence || getToken() !== token) return
-    loginError.value = errorDetail(reason, '暂时无法核对账号，请稍后登录。')
+    if (!stillCurrent()) return
+    loginError.value = accountReadCanRetry(reason) ? '暂时无法核对账号，请稍后重试。'
+      : errorDetail(reason, '暂时无法核对账号，请稍后登录。')
   }
 }
 

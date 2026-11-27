@@ -240,6 +240,18 @@ describe('R171 C · 认不得的鉴权事件：另一张脸，同样必须有话
 })
 
 describe('R171 D · 三处既存语义不退化（R169 钉过的三条）', () => {
+  it('直接打开工作台时，第一次账号核对超时会重试一次', async () => {
+    const { bindings: b } = await mountApp(SEED)
+    http.get.mockRejectedValueOnce({ code: 'ECONNABORTED' })
+    const before = http.get.mock.calls.filter(([path]) => path === '/account').length
+    await b.checkAuth()
+    const after = http.get.mock.calls.filter(([path]) => path === '/account').length
+    expect(after - before).toBe(2)
+    expect(b.isLoggedIn.value).toBe(true)
+    expect(b.loginError.value).toBe('')
+    b.goToLogin()
+  })
+
   it('退出后迟到的账号核对不能重新进入工作台或覆盖退出提示', async () => {
     let finish
     http.get.mockImplementationOnce(() => new Promise(resolve => { finish = resolve }))
