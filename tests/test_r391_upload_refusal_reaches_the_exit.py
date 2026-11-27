@@ -149,9 +149,10 @@ class Store:
     `catalog._conn` 那枚 `connect_timeout=1` 在生产高峰偶发的第一次失败 —— D 态的入口。
     """
 
-    def __init__(self, tables=(), fail_next_connect=False):
+    def __init__(self, tables=(), fail_next_connect=False, fail_record=False):
         self.tables = {str(t).lower() for t in tables}
         self.fail_next_connect = fail_next_connect
+        self.fail_record = fail_record
         self.statements: list[str] = []
         self.rows: list[dict] = []
 
@@ -163,10 +164,10 @@ class Store:
 
     def execute(self, sql, params=()):
         text = " ".join(str(sql).split())
-        self.statements.append(text)
-        if self.fail_next_connect:
+        if self.fail_next_connect or (self.fail_record and text.startswith("INSERT INTO document_versions")):
             self.fail_next_connect = False
             raise errors.OperationalError("connection timeout")
+        self.statements.append(text)
         found = _REGCLASS.search(text)
         if found:
             name = found.group(1).lower()
@@ -257,7 +258,7 @@ NONPROD_FACE = {
 }
 
 
-def world(monkeypatch, tmp_path, *, env, db_ready, versions_present, blip, site):
+def world(monkeypatch, tmp_path, *, env, db_ready, versions_present, blip, site, fail_record=False):
     """架一具离线的上传：真路由、真中间件、真 catalog 与真 chat 代码；只有台账与 retriever 是替身。"""
     from app.agents import tools
 
@@ -268,7 +269,7 @@ def world(monkeypatch, tmp_path, *, env, db_ready, versions_present, blip, site)
     monkeypatch.setattr(catalog, "DOCUMENTS_DIR", str(root), raising=False)
     monkeypatch.setattr(catalog, "_initialized", False, raising=False)
     monkeypatch.setattr(auth, "_db_ready", db_ready, raising=False)
-    store = Store({"document_versions"} if versions_present else set(), fail_next_connect=blip)
+    store = Store({"document_versions"} if versions_present else set(), blip, fail_record)
     monkeypatch.setattr(catalog, "_conn", lambda: store)
     monkeypatch.setattr(chat, "_sess_conn", lambda: Store({"documents", "users"}))
     monkeypatch.setenv("APP_ENV", env)
@@ -425,7 +426,7 @@ def test_production_with_a_missing_ledger_refuses_before_a_single_byte(site, mon
     assert response.status_code == 503, response.text
     assert body == {"detail": store_gate_detail()}, body
     assert list(root.iterdir()) == [], "这一态必须一字节不落"
-    assert log.mentions("operation=version peek"), log.lines
+    assert log.mentions("operation=history listing"), log.lines
 
 
 @pytest.mark.parametrize("site", SITES)
@@ -461,7 +462,7 @@ def test_a_migrated_production_upload_still_lands_and_still_answers(site, monkey
 def test_the_store_refusal_at_the_version_leg_reaches_the_exit_at_every_call_site(site, monkeypatch, tmp_path):
     """🔴 本单第一交付物：修前 `:4166/:4216` 答 200 ok、`:4305` 答 200 skipped、`:4140` 答 500。"""
     root, store, log = world(monkeypatch, tmp_path, env="production", db_ready=True,
-                             versions_present=False, blip=True, site=site)
+                             versions_present=True, blip=False, site=site, fail_record=True)
     response, body = upload(site)
 
     assert log.mentions("operation=version record"), log.lines
@@ -497,7 +498,7 @@ def test_a_real_bug_in_the_version_leg_still_answers_the_pinned_200(monkeypatch,
 def test_the_stored_file_survives_the_refusal(site, monkeypatch, tmp_path):
     """裁定：拒答不许删文件。四枚调用点全部留文件（理由与两枚相反先例的分界见文件头）。"""
     root, store, log = world(monkeypatch, tmp_path, env="production", db_ready=True,
-                             versions_present=False, blip=True, site=site)
+                             versions_present=True, blip=False, site=site, fail_record=True)
     upload(site)
     stored = [p for p in root.iterdir() if p.suffix == ".txt"]
     assert len(stored) == 1, [p.name for p in root.iterdir()]
@@ -511,32 +512,42 @@ def test_the_refusal_leaves_the_local_mirror_written_but_no_authoritative_row(mo
     所以"文件收了、账没落"从今天起是拒答，而不是一句 ok。
     """
     root, store, log = world(monkeypatch, tmp_path, env="production", db_ready=True,
-                             versions_present=False, blip=True, site=SITE_OK)
+                             versions_present=True, blip=False, site=SITE_OK, fail_record=True)
     upload(SITE_OK)
     assert (root / ".document-versions.json").exists(), "sidecar 落在闸之前，今天就是这样"
+    assert log.mentions("write_failed=true"), log.lines
     assert store.inserts("document_versions") == 0
 
 
 def test_the_swallowed_receipt_dropped_six_fields_that_the_honest_one_carries():
     """两枚 return 的差格逐枚点名（`chat.py:3666-3672` vs `catalog._version_metadata:640-652`）。"""
     honest = catalog._version_metadata(
-        "policy.txt", 2, "finance", "nowhere.txt", 4, None, "u-1", 720, "ready", "indexed", "")
-    carried = {"version", "size_bytes", "parse_status", "index_status", "index_reason"}
+        "policy.txt", 2, "finance", "nowhere.txt", 4, None, "u-1", 720, "ready", index_status="indexed")
+    carried = {"version", "size_bytes", "parse_status", "visibility", "index_status", "index_reason"}
     assert carried <= set(honest)
     assert sorted(set(honest) - carried) == [
         "classification", "created_at", "department", "filename", "owner_id", "storage_path",
     ]
 
 
-def test_a_locally_derived_version_can_be_written_over_an_older_real_row(monkeypatch, tmp_path):
-    """只报不改（治它要动禁写域）：peek 回落本地台账 ⇒ 号从 1 重来 ⇒ ON CONFLICT 覆盖旧行。"""
+@pytest.mark.parametrize("query", ["LIMIT %s", "SELECT filename, version FROM document_versions"],
+                         ids=["latest_version", "next_version"])
+def test_upload_refuses_before_writing_when_the_version_lookup_fails(monkeypatch, tmp_path, query):
     root, store, log = world(monkeypatch, tmp_path, env="production", db_ready=True,
-                             versions_present=True, blip=True, site=SITE_OK)
-    assert catalog.peek_next_document_version("policy.txt") == 1, log.lines
-    assert log.mentions("version lookup fallback"), log.lines
-    catalog.record_document_version("policy.txt", classification=2, department="finance",
-                                    storage_path=str(root / "x.txt"), version=1)
-    assert any("ON CONFLICT (filename, version) DO UPDATE" in text for text in store.statements), store.statements
+                             versions_present=True, blip=False, site=SITE_OK)
+    execute = store.execute
+    def fail_lookup(sql, params=()):
+        if query in " ".join(sql.split()):
+            raise errors.OperationalError("connection interrupted during version lookup")
+        return execute(sql, params)
+
+    monkeypatch.setattr(store, "execute", fail_lookup)
+    response, body = upload(SITE_OK)
+    assert (response.status_code, body) == (503, {"detail": "storage_unavailable"}), log.lines
+    assert not list(root.iterdir()) and not store.inserts("document_versions")
+    monkeypatch.setattr(store, "execute", execute)
+    response, body = upload(SITE_OK)
+    assert (response.status_code, (body or {}).get("version")) == (200, 1), response.text
 
 
 # ============================================================ 判据②：三条腿一字未变

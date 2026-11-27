@@ -125,9 +125,11 @@ def offline_legs(monkeypatch):
 @pytest.fixture()
 def document_store(monkeypatch, tmp_path):
     """文档腿用真的离线 catalog，落点搬进 tmp_path（与 r299 / r366 同一间屋子）。"""
+    from app.api.v1 import chat
     root = tmp_path / "documents"
     root.mkdir()
     monkeypatch.setattr(catalog, "DOCUMENTS_DIR", str(root))
+    monkeypatch.setattr(chat.retriever, "list_documents", lambda: [DOCUMENT_NAME])
 
     def add(filename: str, *, owner: str) -> str:
         stored = root / catalog.build_storage_name(filename, 1)

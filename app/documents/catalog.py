@@ -6,6 +6,8 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 from fastapi import HTTPException
+from psycopg import InterfaceError, OperationalError
+from psycopg.errors import UndefinedTable
 
 from app.common.logger import logger
 from app.documents.index_policy import (
@@ -368,7 +370,8 @@ def _schema_needs_migrations(exc: BaseException) -> bool:
     return str(exc).startswith(MIGRATION_REQUIRED_PREFIX)
 
 
-def _require_ready_store(operation: str, *, migrations_missing: bool = False, write_failed: bool = False) -> None:
+def _require_ready_store(operation: str, *, migrations_missing: bool = False,
+                         write_failed: bool = False, read_failed: bool = False) -> None:
     """生产环境 + 目录存储未就绪 = 这一条腿拒答，不许回落本地台账（R383）。
 
     判的两件事都是本模块既有的读数，一枚都不新造、也不另算一遍：库在不在取
@@ -380,6 +383,7 @@ def _require_ready_store(operation: str, *, migrations_missing: bool = False, wr
     ``migrations_missing`` 与 ``write_failed`` 是同一道门上的另外两种「没就绪」（R394）：库连着、
     旗标也翻到了 True，可 ``_ensure()`` 现查到 ``document_versions`` 不在，或者那一发 INSERT 自己被打回。
     两者说的是同一件事——这一发的权威台账没落行。判定一枚都不新造，那道 503 也仍只在本闸抛出。
+    ``read_failed`` 表示生产库曾就绪，但本次查版本时连接出错，本地镜像不能用来判断权限或分配版本。
 
     为什么不许退成「200 + 本地台账」：客户机上那一屏照字面把 ``{"documents": []}`` 画成「这家
     公司没有知识文档」，而现场事实是「这一格问不出」。把问不出说成没有，与 ``/users``（R356）、
@@ -399,7 +403,7 @@ def _require_ready_store(operation: str, *, migrations_missing: bool = False, wr
     那一格：它由五枚 catch-all 现查之后带 ``migrations_missing`` 走进这道闸——拒答的仍是这一句，
     只是排在那次现查之后。
     """
-    refused = migrations_missing or write_failed
+    refused = migrations_missing or write_failed or read_failed
     if (_database_available() and not refused) or not _is_production_environment():
         return
     if migrations_missing:
@@ -407,6 +411,9 @@ def _require_ready_store(operation: str, *, migrations_missing: bool = False, wr
     elif write_failed:
         lead = "生产环境这一发的权威台账写失败（sidecar 镜像排在前面已写、document_versions 这一发零行）"
         hint = "code=storage_unavailable write_failed=true"
+    elif read_failed:
+        lead = "生产环境目录版本查询失败"
+        hint = "code=storage_unavailable read_failed=true"
     else:
         lead, hint = "生产环境目录存储没起", "code=storage_unavailable（PG 未起）"
     # 三张脸共用这一句出口，一字不改的是状态码与 detail；把三格分开的只有 lead / hint 两段文字。
@@ -615,6 +622,7 @@ def _ensure():
 
 
 def peek_next_document_version(filename: str) -> int:
+    """Allocate candidate version numbers from the authoritative catalog in production."""
     # 上传路径在落盘之前先问这一格要版本号：闸排在这里，生产缺库就整发拒，一字节都不落。
     _require_ready_store("version peek")
     if not _database_available():
@@ -628,8 +636,10 @@ def peek_next_document_version(filename: str) -> int:
             ).fetchall()
         return next_document_version([dict(row) for row in rows], filename)
     except Exception as exc:
-        if _schema_needs_migrations(exc):
+        if _schema_needs_migrations(exc) or isinstance(exc, UndefinedTable):
             _require_ready_store("version peek", migrations_missing=True)
+        elif isinstance(exc, (OperationalError, InterfaceError)):
+            _require_ready_store("version peek", read_failed=True)
         logger.warning(f"[Docs] version lookup fallback: {exc}")
         return next_document_version(_local_version_rows(filename), filename)
 
@@ -838,6 +848,7 @@ def current_documents() -> list[dict]:
 
 
 def list_document_versions(filename: str, limit: int | None = None) -> list[dict]:
+    """Read catalog versions, including the latest row used by upload authorization."""
     # 与 current_documents 同一口径：入口不闸，缺表那一格由下面的 catch-all 现查之后拒答。
     # R404：``limit`` 只改「读几行」，不改「读哪一本账」。带 limit 时 SQL 仍是同一句
     # ``ORDER BY version DESC``，只在尾部多挂一枚 ``LIMIT %s``；不带 limit 的那一支逐字不变。
@@ -862,8 +873,10 @@ def list_document_versions(filename: str, limit: int | None = None) -> list[dict
             ).fetchall()
         return _public_rows(_apply_index_policy([dict(row) for row in rows]))
     except Exception as exc:
-        if _schema_needs_migrations(exc):
+        if _schema_needs_migrations(exc) or isinstance(exc, UndefinedTable):
             _require_ready_store("history listing", migrations_missing=True)
+        elif isinstance(exc, (OperationalError, InterfaceError)):
+            _require_ready_store("history listing", read_failed=True)
         logger.warning(f"[Docs] history fallback: {exc}")
         return _public_rows(
             _apply_index_policy(

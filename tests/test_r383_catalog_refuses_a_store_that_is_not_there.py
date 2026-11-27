@@ -70,7 +70,7 @@ ENSURE_CALL_ANCHORS = (
 )
 
 ADMIN = "r383-admin"
-ACCOUNT = {"id": "u-r383", "username": ADMIN, "role": "admin", "department": "", "status": "active"}
+ACCOUNT = {"id": "u-r383", "username": ADMIN, "role": "admin", "department": "finance", "status": "active"}
 
 
 class _Sink:
@@ -214,13 +214,16 @@ def _db_ready_reads(source: str) -> list[int]:
 @pytest.fixture
 def world(monkeypatch, tmp_path):
     """一份「本地台账里躺着 v1」的现场：环境、旗标、替身台账由各用例来拧。"""
-    docs = tmp_path / "documents"
-    docs.mkdir()
-    (docs / "policy__v1.txt").write_text("hello", encoding="utf-8")
+    from app.api.v1 import chat
+    docs = tmp_path
+    stored = docs / "policy__v1.txt"
+    stored.write_text("hello", encoding="utf-8")
+    catalog.record_local_document_version("policy.txt", 1, "finance", str(stored), 1, owner_id=ACCOUNT["id"])
     sink = _Sink()
     monkeypatch.setattr(catalog, "logger", sink)
     monkeypatch.setattr(catalog, "DOCUMENTS_DIR", str(docs), raising=False)
     monkeypatch.setattr(catalog, "_initialized", False)
+    monkeypatch.setattr(chat.retriever, "list_documents", lambda: ["policy.txt", "ledger.txt"])
     monkeypatch.setattr(auth, "get_user", lambda username: dict(ACCOUNT) if username == ADMIN else None)
     monkeypatch.setattr(auth, "_memory_store_denied", lambda operation: False, raising=False)
     return {"docs": docs, "sink": sink, "monkeypatch": monkeypatch}
@@ -352,6 +355,8 @@ def test_the_refusal_comes_before_the_module_owns_a_connection(world):
     world["monkeypatch"].setattr(catalog, "_conn", lambda: calls.append("conn") or _Store())
     world["monkeypatch"].setenv("APP_ENV", "production")
     world["monkeypatch"].setattr(auth, "_db_ready", False)
+    sidecar = world["docs"] / ".document-versions.json"
+    before = sidecar.read_bytes()
 
     # storage_path 必须是 tmp_path 下的绝对路径：反证刀把闸摘掉时这一枚会真的写盘，
     # 相对路径会落进工作树的 documents/，把评测台账那枚 corpus parity 钉带红（本班实测红过一枚）。
@@ -360,7 +365,7 @@ def test_the_refusal_comes_before_the_module_owns_a_connection(world):
         catalog.record_document_version("policy.txt", 1, "", leak_proof)
     assert (caught.value.status_code, caught.value.detail) == (503, STORAGE_CODE)
     assert calls == [], f"拒答抢在连接之后：{calls}"
-    assert not (world["docs"] / ".document-versions.json").exists(), "拒答还先把本地那笔记上了"
+    assert sidecar.read_bytes() == before, "拒答还先把本地那笔记上了"
 
 
 def test_the_migrations_probe_is_the_only_statement_a_refusal_sends(world):
@@ -378,6 +383,7 @@ def test_the_upload_leg_refuses_before_a_single_byte_lands(world):
 
     _arm(world, environment="production", db_ready=True, tables=())
     added: list[str] = []
+    before = {path.name: path.read_bytes() for path in world["docs"].iterdir()}
 
     class _Stub:
         def add_document(self, filename, content, classification, department):
@@ -401,7 +407,7 @@ def test_the_upload_leg_refuses_before_a_single_byte_lands(world):
 
     assert (caught.value.status_code, caught.value.detail) == (503, STORAGE_CODE)
     assert added == [], "拒答之前已经把它索引进知识库了"
-    assert [p.name for p in world["docs"].iterdir()] == ["policy__v1.txt"], "落盘了半件事"
+    assert {path.name: path.read_bytes() for path in world["docs"].iterdir()} == before, "落盘了半件事"
 
 
 def test_record_and_delete_refuse_instead_of_answering_success(world):
@@ -461,9 +467,9 @@ def test_development_still_self_heals_its_table_and_answers_from_postgres(world)
 def test_production_with_its_table_answers_normally_from_the_store(world):
     """闸不是「生产一律 503」：库在、表在，两枚出口照旧从 PG 作答，一字节都不落本地台账。"""
     row = {
-        "filename": "ledger.txt", "version": 1, "classification": 1, "department": "",
+        "filename": "ledger.txt", "version": 1, "classification": 1, "department": "finance",
         "storage_path": "documents/ledger.txt", "created_at": "2026-09-27T10:00:00+08:00",
-        "owner_id": ADMIN, "size_bytes": 4, "parse_status": "ready",
+        "owner_id": ACCOUNT["id"], "size_bytes": 4, "parse_status": "ready",
     }
     _arm(
         world, environment="production", db_ready=True,
