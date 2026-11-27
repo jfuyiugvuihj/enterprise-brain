@@ -101,6 +101,12 @@ describe('确认决定不提前冒充后端结果', () => {
     expect(hitl.value).toBeNull()
     expect(messages.value[0].steps[0].status).toBe('rejected')
   })
+  it('身份服务超时后提醒先核对已有成果', () => {
+    const view = decisionView({ approved: true, terminal: 'failed', errorCode: 'storage_unavailable' })
+    expect(view.face).toBe('unknown')
+    expect(view.title).toBe('确认已记录，执行结果待核实')
+    expect(view.description).toContain('先在成果中心核对')
+  })
   it('待办从真实SSE收尾失败中核实拒绝决定，而不是把拒绝判成失败', async () => {
     const body = 'event: request.failed\ndata: {"type":"request.failed","event_type":"request.failed","status":"failed","data":{"error_code":"internal_error"}}\n\n'
     authedFetch.mockResolvedValue(new Response(body, { headers: { 'Content-Type': 'text/event-stream' } }))

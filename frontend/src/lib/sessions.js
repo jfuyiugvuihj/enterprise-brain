@@ -859,15 +859,24 @@ export function backendSessionMessages(payload) {
       mid: `backend-${index}`,
     }
   })
-  // The receipt belongs to the question. Restore the existing queue face only
-  // while that turn has no saved answer; polling supplies its current status.
+  // Older history stores the server's approval notice as assistant text.
+  // Recover its queue receipt so polling can restore the decision and real answer.
   const restored = messages.flatMap((message, index) => {
     const receipt = message.role === 'user' && !message.answer_withheld
       ? message.steps.find(step => step?.type === 'queue_receipt' && textOf(step.request_id)) : null
-    if (!receipt || messages[index + 1]?.role === 'assistant') return [message]
+    if (!receipt) return [message]
+    const requestId = textOf(receipt.request_id)
+    const next = messages[index + 1]
+    if (next?.role === 'assistant') {
+      const isApprovalNotice = /^本轮在「.+」前等待你确认，确认后才会执行，目前尚未产出回答内容。$/.test(next.content)
+      if (isApprovalNotice && !next.answer_withheld && messages[index + 2]?.role !== 'assistant') {
+        messages[index + 1] = { ...next, content: '', queue: { requestId, status: 'awaiting_approval' } }
+      }
+      return [message]
+    }
     return [message, { role: 'assistant', content: '', steps: [],
-      mid: `backend-queue-${receipt.request_id}`,
-      queue: { requestId: textOf(receipt.request_id), status: 'queued' } }]
+      mid: `backend-queue-${requestId}`,
+      queue: { requestId, status: 'queued' } }]
   })
   return { ok: true, messages: restored, turnIds }
 }

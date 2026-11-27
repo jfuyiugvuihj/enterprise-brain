@@ -1752,11 +1752,17 @@ function hasCalculatedFigure(msg) {
   return /(?:合计|总计|记录数)[：:]|\d+\s*条记录/.test(String(msg?.content || ''))
 }
 const taskTitle = computed(() => /费用|报销/.test(questionText(messages.value[latestQuestionIndex.value])) ? '费用分析与制度核查' : '资料分析与依据核查')
+const reportAwaitingConfirmation = computed(() => {
+  if (hitl.value) return true
+  const turn = contextTurn.value
+  return turn?.msg.queue?.status === 'awaiting_approval'
+    && queueFaceOf(turn.msg, turn.index)?.kind === 'parked-approval'
+})
 const taskStages = computed(() => [
   { label: contextUsedData.value || activeDataFilename.value || referenceDocuments.value.length || contextSources.value.length ? '资料已准备' : '选择资料', state: contextUsedData.value || activeDataFilename.value || referenceDocuments.value.length || contextSources.value.length ? 'done' : 'waiting' },
-  { label: loading.value ? '正在分析' : contextHasAnswer.value ? '分析已完成' : contextIncomplete.value ? '本轮未完成，请查看结果' : '等待分析', state: loading.value ? 'active' : contextHasAnswer.value ? 'done' : 'waiting' },
+  { label: loading.value ? '正在分析' : contextHasAnswer.value ? '分析已完成' : reportAwaitingConfirmation.value ? '等待你的确认' : contextIncomplete.value ? '本轮未完成，请查看结果' : '等待分析', state: loading.value ? 'active' : contextHasAnswer.value ? 'done' : 'waiting' },
   { label: contextSources.value.length || contextUsedData.value ? '依据可核对' : '依据待核对', state: contextSources.value.length || contextUsedData.value ? 'done' : 'waiting' },
-  { label: hitl.value ? '报告待确认' : /\/artifacts\/[\w-]+\/(?:download|content)/.test(contextTurn.value?.msg.content || '') ? '成果已生成' : '报告未生成', state: hitl.value ? 'active' : /\/artifacts\/[\w-]+\/(?:download|content)/.test(contextTurn.value?.msg.content || '') ? 'done' : 'waiting' },
+  { label: reportAwaitingConfirmation.value ? '报告待确认' : /\/artifacts\/[\w-]+\/(?:download|content)/.test(contextTurn.value?.msg.content || '') ? '成果已生成' : '报告未生成', state: reportAwaitingConfirmation.value ? 'active' : /\/artifacts\/[\w-]+\/(?:download|content)/.test(contextTurn.value?.msg.content || '') ? 'done' : 'waiting' },
 ])
 const contextUsedData = computed(() => {
   const files = [...new Set(contextCalculations.value.filter(row => row.status === 'completed')

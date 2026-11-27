@@ -8,8 +8,21 @@ describe('selected document scope', () => {
     const pending = backendSessionMessages({ messages: [question] }).messages
     expect(pending).toHaveLength(2)
     expect(pending[1]).toMatchObject({ role: 'assistant', content: '', queue: { requestId: 'queued-task' } })
-    expect(backendSessionMessages({ messages: [question, { role: 'assistant', content: '实际结果' }] }).messages).toHaveLength(2)
+    const notice = { role: 'assistant', content: '本轮在「📋 导出报告」前等待你确认，确认后才会执行，目前尚未产出回答内容。' }
+    const restored = backendSessionMessages({ messages: [question, notice] }).messages
+    expect(restored).toHaveLength(2)
+    expect(restored[1]).toMatchObject({
+      role: 'assistant', content: '', queue: { requestId: 'queued-task', status: 'awaiting_approval' },
+    })
+    const completed = backendSessionMessages({
+      messages: [question, notice, { role: 'assistant', content: '实际结果' }],
+    }).messages
+    expect(completed).toHaveLength(3)
+    expect(completed[1].queue).toBeUndefined()
+    expect(completed[2].content).toBe('实际结果')
     expect(backendSessionMessages({ messages: [{ ...question, answer_withheld: true }] }).messages).toHaveLength(1)
+    expect(backendSessionMessages({ messages: [question, { ...notice, answer_withheld: true }] }).messages[1].queue)
+      .toBeUndefined()
   })
   it('restores the joint selection from authorized server history in a new browser', () => {
     resetSessions()

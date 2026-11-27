@@ -84,6 +84,19 @@ def test_table_brief_never_invents_currency_or_completed_artifacts():
     assert "已生成" not in text and "已导出" not in text
 
 
+def test_report_output_wording_keeps_the_requested_metric_and_missing_metric_check():
+    import pandas as pd
+    import pytest
+    from app.agents.tools import _report_data_facts, _verified_data_answer
+
+    frame = pd.DataFrame({'金额（元）': [1000, 200]})
+    question = '2026-11-01至2026-11-30金额（元）合计是多少？请生成一份简报，并在报告中写出合计金额。'
+    facts = _report_data_facts('费用.csv', frame, question)
+    assert '1,200.00' in _verified_data_answer([facts])
+    with pytest.raises(ValueError, match='「利润」'):
+        _report_data_facts('费用.csv', frame, '请生成一份简报，并在报告中写出利润合计。')
+
+
 def test_average_question_leads_with_the_mean_instead_of_the_total():
     import pandas as pd
     from app.agents.tools import _report_data_facts, _verified_data_answer

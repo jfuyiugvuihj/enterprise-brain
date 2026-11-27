@@ -254,6 +254,80 @@ def drive_approve_chunk(monkeypatch, tmp_path, chunk) -> str:
     return _drive(monkeypatch, tmp_path, chat, "approve")
 
 
+def test_identity_outage_replaces_stale_approval_notice_without_delivering_content(monkeypatch, tmp_path):
+    chat = _patch_offline(monkeypatch, tmp_path, answer_stream, None)
+    store.record_awaiting(SESSION_ID, finance_principal().user_id, ["export"])
+    notice = chat.hitl_park_text({"labels": ["导出报告"]})
+    saved = {}
+    monkeypatch.setattr(chat, "_round_screen_answer", lambda _: notice)
+    def save_notice(session, content, steps, *, replace_notice):
+        assert replace_notice == notice
+        assert steps[0]["status"] == "failed"
+        saved[session] = content
+
+    monkeypatch.setattr(chat, "_save_approval_answer", save_notice)
+    monkeypatch.setattr("app.common.auth.principal_current_reason", lambda _: "storage_unavailable")
+
+    body = _drive(monkeypatch, tmp_path, chat, "approve")
+
+    assert "request.failed" in event_names(body) and "request.completed" not in event_names(body)
+    assert ANSWER not in body
+    assert store.get_row(SESSION_ID).status == store.FAILED
+    assert "成果中心" in saved[SESSION_ID] and "等待你确认" not in saved[SESSION_ID]
+
+
+@pytest.mark.parametrize("next_reason", ("", "permission_denied"))
+def test_approval_rechecks_a_transient_identity_outage_before_delivering(monkeypatch, tmp_path, next_reason):
+    chat = _patch_offline(monkeypatch, tmp_path, answer_stream, None)
+    pending = iter(("storage_unavailable",))
+    monkeypatch.setattr("app.common.auth.principal_current_reason", lambda _: next(pending, next_reason))
+
+    body = _drive(monkeypatch, tmp_path, chat, "approve")
+
+    if next_reason:
+        assert "request.failed" in event_names(body)
+        assert next_reason in body and ANSWER not in body
+    else:
+        assert "request.completed" in event_names(body) and ANSWER in body
+
+
+def test_approval_verdict_uses_the_new_execution_when_checkpoint_keeps_an_old_failure(monkeypatch, tmp_path):
+    def stream(*args, request_id, **kwargs):
+        answer = answer_state()
+        answer["agent_results"] = {
+            "data": {"worker": "data", "status": "failed", "request_id": "req-before-approval",
+                     "error": {"code": "validation_error", "message": "Earlier calculation failed"}},
+            "export": {"worker": "export", "status": "success", "request_id": request_id, "answer": ANSWER},
+        }
+        yield answer
+
+    chat = _patch_offline(monkeypatch, tmp_path, stream, None)
+    body = _drive(monkeypatch, tmp_path, chat, "approve")
+
+    assert "request.completed" in event_names(body)
+    assert "request.failed" not in event_names(body)
+
+
+@pytest.mark.parametrize("approved", (True, False))
+def test_closed_approval_conflicts_before_repeating_the_decision(monkeypatch, tmp_path, approved):
+    from fastapi import HTTPException
+
+    chat = _patch_offline(monkeypatch, tmp_path, answer_stream, None)
+    principal = finance_principal()
+    store.record_awaiting(SESSION_ID, principal.user_id, ["export"])
+    store.mark_status(SESSION_ID, store.RESUMED)
+    audits = []
+    monkeypatch.setattr(chat, "record_audit", lambda *args, **kwargs: audits.append(args))
+
+    with pytest.raises(HTTPException) as error:
+        asyncio.run(chat.approve(chat.ApproveRequest(session_id=SESSION_ID, approved=approved),
+                                 http_request=_http_request(principal)))
+
+    assert error.value.status_code == 409
+    assert audits == []
+    assert store.get_row(SESSION_ID).status == store.RESUMED
+
+
 def event_names(body: str) -> list[str]:
     return [
         line.removeprefix("event: ").strip()

@@ -1179,7 +1179,9 @@ def _save_queue_receipt(session_id: str, message_id, request_id: str, lane: str)
         conn.commit()
 
 
-def _save_approval_answer(session_id: str, content: str, steps: list | None = None):
+def _save_approval_answer(
+    session_id: str, content: str, steps: list | None = None, *, replace_notice: str | None = None
+):
     """Refresh this user turn's answer instead of appending its full body again."""
     now = datetime.now(_tz).isoformat()
     if not _session_database_available():
@@ -1188,20 +1190,27 @@ def _save_approval_answer(session_id: str, content: str, steps: list | None = No
             if row["role"] == "user":
                 break
             if row["role"] == "assistant":
+                if replace_notice is not None and row["content"] != replace_notice:
+                    return
                 row["content"] = content
                 if steps is not None:
                     row["steps"] = steps
                 _MEM_SESSIONS[session_id]["updated_at"] = now
                 return
-        _save_message(session_id, "assistant", content, steps)
+        if replace_notice is None:
+            _save_message(session_id, "assistant", content, steps)
         return
     with _sess_conn() as conn:
         # Lock the session so two approval completions cannot append competing answers.
         conn.execute("SELECT id FROM sessions WHERE id = %s FOR UPDATE", (session_id,))
         row = conn.execute(
-            "SELECT id, role FROM session_messages WHERE session_id = %s ORDER BY id DESC LIMIT 1",
+            "SELECT id, role, content FROM session_messages WHERE session_id = %s ORDER BY id DESC LIMIT 1",
             (session_id,),
         ).fetchone()
+        if replace_notice is not None and (
+            not row or row["role"] != "assistant" or row["content"] != replace_notice
+        ):
+            return
         if row and row["role"] == "assistant":
             if steps is None:
                 conn.execute("UPDATE session_messages SET content = %s WHERE id = %s", (content, row["id"]))
@@ -2119,8 +2128,20 @@ def _complete_pending_steps(
     return completed
 
 
-def _request_verdict(agent_results: dict, answer: str, awaiting: bool = False) -> tuple[str, str, str]:
-    from app.agents.evidence import aggregate_agent_result
+def _request_verdict(
+    agent_results: dict, answer: str, awaiting: bool = False, *, approval_request_id: str = "",
+) -> tuple[str, str, str]:
+    from app.agents.evidence import aggregate_agent_result, coerce_agent_result
+
+    if approval_request_id:
+        # A resumed checkpoint can still carry failures from before approval.
+        current_results = {}
+        for worker, raw in agent_results.items():
+            result = coerce_agent_result(worker, raw)
+            if result and result.request_id == approval_request_id:
+                current_results[worker] = result
+        if current_results:
+            agent_results = current_results
     actual = aggregate_agent_result(agent_results, answer=answer)
     status = ("completed" if actual.status in {"success", "partial"}
         or (awaiting and not answer and not agent_results) else actual.status)
@@ -3972,6 +3993,9 @@ MAX_PENDING_LIMIT = 200
 #: 挂起账本在审计台账里的资源标识：写的是「哪一本账」，不是「哪一轮说了什么」。
 #: 与 app/rag/filters.py 的 AUDIT_SURFACE 同一口径 —— 面名固定，具体哪一轮走 request_id。
 HITL_LEDGER_SURFACE = "hitl_pending_approval"
+APPROVAL_IDENTITY_OUTAGE = (
+    "身份服务暂时不可用，无法确认本次执行结果。恢复后请先在成果中心核对是否已有文件，再决定是否重试。"
+)
 
 
 def _fail_pending_approval_turn(
@@ -4133,6 +4157,13 @@ async def approve(request: ApproveRequest, http_request: FastAPIRequest):
     # /approve 会接管该会话的挂起轮次并把会话内容流式回传给调用方，
     # 因此它和读取会话必须是同一套归属判定，不能只校验"已登录"。
     principal = _authorize_session_request(http_request, request.session_id, ACTION_APPROVE)
+    ledger_at_request = approval_ledger_state(request.session_id, principal.user_id)
+    if ledger_at_request in pending_approvals.DECIDED_STATUSES or ledger_at_request == pending_approvals.STALE:
+        raise HTTPException(status_code=409, detail="conflict")
+    if ledger_at_request == "owner_mismatch":
+        raise HTTPException(status_code=404, detail="resource_not_found")
+    if ledger_at_request == "unavailable":
+        raise HTTPException(status_code=503, detail="storage_unavailable")
     user_ctx = _agent_user_context(principal)
     # canonical 事件必须带 request_id/trace_id/task_id，而 /approve 此前整条流只有
     # legacy 事件、从来没有过这三个 id。生成方式与 /ask 里生成 request_id/trace_id/task_id
@@ -4189,11 +4220,30 @@ async def approve(request: ApproveRequest, http_request: FastAPIRequest):
 
     async def _approve_stream(cancel_event: CancelGeneration):
         from app.agents.orchestrator import run_interrupt_stream
+        from app.common.auth import principal_current_reason
 
         budget = RequestBudget(float(os.getenv("CHAT_REQUEST_TIMEOUT", "300")))
         heartbeat_interval = float(os.getenv("SSE_HEARTBEAT_INTERVAL", "15"))
         result_queue: qmod.Queue = qmod.Queue()
         authority_failure = ""
+        failure_lock = threading.Lock()
+        failure_recorded = False
+
+        def verify_current_principal() -> str:
+            reason = principal_current_reason(principal)
+            if reason == "storage_unavailable" and not budget.expired() and not cancel_event.is_set():
+                return principal_current_reason(principal)
+            return reason
+
+        def fail_once(error_code: str) -> None:
+            nonlocal failure_recorded
+            with failure_lock:
+                if failure_recorded:
+                    return
+                _fail_pending_approval_turn(
+                    request.session_id, principal, error_code=error_code, request_id=request_id
+                )
+                failure_recorded = True
 
         def _piece_sink(piece) -> None:
             """R31 差格 a：批准续跑腿的片入口，与 /ask 里的 ``_piece_sink`` 同一条形状。
@@ -4246,6 +4296,9 @@ async def approve(request: ApproveRequest, http_request: FastAPIRequest):
                     if authority_failure:
                         # The response loop records the authorization failure before notifying the client.
                         pass
+                    elif budget.expired() and not cancel_event.is_set():
+                        fail_once("task_timeout")
+                        finish_trace('request.failed', 'failed', 'task_timeout')
                     elif cancel_event.is_set():
                         _decide_pending_approval(request.session_id, pending_approvals.ABANDONED)
                         prior = _round_screen_answer(request.session_id)
@@ -4254,7 +4307,7 @@ async def approve(request: ApproveRequest, http_request: FastAPIRequest):
                             else '\n\n'.join(filter(None, [prior, notice])))
                         finish_trace('request.cancelled', 'cancelled')
                     elif worker_error or execution_state.get('error'):
-                        _fail_pending_approval_turn(request.session_id, principal, error_code='internal_error', request_id=request_id)
+                        fail_once("internal_error")
                         finish_trace('request.failed', 'failed', 'internal_error')
                     else:
                         from app.agents.orchestrator import check_interrupt
@@ -4268,7 +4321,10 @@ async def approve(request: ApproveRequest, http_request: FastAPIRequest):
                             _save_approval_answer(request.session_id, answer, settled)
                         _decide_pending_approval(request.session_id,
                             pending_approvals.RESUMED if request.approved else pending_approvals.REFUSED)
-                        finish_trace(*_request_verdict(execution_state.get('agent_results', {}), answer, bool(intr)))
+                        finish_trace(*_request_verdict(
+                            execution_state.get('agent_results', {}), answer, bool(intr),
+                            approval_request_id=request_id,
+                        ))
                 finally:
                     reset_retrieval_trace(trace_token)
                     release_request(cancel_event)
@@ -4297,6 +4353,15 @@ async def approve(request: ApproveRequest, http_request: FastAPIRequest):
             cancel_event.set()
             agent_future.cancel()
             _decide_pending_approval(request.session_id, pending_approvals.FAILED)
+            if reason == "storage_unavailable" and screen_holds_notice:
+                try:
+                    _save_approval_answer(
+                        request.session_id, APPROVAL_IDENTITY_OUTAGE,
+                        [{"status": "failed", "error_code": reason}],
+                        replace_notice=screen_at_open,
+                    )
+                except Exception:
+                    logger.warning("[HITL] Could not update history after an identity store outage")
             finish_trace('request.failed', 'failed', reason)
 
         start_time = time.time()
@@ -4413,12 +4478,7 @@ async def approve(request: ApproveRequest, http_request: FastAPIRequest):
                 # 当成新待办原样列回来（图还挂在同一个中断上，等于让同一轮 resume 第二遍），
                 # 要么被复核腿（:2363-2365）就地判成 stale。写账排在发帧之前，与取消腿
                 # （:2519）、收尾腿（:2582-2585）同一个次序 —— 客户端在半路断线也不该留一格开着的账。
-                _fail_pending_approval_turn(
-                    request.session_id,
-                    principal,
-                    error_code="task_timeout",
-                    request_id=request_id,
-                )
+                fail_once("task_timeout")
                 finish_trace("request.failed", "failed", "task_timeout")
                 yield canonical_sse_event(
                     "request.failed",
@@ -4432,15 +4492,16 @@ async def approve(request: ApproveRequest, http_request: FastAPIRequest):
                 sequence += 1
                 yield sse_event("error", {"type": "error", "content": "请求超过系统处理时限"})
                 break
-            from app.common.auth import principal_current_reason
+            identity_checked = False
             if time.monotonic() - authorization_checked_at >= .5:
                 authorization_checked_at = time.monotonic()
-                identity_reason = principal_current_reason(principal)
+                identity_reason = verify_current_principal()
+                identity_checked = True
                 if identity_reason:
                     stop_for_authority_change(identity_reason)
                     yield canonical_sse_event('request.failed',request_id=request_id,trace_id=trace_id,
                         task_id=task_id,sequence=sequence,status='failed',data={'error_code':identity_reason})
-                    yield sse_event('error',{'type':'error','content':('身份服务暂时不可用，本次任务已停止，请稍后重试。' if identity_reason == 'storage_unavailable' else '账号状态或权限已变化，本次任务已停止。')})
+                    yield sse_event('error',{'type':'error','content':(APPROVAL_IDENTITY_OUTAGE if identity_reason == 'storage_unavailable' else '账号状态或权限已变化，本次任务已停止。')})
                     break
             try:
                 kind, data = result_queue.get_nowait()
@@ -4451,12 +4512,12 @@ async def approve(request: ApproveRequest, http_request: FastAPIRequest):
                 await asyncio.sleep(0.05)
                 continue
 
-            identity_reason = principal_current_reason(principal)
+            identity_reason = "" if identity_checked else verify_current_principal()
             if identity_reason:
                 stop_for_authority_change(identity_reason)
                 yield canonical_sse_event('request.failed',request_id=request_id,trace_id=trace_id,
                     task_id=task_id,sequence=sequence,status='failed',data={'error_code':identity_reason})
-                yield sse_event('error',{'type':'error','content':('身份服务暂时不可用，本次任务已停止，请稍后重试。' if identity_reason == 'storage_unavailable' else '账号状态或权限已变化，本次任务已停止。')})
+                yield sse_event('error',{'type':'error','content':(APPROVAL_IDENTITY_OUTAGE if identity_reason == 'storage_unavailable' else '账号状态或权限已变化，本次任务已停止。')})
                 break
             if kind == "piece":
                 # R31 差格 a 的收端那一支：片一到就折帧，不攒、不切、不等下一枚（与 /ask
@@ -4578,7 +4639,9 @@ async def approve(request: ApproveRequest, http_request: FastAPIRequest):
                     )
                     yield f"event: hitl\ndata: {json.dumps({'type': 'hitl', 'pending': intr['pending'], 'labels': intr['labels']}, ensure_ascii=False)}\n\n"
                     await asyncio.sleep(0)
-                terminal_event, terminal_status, terminal_error = _request_verdict(latest_agent_results, full_text, bool(intr))
+                terminal_event, terminal_status, terminal_error = _request_verdict(
+                    latest_agent_results, full_text, bool(intr), approval_request_id=request_id,
+                )
                 finish_trace(terminal_event, terminal_status, terminal_error)
                 yield canonical_sse_event(
                     terminal_event,
@@ -4642,12 +4705,7 @@ async def approve(request: ApproveRequest, http_request: FastAPIRequest):
                 # 编排线程抛错 = 这一轮失败。legacy error 只带人读的文字，机器读的码走
                 # canonical（/ask 那批 request.* 信封同一口径），legacy 原文照发不吞。
                 # R175：同上，跑挂了也要闭合那一行账。这一条 break 此前同样一次都没闭合过。
-                _fail_pending_approval_turn(
-                    request.session_id,
-                    principal,
-                    error_code="internal_error",
-                    request_id=request_id,
-                )
+                fail_once("internal_error")
                 finish_trace("request.failed", "failed", "internal_error")
                 yield canonical_sse_event(
                     "request.failed",

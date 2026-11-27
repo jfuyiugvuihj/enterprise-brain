@@ -129,9 +129,8 @@ export function failedTurnLabel(turn) {
  *   · 不许出现「已完成 / 已放行」—— 什么都没产出，报办完就是伪装。
  */
 export const FAILED_TURN_TITLE = '批过了，但那一轮失败了'
-export const FAILED_TURN_LEAD = '下面这些步骤你当时拍了板，可那一轮没能跑完：编排报错，或者超过了系统处理时限。'
-  + '它们不算新的待办，也不会再回来等你批第二次 —— 这一屏没有把它记成你驳回，也没有记成办完。'
-  + '要拿到结果，请回那一轮对话重新问一次。'
+export const FAILED_TURN_LEAD = '你已经确认了下列操作，系统遇到故障，未能完整返回结果。'
+  + '这些操作不算新的待办。请回到原对话查看提示，先在成果中心核对是否已经生成文件，再决定是否重试。'
 export const FAILED_TURN_MORE = '更早的失败那一轮仍在账本上，这一屏只列了最近这些。'
 
 /**
@@ -229,6 +228,10 @@ export function decisionView({
     }
   }
   if (terminal === 'failed') {
+    if (approved && errorCode === 'storage_unavailable') {
+      return { kind, face: 'unknown', title: '确认已记录，执行结果待核实',
+        description: '身份服务暂时不可用。恢复后请先在成果中心核对是否已有文件，再决定是否重试。', codeLabel }
+    }
     return {
       kind,
       face: 'failed',
