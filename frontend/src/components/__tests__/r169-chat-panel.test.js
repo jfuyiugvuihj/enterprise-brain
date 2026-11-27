@@ -135,9 +135,10 @@ describe('R169 Q1 · 发问的守门（跑真 send()）', () => {
     b.activeDataFilename.value = 'finance.csv'
     activeId.value = 'source-task'
     http.get = vi.fn().mockResolvedValue({ data: { filename: 'finance.csv', version_id: 'finance:v2',
-      profile: { columns: [{ name: '金额（元）', dtype: 'int64' }] } } })
+      profile: { columns: [{ name: '金额（元）', dtype: 'int64' }] },
+      reuse: { calculation_run_id: 'run-source', metric_binding: null } } })
     authedFetch.mockClear()
-    await b.reuseAnalysis({ status: 'completed', dataset_version_id: 'finance:v1',
+    await b.reuseAnalysis({ status: 'completed', calculation_run_id: 'run-source', dataset_version_id: 'finance:v1',
       parameters: { filename: 'finance.csv', query: '2026-01金额合计，不生成报告。' },
       result: { columns: ['金额（元）'], answer: ['旧答案999'] } })
     expect(activeId.value).not.toBe('source-task')
@@ -147,6 +148,24 @@ describe('R169 Q1 · 发问的守门（跑真 send()）', () => {
     expect(authedFetch).not.toHaveBeenCalled()
     b.reuseDraft.value = null
     b.input.value = ''
+  })
+
+  it('指标口径变更时显示原因，并把问题还给用户修改', async () => {
+    installDomStubs()
+    const b = await mountPanel()
+    activeId.value = 'metric-changed'
+    messages.value = []
+    b.reuseDraft.value = { session_id: activeId.value, filename: 'finance.csv', version_id: 'finance:v2' }
+    const question = '按原口径计算均值'
+    b.input.value = question
+    authedFetch.mockResolvedValueOnce(jsonResponse({ detail: {
+      code: 'metric_binding_changed', message: '指标口径在准备后已发生变化，请重新选择并核对。',
+    } }, { status: 409 }))
+    await b.send('finance.csv')
+    expect(b.input.value).toBe(question)
+    expect(b.reuseStatus.value).toContain('指标口径在准备后已发生变化')
+    expect(b.reuseStatus.value).toContain('本轮未开始计算')
+    authedFetch.mockClear()
   })
 
   it('空输入按发送一个请求都不发，也不留两只空气泡', async () => {

@@ -879,6 +879,7 @@ async function onChatAsk(e) {
       version_id: String(detail.expectedDataVersionId || ''),
       definition_id: String(detail.metricDefinitionId || ''),
       label: String(detail.metricLabel || ''),
+      expected_sha256: String(detail.metricBindingSha256 || ''),
       cancelled: false,
       explicit: true,
     }
@@ -1212,13 +1213,15 @@ async function send(dataFilename = activeDataFilename.value) {
       }),
     })
 
-    if ((reusePin || bindingForSend?.expected_sha256) && [400, 409].includes(response.status)) {
+    if ((reusePin || bindingForSend?.explicit) && [400, 409].includes(response.status)) {
       const problem = await response.clone().json().catch(() => ({}))
-      const metricChanged = typeof problem.detail === 'string' && problem.detail !== 'dataset_version_changed'
-        && Boolean(bindingForSend?.definition_id && bindingForSend?.expected_sha256)
-      if (problem.detail === 'dataset_version_changed' || metricChanged) {
-        aiMsg.content = metricChanged
-          ? `${problem.detail} 本轮未开始计算。请重新选择口径，或取消口径后检查问题再发送。`
+      const detail = problem?.detail
+      const code = typeof detail === 'string' ? detail : detail?.code
+      const metricRefused = ['metric_context_required', 'metric_binding_invalid', 'metric_binding_changed'].includes(code)
+        || (bindingForSend?.expected_sha256 && typeof detail === 'string' && /指标|口径/.test(detail))
+      if (code === 'dataset_version_changed' || metricRefused) {
+        aiMsg.content = metricRefused
+          ? `${errorDetail({ status: response.status, detail })} 本轮未开始计算。请重新选择口径，或取消口径后检查问题再发送。`
           : '资料在准备问题后又有更新，本轮未开始计算。请核对当前版本和字段，再发起分析。'
         input.value = text
         reuseStatus.value = aiMsg.content

@@ -17,6 +17,7 @@ from test_r298_ocr_channel import (  # noqa: E402
     CHAT_SOURCE,
     assert_upload_leg_parses_off_the_event_loop,
 )
+from test_alert_scan_scope import alert_pg  # noqa: F401
 
 
 def test_upload_rejects_a_client_path_before_writing_files(tmp_path, monkeypatch):
@@ -225,18 +226,29 @@ def test_upload_skips_optional_metadata_sync_when_postgres_is_offline(tmp_path, 
     assert metadata_synced is False
 
 
-def test_document_retriever_batches_large_collection_writes():
-    from app.rag.retriever import DocumentRetriever, EMBEDDING_DIM
+def test_document_retriever_batches_large_collection_writes(alert_pg, monkeypatch):
+    from app.rag import pg_store, retriever as rag_retriever
 
-    class FakeCollection:
-        def __init__(self):
-            self.calls = []
+    with alert_pg() as connection:
+        scope = connection.execute("SELECT embedding_model, dimension FROM vector_scope").fetchone()
+    dimension = scope["dimension"]
+    monkeypatch.setenv("EMBEDDING_MODEL", scope["embedding_model"])
+    monkeypatch.setenv("EMBEDDING_DIMENSION", str(dimension))
+    monkeypatch.setattr(rag_retriever, "EMBEDDING_DIM", dimension)
 
-        def get(self, where=None):
-            return {"ids": [], "metadatas": []}
+    batches = []
+    add = pg_store.VectorMirror.add
+    mirror = pg_store.vector_mirror
 
-        def add(self, **kwargs):
-            self.calls.append(kwargs)
+    def track_batch(transaction, **kwargs):
+        batches.append(len(kwargs["ids"]))
+        return add(transaction, **kwargs)
+
+    def isolated_mirror(**kwargs):
+        return mirror(**{**kwargs, "connection_factory": alert_pg})
+
+    monkeypatch.setattr(pg_store.VectorMirror, "add", track_batch)
+    monkeypatch.setattr(pg_store, "vector_mirror", isolated_mirror)
 
     class FakeSplitter:
         def split_text(self, content):
@@ -244,22 +256,19 @@ def test_document_retriever_batches_large_collection_writes():
 
     class FakeEmbedding:
         def embed_documents(self, texts):
-            # 桩必须满足 R21 写库闸门的合法形状（维度 EMBEDDING_DIM、非全零）：这条用例
-            # 测的是分批边界，闸门另有它自己的用例，别让断言变成在测闸门。
-            template = [0.5] + [0.0] * (EMBEDDING_DIM - 1)
+            template = [0.5] + [0.0] * (dimension - 1)
             return [list(template) for _ in texts]
 
-    retriever = DocumentRetriever.__new__(DocumentRetriever)
-    retriever.collection = FakeCollection()
+    retriever = rag_retriever.DocumentRetriever.__new__(rag_retriever.DocumentRetriever)
     retriever.splitter = FakeSplitter()
     retriever.embedding = FakeEmbedding()
 
-    ok, msg = DocumentRetriever.add_document(retriever, "big.txt", "x" * 10)
+    ok, msg = retriever.add_document("big.txt", "x" * 10)
 
     assert ok is True
     assert "4500" in msg
-    assert len(retriever.collection.calls) == 3
-    assert [len(call["ids"]) for call in retriever.collection.calls] == [2000, 2000, 500]
+    assert batches == [2000, 2000, 500]
+    assert len(pg_store.document_vector_rows(filename="big.txt")) == 4500
 
 
 def test_pdf_loader_uses_local_pypdf_extraction(monkeypatch):

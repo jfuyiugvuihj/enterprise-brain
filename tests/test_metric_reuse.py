@@ -89,14 +89,25 @@ def test_plain_calculation_remains_plain_when_reused(reuse_case):
     assert response.json()['reuse']['metric_binding_sha256'] is None
 
 
-def test_definition_changed_after_draft_is_refused_before_a_task_starts(reuse_case):
+@pytest.mark.parametrize('from_reuse', [True, False], ids=['reuse', 'data_panel'])
+def test_definition_changed_after_draft_is_refused_before_a_task_starts(reuse_case, from_reuse):
     c = reuse_case
-    draft = c['client'].get(c['url'], headers=_headers(c['owner'].user_id)).json()
+    headers = _headers(c['owner'].user_id)
+    if from_reuse:
+        draft = c['client'].get(c['url'], headers=headers).json()['reuse']
+        definition_id = draft['metric_binding']['definition_id']
+        digest = draft['metric_binding_sha256']
+    else:
+        metrics = c['client'].get('/api/v1/semantics/metrics', headers=headers).json()['metrics']
+        definition_id = c['run']['metric_definition_id']
+        definition = next(metric for metric in metrics if metric['provenance']['definition_id'] == definition_id)
+        digest = definition['binding_sha256']
     c['semantics'].register_metric_definition(**{**c['options'], 'formula': 'SUM(profit)'})
-    response = c['client'].post('/api/v1/ask', headers=_headers(c['owner'].user_id), json={
+    response = c['client'].post('/api/v1/ask', headers=headers, json={
         'message': '按store统计有效利润均值', 'data_filename': c['latest'].filename,
-        'expected_data_version_id': draft['version_id'],
-        'metric_definition_id': draft['reuse']['metric_binding']['definition_id'],
-        'expected_metric_binding_sha256': draft['reuse']['metric_binding_sha256']})
-    assert response.status_code == 409 and '口径' in response.text
+        'expected_data_version_id': c['latest'].version_id,
+        'metric_definition_id': definition_id, 'expected_metric_binding_sha256': digest})
+    assert response.status_code == 409
+    assert response.json()['detail']['code'] == 'metric_binding_changed'
+    assert '口径' in response.json()['detail']['message']
     assert len(c['calc'].list_for(c['owner'])) == 1

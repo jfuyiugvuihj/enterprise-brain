@@ -3043,9 +3043,13 @@ async def ask(request: AskRequest, http_request: FastAPIRequest = None):
     # 非法档位留下的是零副作用，而不是"跑了一半再告诉调用方字段写错了"。
     _require_valid_lane(request)
     if request.metric_definition_id is not None and (not request.data_filename or not request.expected_data_version_id):
-        raise HTTPException(status_code=400, detail='选择指标口径时须同时指定数据文件与预览版本。')
+        raise HTTPException(status_code=400, detail={
+            'code': 'metric_context_required', 'message': '选择指标口径时须同时指定数据文件与预览版本。',
+        })
     if request.expected_metric_binding_sha256 is not None and not request.metric_definition_id:
-        raise HTTPException(status_code=400, detail='核对指标口径时须指定原指标。')
+        raise HTTPException(status_code=400, detail={
+            'code': 'metric_context_required', 'message': '核对指标口径时须指定原指标。',
+        })
     if request.expected_data_version_id is not None:
         from app.api.v1.data import _authorized_dataset
         from app.common.permissions import ACTION_ANALYZE
@@ -3060,10 +3064,14 @@ async def ask(request: AskRequest, http_request: FastAPIRequest = None):
                 request._data_context['metric_binding'] = (bind_metric(request.metric_definition_id,
                     request_principal.user_id, record) if request.metric_definition_id else None)
             except ValueError as exc:
-                raise HTTPException(status_code=400, detail=str(exc)) from exc
+                raise HTTPException(status_code=400, detail={
+                    'code': 'metric_binding_invalid', 'message': str(exc),
+                }) from exc
             if (request.expected_metric_binding_sha256 is not None
                     and binding_digest(request._data_context['metric_binding']) != request.expected_metric_binding_sha256):
-                raise HTTPException(status_code=409, detail='指标口径在准备后已发生变化，请重新选择并核对。')
+                raise HTTPException(status_code=409, detail={
+                    'code': 'metric_binding_changed', 'message': '指标口径在准备后已发生变化，请重新选择并核对。',
+                })
     try:
         _ensure_sessions_table()
     except ChatSchemaNotMigratedError as exc:

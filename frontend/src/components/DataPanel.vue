@@ -462,6 +462,7 @@ function askQuestion(q) {
     filename: dataFile.value,
     expectedDataVersionId: previewVersionId.value,
     metricDefinitionId: selectedMetric.value?.provenance?.definition_id || '',
+    metricBindingSha256: selectedMetric.value?.binding_sha256 || '',
     metricLabel: selectedMetric.value
       ? `${selectedMetric.value.metric_name} · ${selectedMetric.value.formula || ''} · 版本 ${selectedMetric.value.definition_version || '未标版本'}`
       : '',

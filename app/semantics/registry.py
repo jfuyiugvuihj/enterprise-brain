@@ -666,10 +666,18 @@ def match_metric_definition(question: str, owner_id: str | None = None) -> dict[
 
 def metric_catalog(owner_id: str | None = None) -> dict[str, Any]:
     """The whole definition catalog, so a caller never has to guess a metric word."""
+    from app.semantics.execution import binding_digest
+
     definitions = effective_definitions(owner_id)
     from_table = sum(1 for item in definitions if item.source == SOURCE_TABLE)
+    metrics = []
+    for item in definitions:
+        row = item.to_public()
+        if item.definition_id and row["execution"]["supported"]:
+            row["binding_sha256"] = binding_digest({**row, "definition_id": item.definition_id})
+        metrics.append(row)
     return {
-        "metrics": [item.to_public() for item in definitions],
+        "metrics": metrics,
         "definition_sources": {
             SOURCE_TABLE: from_table,
             SOURCE_CODE: len(definitions) - from_table,

@@ -113,7 +113,7 @@ export const ERROR_CODES = {
   //      五档，刻意没有这一档；
   //   ③ isRetryable 决定界面挂不挂「重试」按钮，给一个必须运维介入的故障挂重试只会让人反复点。
   storage_unavailable: {
-    message: '存储服务暂不可用，请稍后再试。如果问题持续，请联系管理员。',
+    message: '服务需要的数据表还没有就绪，这项内容暂时取不到，请联系管理员确认数据库迁移是否已经执行。',
     retryable: false,
   },
   task_timeout: { message: '这次分析耗时过长已中断，请缩小范围后重试。', retryable: true },

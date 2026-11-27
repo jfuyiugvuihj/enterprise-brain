@@ -744,7 +744,9 @@ async function uploadSingleFile(file) {
     stopProgressTimer(item)
     item.status = 'error'
     item.phase = 'error'
-    item.msg = errorDetail(err, '上传失败')
+    item.msg = err?.response?.data?.detail === 'storage_unavailable'
+      ? '存储服务暂不可用，请稍后再试。如果问题持续，请联系管理员。'
+      : errorDetail(err, '上传失败')
   }
 }
 
