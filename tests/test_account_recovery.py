@@ -27,8 +27,8 @@ def bearer(login):
     return {'Authorization': 'Bearer ' + login['token']}
 
 
-@pytest.mark.parametrize('operation', ['reset_password', 'lookup', 'notifications'])
-def test_storage_wait_does_not_freeze_other_http_requests(accounts, alert_pg, monkeypatch, operation):
+@pytest.mark.parametrize('operation', ['reset_password', 'lookup', 'notifications', 'data-files'])
+def test_storage_wait_does_not_freeze_other_http_requests(accounts, alert_pg, monkeypatch, tmp_path, operation):
     import asyncio
     import threading
     import httpx
@@ -50,9 +50,15 @@ def test_storage_wait_does_not_freeze_other_http_requests(accounts, alert_pg, mo
         monkeypatch.setenv('EMBEDDING_DIMENSION', '8')
         for store in (alerts, catalog, states, pending_approvals):
             monkeypatch.setattr(store, '_PG_URL', dsn)
+    if operation == 'data-files':
+        from app.api.v1 import data
+        from app.storage.datasets import DatasetRegistry, PostgresDatasetTableStore
+        store = PostgresDatasetTableStore(connection_factory=alert_pg)
+        monkeypatch.setattr(data, 'dataset_registry', DatasetRegistry(tmp_path, store=store))
     blocked.execute({
         'lookup': 'LOCK TABLE users IN ACCESS EXCLUSIVE MODE',
         'notifications': 'LOCK TABLE chunk_vectors IN ACCESS EXCLUSIVE MODE',
+        'data-files': 'LOCK TABLE datasets IN ACCESS EXCLUSIVE MODE',
         'reset_password': "SELECT id FROM users WHERE username='employee' FOR UPDATE",
     }[operation])
     def unlock():
@@ -64,7 +70,7 @@ def test_storage_wait_does_not_freeze_other_http_requests(accounts, alert_pg, mo
     holder.start()
     async def check():
         async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url='http://test') as client:
-            route = '/api/v1/notifications' if operation == 'notifications' else '/api/v1/account'
+            route = '/api/v1/' + ('account' if operation == 'lookup' else operation)
             request = (client.get(route, headers=bearer(admin)) if operation != 'reset_password'
                        else client.post('/api/v1/users/reset-password', headers=bearer(admin),
                            json={'username': 'employee', 'new_password': 'temporary123'}))

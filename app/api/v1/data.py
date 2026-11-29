@@ -314,6 +314,10 @@ def _row_scope_status(scope_info: dict) -> dict:
 
 @router.get("/data-files")
 async def list_data_files(request: Request = None):
+    return await asyncio.to_thread(_list_data_files, request)
+
+
+def _list_data_files(request: Request | None):
     files = []
     # A registered file the caller is refused at the file level is neither appended to
     # `files` nor dropped in silence: it is counted and its reason kept, so the catalogue
