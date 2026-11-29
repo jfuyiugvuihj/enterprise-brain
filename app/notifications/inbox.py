@@ -33,6 +33,7 @@ from __future__ import annotations
 from typing import Any
 
 from fastapi import HTTPException
+from fastapi.concurrency import run_in_threadpool
 
 from app.api.v1 import alerts as alerts_api
 from app.api.v1 import chat as chat_api
@@ -119,7 +120,7 @@ async def build_inbox(
     # 两枚脸在这儿一枚都不许并（R388）：``None`` = 生命周期那本账这一格答不上来（生产而库不在位，
     # 见 states.recipient_states），``{}`` = 它答上了、而且确实没有行。基点上这两枚是同一枚，于是
     # 客户机上每一条通知都被判成未读 —— 徽标虚高，员工读过的痕迹一格不剩。
-    read_back = state_store.recipient_states(recipient)
+    read_back = await run_in_threadpool(state_store.recipient_states, recipient)
     ledger_answered = read_back is not None
     stored = read_back or {}
 

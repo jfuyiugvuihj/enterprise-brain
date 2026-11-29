@@ -25,6 +25,7 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from fastapi import HTTPException
+from fastapi.concurrency import run_in_threadpool
 
 from app.api.v1 import alerts as alerts_api
 from app.api.v1 import chat as chat_api
@@ -126,7 +127,7 @@ async def approval_candidates(principal) -> SourceBundle:
     """
     owner = str(getattr(principal, 'user_id', '-') or '-')
     try:
-        records = pending_approvals.open_items(owner_user_id=owner)
+        records = await run_in_threadpool(pending_approvals.open_items, owner_user_id=owner)
     except pending_approvals.PendingApprovalStoreMissing:
         # R373：账本缺表是「这一格问不出」，不是「这一格没有新事项」，两张脸各自留名。
         return _omitted(SOURCE_APPROVAL, STORAGE_UNAVAILABLE)

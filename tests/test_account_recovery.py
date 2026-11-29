@@ -27,17 +27,20 @@ def bearer(login):
     return {'Authorization': 'Bearer ' + login['token']}
 
 
-@pytest.mark.parametrize('operation', ['reset_password', 'lookup', 'notifications', 'data-files'])
+@pytest.mark.parametrize('operation', [
+    'reset_password', 'lookup', 'notifications', 'data-files', 'dashboard/summary', 'notifications-audit',
+])
 def test_storage_wait_does_not_freeze_other_http_requests(accounts, alert_pg, monkeypatch, tmp_path, operation):
     import asyncio
     import threading
     import httpx
     from app.main import app
     _, login = accounts
-    admin = login('recovery-admin')
+    account = login('employee' if operation == 'notifications-audit' else 'recovery-admin')
     release = threading.Event()
     blocked = alert_pg()
-    if operation == 'notifications':
+    audit_wait = operation in ('dashboard/summary', 'notifications-audit')
+    if operation == 'notifications' or audit_wait:
         from urllib.parse import quote
         from app.api.v1 import alerts
         from app.documents import catalog
@@ -50,6 +53,14 @@ def test_storage_wait_does_not_freeze_other_http_requests(accounts, alert_pg, mo
         monkeypatch.setenv('EMBEDDING_DIMENSION', '8')
         for store in (alerts, catalog, states, pending_approvals):
             monkeypatch.setattr(store, '_PG_URL', dsn)
+    if audit_wait:
+        from app.common import audit
+        from app.storage.persistence import PostgresPersistenceAdapter
+        monkeypatch.setattr(audit, '_persistence', PostgresPersistenceAdapter(alert_pg))
+        monkeypatch.setattr(audit, '_storage_ready', True)
+        monkeypatch.setattr(audit, '_view_ready', True)
+        monkeypatch.setattr(audit, '_storage', {'backend': 'postgres', 'persisted_events': 0, 'write_failures': 0})
+        monkeypatch.setattr(audit, '_events', [])
     if operation == 'data-files':
         from app.api.v1 import data
         from app.storage.datasets import DatasetRegistry, PostgresDatasetTableStore
@@ -59,6 +70,8 @@ def test_storage_wait_does_not_freeze_other_http_requests(accounts, alert_pg, mo
         'lookup': 'LOCK TABLE users IN ACCESS EXCLUSIVE MODE',
         'notifications': 'LOCK TABLE chunk_vectors IN ACCESS EXCLUSIVE MODE',
         'data-files': 'LOCK TABLE datasets IN ACCESS EXCLUSIVE MODE',
+        'dashboard/summary': 'LOCK TABLE audit_events IN ACCESS EXCLUSIVE MODE',
+        'notifications-audit': 'LOCK TABLE audit_events IN ACCESS EXCLUSIVE MODE',
         'reset_password': "SELECT id FROM users WHERE username='employee' FOR UPDATE",
     }[operation])
     def unlock():
@@ -70,15 +83,17 @@ def test_storage_wait_does_not_freeze_other_http_requests(accounts, alert_pg, mo
     holder.start()
     async def check():
         async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url='http://test') as client:
-            route = '/api/v1/' + ('account' if operation == 'lookup' else operation)
-            request = (client.get(route, headers=bearer(admin)) if operation != 'reset_password'
-                       else client.post('/api/v1/users/reset-password', headers=bearer(admin),
+            route = '/api/v1/' + {'lookup': 'account', 'notifications-audit': 'notifications'}.get(operation, operation)
+            request = (client.get(route, headers=bearer(account)) if operation != 'reset_password'
+                       else client.post('/api/v1/users/reset-password', headers=bearer(account),
                            json={'username': 'employee', 'new_password': 'temporary123'}))
             waiting = asyncio.create_task(request)
             await asyncio.sleep(.05)
             try:
                 health = await client.get('/api/v1/health')
                 assert health.status_code == 200
+                if audit_wait:
+                    assert (await client.get('/api/v1/account', headers=bearer(account))).status_code == 200
                 assert not release.is_set(), 'A storage wait froze the unrelated health request'
             finally:
                 release.set()
@@ -91,6 +106,11 @@ def test_storage_wait_does_not_freeze_other_http_requests(accounts, alert_pg, mo
     finally:
         release.set()
         holder.join(5)
+    if audit_wait:
+        with alert_pg() as conn:
+            row = conn.execute('SELECT COUNT(*) AS total FROM audit_events WHERE actor_username=%s',
+                               (account['username'],)).fetchone()
+            assert row['total'] > 0
 
 
 def test_admin_can_remove_an_unreadable_derived_file_without_granting_read_access(accounts, alert_pg, monkeypatch, tmp_path):

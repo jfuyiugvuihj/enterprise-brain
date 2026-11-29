@@ -74,6 +74,7 @@ Design constraints this module is built around:
 from datetime import date, datetime, timedelta, timezone
 
 from fastapi import APIRouter, HTTPException, Request, Response
+from fastapi.concurrency import run_in_threadpool
 
 from app.api.v1 import alerts as alerts_api
 from app.api.v1 import chat, data, intelligence
@@ -298,7 +299,7 @@ async def dashboard_summary(request: Request, response: Response):
     body, because 「a tile that got no data」 has no shape here that is not already somebody
     else's answer - see ``_refuse_unaccounted_screen``. The development body is unchanged.
     """
-    principal = intelligence._authorized(request, ACTION_ANALYZE, "dashboard_summary")
+    principal = await run_in_threadpool(intelligence._authorized, request, ACTION_ANALYZE, "dashboard_summary")
     # Every tile in here is a per-principal authorization answer, so a cached 200 is
     # another caller's scope.
     response.headers.update(NO_STORE_HEADERS)
@@ -306,7 +307,7 @@ async def dashboard_summary(request: Request, response: Response):
     documents, documents_ready = await _document_counts(request)
     payload: dict = {
         "generated_for": str(principal.user_id),
-        "pending_approvals": _pending_count(principal),
+        "pending_approvals": await run_in_threadpool(_pending_count, principal),
         "documents": documents,
         # R284: the tile's second line, and always a number. Unlike ``alerts`` this key
         # is never conditional - the frontend reads absence as 「已解析篇数未记录」 and
@@ -315,7 +316,7 @@ async def dashboard_summary(request: Request, response: Response):
         "documents_ready": documents_ready,
         "datasets": await _dataset_count(request),
     }
-    alerts = _alert_counts(request)
+    alerts = await run_in_threadpool(_alert_counts, request)
     if alerts is not None:
         payload["alerts"] = alerts
     return payload
@@ -623,7 +624,7 @@ async def _dataset_series(
     """
     listing = await data.list_data_files(request=request)
     recorded: dict[str, list[object]] = {}
-    for record in data.dataset_registry.active_records():
+    for record in await run_in_threadpool(data.dataset_registry.active_records):
         recorded.setdefault(str(record.filename), []).append(record.created_at)
 
     counts: dict[date, int] = {}
@@ -856,7 +857,7 @@ async def dashboard_trend(
     in ``_alert_series`` - closed periods replay against their own edge, and only the bucket
     that has not closed replays against 当下.
     """
-    principal = intelligence._authorized(request, ACTION_ANALYZE, "dashboard_trend")
+    principal = await run_in_threadpool(intelligence._authorized, request, ACTION_ANALYZE, "dashboard_trend")
     # Same reason as on /summary: each bucket is scoped to the caller, so a cached body is
     # somebody else's visible range.
     response.headers.update(NO_STORE_HEADERS)
@@ -869,7 +870,7 @@ async def dashboard_trend(
     starts = _bucket_starts(period, buckets)
     documents, documents_ready, undated_documents = await _document_series(request, period)
     datasets, undated_datasets = await _dataset_series(request, period)
-    alerts = _alert_series(request, period)
+    alerts = await run_in_threadpool(_alert_series, request, period)
     alert_counts: dict[date, tuple[int, int]] | None = None
     undated_alerts: dict[str, int] = {}
     if alerts is not None:

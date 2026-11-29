@@ -1081,12 +1081,12 @@ def _must_go_red(pin, *args) -> str:
 #: 刀一：摘掉本单新加的承接（审批腿那一枚具名类型的折叠）。
 KNIFE_ONE_OLD = (
     "    try:",
-    "        records = pending_approvals.open_items(owner_user_id=owner)",
+    "        records = await run_in_threadpool(pending_approvals.open_items, owner_user_id=owner)",
     "    except pending_approvals.PendingApprovalStoreMissing:",
     "        # R373：账本缺表是「这一格问不出」，不是「这一格没有新事项」，两张脸各自留名。",
     "        return _omitted(SOURCE_APPROVAL, STORAGE_UNAVAILABLE)",
 )
-KNIFE_ONE_NEW = ("    records = pending_approvals.open_items(owner_user_id=owner)",)
+KNIFE_ONE_NEW = ("    records = await run_in_threadpool(pending_approvals.open_items, owner_user_id=owner)",)
 
 #: 刀二：把拒答折成「空 bundle，不登记缺席」——正是判据丙要杀的那张脸。
 KNIFE_TWO_OLD = (

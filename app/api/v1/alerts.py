@@ -17,6 +17,7 @@ from datetime import datetime, timedelta, timezone
 from itertools import islice
 from pathlib import Path
 from fastapi import APIRouter, HTTPException, Request
+from fastapi.concurrency import run_in_threadpool
 from pydantic import BaseModel
 from app.common.logger import logger
 # Resolved through the module so the journal stays the single sink a test harness can
@@ -1346,6 +1347,10 @@ async def delete_rule(rule_id: int, request: Request = None):
 
 @router.get("/alerts")
 async def list_alerts(request: Request):
+    return await run_in_threadpool(_list_alerts, request)
+
+
+def _list_alerts(request: Request):
     """第二层：行级归属。资源级那道门放行之后，这一条还得真的是他部门的。
 
     两条腿共用 ``alert_row_scope_departments`` 这一份判定：无库时在内存行上跑谓词，有库时把
