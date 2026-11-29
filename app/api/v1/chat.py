@@ -5776,6 +5776,10 @@ def _indexed_document_names() -> set[str]:
 
 @router.get("/documents")
 async def list_documents(request: FastAPIRequest):
+    return await asyncio.to_thread(_list_documents, request)
+
+
+def _list_documents(request: FastAPIRequest):
     indexed_names = _indexed_document_names()
     # 判定与计数只走 _classify_document_rows 那一份（R179 的通路），这里不数第二遍权限；
     # 形状只走 app/api/v1/restricted.py 那一份（R200），这里也不拼第二遍。
@@ -5795,6 +5799,11 @@ async def list_documents(request: FastAPIRequest):
 
 @router.get("/documents/catalog")
 async def list_document_catalog(request: FastAPIRequest):
+    # The notification inbox also awaits this handler in-process.
+    return await asyncio.to_thread(_list_document_catalog, request)
+
+
+def _list_document_catalog(request: FastAPIRequest):
     _indexed_document_names()
     visible, withheld = _classify_document_rows(request, current_documents())
     result: dict = {"documents": visible}

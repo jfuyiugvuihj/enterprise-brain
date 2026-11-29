@@ -27,8 +27,8 @@ def bearer(login):
     return {'Authorization': 'Bearer ' + login['token']}
 
 
-@pytest.mark.parametrize('operation', ['reset_password', 'lookup'])
-def test_waiting_account_operation_does_not_freeze_other_http_requests(accounts, alert_pg, operation):
+@pytest.mark.parametrize('operation', ['reset_password', 'lookup', 'notifications'])
+def test_storage_wait_does_not_freeze_other_http_requests(accounts, alert_pg, monkeypatch, operation):
     import asyncio
     import threading
     import httpx
@@ -37,8 +37,24 @@ def test_waiting_account_operation_does_not_freeze_other_http_requests(accounts,
     admin = login('recovery-admin')
     release = threading.Event()
     blocked = alert_pg()
-    blocked.execute('LOCK TABLE users IN ACCESS EXCLUSIVE MODE' if operation == 'lookup'
-                    else "SELECT id FROM users WHERE username='employee' FOR UPDATE")
+    if operation == 'notifications':
+        from urllib.parse import quote
+        from app.api.v1 import alerts
+        from app.documents import catalog
+        from app.notifications import states
+        from app.storage import pending_approvals
+        info = blocked.info
+        dsn = f'postgresql://{info.user}:{quote(info.password, safe="")}@{info.host}:{info.port}/{info.dbname}'
+        monkeypatch.setenv('DATABASE_URL', dsn)
+        monkeypatch.setenv('EMBEDDING_MODEL', 'isolated-alert-test')
+        monkeypatch.setenv('EMBEDDING_DIMENSION', '8')
+        for store in (alerts, catalog, states, pending_approvals):
+            monkeypatch.setattr(store, '_PG_URL', dsn)
+    blocked.execute({
+        'lookup': 'LOCK TABLE users IN ACCESS EXCLUSIVE MODE',
+        'notifications': 'LOCK TABLE chunk_vectors IN ACCESS EXCLUSIVE MODE',
+        'reset_password': "SELECT id FROM users WHERE username='employee' FOR UPDATE",
+    }[operation])
     def unlock():
         release.wait(1.5)
         blocked.rollback()
@@ -48,7 +64,8 @@ def test_waiting_account_operation_does_not_freeze_other_http_requests(accounts,
     holder.start()
     async def check():
         async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url='http://test') as client:
-            request = (client.get('/api/v1/account', headers=bearer(admin)) if operation == 'lookup'
+            route = '/api/v1/notifications' if operation == 'notifications' else '/api/v1/account'
+            request = (client.get(route, headers=bearer(admin)) if operation != 'reset_password'
                        else client.post('/api/v1/users/reset-password', headers=bearer(admin),
                            json={'username': 'employee', 'new_password': 'temporary123'}))
             waiting = asyncio.create_task(request)
@@ -56,11 +73,13 @@ def test_waiting_account_operation_does_not_freeze_other_http_requests(accounts,
             try:
                 health = await client.get('/api/v1/health')
                 assert health.status_code == 200
-                assert not release.is_set(), 'An account DB wait froze the unrelated health request'
+                assert not release.is_set(), 'A storage wait froze the unrelated health request'
             finally:
                 release.set()
                 result = await waiting
                 assert result.status_code == 200, result.text
+                if operation == 'notifications':
+                    assert result.json()['sources']['document']['included'] is True
     try:
         asyncio.run(check())
     finally:
