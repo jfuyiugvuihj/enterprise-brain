@@ -155,6 +155,7 @@ def document_store(monkeypatch, tmp_path):
     root = tmp_path / "documents"
     root.mkdir()
     monkeypatch.setattr(catalog, "DOCUMENTS_DIR", str(root))
+    monkeypatch.setattr(chat_api.retriever, "list_documents", lambda: [DOCUMENT_NAME])
 
     def add(filename: str, *, department: str, owner: str, index_status: str = "indexed") -> str:
         stored = root / catalog.build_storage_name(filename, 1)
