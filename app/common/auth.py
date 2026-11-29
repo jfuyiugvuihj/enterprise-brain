@@ -378,9 +378,8 @@ def _connect_for_request(operation: str):
        这也是为什么预算用"装得下一次完整尝试"来卡，而不是"只要还剩一秒就再试"。
     4. 退避是定死的指数（50ms -> 100ms，封顶 200ms），没加 jitter。失败同批醒来这个
        风险今天不存在（每请求一条连接，没有共享资源可争），量级上去再说。
-    5. 这条路跑在事件循环上：`app/main.py:246` 是 `async def dispatch`，里面直接调
-       同步的 `get_user()`。所以 `time.sleep` 的每一毫秒都是全场共享的，这也是
-       `connect_timeout` 比"重试次数"更要紧的原因。把鉴权挪出事件循环是总控的账。
+    5. HTTP 鉴权把同步账号查询交给线程池。连接超时和退避仍受上述限制，
+       避免一次数据库故障长时间占用鉴权线程。
     """
     transient = _transient_connect_errors()
     started = time.monotonic()

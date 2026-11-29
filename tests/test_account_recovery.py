@@ -27,7 +27,8 @@ def bearer(login):
     return {'Authorization': 'Bearer ' + login['token']}
 
 
-def test_waiting_account_write_does_not_freeze_other_http_requests(accounts, alert_pg):
+@pytest.mark.parametrize('operation', ['reset_password', 'lookup'])
+def test_waiting_account_operation_does_not_freeze_other_http_requests(accounts, alert_pg, operation):
     import asyncio
     import threading
     import httpx
@@ -36,7 +37,8 @@ def test_waiting_account_write_does_not_freeze_other_http_requests(accounts, ale
     admin = login('recovery-admin')
     release = threading.Event()
     blocked = alert_pg()
-    blocked.execute("SELECT id FROM users WHERE username='employee' FOR UPDATE")
+    blocked.execute('LOCK TABLE users IN ACCESS EXCLUSIVE MODE' if operation == 'lookup'
+                    else "SELECT id FROM users WHERE username='employee' FOR UPDATE")
     def unlock():
         release.wait(1.5)
         blocked.rollback()
@@ -46,8 +48,10 @@ def test_waiting_account_write_does_not_freeze_other_http_requests(accounts, ale
     holder.start()
     async def check():
         async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url='http://test') as client:
-            writing = asyncio.create_task(client.post('/api/v1/users/reset-password', headers=bearer(admin),
-                json={'username': 'employee', 'new_password': 'temporary123'}))
+            request = (client.get('/api/v1/account', headers=bearer(admin)) if operation == 'lookup'
+                       else client.post('/api/v1/users/reset-password', headers=bearer(admin),
+                           json={'username': 'employee', 'new_password': 'temporary123'}))
+            waiting = asyncio.create_task(request)
             await asyncio.sleep(.05)
             try:
                 health = await client.get('/api/v1/health')
@@ -55,7 +59,7 @@ def test_waiting_account_write_does_not_freeze_other_http_requests(accounts, ale
                 assert not release.is_set(), 'An account DB wait froze the unrelated health request'
             finally:
                 release.set()
-                result = await writing
+                result = await waiting
                 assert result.status_code == 200, result.text
     try:
         asyncio.run(check())

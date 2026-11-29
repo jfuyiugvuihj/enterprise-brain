@@ -8,6 +8,7 @@ from app.common.logger import setup_logging
 setup_logging()
 
 from fastapi import FastAPI
+from fastapi.concurrency import run_in_threadpool
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import Response
 from fastapi.staticfiles import StaticFiles
@@ -285,7 +286,7 @@ class AuthMiddleware(BaseHTTPMiddleware):
             return JSONResponse(status_code=401, content={"detail": "authentication_required"})
         username = payload.get("sub", "")
         try:
-            user = get_user(username) if username else None
+            user = await run_in_threadpool(get_user, username) if username else None
         except (DatabaseError, UserStoreUnavailable) as exc:
             from fastapi.responses import JSONResponse
             logger.warning("[Auth] account lookup unavailable: %s", type(exc).__name__)
