@@ -29,6 +29,7 @@ def bearer(login):
 
 @pytest.mark.parametrize('operation', [
     'reset_password', 'lookup', 'notifications', 'data-files', 'dashboard/summary', 'notifications-audit',
+    'session-audit',
 ])
 def test_storage_wait_does_not_freeze_other_http_requests(accounts, alert_pg, monkeypatch, tmp_path, operation):
     import asyncio
@@ -39,7 +40,7 @@ def test_storage_wait_does_not_freeze_other_http_requests(accounts, alert_pg, mo
     account = login('employee' if operation == 'notifications-audit' else 'recovery-admin')
     release = threading.Event()
     blocked = alert_pg()
-    audit_wait = operation in ('dashboard/summary', 'notifications-audit')
+    audit_wait = operation in ('dashboard/summary', 'notifications-audit', 'session-audit')
     if operation == 'notifications' or audit_wait:
         from urllib.parse import quote
         from app.api.v1 import alerts
@@ -72,6 +73,7 @@ def test_storage_wait_does_not_freeze_other_http_requests(accounts, alert_pg, mo
         'data-files': 'LOCK TABLE datasets IN ACCESS EXCLUSIVE MODE',
         'dashboard/summary': 'LOCK TABLE audit_events IN ACCESS EXCLUSIVE MODE',
         'notifications-audit': 'LOCK TABLE audit_events IN ACCESS EXCLUSIVE MODE',
+        'session-audit': 'LOCK TABLE audit_events IN ACCESS EXCLUSIVE MODE',
         'reset_password': "SELECT id FROM users WHERE username='employee' FOR UPDATE",
     }[operation])
     def unlock():
@@ -83,7 +85,8 @@ def test_storage_wait_does_not_freeze_other_http_requests(accounts, alert_pg, mo
     holder.start()
     async def check():
         async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url='http://test') as client:
-            route = '/api/v1/' + {'lookup': 'account', 'notifications-audit': 'notifications'}.get(operation, operation)
+            route = '/api/v1/' + {'lookup': 'account', 'notifications-audit': 'notifications',
+                                  'session-audit': 'sessions/audit-fixture-missing'}.get(operation, operation)
             request = (client.get(route, headers=bearer(account)) if operation != 'reset_password'
                        else client.post('/api/v1/users/reset-password', headers=bearer(account),
                            json={'username': 'employee', 'new_password': 'temporary123'}))
@@ -98,7 +101,7 @@ def test_storage_wait_does_not_freeze_other_http_requests(accounts, alert_pg, mo
             finally:
                 release.set()
                 result = await waiting
-                assert result.status_code == 200, result.text
+                assert result.status_code == (404 if operation == 'session-audit' else 200), result.text
                 if operation == 'notifications':
                     assert result.json()['sources']['document']['included'] is True
     try:
@@ -111,6 +114,8 @@ def test_storage_wait_does_not_freeze_other_http_requests(accounts, alert_pg, mo
             row = conn.execute('SELECT COUNT(*) AS total FROM audit_events WHERE actor_username=%s',
                                (account['username'],)).fetchone()
             assert row['total'] > 0
+            if operation == 'session-audit':
+                assert conn.execute("SELECT outcome FROM audit_events WHERE resource='audit-fixture-missing'").fetchone()['outcome'] == 'denied'
 
 
 def test_admin_can_remove_an_unreadable_derived_file_without_granting_read_access(accounts, alert_pg, monkeypatch, tmp_path):

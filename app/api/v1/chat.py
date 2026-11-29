@@ -4949,6 +4949,10 @@ def _attach_current_request(messages: list[dict], saved: dict, principal, *, pen
 
 @router.get("/sessions/{session_id}")
 async def get_session(session_id: str, request: FastAPIRequest):
+    return await asyncio.to_thread(_read_session, session_id, request)
+
+
+def _read_session(session_id: str, request: FastAPIRequest):
     principal = _authorize_session_request(request, session_id)
     # R295 判据①：归属之外再重过一遍作用域闸门。换的是不在范围内的**那一轮**的脸，
     # 会话不清空——读的人仍然看得见这一轮存在过，只是它今天不给看。
