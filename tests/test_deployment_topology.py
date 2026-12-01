@@ -166,7 +166,10 @@ def test_nginx_is_a_conf_d_fragment_without_a_public_runtime_path() -> None:
     text = _nginx_directives()
     for forbidden in ("worker_processes", "events {", "http {"):
         assert forbidden not in text, forbidden + " belongs to the image nginx.conf, not conf.d"
-    assert "http://backend:8001" in text, "the proxy must name the compose service, not a loopback port"
+    assert "http://${BACKEND_HOST}:8001" in text
+    compose = (ROOT / "docker-compose.yml").read_text(encoding="utf-8")
+    assert "NGINX_ENVSUBST_FILTER: BACKEND_HOST" in compose
+    assert "BACKEND_HOST: ${COMPOSE_PROJECT_NAME:-enterprise-brain}-backend-1" in compose
     assert "proxy_pass $enterprise_brain_api" in text
     # nginx resolves an upstream block only when the configuration is loaded, so a backend
     # that is recreated with a new address leaves every proxied request at 502. The gate hit

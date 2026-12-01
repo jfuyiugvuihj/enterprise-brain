@@ -152,9 +152,10 @@ def test_0007_lets_the_owner_be_absent_in_every_mirrored_table():
 def test_offline_migration_plan_loads_the_discovered_catalog():
     """All discovered migrations load and enter an empty database's plan."""
     from app.db.migrations import MIGRATIONS, discover_migrations, migration_plan
+    from test_r349_catalog_tail_ledger import CATALOG_TAIL_VERSION
 
     versions = [migration.version for migration in MIGRATIONS]
-    assert versions == sorted(versions) and len(set(versions)) == len(versions)
+    assert versions == [f"{number:04d}" for number in range(1, int(CATALOG_TAIL_VERSION) + 1)]
     assert [migration.version for migration in migration_plan({})] == [
         migration.version for migration in MIGRATIONS
     ]

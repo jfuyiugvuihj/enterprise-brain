@@ -259,6 +259,12 @@ def _json_write_sites(path: Path) -> list[str]:
         elif name in {"write_text", "write_bytes", "touch"}:
             sites.append(f"line {node.lineno}: {name}()")
         elif name in {"mkstemp", "NamedTemporaryFile", "dump", "copy", "copyfile", "replace", "truncate"}:
+            if name == "replace" and isinstance(node.func, ast.Name) and any(
+                isinstance(item, ast.ImportFrom) and item.module == "dataclasses"
+                and any(alias.name == "replace" and alias.asname is None for alias in item.names)
+                for item in tree.body
+            ):
+                continue
             sites.append(f"line {node.lineno}: {name}()")
     return sites
 

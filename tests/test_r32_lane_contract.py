@@ -166,7 +166,7 @@ def drive(monkeypatch, tmp_path, *, lane=_UNSET, switch=None, principal=None, an
     monkeypatch.setattr(chat, "auth", type("AuthStub", (), {"get_user": staticmethod(lambda _u: None)}))
     monkeypatch.setattr(chat, "session_registry", SessionRegistry(tmp_path / "sessions.json"))
     monkeypatch.setattr(chat, "resolve_document_retrieval_scope", _record_scope)
-    monkeypatch.setattr(chat.model_handler, "chat", _no_model)
+    monkeypatch.setitem(vars(chat.model_handler), "chat", _no_model)
     monkeypatch.setattr("app.common.cache.check_rate_limit", lambda *_a, **_k: (True, 9))
     monkeypatch.setattr("app.common.cache.get_cached_answer", lambda *_a, **_k: None)
     monkeypatch.setattr("app.common.cache.answer_cache_origin", lambda *_a, **_k: {})

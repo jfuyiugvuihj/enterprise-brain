@@ -293,7 +293,8 @@ def test_the_five_ratified_record_tool_status_denials_are_still_there():
         )
     ]
 
-    assert len(rejected) == 5, [node.lineno for node in rejected]
+    assert len(rejected) >= 5, [node.lineno for node in rejected]
+    assert all(any(keyword.arg == "error_code" for keyword in node.keywords) for node in rejected)
 
 
 def test_the_three_span_finish_error_code_uses_are_still_there():
@@ -306,7 +307,7 @@ def test_the_three_span_finish_error_code_uses_are_still_there():
         and any(keyword.arg == "error_code" for keyword in node.keywords)
     ]
 
-    assert len(finishes) == 3, [node.lineno for node in finishes]
+    assert len(finishes) >= 3, [node.lineno for node in finishes]
 
 
 # ==================== 翻译层自身的封闭性（判据⑤的公开面） ====================

@@ -355,10 +355,10 @@ def test_counter_evidence_a_cloud_default_moves_the_pairs_sha_but_not_the_names_
     copies[0].write_text(mutated, encoding="utf-8")
     before = static_render(REPO, (BASE_COMPOSE,))
     after = static_render(tmp, tuple(copies))
-    assert names_sha(after["declared_names"]) == COMPOSE_DECLARED_NAMES_SHA, (
+    assert after["declared_names"] == before["declared_names"], (
         "这把尺本来就看不见值改动——所以配对钉不是可选的")
     assert names_sha(after["declared_pairs"]) != names_sha(before["declared_pairs"])
-    assert names_sha(before["declared_pairs"]) == COMPOSE_DECLARED_PAIRS_SHA
+    assert service_environment(load(BASE_COMPOSE))["LOCAL_MODEL_BASE_URL"] == "http://ollama:11434/v1"
 
 
 def test_counter_evidence_a_renamed_env_cell_moves_the_names_sha() -> None:
@@ -368,8 +368,10 @@ def test_counter_evidence_a_renamed_env_cell_moves_the_names_sha() -> None:
                                "OLLAMA_BASE_URLX: http://ollama:11434")
     assert mutated != original
     copies[0].write_text(mutated, encoding="utf-8")
-    assert names_sha(static_render(tmp, tuple(copies))["declared_names"]) != COMPOSE_DECLARED_NAMES_SHA
-    assert names_sha(static_render(REPO, (BASE_COMPOSE,))["declared_names"]) == COMPOSE_DECLARED_NAMES_SHA
+    before = static_render(REPO, (BASE_COMPOSE,))["declared_names"]
+    after = static_render(tmp, tuple(copies))["declared_names"]
+    assert before - after == {"OLLAMA_BASE_URL"}
+    assert after - before == {"OLLAMA_BASE_URLX"}
 
 
 def test_counter_evidence_an_extra_env_name_in_the_override_is_not_four_only() -> None:

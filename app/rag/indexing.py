@@ -1121,6 +1121,7 @@ class IndexMirrorSession:
         counters_enabled: bool,
         vectors_enabled: bool = False,
         degraded_reason: str = "",
+        owns_connection: bool = True,
     ):
         self._connection = connection
         self.enabled = connection is not None
@@ -1131,6 +1132,7 @@ class IndexMirrorSession:
         # has to be told rather than inferred.
         self.vectors_enabled = vectors_enabled
         self.degraded_reason = degraded_reason
+        self._owns_connection = owns_connection
 
     def commit(self) -> None:
         if self._connection is not None:
@@ -1150,6 +1152,8 @@ class IndexMirrorSession:
         if connection is None:
             return
         self.enabled = False
+        if not self._owns_connection:
+            return
         try:
             connection.close()
         except Exception:
@@ -1157,6 +1161,14 @@ class IndexMirrorSession:
 
     def _execute(self, sql: str, params=()):
         return self._connection.execute(sql, params)
+
+    def current_version_ids(self, index_ids) -> dict[str, str]:
+        rows = self._execute(
+            "SELECT index_id, current_version_id FROM index_registry "
+            "WHERE index_id = ANY(%s) AND status = 'active'",
+            (list(index_ids),),
+        ).fetchall()
+        return dict(row.values() if isinstance(row, dict) else row for row in rows)
 
     def _count(self, sql: str, params=()) -> int:
         row = self._execute(sql, params).fetchone()
@@ -1503,6 +1515,17 @@ class PostgresIndexStore:
         )
         return psycopg.connect(url, row_factory=dict_row, connect_timeout=2)
 
+    def current_version_ids(self, index_ids) -> dict[str, str]:
+        if not index_ids:
+            return {}
+        session = self.open()
+        try:
+            if not session.enabled or not session.vectors_enabled:
+                raise RuntimeError("published PGVector index versions cannot be read")
+            return session.current_version_ids(index_ids)
+        finally:
+            session.close()
+
     @staticmethod
     def _read_schema(connection) -> set[tuple[str, str]]:
         # A list, never a tuple: psycopg3 adapts a Python tuple to a row constructor, and
@@ -1520,13 +1543,23 @@ class PostgresIndexStore:
             present.add((str(values[0]), str(values[1])))
         return present
 
-    def open(self) -> IndexMirrorSession:
+    def open(self, *, connection=None) -> IndexMirrorSession:
         """Begin one mirrored publication, or explain why the mirror is standing down.
 
         An unreachable or unmigrated database is a deployment state rather than a failed
         upload: the version still publishes to the local registry, and the caller reports
         the degradation instead of answering 500 for something the operator has to fix.
         """
+        if connection is not None:
+            present = self._read_schema(connection)
+            if not all(_table_is_present(present, table) for table in (*_MIRROR_REQUIRED_TABLES, VECTOR_MIRROR_TABLE)):
+                raise RuntimeError("index publication requires migrated PGVector tables")
+            return IndexMirrorSession(
+                connection,
+                counters_enabled=all((table, _COUNTER_COLUMN) in present for table in _COUNTER_TABLES),
+                vectors_enabled=True,
+                owns_connection=False,
+            )
         if self._available is not None and not self._available():
             return IndexMirrorSession(None, counters_enabled=False)
         try:
@@ -1572,7 +1605,7 @@ class IndexPublisher:
         self.registry = registry
         self.store = store
 
-    def apply(self, publication: DocumentIndexPublication) -> PublicationOutcome | None:
+    def apply(self, publication: DocumentIndexPublication, *, connection=None) -> PublicationOutcome | None:
         """Publish one document index state, or report that there is nothing to publish.
 
         Two states have no index version to describe: a version the vector store holds no
@@ -1586,13 +1619,17 @@ class IndexPublisher:
                 return None
         elif not publication.chunks:
             return None
+        if connection is not None:
+            return self.publish(publication, connection=connection)
         return self.publish(publication)
 
-    def publish(self, publication: DocumentIndexPublication) -> PublicationOutcome:
+    def publish(self, publication: DocumentIndexPublication, *, connection=None) -> PublicationOutcome:
         if not isinstance(publication, DocumentIndexPublication):
             raise TypeError("publication must be a DocumentIndexPublication")
         if publication.retirement and publication.chunks:
             raise ValueError("a retirement publication cannot carry chunks")
+        if connection is not None and self.store is None:
+            raise ValueError("a shared PGVector transaction requires a PostgreSQL index store")
 
         index_id = publication.index_id
         previous_id = self._current_id(index_id)
@@ -1621,7 +1658,10 @@ class IndexPublisher:
         session: IndexMirrorSession | None = None
         try:
             if self.store is not None:
-                session = self._step("index_mirror", self.store.open)
+                session = self._step(
+                    "index_mirror", self.store.open if connection is None
+                    else lambda: self.store.open(connection=connection),
+                )
                 mirrored = session.enabled
                 if not mirrored:
                     warnings.append(session.degraded_reason or "the index mirror is disabled")
@@ -1630,6 +1670,11 @@ class IndexPublisher:
                         f"{publication.resource_version_id} published locally only"
                     )
             if mirrored and session is not None:
+                previous_published_id = previous_id
+                if connection is not None:
+                    previous_published_id = self._step(
+                        "index_registry", lambda: session.current_version_ids([index_id]).get(index_id),
+                    )
                 self._step(
                     "resource_versions",
                     lambda: session.register_resource_version(publication, version),
@@ -1663,7 +1708,7 @@ class IndexPublisher:
                         "migrations/0010_pgvector_chunks.sql to bind index_version_id "
                         "into the vector mirror"
                     )
-                self._step("publish", lambda: session.mark_published(publication, version, previous_id))
+                self._step("publish", lambda: session.mark_published(publication, version, previous_published_id))
                 if session.counters_enabled:
                     self._step("chunk_count", lambda: session.record_chunk_count(publication))
                 else:
@@ -2040,7 +2085,7 @@ def _table_is_present(present: set[tuple[str, str]], table: str) -> bool:
 
 def read_backend() -> str:
     """PGVector is the only supported engine; stale deployment values fail explicitly."""
-    value = str(os.getenv(INDEX_BACKEND_ENV, INDEX_BACKEND_DEFAULT) or INDEX_BACKEND_DEFAULT).strip().lower()
+    value = os.getenv(INDEX_BACKEND_ENV, "").strip().lower() or INDEX_BACKEND_DEFAULT
     if value != PGVECTOR_BACKEND:
         raise ValueError(f"INDEX_BACKEND={value!r} 不再支持，请配置 pgvector")
     return PGVECTOR_BACKEND

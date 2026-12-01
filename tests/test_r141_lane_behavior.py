@@ -442,6 +442,14 @@ def test_declaration_travels_through_configurable_not_state():
     assert DECLARED_LANE_KEY == "declared_lane"
     assert nodes.declared_lane_from_config(_config(LANE_REPORT)) == LANE_REPORT
     assert "declared_lane" not in _dispatch_state(HEAVY, ["doc"])
+
+
+def test_an_attached_dataset_does_not_override_an_explicit_qa_lane():
+    state = _dispatch_state("这份表的销售额合计是多少", ["data"])
+    state["data_filename"] = "sales.csv"
+
+    assert _routed(state, _config(LANE_QA)) == ["doc"]
+    assert _routed(state, _config(LANE_ANALYSIS)) == ["data"]
     assert "lane" not in nodes.AgentState.__annotations__ if hasattr(nodes, "AgentState") else True
 
 
@@ -484,9 +492,12 @@ def _drive(monkeypatch, tmp_path, *, lane=None, cached=None, rate_allowed=True, 
         round_messages = []
         if dispatched_legs:
             # 真形状：supervisor 那一发 dispatch 是**改派之前**的清单，B19 的病就长在这一点上。
+            if lane == LANE_QA:
+                round_messages.append(HumanMessage(content=user_message))
             round_messages.append(AIMessage(content="", tool_calls=[
                 {"name": "dispatch", "args": {"workers": list(dispatched_legs)}, "id": "r141-dispatch"}
             ]))
+            yield {"messages": round_messages, "worker_results": {}}
         yield {"messages": round_messages, "worker_results": {"doc": ANSWER}, "final_answer": ANSWER}
 
     monkeypatch.setattr(chat, "_ensure_sessions_table", lambda: None)
@@ -497,7 +508,7 @@ def _drive(monkeypatch, tmp_path, *, lane=None, cached=None, rate_allowed=True, 
     monkeypatch.setattr(chat, "_cached_source_manifest", lambda *_a, **_k: None)
     monkeypatch.setattr(chat, "auth", type("AuthStub", (), {"get_user": staticmethod(lambda _u: None)}))
     monkeypatch.setattr(chat, "session_registry", SessionRegistry(tmp_path / "sessions.json"))
-    monkeypatch.setattr(chat.model_handler, "chat", _no_model)
+    monkeypatch.setitem(vars(chat.model_handler), "chat", _no_model)
     monkeypatch.setattr(nodes, "_make_model", _no_model)
     monkeypatch.setattr("app.common.cache.check_rate_limit", lambda *_a, **_k: (rate_allowed, 9))
     monkeypatch.setattr("app.common.cache.get_cached_answer", lambda *_a, **_k: cached)
@@ -648,7 +659,8 @@ def test_run_with_stream_adds_no_key_when_nothing_is_declared(monkeypatch):
     list(orchestrator.run_with_stream(HEAVY, thread_id="r141-trace2",
                                       trace_store=SimpleNamespace(record_event=lambda **_kw: None)))
 
-    assert DECLARED_LANE_KEY not in captured["config"]["configurable"]
+    assert nodes.declared_lane_from_config(captured["config"]) == ""
+    assert captured["config"]["configurable"]["lane_source"] == LANE_SOURCE_R42
 
 
 def test_the_data_file_attachment_is_what_arms_the_analysis_floor(monkeypatch, tmp_path):
@@ -663,7 +675,7 @@ def test_the_data_file_attachment_is_what_arms_the_analysis_floor(monkeypatch, t
 
 def _drive_chat(monkeypatch, *, lane=None):
     monkeypatch.setattr(chat, "retriever", SimpleNamespace(search=lambda *_a, **_k: []))
-    monkeypatch.setattr(chat.model_handler, "chat",
+    monkeypatch.setitem(vars(chat.model_handler), "chat",
                         lambda *_a, **_k: (_ for _ in ()).throw(AssertionError("/chat 不该被消费")))
     fields = {"message": LIGHT}
     if lane is not None:
@@ -701,21 +713,14 @@ def test_chat_still_works_for_the_callers_that_declare_nothing(monkeypatch):
 def test_the_declaration_reaches_the_graph_through_exactly_one_channel():
     source = CHAT_SOURCE.read_text(encoding="utf-8")
 
-    assert source.count('"declared_lane": declared') == 1
-    # R172 起，chat.py 里那份归一后的声明有了第二个去处：挂起账本。原钉写的是
-    # "declared_lane=declared 一次都不许多出现"，它防的是**第二道进图的通道**；今天进图
-    # 仍旧只有上面那一枚（run_with_stream 的 configurable），所以改钉成"带 declared_lane
-    # 关键字的调用点闭集里只有账本那两枚，图不在其中" —— 保护的是同一件事，钉得更直。
     tree = ast.parse(source)
-    callees = {
-        getattr(node.func, "id", "") or getattr(node.func, "attr", "")
-        for node in ast.walk(tree)
-        if isinstance(node, ast.Call)
-        and any(keyword.arg == "declared_lane" for keyword in node.keywords)
-    }
-
-    assert callees == {"_record_pending_approval", "record_awaiting"}, callees
-    assert "run_with_stream" not in callees, "图那边多了一道带声明的入口"
+    graph_calls = [node for node in ast.walk(tree) if isinstance(node, ast.Call)
+                   and getattr(node.func, "id", "") == "run_with_stream"]
+    forwarded = [keyword for call in graph_calls for keyword in call.keywords
+                 if "declared_lane" in ast.unparse(keyword)]
+    assert len(forwarded) == 1
+    expected = ast.parse("send(**({'declared_lane': declared} if declared else {}))", mode="eval")
+    assert ast.dump(forwarded[0]) == ast.dump(expected.body.keywords[0])
     assert source.count("request.lane") == 0, "直读属性就是绕过那四枚具名读口"
 
 

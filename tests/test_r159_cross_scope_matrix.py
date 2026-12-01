@@ -67,6 +67,7 @@ from types import SimpleNamespace
 from typing import Any, Callable
 
 import pytest
+from test_alert_scan_scope import alert_pg
 
 
 # ==================== 语料与身份 ====================
@@ -326,10 +327,11 @@ def _install_audit_sink(monkeypatch: pytest.MonkeyPatch, sink: list[dict[str, st
 
 
 @pytest.fixture()
-def ctx(monkeypatch, tmp_path):
+def ctx(monkeypatch, tmp_path, request):
     from app.common import auth
 
     site = Ctx(monkeypatch, tmp_path)
+    site.postgres = lambda: request.getfixturevalue("alert_pg")
     _install_audit_sink(monkeypatch, site.sink)
     monkeypatch.setattr(auth, "get_user", lambda username: site.accounts.get(username))
     yield site
@@ -594,6 +596,7 @@ def _stored_documents(ctx: Ctx, cell: Cell) -> list[dict[str, Any]]:
         rows.append(row)
 
     ctx.monkeypatch.setattr(chat, "current_documents", lambda *a, **k: [dict(r) for r in rows])
+    ctx.monkeypatch.setattr(chat.retriever, "list_documents", lambda: [row["filename"] for row in rows])
     ctx.monkeypatch.setattr(
         chat,
         "list_document_versions",
@@ -623,13 +626,13 @@ def _drive_document(ctx: Ctx, cell: Cell) -> Receipt:
     )
 
 
-def _dataset_registry(ctx: Ctx, cell: Cell):
+def _dataset_registry(ctx: Ctx, cell: Cell, *, store=None):
     """临时目录里造一套数据集台账，并把模块级单例换掉（照抄既存路由件的桩法）。"""
     from app.api.v1 import data
     from app.storage import datasets as dataset_storage
     from app.storage.datasets import DatasetRegistry
 
-    registry = DatasetRegistry(root=ctx.tmp_path, metadata_path=ctx.tmp_path / "ds-meta.json")
+    registry = DatasetRegistry(root=ctx.tmp_path, metadata_path=ctx.tmp_path / "ds-meta.json", store=store)
     ctx.monkeypatch.setattr(data, "DATA_DIR", str(ctx.tmp_path))
     ctx.monkeypatch.setattr(data, "dataset_registry", registry)
     ctx.monkeypatch.setattr(dataset_storage, "dataset_registry", registry)
@@ -835,8 +838,16 @@ TOOL_CONFIG: dict[str, dict[str, Any]] = {}
 def _drive_row_scope_tools(ctx: Ctx, cell: Cell) -> Receipt:
     """行级 scope 腿（tools）：数据集目录过滤 + 表内行过滤，两条口子一起验。"""
     from app.agents.tools import analyze_data
+    from app.storage import calculations
+    from app.storage.datasets import PostgresDatasetTableStore
+    from app.storage.persistence import PostgresPersistenceAdapter
 
-    registry = _dataset_registry(ctx, cell)
+    connect = ctx.postgres()
+    with connect() as conn:
+        conn.execute("TRUNCATE datasets CASCADE")
+    ctx.monkeypatch.setattr(calculations, "calculation_storage",
+                            calculations.CalculationStorage(PostgresPersistenceAdapter(connect)))
+    registry = _dataset_registry(ctx, cell, store=PostgresDatasetTableStore(connection_factory=connect))
     _dataset_files(ctx, cell, registry)
     ctx.monkeypatch.setattr("app.agents.tools._llm_pandas_code", lambda df, query: "df['revenue'].max()")
     conf: dict[str, Any] = {
@@ -1039,8 +1050,8 @@ CELLS += [
         identity="admin",
         drive=_drive_retrieval,
         corpus=ALL_CORPUS,
-        forbidden=_tokens(("noclass",)),
-        entitled=_tokens(("own_l1", "own_l3", "fx_l1", "fx_l3", "nodept_l1")),
+        forbidden=_tokens(("noclass", "nodept_l1")),
+        entitled=_tokens(("own_l1", "own_l3", "fx_l1", "fx_l3")),
         withheld=False,
         audit_expect=("allowed", "administrator_scope"),
         covered_by="tests/test_rag_administrator_scope.py",
@@ -1221,19 +1232,19 @@ CELLS += [
         note="缺密级不是「公开」：这条拒绝必须是能力性拒绝，不能答成 200 空目录。",
     ),
     Cell(
-        cell_id="document_route.owner_reads_own_foreign_secret",
+        cell_id="document_route.owner_cannot_read_own_foreign_secret",
         surface="document_route",
         identity="keeper",
         drive=_drive_document,
-        corpus=("fx_l3",),
-        entitled=_tokens(("fx_l3",)),
-        forbidden=(),
+        corpus=("fx_l1",),
+        forbidden=_tokens(("fx_l1",)),
         withheld=False,
         actor_over={"id": RESOURCE_OWNER},
-        expect_status=200,
-        audit_expect=("allowed", ""),
+        expect_status=403,
+        expect_reason="department_scope_denied",
+        audit_expect=("denied", ""),
         covered_by="tests/test_document_route_authorization.py（owner 轴）",
-        note="设计内放行：owner 对自己的东西有 view/download/delete（policy.py 的 _OWNER_CONTROLLED_ACTIONS）。放行的同时不许把别人的部门也带进来，所以下一格是反面对照。",
+        note="私有文档以当前部门和密级判定访问。原上传者调离部门后也不能读取。",
     ),
     Cell(
         cell_id="document_route.peer_in_same_dept_cannot_read_anothers_secret",

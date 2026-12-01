@@ -79,8 +79,17 @@ def alert_pg():
         port = json.loads(port_result.stdout)[0]["NetworkSettings"]["Ports"]["5432/tcp"][0]["HostPort"]
 
         def connect():
-            return psycopg.connect(host="127.0.0.1", port=int(port), user="postgres",
+            settings = dict(host="127.0.0.1", port=int(port), user="postgres",
                 password=password, dbname="postgres", connect_timeout=1, row_factory=dict_row)
+            try:
+                return psycopg.connect(**settings)
+            except psycopg.OperationalError as exc:
+                # A long Windows run can hit a transient Winsock address collision.
+                # Retry only the connection attempt, before any database work starts.
+                if os.name != "nt" or "(0x00002740/10048)" not in str(exc):
+                    raise
+                time.sleep(0.1)
+                return psycopg.connect(**settings)
 
         deadline = time.monotonic() + 30
         while True:
@@ -493,6 +502,39 @@ def test_repeated_sweep_keeps_distinct_dataset_findings_without_duplicate_notifi
     assert len(notifications) == 2
 
 
+def test_development_database_persists_new_and_recovered_findings(alert_pg, monkeypatch):
+    from app.api.v1 import alerts
+
+    with alert_pg() as connection:
+        connection.execute("CREATE SCHEMA new_alert_store")
+
+    def connect():
+        connection = alert_pg()
+        connection.execute("SET search_path TO new_alert_store")
+        return connection
+
+    monkeypatch.setattr(alerts, "_conn", connect)
+    monkeypatch.setattr(alerts, "_database_available", lambda: True)
+    monkeypatch.setattr(alerts, "_is_production_environment", lambda: False)
+    monkeypatch.setattr(alerts, "_initialized", False)
+    alerts._ensure()
+    alerts._initialized = False
+    alerts._ensure()
+    breach = {"finding_key": "a" * 40, "metric": "profit", "current": 42,
+              "threshold": 1, "op": "gt", "unit": "元", "rows": 1,
+              "period": "本期", "filter": "全部", "contributions": [],
+              "observed_at": "2026-11-30T10:00:00", "breached": True}
+    row, created = alerts._record_finding(_rule(), breach, "finance")
+    assert created and row["evidence"] == breach
+
+    recovery = {**breach, "current": 0, "breached": False,
+                "observed_at": "2026-11-30T11:00:00"}
+    updated, created = alerts._record_finding(_rule(), recovery, "finance")
+    assert not created and updated["id"] == row["id"]
+    assert updated["observations"] == [breach, recovery]
+    assert updated["recovered_at"] == recovery["observed_at"]
+
+
 def test_one_sweep_appends_a_memory_alert_only_once(scan_dirs, monkeypatch):
     from app.api.v1 import alerts, data
     from app.agents.contracts import Principal
@@ -717,6 +759,7 @@ def test_fresh_scheduler_resolves_database_without_a_prior_login_import(alert_pg
     import os
     import subprocess
     import sys
+    import bcrypt
     from psycopg.conninfo import make_conninfo
     with alert_pg() as connection:
         info = connection.info
@@ -725,7 +768,9 @@ def test_fresh_scheduler_resolves_database_without_a_prior_login_import(alert_pg
     result = subprocess.run([sys.executable, '-c',
         'from app.api.v1.alerts import _database_available; print(_database_available())'],
         capture_output=True, text=True, env={**os.environ, 'DATABASE_URL': dsn,
-            'APP_ENV': 'production', 'DEMO_ADMIN_PASSWORD': 'Isolated-test-only-42'})
+            'APP_ENV': 'production', 'JWT_SECRET': secrets.token_urlsafe(48),
+            'AUTH_USERNAME': 'isolated-scheduler-admin',
+            'AUTH_PASSWORD_HASH': bcrypt.hashpw(secrets.token_bytes(24), bcrypt.gensalt()).decode()})
     assert result.returncode == 0, 'Isolated scheduler database probe failed'
     assert result.stdout.strip().splitlines()[-1] == 'True'
 
@@ -760,7 +805,7 @@ def test_unnumbered_worker_keeps_each_period_out_of_the_other_calculation(versio
         assert '不能单凭金额确认业务原因' in result['worker_results']['data']
 
 
-@pytest.mark.parametrize('missing_metric', [False, True, 'missing_chart', 'preserved_body', 'joint_review', 'ambiguous_count', 'separate', 'separate_fail', 'query', 'separate_query', 'missing_query', 'failed_query'])
+@pytest.mark.parametrize('missing_metric', [False, True, 'missing_chart', 'no_chart', 'preserved_body', 'joint_review', 'ambiguous_count', 'separate', 'separate_fail', 'query', 'separate_query', 'missing_query', 'failed_query'])
 def test_combined_period_report_revalidates_each_scope_without_a_full_table_substitute(
         versioned_alerts, alert_pg, monkeypatch, tmp_path, missing_metric):
     from pypdf import PdfReader
@@ -827,6 +872,9 @@ def test_combined_period_report_revalidates_each_scope_without_a_full_table_subs
             from langchain_core.messages import HumanMessage
             from app.agents import tools
             from app.agents.orchestrator import _make_worker_wrapper
+            from app.tools import excel
+            # Exercise the generated-expression retry for requests outside the deterministic grammar.
+            monkeypatch.setattr(excel, 'compile_explicit_aggregate', lambda frame, query: None)
             attempts = []
             def generated(frame, query):
                 attempts.append(query)
@@ -860,9 +908,22 @@ def test_combined_period_report_revalidates_each_scope_without_a_full_table_subs
             parts.append(f'{marker} {item}\n\n'+_verified_data_answer([facts], question=item))
         conf['report_body'] = '\n\n'.join(parts) + '\n\n保留限制：不能据此判断增长原因。'
     if missing_metric == 'joint_review':
-        conf['task_context'] = {'analysis_question': question, 'version_id': record.version_id}
+        conf['task_context'] = {'analysis_question': question, 'version_id': record.version_id,
+                                'sha256': record.content_sha256}
+    if missing_metric is False:
+        conf['execution_question'] = question + '标题为「期间费用复核」。'
+    if missing_metric == 'no_chart':
+        amount_question = '2026-01-01至2026-02-28按月份汇总金额（元）'
+        conf['data_question'] = amount_question
+        conf['execution_question'] = amount_question + '。请导出一份PDF简报，不生成图表。'
     result = export_report.invoke({'report_title': '合成验收多问题', 'sections_json': '[]'}, config={'configurable': conf})
     generated = store.list_active(owner_id=owner.user_id)
+    if missing_metric == 'no_chart':
+        assert len(generated) == 1, result
+        pages = PdfReader(generated[0].storage_path).pages
+        assert '1,200.00' in ''.join(page.extract_text() for page in pages)
+        assert not any(page.images for page in pages), 'Do not embed a chart explicitly declined by the user'
+        return
     if missing_metric == 'missing_query':
         assert not generated and '查询计算' in result
         return
@@ -873,7 +934,7 @@ def test_combined_period_report_revalidates_each_scope_without_a_full_table_subs
         assert not generated and '图表尚未成功生成' in result
         return
     if missing_metric == 'joint_review':
-        assert not generated and '制度适用范围' in result
+        assert not generated and '尚未完成独立制度核验' in result and '本题期间' in result
         return
     if missing_metric == 'ambiguous_count':
         assert not generated and '报告形式尚未明确' in result
@@ -907,6 +968,7 @@ def test_combined_period_report_revalidates_each_scope_without_a_full_table_subs
     assert len(pages) <= 2 and ('①' if missing_metric == 'preserved_body' else '第1项') in pages[0].extract_text()
     if missing_metric is False:
         assert '第3项' not in pages[0].extract_text() and '第3项' in pages[-1].extract_text()
+        assert '期间费用复核' in pages[0].extract_text()
     text = '\n'.join(page.extract_text() for page in pages)
     assert all(value in text for value in ['2026-01', '2026-02', '2026-03', '400.00', '1200.0' if query_case else '800.00', '600.00'])
     assert record.version_id in ''.join(text.split())

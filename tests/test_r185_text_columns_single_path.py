@@ -22,6 +22,9 @@ import warnings
 from pathlib import Path
 
 import pandas as pd
+import pytest
+
+from test_alert_scan_scope import alert_pg
 
 ROOT = Path(__file__).resolve().parents[1]
 TOOLS_SOURCE = (ROOT / "app" / "agents" / "tools.py").read_text(encoding="utf-8")
@@ -58,15 +61,30 @@ def _config() -> dict:
     }
 
 
-def _patch_data_leg(monkeypatch, frame) -> None:
-    """绕开数据集准入、Excel 与行级口径，只留「读帧 → 算名单 → 出答案」这一条路。"""
+@pytest.fixture
+def registered_sales_data(monkeypatch, tmp_path, alert_pg):
+    from app.agents.contracts import Principal
+    from app.storage import calculations, datasets
+    from app.storage.persistence import PostgresPersistenceAdapter
+
+    path = tmp_path / "部门销售.csv"
+    _frame().to_csv(path, index=False)
+    store = datasets.PostgresDatasetTableStore(connection_factory=alert_pg)
+    registry = datasets.DatasetRegistry(root=tmp_path, store=store)
+    principal = Principal.from_user({"id": "7", "username": "tester", "role": "manager", "department": "finance"})
+    record = registry.register(path, principal=principal)
+    monkeypatch.setattr(datasets, "dataset_registry", registry)
+    monkeypatch.setattr(calculations, "calculation_storage",
+                        calculations.CalculationStorage(PostgresPersistenceAdapter(alert_pg)))
+    return path, record.version_id, alert_pg
+
+
+def _patch_data_leg(monkeypatch, frame, path) -> None:
+    """用指定 dtype 的帧验证排名，计算仍登记到已存在的数据版本。"""
     import app.common.rbac as rbac
     import app.tools.excel as excel
     from app.agents import tools
-    from app.storage import datasets as dataset_storage
-
-    monkeypatch.setattr(tools, "_authorized_dataset_files", lambda config: ([("部门销售.xlsx", "p")], None))
-    monkeypatch.setattr(dataset_storage.DatasetRegistry, "get_active_by_filename", lambda self, filename: None)
+    monkeypatch.setattr(tools, "_authorized_dataset_files", lambda config: ([(path.name, path)], None))
     monkeypatch.setattr(tools, "_record_dataset_evidence", lambda config, filename, df: None)
     monkeypatch.setattr(excel, "load_excel", lambda path: frame)
     monkeypatch.setattr(
@@ -179,23 +197,32 @@ def test_the_grouping_branch_groups_by_a_text_column_it_can_now_see():
 # ==================== 3) 真产物：`_analyze_data` 的返回串 ====================
 
 
-def test_analyze_data_hands_the_employee_a_named_top_row_for_a_category_grouping_column(monkeypatch):
+def test_analyze_data_hands_the_employee_a_named_top_row_for_a_category_grouping_column(monkeypatch, registered_sales_data):
     """判据③的第二条腿：整条工具腿走通，员工问的那句拿到有名有姓的那一行。"""
     from app.agents.tools import _analyze_data
 
-    _patch_data_leg(monkeypatch, _frame("category"))
+    path, version_id, connect = registered_sales_data
+    _patch_data_leg(monkeypatch, _frame("category"), path)
 
     answer = _analyze_data(QUERY, _config())
 
     assert RANKING_LINE in answer, answer
     assert BLANK_NAME_PREVIEW not in answer, "又退化成连名字都没有的数据预览"
+    with connect() as connection:
+        completed = connection.execute(
+            "SELECT status, result FROM calculation_runs WHERE dataset_version_id=%s ORDER BY completed_at DESC LIMIT 1",
+            (version_id,),
+        ).fetchone()
+    assert completed["status"] == "completed"
+    assert any(RANKING_LINE in part for part in completed["result"]["answer"])
 
 
-def test_analyze_data_still_answers_for_a_plain_string_frame_without_borrowing_the_deprecated_channel(monkeypatch):
+def test_analyze_data_still_answers_for_a_plain_string_frame_without_borrowing_the_deprecated_channel(monkeypatch, registered_sales_data):
     """str 帧改前改后同一读数，但改后不再踩那条声明要撤的兼容通道 —— 这才是这枚单的未来那条腿。"""
     from app.agents.tools import _analyze_data
 
-    _patch_data_leg(monkeypatch, _frame("str"))
+    path, _, _ = registered_sales_data
+    _patch_data_leg(monkeypatch, _frame("str"), path)
 
     with warnings.catch_warnings(record=True) as caught:
         warnings.simplefilter("always")
@@ -236,8 +263,13 @@ def test_analyze_data_takes_its_text_columns_from_the_shared_export():
 
 
 def test_the_numeric_selection_line_is_still_the_untouched_number_selector():
-    """:1044 一字未动（判据①后半的形状侧）。"""
-    assert 'numeric_cols = df.select_dtypes(include=["number"]).columns.tolist()' in TOOLS_SOURCE
+    """排名只接收可加总的数值列，文字和比率不纳入合计。"""
+    import inspect
+    from app.agents.tools import _analyze_data
+
+    source = inspect.getsource(_analyze_data)
+    assert "df.select_dtypes(include=['number']).columns" in source
+    assert "if additive_metric(column)" in source
 
 
 def test_the_export_delegates_to_the_predicate_instead_of_reimplementing_it():

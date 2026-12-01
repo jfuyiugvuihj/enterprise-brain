@@ -278,6 +278,7 @@ def _one_foreign_document(monkeypatch, chat, tmp_path):
         "version": 1,
     }
     monkeypatch.setattr(chat, "current_documents", lambda *a, **k: [dict(row)])
+    monkeypatch.setattr(chat.retriever, "list_documents", lambda: [SOURCE_NAME])
     monkeypatch.setattr(
         chat,
         "list_document_versions",

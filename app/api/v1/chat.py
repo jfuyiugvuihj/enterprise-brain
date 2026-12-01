@@ -14,7 +14,7 @@ import sys
 import threading
 import itertools
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import aclosing
+from contextlib import aclosing, nullcontext
 from pathlib import Path
 from typing import Any, get_args
 
@@ -1130,7 +1130,25 @@ def _ensure_session(session_id: str, user_id: str = "") -> dict:
         return dict(row) if row else {"id": session_id, "title": "", "created_at": now, "updated_at": now}
 
 
-def _save_message(session_id: str, role: str, content: str, steps: list | None = None):
+_HISTORY_SOURCE_STEP = "history_document_source"
+
+
+def _steps_with_history_sources(steps, sources):
+    stored = list(steps or [])
+    for source in sources or ():
+        filename = str(source.get("source") or "").strip()
+        if not filename:
+            continue
+        reference = {"type": _HISTORY_SOURCE_STEP, "filename": filename,
+                     "document_version_id": source.get("document_version_id"),
+                     "index_version_id": source.get("index_version_id")}
+        if reference not in stored:
+            stored.append(reference)
+    return stored
+
+
+def _save_message(session_id: str, role: str, content: str, steps: list | None = None, *, sources=None):
+    steps = _steps_with_history_sources(steps, sources)
     now = datetime.now(_tz).isoformat()
     if not _session_database_available():
         session = _ensure_session(session_id)
@@ -1179,10 +1197,19 @@ def _save_queue_receipt(session_id: str, message_id, request_id: str, lane: str)
         conn.commit()
 
 
+def _settled_history_steps(previous, steps, sources):
+    if steps is None:
+        return _steps_with_history_sources(previous, sources)
+    retained_sources = [step for step in previous or [] if step not in steps
+                        and isinstance(step, dict) and step.get("type") == _HISTORY_SOURCE_STEP]
+    return _steps_with_history_sources([*steps, *retained_sources], sources)
+
+
 def _save_approval_answer(
-    session_id: str, content: str, steps: list | None = None, *, replace_notice: str | None = None
+    session_id: str, content: str | None, steps: list | None = None, *, replace_notice: str | None = None,
+    sources=None,
 ):
-    """Refresh this user turn's answer instead of appending its full body again."""
+    """Refresh this turn's answer and retain the last text when only steps settled."""
     now = datetime.now(_tz).isoformat()
     if not _session_database_available():
         rows = _MEM_SESSION_MESSAGES.get(session_id, [])
@@ -1192,19 +1219,20 @@ def _save_approval_answer(
             if row["role"] == "assistant":
                 if replace_notice is not None and row["content"] != replace_notice:
                     return
-                row["content"] = content
-                if steps is not None:
-                    row["steps"] = steps
+                if content is not None:
+                    row["content"] = content
+                if steps is not None or sources:
+                    row["steps"] = _settled_history_steps(row.get("steps"), steps, sources)
                 _MEM_SESSIONS[session_id]["updated_at"] = now
                 return
-        if replace_notice is None:
-            _save_message(session_id, "assistant", content, steps)
+        if replace_notice is None and content is not None:
+            _save_message(session_id, "assistant", content, steps, sources=sources)
         return
     with _sess_conn() as conn:
         # Lock the session so two approval completions cannot append competing answers.
         conn.execute("SELECT id FROM sessions WHERE id = %s FOR UPDATE", (session_id,))
         row = conn.execute(
-            "SELECT id, role, content FROM session_messages WHERE session_id = %s ORDER BY id DESC LIMIT 1",
+            "SELECT id, role, content, steps FROM session_messages WHERE session_id = %s ORDER BY id DESC LIMIT 1",
             (session_id,),
         ).fetchone()
         if replace_notice is not None and (
@@ -1212,16 +1240,24 @@ def _save_approval_answer(
         ):
             return
         if row and row["role"] == "assistant":
-            if steps is None:
+            content = row["content"] if content is None else content
+            if steps is None and not sources:
                 conn.execute("UPDATE session_messages SET content = %s WHERE id = %s", (content, row["id"]))
             else:
+                old_steps = row.get("steps")
+                if isinstance(old_steps, str):
+                    old_steps = json.loads(old_steps)
+                settled = _settled_history_steps(old_steps, steps, sources)
                 conn.execute("UPDATE session_messages SET content = %s, steps = %s WHERE id = %s",
-                    (content, json.dumps(steps, ensure_ascii=False), row["id"]))
-        else:
+                    (content, json.dumps(settled, ensure_ascii=False), row["id"]))
+        elif content is not None:
             conn.execute(
                 "INSERT INTO session_messages (session_id, role, content, steps, created_at) VALUES (%s, %s, %s, %s, %s)",
-                (session_id, "assistant", content, json.dumps(steps or [], ensure_ascii=False), now),
+                (session_id, "assistant", content,
+                 json.dumps(_steps_with_history_sources(steps, sources), ensure_ascii=False), now),
             )
+        else:
+            return
         conn.execute("UPDATE sessions SET updated_at = %s WHERE id = %s", (now, session_id))
         conn.commit()
 
@@ -1337,6 +1373,7 @@ def _upsert_document(
     size_bytes: int | None = None,
     parse_status: str = "pending",
     visibility: str = "private",
+    connection=None,
 ):
     """Keep the logical document row aligned with the version just stored.
 
@@ -1344,8 +1381,9 @@ def _upsert_document(
     a version has to be reassigned, and an owner that only ever reached the version
     table would leave the logical row permanently unattributed.
     """
-    _ensure_documents_table()
-    with _sess_conn() as conn:
+    if connection is None:
+        _ensure_documents_table()
+    with (nullcontext(connection) if connection is not None else _sess_conn()) as conn:
         conn.execute(
             "INSERT INTO documents (filename, classification, department, visibility, owner_id, size_bytes, parse_status) "
             "VALUES (%s, %s, %s, %s, %s, %s, %s) "
@@ -1366,7 +1404,8 @@ def _upsert_document(
                 parse_status,
             ),
         )
-        conn.commit()
+        if connection is None:
+            conn.commit()
 
 
 # ==================== 追问改写 ====================
@@ -2444,7 +2483,7 @@ def hitl_park_text(intr: dict) -> str:
     )
 
 
-def save_session_turn(session_id: str, content, *, role: str = "assistant") -> bool:
+def save_session_turn(session_id: str, content, *, role: str = "assistant", sources=None) -> bool:
     """把后台跑完的一轮补写进会话历史（判据三：历史里不许留空洞）。
 
     只在会话库真在的时候写。内存会话是每个进程私有的：worker 往自己的内存里补
@@ -2456,7 +2495,10 @@ def save_session_turn(session_id: str, content, *, role: str = "assistant") -> b
             f"[R37] 会话库不可用，后台轮次没能写回 session={session_id}"
         )
         return False
-    _save_message(session_id, role, str(content))
+    if sources:
+        _save_message(session_id, role, str(content), _steps_with_history_sources(None, sources))
+    else:
+        _save_message(session_id, role, str(content))
     return True
 
 
@@ -3258,6 +3300,9 @@ async def ask(request: AskRequest, http_request: FastAPIRequest = None):
         request.data_filename or request.document_filenames or requested_document_names(rewritten_msg)
     )
     cached = get_cached_answer(rewritten_msg, scope=answer_scope) if use_answer_cache else None
+    manifest = _cached_source_manifest(rewritten_msg, answer_scope) if cached else None
+    if cached and manifest and not _current_document_sources_allowed(manifest.values(), request_principal):
+        cached = None
     if cached and not _answer_body(cached):
         # R439：缓存里躺着一句只剩内部交接标记的条目——改前的树真产过（run9 的 data-09 交回
         # 15 个字，收尾把那句当终答写进了 ``cache_answer``），后来说不出这句话从哪来。
@@ -3271,7 +3316,9 @@ async def ask(request: AskRequest, http_request: FastAPIRequest = None):
         cached = None
     if cached:
         # 命中的答案同样落进会话历史，这一步与未命中路径的存档动作保持一致。
-        _save_message(thread_id, "assistant", cached)
+        _save_message(thread_id, "assistant", cached, _steps_with_history_sources(
+            None, manifest.values() if manifest else (),
+        ))
         # 命中不是这一轮算出来的：响应体要带得下这个事实，还要说得出它是几点生成的，
         # 不许伪装成实时答案。UI 用下面三个字段画"缓存结果"那张脸，后端只出字段不做样式。
         # 出处单独再读一次：get_cached_answer 这个函数名是既有测试的桩位，签名不动。
@@ -3286,8 +3333,6 @@ async def ask(request: AskRequest, http_request: FastAPIRequest = None):
         # cached-unknown（"没有再交出来源清单，是否改版无从核对"），绝不许画成
         # cached（已核对过，确实没改版）。清单是那一轮的证据快照，里面的 published_at
         # 是当年的读数，不刷新：今天这一版索引何时生效由 versions 端点说，两者各司其职。
-        manifest = _cached_source_manifest(rewritten_msg, answer_scope) if use_answer_cache else None
-
         async def cached_response():
             yield f"event: status\ndata: {json.dumps({'type': 'status', 'content': '📋 缓存命中，直接返回'}, ensure_ascii=False)}\n\n"
             await asyncio.sleep(0)
@@ -3693,7 +3738,9 @@ async def ask(request: AskRequest, http_request: FastAPIRequest = None):
                     break
 
                 terminal_event, terminal_status, terminal_error = _request_verdict(latest_agent_results, full_text, bool(intr))
-                _save_message(thread_id, "assistant", full_text, steps_log)
+                _collect_document_sources(latest_agent_results, source_rows)
+                _save_message(thread_id, "assistant", full_text,
+                              _steps_with_history_sources(steps_log, source_rows.values()))
                 saved = True
                 if full_text:
                     from app.common.cache import cache_answer
@@ -3705,9 +3752,7 @@ async def ask(request: AskRequest, http_request: FastAPIRequest = None):
                     # 还带 [cached] 标注——比空正文更难查。识别函数由 app/agents/nodes.py 自己提供，
                     # 与日志和拒交付用的是同一个，不在这再枚举一遍句子。
                     if use_answer_cache and not intr and not terminal_error and not is_offline_reply_text(full_text):
-                        cache_answer(rewritten_msg, full_text, scope=answer_scope)
-                        # 证据快照的写入排在下面发 sources 事件那一处：生效日期要先盖到行上，
-                        # 存下的与发出去的必须是同一批对象。这里只记"答案确实进缓存了"。
+                        # 正文与证据都准备好之后才开放缓存命中。
                         answer_cached = True
                     correction = {"type": "step", "tool": CORRECTION_STEP_TOOL,
                                   "label": CORRECTION_STEP_LABEL}
@@ -3768,8 +3813,10 @@ async def ask(request: AskRequest, http_request: FastAPIRequest = None):
                 # R154 判据②：出处行带生效日期；判据③：本轮答案进了缓存就把这份证据快照
                 # 一起存下，命中的那一轮才交得出来源清单。盖章先于存表，也先于发事件。
                 _stamp_source_publications(source_rows)
-                if answer_cached:
-                    _cache_source_manifest(rewritten_msg, answer_scope, source_rows)
+                if answer_cached and (
+                    not source_rows or _cache_source_manifest(rewritten_msg, answer_scope, source_rows)
+                ):
+                    cache_answer(rewritten_msg, full_text, scope=answer_scope)
                 yield canonical_sse_event(
                     "sources",
                     request_id=request_id,
@@ -4559,7 +4606,10 @@ async def approve(request: ApproveRequest, http_request: FastAPIRequest):
                 _complete_pending_steps(settled_steps, round(time.time() - start_time, 1), latest_agent_results)
                 for step in settled_steps:
                     yield sse_event("step", {"type": "step", **step})
-                _save_approval_answer(request.session_id, full_text, settled_steps)
+                if full_text or settled_steps:
+                    _collect_document_sources(latest_agent_results, source_rows)
+                    _save_approval_answer(request.session_id, full_text or None,
+                                          _steps_with_history_sources(settled_steps, source_rows.values()))
                 # 批准与拒绝都要闭合账面，否则面板会一直显示一条其实已经处理过的待办。
                 # refused 这一支对应 84af113「拒绝必须真的拒绝」的账面部分。
                 _decide_pending_approval(
@@ -4844,6 +4894,16 @@ def _cited_document_rows(content: str, catalog: list[dict]) -> list[dict]:
     return cited
 
 
+def _current_document_sources_allowed(sources, principal) -> bool:
+    catalog = {str(row.get("filename")): row for row in _history_catalog_rows()}
+    try:
+        scope = resolve_document_retrieval_scope(principal)
+    except RetrievalScopeError:
+        return False
+    return all((row := catalog.get(str(source.get("source") or ""))) is not None
+               and scope.allows(row) for source in sources)
+
+
 def _history_scope_face(messages, principal, session_id: str) -> tuple[list[dict], int]:
     """回读时把每一轮重新过一遍检索闸门（app/rag/filters.py 的 ``scope.allows``）。
 
@@ -4878,14 +4938,20 @@ def _history_scope_face(messages, principal, session_id: str) -> tuple[list[dict
     withheld = 0
     for message in messages:
         row = dict(message)
-        cited = (
-            _cited_document_rows(row.get("content"), catalog)
-            if row.get("role") == "assistant"
-            else []
-        )
+        steps = row.get("steps") or []
+        if row.get("role") == "assistant":
+            named = {str(step["filename"]) for step in steps if isinstance(step, dict)
+                     and step.get("type") == _HISTORY_SOURCE_STEP and step.get("filename")}
+            row["steps"] = [step for step in steps if not isinstance(step, dict)
+                            or step.get("type") != _HISTORY_SOURCE_STEP]
+            cited = _cited_document_rows(row.get("content"), catalog)
+            cited.extend(item for item in catalog if item.get("filename") in named and item not in cited)
+        else:
+            named, cited = set(), []
         blocked = [item for item in cited if scope is None or not scope.allows(item)]
         # A deleted source or unreadable catalog must not erase the permission check.
-        named = re.findall(r'《([^》]+\.(?:pdf|docx?|xlsx?|csv|txt|md))》', str(row.get("content") or ""), re.I)
+        named.update(re.findall(r'《([^》]+\.(?:pdf|docx?|xlsx?|csv|txt|md))》',
+                                str(row.get("content") or ""), re.I))
         missing_source = row.get("role") == "assistant" and any(
             not any(item.get("filename") == name for item in catalog) for name in named)
         if not blocked and not missing_source and not (data_denied and row.get("role") == "assistant"):
@@ -4898,7 +4964,10 @@ def _history_scope_face(messages, principal, session_id: str) -> tuple[list[dict
             {
                 "role": row.get("role"),
                 "created_at": row.get("created_at"),
-                "steps": [] if data_denied else row.get("steps") or [],
+                "steps": [] if data_denied else [
+                    {key: step[key] for key in ("tool", "label", "status", "elapsed") if key in step}
+                    for step in row.get("steps") or [] if isinstance(step, dict)
+                ],
                 "content": HISTORY_TURN_WITHHELD_TEXT,
                 "answer_withheld": True,
                 "withheld_reason": reason,
@@ -5174,6 +5243,7 @@ def _document_publication(
     department: str,
     scope: dict | None = None,
     retirement: bool = False,
+    chunk_rows: list[dict] | None = None,
 ) -> DocumentIndexPublication:
     """Describe one document version's index state in catalog coordinates.
 
@@ -5202,7 +5272,7 @@ def _document_publication(
             retirement=True,
             **shared,
         )
-    rows = _document_chunk_rows(filename)
+    rows = _document_chunk_rows(filename) if chunk_rows is None else chunk_rows
     return DocumentIndexPublication(
         filename=filename,
         version=int(version),
@@ -5255,6 +5325,57 @@ def _document_index_error(
             details={"filename": filename, "stage": stage},
         ).model_dump(),
     )
+
+
+def _publish_uploaded_document_pg(*, filename, version, owner_id, classification,
+                                  department, storage_path, written, content, existing):
+    from app.documents.catalog import _record_local_version, lock_latest_document_index_scope
+    from app.rag.pg_store import document_vector_rows
+
+    version_meta = None
+    outcome = None
+
+    def check_catalog(connection):
+        current = lock_latest_document_index_scope(connection, filename)
+        if (current is None) != (existing is None) or (current is not None and current[0] != version - 1):
+            raise IndexPublicationError("catalog", "document changed during upload")
+        if existing is not None and current != (
+            existing["version"], existing["classification"], existing.get("department") or "",
+            existing.get("visibility") or "private", existing.get("owner_id"),
+        ):
+            raise IndexPublicationError("catalog", "document scope changed during upload")
+        _upsert_document(filename, classification, department, owner_id, size_bytes=written,
+                         parse_status="ready", connection=connection)
+        if current is None and lock_latest_document_index_scope(connection, filename) is not None:
+            raise IndexPublicationError("catalog", "another upload registered this document")
+
+    def publish(connection):
+        nonlocal version_meta, outcome
+        version_meta = record_document_version(
+            filename, classification, department, storage_path, version=version, owner_id=owner_id,
+            size_bytes=written, parse_status="ready", index_status=INDEX_STATUS_INDEXED,
+            connection=connection,
+        )
+        rows = document_vector_rows(filename=filename, connection=connection)
+        expected_hash = retriever._file_hash(content)
+        if not rows or any(row["hash"] != expected_hash for row in rows):
+            raise IndexPublicationError("chunks", "indexed content differs from the upload")
+        publication = _document_publication(
+            filename=filename, version=version, owner_id=owner_id,
+            classification=classification, department=department,
+            scope=_document_resource_scope(filename, version_meta), chunk_rows=rows,
+        )
+        outcome = index_publisher().apply(publication, connection=connection)
+
+    added, message = retriever.add_document(filename, content, classification, department,
+                                           before_write=check_catalog, commit_with=publish)
+    if not added:
+        return False, message, None, None
+    try:
+        _record_local_version(version_meta)
+    except OSError as exc:
+        logger.warning(f"[Docs] PG upload committed; local catalog mirror update failed: {type(exc).__name__}")
+    return True, message, version_meta, outcome.as_dict()
 
 
 def _unpublished_index_outcome(filename: str, version: int, reason: str) -> dict:
@@ -5503,8 +5624,9 @@ async def upload_document(file: UploadFile = File(...),
             status_code=400, detail=getattr(exc, "code", None) or "unsupported_file"
         ) from exc
 
+    atomic_upload = isinstance(retriever, DocumentRetriever) and catalog_database_available()
+    existing = latest_document_version(inspection.display_filename) if request is not None or atomic_upload else None
     if request is not None:
-        existing = latest_document_version(inspection.display_filename)
         if existing is not None:
             authorize_request(
                 request,
@@ -5633,21 +5755,32 @@ async def upload_document(file: UploadFile = File(...),
             index_metrics=eligibility.metrics,
         )
 
+    version_meta = index_publication = None
     try:
-        ok, msg = await asyncio.to_thread(
-            retriever.add_document,
-            inspection.display_filename,
-            content,
-            classification,
-            department or None,
-        )
+        if atomic_upload:
+            ok, msg, version_meta, index_publication = await asyncio.to_thread(
+                _publish_uploaded_document_pg, filename=inspection.display_filename, version=next_version,
+                owner_id=owner_id, classification=classification, department=department,
+                storage_path=file_path, written=written, content=content, existing=existing,
+            )
+        else:
+            ok, msg = await asyncio.to_thread(
+                retriever.add_document, inspection.display_filename, content, classification, department or None,
+            )
+    except IndexPublicationError as exc:
+        storage_path.unlink(missing_ok=True)
+        logger.exception(f"[Docs] index publication rolled back: {inspection.display_filename}")
+        raise _document_index_error(
+            inspection.display_filename, exc.stage,
+            "index publication failed; the last published version was kept",
+        ) from exc
     except Exception as exc:
         logger.exception(f"[Docs] index failed: {file.filename}")
         if os.path.exists(file_path):
             os.remove(file_path)
         raise HTTPException(status_code=500, detail="document_index_failed") from exc
 
-    if ok:
+    if ok and index_publication is None:
         version_meta = _record_uploaded_version(
             principal=principal,
             owner_id=owner_id,
@@ -5681,6 +5814,7 @@ async def upload_document(file: UploadFile = File(...),
                 exc.stage,
                 "index publication failed; the stored file and its catalog row remain",
             ) from exc
+    if ok:
         from app.agents.tools import rebuild_bm25
         rebuild_future = _executor.submit(rebuild_bm25)
         rebuild_future.add_done_callback(
@@ -6373,6 +6507,30 @@ async def queue_status(request_id: str, request: FastAPIRequest):
                 queue, request_id, payload, status, owner_user_id=task_owner_user_id
             )
         )
+        from app.storage.calculations import calculation_storage
+
+        sources = readout.get("sources") or []
+        document_denied = sources and not _current_document_sources_allowed(sources, caller)
+        try:
+            data_denied = caller is None or await asyncio.to_thread(
+                calculation_storage.turn_access_denied, caller, str(payload.get("session_id") or ""), request_id,
+            )
+        except Exception as exc:
+            logger.warning("Queue calculation permissions could not be checked: %s", type(exc).__name__)
+            data_denied = True
+        if document_denied or data_denied:
+            record_audit(caller, ACTION_VIEW, "denied", request_id, "source_scope_denied")
+            # Preserve the task outcome so the UI can settle the poll without exposing
+            # the earlier answer, evidence or a handle to continue the task.
+            readout.pop("claims", None)
+            readout.pop("claims_error", None)
+            readout.pop("data_filename", None)
+            readout.update(
+                result=HISTORY_TURN_WITHHELD_TEXT, answer_present=False,
+                answer_is_park_notice=False, sources_present=False, sources=[],
+                scope_reason_code="source_scope_denied", sources_error="",
+                approval=None, terminal_note=HISTORY_TURN_WITHHELD_TEXT,
+            )
     elif status == "queued":
         readout["position"] = queue.position(request_id)
     elif status == reliable_queue.DEAD_STATUS:

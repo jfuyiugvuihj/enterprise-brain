@@ -76,8 +76,9 @@ def test_resource_policy_rejects_unknown_resource_scope_classification():
 def test_resource_owner_can_view_own_low_clearance_resource():
     user = principal("staff", "finance", "alice")
     resource = {"classification": 1, "department": "hr", "owner_id": user.user_id}
-    assert authorize_resource(user, resource, action=ACTION_VIEW)
+    assert not authorize_resource(user, resource, action=ACTION_VIEW)
     assert not authorize_resource(user, resource, action=ACTION_ANALYZE)
+    assert authorize_resource(user, {**resource, "department": "finance"}, action=ACTION_VIEW)
 
 
 def test_admin_can_delete_and_staff_is_denied_with_audit_event():

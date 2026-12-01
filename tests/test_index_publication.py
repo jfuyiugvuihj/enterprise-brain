@@ -10,7 +10,7 @@ def test_index_registry_publishes_validated_version_and_rolls_back(tmp_path):
     first = registry.create_version(
         index_id="knowledge-base",
         source_version_id="document:v1",
-        backend="chroma",
+        backend="pgvector",
         chunk_count=3,
         checksum="a" * 64,
     )
@@ -36,7 +36,7 @@ def test_index_registry_rejects_unvalidated_or_invalid_versions(tmp_path):
     version = registry.create_version(
         index_id="knowledge-base",
         source_version_id="document:v1",
-        backend="chroma",
+        backend="pgvector",
         chunk_count=0,
         checksum="c" * 64,
     )
@@ -54,7 +54,7 @@ def test_a_retirement_version_publishes_zero_chunks_and_supersedes_the_current(t
     current = registry.create_version(
         index_id="document:policy.txt",
         source_version_id="policy.txt|v1",
-        backend="chroma",
+        backend="pgvector",
         chunk_count=3,
         checksum="d" * 64,
     )
@@ -63,7 +63,7 @@ def test_a_retirement_version_publishes_zero_chunks_and_supersedes_the_current(t
     tombstone = registry.create_version(
         index_id="document:policy.txt",
         source_version_id="policy.txt|v1",
-        backend="chroma",
+        backend="pgvector",
         chunk_count=0,
         checksum="e" * 64,
         retirement=True,
@@ -83,7 +83,7 @@ def test_a_retirement_version_may_not_carry_chunks(tmp_path):
         registry.create_version(
             index_id="document:policy.txt",
             source_version_id="policy.txt|v1",
-            backend="chroma",
+            backend="pgvector",
             chunk_count=2,
             checksum="f" * 64,
             retirement=True,
@@ -97,7 +97,7 @@ def test_discard_forgets_a_version_that_never_published(tmp_path):
     building = registry.create_version(
         index_id="document:policy.txt",
         source_version_id="policy.txt|v1",
-        backend="chroma",
+        backend="pgvector",
         chunk_count=1,
         checksum="a" * 64,
     )
@@ -124,7 +124,7 @@ def test_the_publisher_rolls_back_when_a_later_step_fails(tmp_path, monkeypatch)
     first = registry.create_version(
         index_id=index_id,
         source_version_id="policy.txt|v1",
-        backend="chroma",
+        backend="pgvector",
         chunk_count=2,
         checksum="a" * 64,
     )

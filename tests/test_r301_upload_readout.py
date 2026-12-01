@@ -374,6 +374,7 @@ def test_the_reading_survives_a_real_http_round_trip(monkeypatch, tmp_path):
     from fastapi import FastAPI
     from fastapi.testclient import TestClient
 
+    from app.agents.contracts import Principal
     from app.agents import tools
     from app.api.v1 import chat
 
@@ -382,6 +383,12 @@ def test_the_reading_survives_a_real_http_round_trip(monkeypatch, tmp_path):
     monkeypatch.setattr(tools, "rebuild_bm25", lambda: None)
     probe = FastAPI()
     probe.include_router(chat.router, prefix="/api/v1")
+
+    @probe.middleware("http")
+    async def authenticated_upload(request, call_next):
+        request.state.principal = Principal.from_user({"id": "r301", "username": "r301", "role": "manager", "department": "finance"})
+        return await call_next(request)
+
     client = TestClient(probe)
 
     with _quiet_parser_warnings():

@@ -268,9 +268,7 @@ def _text_bodies(body: str) -> list:
 
 def _seed_screen(text: str) -> None:
     """把"屏上此刻的那一份正文"写成会话历史里最后一条 assistant 行（挂起轮交回的那一行）。"""
-    chat._MEM_SESSION_MESSAGES.setdefault(SESSION_ID, []).append(
-        {"role": "assistant", "content": text}
-    )
+    chat._save_message(SESSION_ID, "assistant", text)
 
 
 # ==================== 判据①：两跑道各一枚形参 + 各一枚注册语句 ====================
@@ -321,7 +319,7 @@ def _captured_config(monkeypatch, *, approved: bool, **kwargs) -> dict:
     monkeypatch.setattr(orchestrator, "_cancellable_stream", fake_stream)
     monkeypatch.setattr(orchestrator, "check_interrupt", lambda _tid: None)
     monkeypatch.setattr(
-        orchestrator.multi_agent_graph, "update_state", lambda *_a, **_k: None, raising=False
+        orchestrator.multi_agent_graph, "update_state", lambda config, *_a, **_k: config
     )
     list(orchestrator.run_interrupt_stream("thread-r524", approved, {"username": "tester"}, **kwargs))
     return captured.get("configurable") or {}

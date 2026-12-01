@@ -138,11 +138,17 @@ def test_every_tiers_scope_still_comes_out_of_the_product_function(
     """
     tier = _tier_by_label(evidence["arms"]["sandbox"], spec["label"])
     scope = _scope_resolver()(_principal(spec))
-    assert dict(scope.filters) == tier["filters"], spec["label"]
     assert sorted(scope.classification_levels) == tier["levels"], spec["label"]
     assert (None if scope.departments is None else sorted(scope.departments)
             ) == tier["departments"], spec["label"]
     assert scope.reason_code == tier["scope_reason"], spec["label"]
+    from app.rag.retriever import metadata_matches
+
+    for department in (*_r59c().DEPARTMENTS, "other-department"):
+        for level in _r59c().CLASSIFICATIONS:
+            for visibility in ("private", "enterprise_shared"):
+                row = {"department": department, "classification": level, "visibility": visibility}
+                assert metadata_matches(row, scope.filters) == scope.allows(row), (spec["label"], row)
 
 
 @pytest.mark.parametrize("spec", _r59c().PRINCIPALS, ids=lambda item: item["label"])
@@ -327,7 +333,7 @@ def test_counter_evidence_bypassed_predicate_reports_breaches(evidence: dict) ->
         for read in tier["reads"]:
             read["scoped"] = copy.deepcopy(read["unscoped"])
     baseline = lib.judge(evidence)
-    assert baseline["status"] != lib.STATUS_RED
+    assert baseline["arms"][lib.ARM_SANDBOX]["status"] != lib.STATUS_RED
     verdict = lib.judge(poisoned)
     assert verdict["status"] == lib.STATUS_RED, verdict["why"]
     by_label = {cell["label"]: cell for cell in verdict["arms"][lib.ARM_SANDBOX]["tiers"]}
@@ -361,7 +367,7 @@ def test_counter_evidence_homogeneous_labels_lose_selectivity(evidence: dict) ->
     pool_labels["r59c_distinct_pairs"] = 0
 
     verdict = lib.judge(flat)
-    assert verdict["status"] == lib.STATUS_NOT_MEASURED, verdict["why"]
+    assert verdict["arms"][lib.ARM_SANDBOX]["status"] == lib.STATUS_NOT_MEASURED, verdict["why"]
     assert verdict["measured_cells"] == []
     for cell in verdict["arms"][lib.ARM_SANDBOX]["tiers"]:
         assert cell["cell"] == lib.CELL_VACUOUS, (cell["label"], cell["cell"])

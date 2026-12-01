@@ -1,6 +1,6 @@
 """R50 判据① 增量：库里已有 N 篇时改 1 篇，只许重嵌那一篇。
 
-这里的向量库是真的 chromadb（tmp_path 下独立 PersistentClient），分块用 DocumentRetriever
+向量库使用独立 PostgreSQL 与 PGVector，分块用 DocumentRetriever
 自己的 splitter，写库走 add_document 那条 R21 闸门，一个字都没绕。被替换的只有
 OllamaEmbeddings._call_api 这一个出网点：它返回按文档名定轴的 one-hot 向量，同一篇的每块
 向量相同、不同篇互相正交，所以"这一篇在不在结果里"是可数的事实，不是余弦距离的噪声。
@@ -19,6 +19,7 @@ from pathlib import Path
 import time
 
 import pytest
+from test_alert_scan_scope import alert_pg
 
 from app.rag import indexing as indexing_module
 from app.rag import retriever as retriever_module
@@ -39,8 +40,8 @@ from app.rag.indexing import (
 )
 from app.rag.retriever import DocumentRetriever
 
-MODEL = retriever_module.EMBED_MODEL
-WIDTH = retriever_module.EMBEDDING_DIM
+MODEL = "isolated-alert-test"
+WIDTH = 8
 QUERY_PREFIX = "查询："
 
 #: 每篇文档占一个轴。文档正文里带着自己的名字，所以"这一条属于哪一篇"能从文本本身读出来。
@@ -79,7 +80,9 @@ def _body(marker: str, segments: int) -> str:
 class _Brain:
     """一个用例一套临时向量库、一份临时索引元数据、一本会数数的 embedding 桩。"""
 
-    def __init__(self, tmp_path, monkeypatch, *, fixed_scope=True):
+    def __init__(self, tmp_path, monkeypatch, connect, *, fixed_scope=True):
+        from urllib.parse import quote
+
         self.documents: list[str] = []
         self.probe_calls = 0
         self.query_calls: list[str] = []
@@ -87,6 +90,14 @@ class _Brain:
         self.probe_text = _command().PROBE_TEXT
         monkeypatch.setenv("EMBEDDING_MODEL", MODEL)
         monkeypatch.setenv("EMBEDDING_DIMENSION", str(WIDTH))
+        monkeypatch.setattr(retriever_module, "EMBEDDING_DIM", WIDTH)
+        with connect() as connection:
+            info = connection.info
+            monkeypatch.setenv("DATABASE_URL",
+                f"postgresql://{quote(info.user, safe='')}:{quote(info.password, safe='')}"
+                f"@{info.host}:{info.port}/{info.dbname}")
+            connection.execute("TRUNCATE chunk_vectors")
+            connection.execute("UPDATE vector_scope SET embedding_model = %s", (MODEL,))
         monkeypatch.delenv(indexing_module.INDEX_METADATA_ENV, raising=False)
         brain = self
 
@@ -103,7 +114,7 @@ class _Brain:
         monkeypatch.setattr(retriever_module.OllamaEmbeddings, "_call_api", fake_call_api)
         self.dir = tmp_path / "docs"
         self.dir.mkdir()
-        self.retriever = DocumentRetriever(chroma_dir=str(tmp_path / "chroma"))
+        self.retriever = DocumentRetriever(activity_prior=lambda: {}, engagement_prior=lambda: {})
         self.registry = IndexRegistry(
             tmp_path / "index-versions.json", scope=self.scope if fixed_scope else None
         )
@@ -192,8 +203,8 @@ class _Brain:
 
 
 @pytest.fixture
-def brain(tmp_path, monkeypatch):
-    return _Brain(tmp_path, monkeypatch)
+def brain(tmp_path, monkeypatch, alert_pg):
+    return _Brain(tmp_path, monkeypatch, alert_pg)
 
 
 @pytest.fixture
@@ -385,6 +396,8 @@ def test_the_plan_asks_the_one_configured_reader_and_no_second_one(tmp_path, mon
     这里刻意用 scope=None 建 IndexRegistry：应用侧声明入口（R90a）之后，注册表每次问的都是
     configured_embedding_scope()，测试把它和规划器对一遍，确认规划器没有第二套读法。
     """
+    monkeypatch.setenv("EMBEDDING_MODEL", MODEL)
+    monkeypatch.setenv("EMBEDDING_DIMENSION", str(WIDTH))
     scope = configured_embedding_scope()
     registry = IndexRegistry(tmp_path / "indexes.json")
     plan = plan_index_refresh(
@@ -473,13 +486,11 @@ def test_a_version_that_never_recorded_a_profile_is_not_treated_as_a_match(tmp_p
     assert plan.rebuild_documents == 1
 
 
-def test_a_rebuilt_version_is_still_bound_to_the_profile_and_keeps_its_predecessor(library, monkeypatch):
-    """版本绑定 model+width 的既有语义没动：换 profile 重嵌，新版本记新 profile，旧版本留档。
-
-    注册表按重建命令自己的方式重建（同一份 metadata 文件，scope 取 configured_embedding_scope()），
-    断言的因此是线上真实那一条声明路径，不是测试里凑出来的第二套读法。
-    """
+def test_a_profile_mismatch_leaves_the_current_index_and_vectors_intact(library, monkeypatch):
+    """An existing PGVector database refuses a different model while keeping its current version."""
     old = library.registry.current(document_index_id("alpha.txt"))
+    old_chunks = library.retriever.document_chunks("alpha.txt")
+    assert old_chunks
     monkeypatch.setenv("EMBEDDING_MODEL", "some-other-embedder")
     moved = configured_embedding_scope()
     registry = IndexRegistry(library.registry.metadata_path, scope=moved)
@@ -497,13 +508,11 @@ def test_a_rebuilt_version_is_still_bound_to_the_profile_and_keeps_its_predecess
         incremental=True,
     )
 
-    assert report["rebuilt"] == 1
-    current = registry.current(document_index_id("alpha.txt"))
-    assert (current.embedding_model, current.dimension) == ("some-other-embedder", WIDTH)
-    assert current.index_version_id != old.index_version_id
-    history = registry.history(document_index_id("alpha.txt"))
-    assert [version.status for version in history] == ["superseded", "published"]
-    assert history[0].index_version_id == old.index_version_id
+    assert report["rebuilt"] == 0 and report["failed"] == 1
+    assert report["documents"][0]["reason"].startswith("delete_failed")
+    assert registry.current(document_index_id("alpha.txt")).index_version_id == old.index_version_id
+    monkeypatch.setenv("EMBEDDING_MODEL", MODEL)
+    assert library.retriever.document_chunks("alpha.txt") == old_chunks
 
 # ==================== 单文档增量的耗时：分母不含模型推理 ====================
 

@@ -1350,25 +1350,35 @@ class DocumentRetriever:
             mirror.rollback()
 
     def add_document(self, filename: str, content: str, classification: int = 1,
-                     department: str = "", visibility: str = "private", *, before_commit=None) -> tuple[bool, str]:
+                     department: str = "", visibility: str = "private", *, before_commit=None,
+                     force_reembed: bool = False, before_write=None, commit_with=None,
+                     publish_unchanged: bool = False) -> tuple[bool, str]:
         from app.rag import pg_store
         new_hash = self._file_hash(content)
         old_rows = pg_store.document_vector_rows(filename=filename)
-        if old_rows and str(old_rows[0].get("hash") or "") == new_hash:
+        unchanged = not force_reembed and bool(old_rows) and str(old_rows[0].get("hash") or "") == new_hash
+        if unchanged and not publish_unchanged:
             return False, "文件内容未变化，已跳过"
-        chunks = self.splitter.split_text(content)
-        if not chunks:
+        chunks = [] if unchanged else self.splitter.split_text(content)
+        if not unchanged and not chunks:
             return False, "文档内容为空"
-        embeddings = self.embedding.embed_documents(chunks)
-        assert_writable_embeddings(embeddings, len(chunks), cause=self._embedding_failure_reason())
+        if not unchanged:
+            embeddings = self.embedding.embed_documents(chunks)
+            assert_writable_embeddings(embeddings, len(chunks), cause=self._embedding_failure_reason())
         ids = [f"{filename}_{i}" for i in range(len(chunks))]
         metadatas = [{"filename": filename, "chunk_index": i, "hash": new_hash,
                       "classification": int(classification), "department": department or "",
                       "visibility": str(visibility or "private")}
                      for i in range(len(chunks))]
-        old_ids = [r["vector_id"] for r in old_rows]
+        old_ids = [] if unchanged else [row["vector_id"] for row in old_rows]
         transaction = self._open_vector_mirror()
         try:
+            if before_write is not None:
+                before_write(transaction.connection)
+                if not unchanged:
+                    old_ids = [row["vector_id"] for row in pg_store.document_vector_rows(
+                        filename=filename, connection=transaction.connection
+                    )]
             if old_ids:
                 transaction.delete(ids=old_ids)
             for start, end in self._batch_ranges(len(chunks), 2000):
@@ -1376,12 +1386,17 @@ class DocumentRetriever:
                                   embeddings[start:end], mirror=transaction)
             if before_commit is not None:
                 before_commit(transaction.connection)
-            transaction.commit()
+            if commit_with is None:
+                transaction.commit()
+            else:
+                commit_with(transaction.connection)
         except Exception:
             transaction.rollback()
             raise
         finally:
             transaction.close()
+        if unchanged:
+            return False, "文件内容未变化，已跳过"
         self._note_hot_delete(old_ids)
         logger.info(f"PGVector 已索引文档: {filename} → {len(chunks)} 块")
         return True, f"已添加 {len(chunks)} 个文本块"

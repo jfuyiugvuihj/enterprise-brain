@@ -119,17 +119,16 @@ def test_the_two_columns_are_the_tail_of_the_record_and_of_the_insert():
 
 
 def test_the_bytes_on_disk_the_manifest_and_the_loader_are_one_document():
-    """行尾不许改数字：本件按 LF 落盘，归一前后必须同一个 sha256。"""
+    """Windows 检出和 LF 检出的迁移必须和清单使用同一校验和。"""
     raw = PATH.read_bytes()
     normalized = raw.replace(b"\r\n", b"\n")
     text = PATH.read_text(encoding="utf-8")
     manifest = json.loads((MIGRATIONS_DIR / "manifest.json").read_text(encoding="utf-8"))
 
-    assert raw.count(b"\r") == 0, "0015 按 LF 落盘：混进 CR 会让 manifest 的 sha256 与磁盘脱钩"
-    assert raw == normalized
+    assert b"\r" not in normalized, "迁移文本不得含孤立的 CR"
     assert normalized.endswith(b"\n") and not normalized.endswith(b"\n\n")
-    assert sha256(raw).hexdigest() == sha256(text.encode("utf-8")).hexdigest()
-    assert manifest[FILENAME] == _migration().checksum == sha256(raw).hexdigest()
+    assert sha256(normalized).hexdigest() == sha256(text.encode("utf-8")).hexdigest()
+    assert manifest[FILENAME] == _migration().checksum == sha256(normalized).hexdigest()
     assert discover_migrations() == MIGRATIONS
 
 

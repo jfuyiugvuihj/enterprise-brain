@@ -66,7 +66,7 @@ def test_a_dirty_tree_is_never_reported_as_a_match() -> None:
 def test_source_dirs_stay_in_step_with_what_the_dockerfile_copies() -> None:
     """A new COPY that the checker ignores would make it certify images missing code."""
     text = DOCKERFILE.read_text(encoding="utf-8")
-    copied = set(re.findall(r"^COPY (?:--\S+\s+)(\S+) ", text, re.MULTILINE))
+    copied = set(re.findall(r"^COPY (?![^\n]*--from=)(?:--\S+\s+)*(\S+) ", text, re.MULTILINE))
     directories = {name for name in copied if Path(name).is_dir() or "." not in name}
     assert set(prov.SOURCE_DIRS) == directories, (
         "SOURCE_DIRS and the Dockerfile source COPYs drifted apart: "
@@ -76,7 +76,7 @@ def test_source_dirs_stay_in_step_with_what_the_dockerfile_copies() -> None:
 
 def test_file_inputs_cover_everything_copied_outside_the_source_dirs() -> None:
     text = DOCKERFILE.read_text(encoding="utf-8")
-    loose = {name for name in re.findall(r"^COPY (?:--\S+\s+)*([^ ]+) ", text, re.MULTILINE)
+    loose = {name for name in re.findall(r"^COPY (?![^\n]*--from=)(?:--\S+\s+)*(\S+) ", text, re.MULTILINE)
              if "." in name or "/" in name and not name.startswith(("app", "scripts", "deploy", "migrations"))}
     listed = set(prov.FILE_INPUTS) | set(prov.SOURCE_DIRS)
     assert loose <= listed, "COPY list names " + str(sorted(loose - listed)) + " which the checker never compares"

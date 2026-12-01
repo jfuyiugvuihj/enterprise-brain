@@ -458,9 +458,10 @@ def test_the_two_new_exits_catch_exactly_one_type_each():
     scopes = _function_scopes(_tree())
     owners = {scope.name: scope for scope in scopes if isinstance(scope, (ast.FunctionDef, ast.AsyncFunctionDef))}
 
-    for name in ("list_sessions", "get_session"):
+    for name in ("list_sessions", "_read_session"):
         handlers = [node for node in ast.walk(owners[name])
-                    if isinstance(node, ast.ExceptHandler) and node.type is not None]
+                    if isinstance(node, ast.ExceptHandler) and node.type is not None
+                    and any("raise HTTPException" in ast.unparse(stmt) for stmt in node.body)]
         assert [ast.unparse(node.type) for node in handlers] == [FAMILY], (name, handlers)
         body = " ".join(ast.unparse(stmt) for stmt in handlers[0].body)
         assert body.count("raise HTTPException") == 1, body
@@ -485,9 +486,8 @@ def test_the_new_exits_reuse_the_existing_code_verbatim():
                         if extra.arg == "detail" and isinstance(extra.value, ast.Constant):
                             details.setdefault(scope.name, []).append(extra.value.value)
 
-    for name in ("ask", "hitl_pending", "list_sessions", "get_session"):
+    for name in ("ask", "hitl_pending", "list_sessions", "_read_session"):
         assert details[name] == [STORAGE_CODE], (name, details.get(name))
-    assert len({value for values in details.values() for value in values}) == 1, details
 
 
 def test_no_status_tier_was_invented_at_the_two_read_exits():

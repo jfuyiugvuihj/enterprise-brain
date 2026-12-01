@@ -64,7 +64,7 @@ def dataset_store(monkeypatch, tmp_path):
         from app.agents.contracts import Principal
 
         path = tmp_path / filename
-        path.write_text("department,revenue\nfinance,100\n", encoding="utf-8")
+        path.write_text(f"department,revenue\n{department},100\n", encoding="utf-8")
         record = registry.register(path, principal=Principal.from_user(_account(owner, department)))
         return record.dataset_id
 
@@ -127,7 +127,7 @@ def test_both_delete_paths_are_published(client):
 def test_the_owner_deletes_a_dataset_and_its_bytes_go_with_it(client, account, dataset_store):
     from app.api.v1 import data
 
-    account("finance-manager", "finance")
+    account("finance-manager", "finance", role="admin")
     dataset_id = dataset_store("finance.csv", "finance-manager")
 
     response = client.delete("/api/v1/data-files/finance.csv", headers=_headers("finance-manager"))
@@ -147,7 +147,7 @@ def test_the_owner_deletes_a_dataset_and_its_bytes_go_with_it(client, account, d
 
 
 def test_a_retired_dataset_frees_its_filename_for_a_fresh_upload(client, account, dataset_store):
-    account("finance-manager", "finance")
+    account("finance-manager", "finance", role="admin")
     dataset_store("budget.csv", "finance-manager")
     client.delete("/api/v1/data-files/budget.csv", headers=_headers("finance-manager"))
 
@@ -195,7 +195,7 @@ def test_a_staff_member_in_the_same_department_may_not_delete_a_peers_dataset(cl
 
 
 def test_an_unknown_or_already_deleted_dataset_answers_404(client, account, dataset_store):
-    account("finance-manager", "finance")
+    account("finance-manager", "finance", role="admin")
     dataset_store("gone.csv", "finance-manager")
 
     assert client.delete("/api/v1/data-files/never-uploaded.csv", headers=_headers("finance-manager")).status_code == 404
@@ -216,7 +216,7 @@ def test_the_dataset_delete_is_audited_with_what_it_removed(client, account, dat
     from app.api.v1 import data
 
     events = _capture(monkeypatch, data)
-    account("finance-manager", "finance")
+    account("finance-manager", "finance", role="admin")
     dataset_id = dataset_store("audit.csv", "finance-manager")
 
     client.delete("/api/v1/data-files/audit.csv", headers=_headers("finance-manager"))
@@ -236,7 +236,7 @@ def test_bytes_that_cannot_be_removed_are_reported_and_the_row_stays_retryable(c
     from app.api.v1 import data
 
     events = _capture(monkeypatch, data)
-    account("finance-manager", "finance")
+    account("finance-manager", "finance", role="admin")
     dataset_id = dataset_store("locked.csv", "finance-manager")
 
     def refuse(path):
@@ -278,7 +278,7 @@ def test_the_chart_route_still_refuses_a_departmentless_owner_with_the_same_cons
 
 
 def test_the_owner_deletes_their_artifact_and_the_bytes_and_the_listing_follow(client, account, artifact_store):
-    account("owner-a", "finance")
+    account("owner-a", "finance", role="admin")
     artifact = artifact_store("chart-a.png", "owner-a")
 
     response = client.delete(f"/api/v1/artifacts/{artifact.artifact_id}", headers=_headers("owner-a"))
@@ -318,7 +318,7 @@ def test_an_administrator_retires_another_accounts_artifact_without_new_grants(c
 
 
 def test_an_unknown_or_retired_artifact_answers_404(client, account, artifact_store):
-    account("owner-d", "finance")
+    account("owner-d", "finance", role="admin")
     artifact = artifact_store("chart-d.png", "owner-d")
 
     assert client.delete("/api/v1/artifacts/00000000000000000000000000000000", headers=_headers("owner-d")).status_code == 404
@@ -339,7 +339,7 @@ def test_the_artifact_delete_is_audited_as_a_completion(client, account, artifac
     from app.api.v1 import artifacts as artifacts_api
 
     events = _capture(monkeypatch, artifacts_api)
-    account("owner-f", "finance")
+    account("owner-f", "finance", role="admin")
     artifact = artifact_store("chart-f.png", "owner-f")
 
     client.delete(f"/api/v1/artifacts/{artifact.artifact_id}", headers=_headers("owner-f"))
@@ -356,7 +356,7 @@ def test_a_registry_that_refuses_to_retire_is_reported_after_the_bytes_are_gone(
     from app.api.v1 import artifacts as artifacts_api
 
     events = _capture(monkeypatch, artifacts_api)
-    account("owner-g", "finance")
+    account("owner-g", "finance", role="admin")
     artifact = artifact_store("chart-g.png", "owner-g")
     monkeypatch.setattr(artifact_store.registry, "soft_delete", lambda artifact_id: False)
 

@@ -27,6 +27,7 @@ import inspect
 import json
 import logging
 import time
+from threading import Event
 
 from app.agents import nodes, orchestrator
 from app.agents.contracts import Principal
@@ -143,27 +144,23 @@ def _harness(monkeypatch, tmp_path, answers, publish=None):
 
         return asyncio.run(consume())
 
-    def ask_timed(principal=None, message=QUESTION, session_id="sess-r149-timed"):
-        """逐帧记录到达时刻：判据⑤ 要的是"片早于终答"，这只能靠时间戳证。"""
-
+    def ask_wire(principal=None, message=QUESTION, session_id="sess-r149-wire", on_frame=None):
         async def consume():
-            started = time.monotonic()
-            rows = []
-            async for chunk in response.body_iterator:
-                if isinstance(chunk, bytes):
-                    chunk = chunk.decode("utf-8")
-                rows.append((time.monotonic() - started, chunk))
-            return {"frames": rows, "wall": time.monotonic() - started}
-
-        response = asyncio.run(
-            chat.ask(
+            response = await chat.ask(
                 chat.AskRequest(message=message, session_id=session_id),
                 http_request=_http_request(principal or _principal()),
             )
-        )
+            rows = []
+            async for chunk in response.body_iterator:
+                frame = chunk.decode("utf-8") if isinstance(chunk, bytes) else chunk
+                rows.append(frame)
+                if on_frame:
+                    on_frame(frame)
+            return "".join(rows)
+
         return asyncio.run(consume())
 
-    return ask, ask_timed, remaining, seen
+    return ask, ask_wire, remaining, seen
 
 
 def _piece(text):
@@ -401,30 +398,40 @@ def test_the_piece_branch_contains_no_sleep_or_throttle():
     )
 
 
-def test_piece_frames_reach_the_wire_while_the_run_is_still_open(monkeypatch, tmp_path):
-    """上游每片之间停 0.5 s：收端要是把片攒到收尾一起发，帧间距会全成 0；要是自己加了
-    节流，帧间距会明显大于 0.5 s。两头都钉住才是"逐片直发"。"""
-    hold = 0.5
+def assert_pieces_delivered_before_completion(monkeypatch, tmp_path):
+    """The producer may publish the next piece only after the wire delivers this one."""
+    received = [Event() for _ in INCREMENTS]
+    sent = []
+    contents = []
 
     def publish(sink, answer):
-        for part in INCREMENTS:
+        for part, acknowledged in zip(INCREMENTS, received):
             sink(_piece(part))
-            time.sleep(hold)
+            sent.append(acknowledged.wait(timeout=5))
+            if not sent[-1]:
+                return
 
-    ask, ask_timed, _remaining, _seen = _harness(
+    def on_frame(frame):
+        if not frame.startswith("event: text\n"):
+            return
+        index = len(contents)
+        contents.extend(_text_payloads(frame))
+        if index < len(received):
+            received[index].set()
+
+    _ask, ask_wire, _remaining, _seen = _harness(
         monkeypatch, tmp_path, [ANSWER], publish=publish
     )
-    out = ask_timed()
-    text_times = [t for t, frame in out["frames"] if frame.startswith("event: text")]
-    assert len(text_times) == len(INCREMENTS) + 1
-    first_text_at = text_times[0]
-    wall_seconds = out["wall"]
-    assert first_text_at < wall_seconds - 0.5, (
-        f"判据⑤：first_text_at={first_text_at:.2f} 必须显著早于 wall={wall_seconds:.2f}"
-    )
-    gaps = [later - earlier for earlier, later in zip(text_times, text_times[1:])]
-    assert min(gaps) >= 0.4, f"片被攒成一坨同时发出：{[round(gap, 3) for gap in gaps]}"
-    assert max(gaps) <= hold + 1.0, f"逐片之间长出了额外节流：{[round(gap, 3) for gap in gaps]}"
+    wire = ask_wire(on_frame=on_frame)
+    assert sent == [True] * len(INCREMENTS), "服务端在模型完成前没有交付全部片段"
+    assert [row["content"] for row in contents] == [
+        "".join(INCREMENTS[:count]) for count in range(1, len(INCREMENTS) + 1)
+    ] + [ANSWER]
+    assert "done" in _event_names(wire)
+
+
+def test_piece_frames_reach_the_wire_while_the_run_is_still_open(monkeypatch, tmp_path):
+    assert_pieces_delivered_before_completion(monkeypatch, tmp_path)
 
 
 def test_the_piece_sink_stops_feeding_a_stream_nobody_reads(monkeypatch, tmp_path):

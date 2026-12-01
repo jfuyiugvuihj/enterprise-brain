@@ -297,8 +297,10 @@ describe('R388 丙 · 判据③⑦：那句话画得上屏，逐行那枚「未�
     expect(rowStateCountOf(silent.html)).toBe(0)
     expect(silent.html).not.toContain('未读</span>')
     expect(silent.html.match(/data-testid="notification-mark-read"/g) || []).toHaveLength(2)
-    expect(silent.bindings.unread.value).toBe(0)
+    expect(silent.bindings.unread.value).toBeNull()
     expect(silent.bindings.ariaLabel.value).toContain('已读状态账本')
+    expect(silent.html).toContain('未读数还没读出来')
+    expect(silent.html).not.toContain('没有未读通知')
   })
 
   it('旧后端那一格缺席 ⇒ 逐行「未读」照画：本单不许反过来吃掉既有语义', async () => {

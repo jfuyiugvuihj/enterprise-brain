@@ -25,7 +25,7 @@ from pathlib import Path
 import pytest
 from fastapi.testclient import TestClient
 
-from app.api.v1 import alerts as alerts_api
+from app.api.v1 import alerts as alerts_api, chat as chat_api
 from app.documents import catalog
 from app.notifications import states as state_store
 from app.storage import pending_approvals as hitl_store
@@ -94,6 +94,8 @@ def document_store(monkeypatch, tmp_path):
     root = tmp_path / "documents"
     root.mkdir()
     monkeypatch.setattr(catalog, "DOCUMENTS_DIR", str(root))
+    indexed = set()
+    monkeypatch.setattr(chat_api.retriever, "list_documents", lambda: sorted(indexed))
 
     def add(
         filename: str,
@@ -114,6 +116,8 @@ def document_store(monkeypatch, tmp_path):
             owner_id=owner,
             index_status=index_status,
         )
+        if index_status == "indexed":
+            indexed.add(filename)
         return filename
 
     return add

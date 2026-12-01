@@ -829,7 +829,7 @@ def route_main(state: AgentState, config=None):
     # A selected table's plain calculation has no document to cite. Likewise,
     # comparing two selected policies has no table to calculate. Extra model
     # dispatches can otherwise put unsupported claims into the final answer.
-    if (state.get("data_filename") and not selected_docs
+    if (declared != LANE_QA and state.get("data_filename") and not selected_docs
             and re.search(r"合计|总计|统计|多少|平均|均值|记录数|总数", intent_text)
             and not re.search(r"制度|规定|依据|合规|核验|文档|材料|审批|凭证|图|报告|简报|PDF|pdf|导出|下载", intent_text)):
         workers = ["data"]
@@ -890,6 +890,8 @@ def route_main(state: AgentState, config=None):
             workers.insert(0, 'data')
         if 'doc' in kinds and 'doc' not in workers:
             workers.insert(0, 'doc')
+    if declared:
+        workers = [worker for worker in workers if worker in turn.allowed_workers]
     completed_workers = set((state.get("worker_results") or {}).keys())
     remaining = [worker for worker in workers if worker not in completed_workers]
     ready = [
@@ -1020,7 +1022,7 @@ def _doc_question_with_evidence(user_msg: HumanMessage, child_cfg: dict) -> Huma
 
 
 def _answer_scoped_documents(graph, questions, child_conf, *, mixed: bool) -> str:
-    from app.agents.task_review import document_selection_context
+    from app.agents.task_review import document_selection_context, quoted_receipt_deadline
     from app.rag.retrieval_pipeline import requested_document_names
 
     answer_parts = []
@@ -1046,9 +1048,11 @@ def _answer_scoped_documents(graph, questions, child_conf, *, mixed: bool) -> st
             answer = "无法核验此题。请确认指定文档及当前访问权限。"
         else:
             if item_bag["documents"]:
-                result = graph.invoke({"messages": [prompt]}, config=config)
-                answer = next((str(m.content) for m in reversed(result.get("messages", []))
-                    if isinstance(m, AIMessage) and m.content and not getattr(m, "tool_calls", None)), "")
+                answer = quoted_receipt_deadline(question, next(iter(names)), item_bag["documents"]) if len(names) == 1 else ""
+                if not answer:
+                    result = graph.invoke({"messages": [prompt]}, config=config)
+                    answer = next((str(m.content) for m in reversed(result.get("messages", []))
+                        if isinstance(m, AIMessage) and m.content and not getattr(m, "tool_calls", None)), "")
             else:
                 answer = ("知识库检索暂不可用，无法核验此题。请稍后重试。"
                           if any(row["status"] == "retrieval_unavailable" for row in statuses)

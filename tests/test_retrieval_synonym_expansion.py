@@ -42,7 +42,7 @@ D1 = {
     "id": "expense-summary",
     "document": "市场部 2025 年 3 月差旅费用合计 12.4 万元。",
     "metadata": {
-        "filename": "expense-summary.xlsx",
+        "filename": "expense-summary.txt",
         "chunk_index": 0,
         "classification": 1,
         "department": "marketing",
@@ -112,7 +112,11 @@ def _matches_where(metadata, where):
             if not all(_matches_where(metadata, clause) for clause in condition):
                 return False
             continue
-        value = metadata.get(key)
+        if key == "$or":
+            if not any(_matches_where(metadata, clause) for clause in condition):
+                return False
+            continue
+        value = metadata.get(key, "private" if key == "visibility" else None)
         if isinstance(condition, dict):
             if "$in" in condition and value not in condition["$in"]:
                 return False
@@ -470,13 +474,11 @@ def test_expanded_queries_carry_the_same_scope_predicate():
     queries = set(_semantic_queries(pipeline))
     assert len(queries) > 1, "这条用例只在确实发生扩展时才有意义"
     assert [call["where"] for call in pipeline.semantic.calls] == [scope.filters] * len(pipeline.semantic.calls)
-    # pred 是同一个谓词对象不许由"两个 scope 实例相等"来证明：方法比较用的是身份，这里直接
-    # 看它到底是哪个函数、绑在哪一份 scope 上——判定必须仍然只有 filters 那一处事实源。
+    # 所有扩展词都用同一个谓词，并对每条样本给出相同的权限结论。
     predicates = {call["pred"] for call in pipeline.bm25.calls}
     assert len(predicates) == 1, "扩展出来的每条 query 必须共用同一个谓词，不许各算各的"
     predicate = predicates.pop()
-    assert predicate.__func__ is type(scope).allows
-    assert predicate.__self__ == scope
+    assert [predicate(_hit(row)) for row in ROWS] == [scope.allows(_hit(row)) for row in ROWS]
     assert {call["k"] for call in pipeline.semantic.calls} == {8}
     assert len(pipeline.semantic.calls) == len(queries)
 
@@ -497,7 +499,8 @@ def test_a_forbidden_hit_from_an_expanded_query_is_still_dropped():
     assert D_SECRET["document"] not in _contents(docs)
 
 
-def test_permitted_documents_still_survive_the_expansion():
+def test_permitted_documents_still_survive_the_expansion(monkeypatch):
+    _stub_catalog(monkeypatch, ('差旅费用', '差旅费', '出差'))
     pipeline = _pipeline()
 
     docs, _ = pipeline.search_for_principal(ALIAS_QUERY, _staff(), top_k=5)

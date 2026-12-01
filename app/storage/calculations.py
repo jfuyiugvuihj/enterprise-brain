@@ -200,15 +200,23 @@ class CalculationStorage:
         return visible
 
     def ids_for_turn(self, owner_id: str, session_id: str | None, request_id: str | None) -> list[str]:
+        return [row["calculation_run_id"] for row in self._completed_for_turn(owner_id, session_id, request_id)]
+
+    def _completed_for_turn(self, owner_id: str, session_id: str | None, request_id: str | None) -> list[dict]:
         session_id = _base_session(session_id)
         if not owner_id or not session_id or not request_id:
             return []
-        rows = self._query(
+        return self._query(
             f"SELECT {_SELECT} FROM calculation_runs WHERE owner_id=%s AND request_id=%s "
             "AND split_part(COALESCE(parameters->>'session_id',''),':',1)=%s AND status='completed' "
             "ORDER BY created_at,calculation_run_id", (owner_id, request_id, session_id),
         )
-        return [row["calculation_run_id"] for row in rows]
+
+    def turn_access_denied(self, principal: Principal, session_id: str, request_id: str) -> bool:
+        if getattr(self.persistence, "connection_factory", None) is None:
+            return False
+        return any(not self.can_view(row, principal) for row in
+                   self._completed_for_turn(principal.user_id, session_id, request_id))
 
     def session_access_denied(self, principal: Principal, session_id: str) -> bool:
         if getattr(self.persistence, "connection_factory", None) is None:

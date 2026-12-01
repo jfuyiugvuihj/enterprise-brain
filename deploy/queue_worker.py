@@ -658,7 +658,7 @@ def _drain_report_stream(
     return final_answer, agent_results, stream_error
 
 
-def _save_background_turn(session_id: str, content: str) -> None:
+def _save_background_turn(session_id: str, content: str, *, agent_results=None) -> None:
     """把后台这一轮补写进会话历史（判据⑤）。写不成就明着留话，不许假装写了。
 
     共用件返回 False 就是真没写成：纯内存会话的部署里，worker 往自己进程的内存补一行
@@ -670,7 +670,12 @@ def _save_background_turn(session_id: str, content: str) -> None:
         logger.warning("[QueueWorker] 后台轮次缺少 session_id，历史回写跳过")
         return
     try:
-        written = chat.save_session_turn(session_id, content)
+        sources = {}
+        chat._collect_document_sources(agent_results or {}, sources)
+        if sources:
+            written = chat.save_session_turn(session_id, content, sources=sources.values())
+        else:
+            written = chat.save_session_turn(session_id, content)
     except Exception as exc:
         # 答案已经发布，回写失败绝不能把这一轮升级成"再跑一次"——那会变成两个答案。
         logger.error(f"[QueueWorker] 后台轮次写回会话历史失败 session={session_id}: {exc}")
@@ -1028,7 +1033,7 @@ def _process_report_lane_turn(
         _log_discard_cause(queue, request_id)
         return True
     if write_back:
-        _save_background_turn(session_id, answer)
+        _save_background_turn(session_id, answer, agent_results=agent_results)
     logger.info(
         "request_id={rid} 报告档跑完 status={status} awaiting_hitl={awaiting} "
         "sources={sources} model_calls={calls}".format(

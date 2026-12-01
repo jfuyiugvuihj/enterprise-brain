@@ -588,7 +588,13 @@ def _route_body(monkeypatch, queue, request_id) -> dict:
 def test_the_route_readback_of_a_dead_row_feeds_the_probe_evidence(monkeypatch):
     """判据① 的那句「在终态载荷里读得出」只认真门：同进程真路由 + 真载荷喂给量具。"""
     vocab = _vocab()
-    queue, request_id = _queue("route")
+    from app.agents.contracts import Principal
+
+    account = {"id": SUBJECT, "username": SUBJECT, "role": "admin", "status": "active"}
+    queue, request_id = _queue("route", message={
+        "message": "合成报告任务", "session_id": "session-r545", "username": SUBJECT,
+        "principal": Principal.from_user(account).model_dump(mode="json"),
+    })
     queue.reserve()
     queue.fail_or_retry(request_id, CONTEXT_CODE, retryable=False)
 

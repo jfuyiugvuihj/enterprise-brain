@@ -80,6 +80,10 @@ def _harness(monkeypatch, tmp_path, turns):
         return iter(remaining.pop(0))
 
     monkeypatch.setattr(chat, "_ensure_sessions_table", lambda: None)
+    monkeypatch.setattr(chat, "current_documents", lambda: [
+        {"filename": row["source"], "classification": row["classification"], "department": row["department"]}
+        for row in fake_retriever_hits()
+    ])
     monkeypatch.setattr(chat, "_ensure_session", lambda *_a, **_k: {})
     monkeypatch.setattr(chat, "_save_message", lambda *_a, **_k: None)
     monkeypatch.setattr(chat, "_rewrite_followup", lambda _sid, message: message)
@@ -121,7 +125,7 @@ def _publish_index_version(tmp_path, monkeypatch, chat, *, filename=FINANCE_DOC,
     created = registry.create_version(
         index_id=document_index_id(filename),
         source_version_id=document_resource_version_id(filename, version),
-        backend="chroma",
+        backend="pgvector",
         chunk_count=0 if retirement else 1,
         checksum="a" * 64,
         retirement=retirement,
@@ -281,7 +285,7 @@ def test_the_index_search_is_bounded_to_document_index_ids(monkeypatch, tmp_path
     foreign = registry.create_version(
         index_id="dataset:" + FINANCE_DOC,
         source_version_id="whatever",
-        backend="chroma",
+        backend="pgvector",
         chunk_count=1,
         checksum="b" * 64,
     )
@@ -370,6 +374,7 @@ def test_the_catalog_list_endpoint_keeps_its_own_shape(monkeypatch, tmp_path):
 
     _publish_index_version(tmp_path, monkeypatch, chat, filename="policy.txt", version=3)
     monkeypatch.setattr(chat, "current_documents", lambda *_a, **_k: [_stored_version()])
+    monkeypatch.setattr(chat.retriever, "list_documents", lambda: ["policy.txt"])
 
     listed = asyncio.run(chat.list_document_catalog(_request(finance_principal())))
 
@@ -415,7 +420,7 @@ def _done_data(body: str) -> str:
 
 def test_a_cached_hit_turn_hands_over_the_same_source_rows(monkeypatch, tmp_path):
     """③：命中的那一轮也发 canonical ``sources``，legacy 三枚帧的次序与字面原样不动。"""
-    _chat, _backend, remaining, ask = _harness(monkeypatch, tmp_path, [[doc_state(fake_retriever_hits())]])
+    _chat, _backend, remaining, ask = _harness(monkeypatch, tmp_path, [[doc_state(fake_retriever_hits()[:1])]])
     caller = finance_principal()
 
     live = ask(caller)
@@ -494,7 +499,7 @@ def test_a_turn_with_no_documents_stores_no_manifest(monkeypatch):
 
 
 def test_the_hit_leg_reauthorizes_the_manifest_it_read(monkeypatch, tmp_path):
-    """清单里存的是**过滤前**的证据行；命中这一轮必须重新过一遍 ``scope.allows``。"""
+    """有一项证据已越权时，从当前可见资料重新回答。"""
     from app.api.v1 import chat
 
     hits = [
@@ -520,16 +525,19 @@ def test_the_hit_leg_reauthorizes_the_manifest_it_read(monkeypatch, tmp_path):
         rows[row["source_id"]] = row
     assert len(rows) == 2, "两条命中都要进清单，否则本用例没有可越权的东西"
 
-    _chat, _backend, _remaining, ask = _harness(monkeypatch, tmp_path, [])
-    scope = _seed_answer(caller)
+    _chat, _backend, remaining, ask = _harness(monkeypatch, tmp_path, [[doc_state(hits[:1])]])
+    former_answer = "之前查询到的合成数据，仅用于权限验收。"
+    scope = _seed_answer(caller, former_answer)
     assert chat._cache_source_manifest(QUESTION, scope, rows) is True
 
     body = ask(caller)
 
+    assert remaining == []
+    assert former_answer not in body
     data = sources_event(body)["data"]
     assert [row["source"] for row in data["sources"]] == [FINANCE_DOC]
     assert data["hit_count"] == 1
-    assert data["unauthorized_count"] == 1, "当年检到两条、这一轮一条不给看，这个数要重算而不是照抄"
+    assert data["unauthorized_count"] == 0
     assert HR_DOC not in body and HR_EXCERPT not in body
 
 
@@ -558,7 +566,7 @@ def test_the_manifest_rows_keep_excerpt_and_published_at(monkeypatch, tmp_path):
 
     _publish_index_version(tmp_path, monkeypatch, chat)
     _chat, _backend, _remaining, ask = _harness(monkeypatch, tmp_path, [
-        [doc_state(fake_retriever_hits())],
+        [doc_state(fake_retriever_hits()[:1])],
     ])
     caller = finance_principal()
 

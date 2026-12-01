@@ -63,7 +63,7 @@ MISSING_KEY_ANCHOR = re.compile(r"密级缺键（不是缺 (\d+)）在检索侧�
 PUBLIC_ANCHOR = "未标注入库即视为公开"
 RULING_ANCHOR = re.compile(r"H13\s*=\s*甲")
 #: 界面上那一句的三个必备片段（契约与组件共用同一枚尺，谁改了另一边就红）。
-SCREEN_TAIL = "不设密级门槛，全公司的人都读得到（部门由服务端按你的账号判定）"
+SCREEN_TAIL = "本部门成员可读，其他部门不可读，部门由服务端按你的账号判定"
 #: 本节逐字引的退役原句（必须在围栏里，且必须在活散文里绝迹）。
 RETIRED_QUOTES = (
     "unratified dimension (classification is H13, owner-open).",
@@ -257,7 +257,7 @@ def test_a_missing_classification_key_is_never_visible_through_the_real_gate():
     assert scope.allows({"filename": "无这枚键的行"}) is False, "缺键行被放行了：契约那句成了假话"
     assert scope.allows({"classification": None}) is False, "None 被放行了：同上"
     assert scope.refusal_code({"classification": None}) == "resource_scope_missing"
-    assert scope.allows({"classification": 1}) is True, "对照：真带着 1 级的行必须可见，否则上面两枚是空响"
+    assert scope.allows({"classification": 1, "department": "finance"}) is True
 
 
 def test_the_read_leg_still_supplies_no_default_for_the_classification_key():

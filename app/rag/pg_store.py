@@ -990,6 +990,7 @@ def switched_corpus():
         logger.warning(f"PGVector 语料读取失败（{reason}）：{exc}")
         raise
     payload = {
+        "ids": [row["vector_id"] for row in rows],
         "documents": [row.get("content") or "" for row in rows],
         "metadatas": [{
             "filename": row.get("filename") or "unknown",
@@ -999,6 +1000,7 @@ def switched_corpus():
             # classification value app/rag/filters.py cannot tell apart from a real one.
             "classification": row.get("classification"),
             "department": row.get("department") or "",
+            "visibility": row.get("visibility") or "private",
             "index_version_id": row.get("index_version_id"),
             "content_sha256": row.get("content_sha256"),
         } for row in rows],
@@ -1093,7 +1095,7 @@ def _document_leg_connection(*, connection_factory=None, url=None,
 
 
 def document_vector_rows(*, filename: str, connection_factory=None, url=None,
-                         vector_table: str = DEFAULT_VECTOR_TABLE) -> list[dict]:
+                         vector_table: str = DEFAULT_VECTOR_TABLE, connection=None) -> list[dict]:
     """The rows PostgreSQL holds for one document, in chunk order.
 
     Read-back, not a re-split and not a search: it answers "which vector ids does this
@@ -1103,13 +1105,16 @@ def document_vector_rows(*, filename: str, connection_factory=None, url=None,
     ``retriever._hit_dicts``: a storage layer that invents a clearance is the last forged
     row in this tree.
     """
-    mirror = _document_leg_connection(connection_factory=connection_factory, url=url,
-                                      vector_table=vector_table)
+    mirror = None
+    if connection is None:
+        mirror = _document_leg_connection(connection_factory=connection_factory, url=url,
+                                          vector_table=vector_table)
+        connection = mirror.connection
     try:
-        rows = mirror.connection.execute(_SELECT_DOCUMENT_ROWS_SQL,
-                                         (str(filename),)).fetchall()
+        rows = connection.execute(_SELECT_DOCUMENT_ROWS_SQL, (str(filename),)).fetchall()
     finally:
-        mirror.close()
+        if mirror is not None:
+            mirror.close()
     return [
         {column: _row_value(row, column, position)
          for position, column in enumerate(_DOCUMENT_ROW_COLUMNS)}
@@ -1140,7 +1145,9 @@ class PgVectorCollection:
     name = "chunk_vectors"
 
     def get(self, where=None, ids=None, limit=None, offset=0, include=None):
-        columns = ("vector_id", "content", "filename", "chunk_index", "classification", "department", "hash")
+        metadata_columns = ("filename", "chunk_index", "classification", "department", "hash",
+                            "visibility", "index_version_id")
+        columns = ("vector_id", "content", *metadata_columns)
         if include and "embeddings" in include:
             columns += ("embedding",)
         if isinstance(where, dict) and set(where) == {"filename"}:
@@ -1166,9 +1173,8 @@ class PgVectorCollection:
         selected = [{k: _row_value(row, k, i) for i, k in enumerate(columns)} for row in rows]
         payload = {"ids": [r["vector_id"] for r in selected],
                    "documents": [r["content"] for r in selected],
-                   "metadatas": [{k: r.get(k) for k in
-                       ("filename", "chunk_index", "classification", "department", "hash")}
-                       for r in selected]}
+                   "metadatas": [{**{key: r[key] for key in metadata_columns}, "content_sha256": r["hash"]}
+                                 for r in selected]}
         if include and "embeddings" in include:
             payload["embeddings"] = [json.loads(r["embedding"]) if isinstance(r["embedding"], str)
                                      else list(r["embedding"]) for r in selected]

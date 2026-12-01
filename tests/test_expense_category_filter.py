@@ -40,6 +40,21 @@ def test_no_category_instruction_preserves_amounts(expenses):
     assert filter_explicit_categories(expenses, "按部门汇总金额")["金额"].sum() == 1710
 
 
+def test_named_file_and_chinese_month_do_not_become_a_category_filter(expenses):
+    expenses["发生日期"] = ["2026-06-03", "2026-06-10", "2026-06-21",
+                           "2026-07-01", "2026-05-18", "2026-07-02"]
+    expenses = expenses.rename(columns={"金额": "金额（元）"})
+    filename = "费用明细-2026-05.csv"
+    result = filter_explicit_categories(
+        expenses, f"仅计算《{filename}》中 2026 年 6 月的全部金额（元）；给我合计和记录数。",
+        source_filename=filename,
+    )
+    assert result["金额（元）"].sum() == 1100 and len(result) == 3
+    assert result.attrs["requested_period"] == "2026-06（发生日期）"
+    with pytest.raises(ValueError):
+        filter_explicit_categories(expenses, f"仅计算 {filename} 中已撤销的金额", source_filename=filename)
+
+
 def test_valid_status_absent_from_own_rows_is_still_a_valid_filter(expenses):
     own = expenses.loc[expenses["部门"] == "财务"]
     actual = filter_explicit_categories(own, "仅统计已批准或已支付，排除待审批和已驳回", category_frame=expenses)

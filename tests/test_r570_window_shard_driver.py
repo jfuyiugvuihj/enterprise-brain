@@ -776,6 +776,7 @@ def test_an_existing_env_file_still_supplies_the_password(tmp_path, monkeypatch,
     probe.bind(("127.0.0.1", 0))
     base = probe.getsockname()[1]
     probe.close()
+    base -= drv.lock_port("r571ok", 0, drv.LOCK_PORT_SPAN)
     collector = FakeCollector()
     monkeypatch.setattr(drv, "invoke_collector", collector)
     rc = drv.main(base_argv(tmp_path, fixture, tag="r571ok") + ["--run", "--repo", str(tmp_path),

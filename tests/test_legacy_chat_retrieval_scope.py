@@ -93,7 +93,7 @@ def test_legacy_chat_scopes_retrieval_and_drops_unlisted_hits(monkeypatch):
     assert response.text == "回答完成"
     where = captured["where"]
     assert where["$and"][0]["classification"]["$in"] == [1]
-    assert where["$and"][1]["department"]["$in"] == ["dept-a"]
+    assert where["$and"][1]["$or"][0]["department"]["$in"] == ["dept-a"]
     assert len(model.prompts) == 1
     prompt = model.prompts[0]
     assert "公开制度" in prompt

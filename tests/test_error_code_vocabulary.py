@@ -89,6 +89,77 @@ DEFERRED_CODES = {
 # 但"故意留在外面"和"没人记账"是两件事：R142 之前这 17 枚里连一枚都没有后端侧的登记，
 # 于是新增一枚裸码不需要任何人签字。这张表就是那道签字的格子。
 BARE_CODES_OUTSIDE_THE_ENUM = {
+    # Endpoints keep their published detail codes and expose actionable frontend messages.
+    "calculation_history_unavailable": {
+        "emitter": "app/api/v1/calculations.py::list_calculations",
+        "folds_into": "storage_unavailable",
+        "why": "计算记录暂时无法读取，请稍后重试。",
+    },
+    "classification_change_requires_admin": {
+        "emitter": "app/api/v1/chat.py::upload_document",
+        "folds_into": "permission_denied",
+        "why": "请联系管理员修改这份文档的密级，再提交。",
+    },
+    "classification_change_requires_management": {
+        "emitter": "app/api/v1/data.py::upload_excel",
+        "folds_into": "permission_denied",
+        "why": "修改数据文件密级需要管理权限，请联系负责人。",
+    },
+    "dataset_scope_requires_management": {
+        "emitter": "app/api/v1/data.py::upload_excel",
+        "folds_into": "permission_denied",
+        "why": "调整数据文件的归属或共享范围需要管理权限。",
+    },
+    "dataset_update_not_published": {
+        "emitter": "app/api/v1/data.py::_publish_dataset_update",
+        "folds_into": "storage_unavailable",
+        "why": "数据更新未发布，当前版本仍可使用。请稍后重试。",
+    },
+    "dataset_version_changed": {
+        "emitter": "app/api/v1/chat.py::ask",
+        "folds_into": "conflict",
+        "why": "数据已更新，请重新选择数据版本再提交。",
+    },
+    "download_unavailable": {
+        "emitter": "app/api/v1/artifacts.py::_ticket_store",
+        "folds_into": "storage_unavailable",
+        "why": "暂时无法下载文件，请返回成果列表再试一次。",
+    },
+    "invalid_classification": {
+        "emitter": "app/api/v1/chat.py::upload_document",
+        "folds_into": "validation_error",
+        "why": "请选择系统支持的资料密级。",
+    },
+    "invalid_role": {
+        "emitter": "app/api/v1/auth.py::update_user_role",
+        "folds_into": "validation_error",
+        "why": "请选择系统支持的账号角色。",
+    },
+    "metric_binding_changed": {
+        "emitter": "app/api/v1/chat.py::ask",
+        "folds_into": "conflict",
+        "why": "指标定义已更新，请重新选择口径。",
+    },
+    "metric_binding_invalid": {
+        "emitter": "app/api/v1/chat.py::ask",
+        "folds_into": "validation_error",
+        "why": "此指标口径不能用于当前数据，请检查所选口径。",
+    },
+    "metric_context_required": {
+        "emitter": "app/api/v1/chat.py::ask",
+        "folds_into": "validation_error",
+        "why": "请选择指标口径和对应的数据源。",
+    },
+    "owner_mismatch": {
+        "emitter": "app/api/v1/chat.py::upload_document",
+        "folds_into": "permission_denied",
+        "why": "当前账号无法覆盖这份资料，请联系资料负责人。",
+    },
+    "visibility_applied_search_refresh_failed": {
+        "emitter": "app/api/v1/chat.py::update_document_visibility",
+        "folds_into": "storage_unavailable",
+        "why": "共享设置已保存，搜索索引暂未刷新。请联系管理员确认。",
+    },
     # ---- 上传 / 预览这条腿的 5 枚（chat.py 的既有响应形状） ----
     "upload_too_large": {
         "emitter": "app/api/v1/chat.py::upload_document",

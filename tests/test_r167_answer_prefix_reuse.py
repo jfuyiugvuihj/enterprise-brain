@@ -92,7 +92,7 @@ WRITE_SCOPE = ("app/agents/nodes.py", "app/agents/orchestrator.py")
 #: 必须跟着账走，不许一边改 prompt 一边沿用旧读数。
 ACCOUNT_FIXED_BYTES = {
     "MAIN_SYSTEM": 774,
-    "DOC_PROMPT": 186,
+    "DOC_PROMPT": 494,
     "DATA_PROMPT": 535,  # 10-07 R728：数据腿话术加了一句"画图不归你"
     "CHART_PROMPT": 290,  # 10-07 R724 上一班改词时没跟着重算，今天补平
     "EXPORT_PROMPT": 71,
@@ -551,12 +551,7 @@ def test_the_prefix_share_is_already_at_its_ceiling_for_every_reachable_leg(monk
         assert 0 < len(as_bytes(prefix)) <= len(as_bytes(total)), (leg, prefix, total)
     assert len(as_bytes(shares["supervisor(跨用户)"][0])) == 812, shares["supervisor(跨用户)"]
     assert len(as_bytes(shares["supervisor(有无记忆)"][0])) == 784, shares["supervisor(有无记忆)"]
-    assert len(as_bytes(shares["doc 应答(跨用户)"][0])) == 207, shares.keys()
-    totals = {leg: len(as_bytes(total)) for leg, (_, total) in shares.items()}
-    #: 分母同样钉住：回执里那几个百分比必须能由这张表复算，合成样本的尺寸不许漂。
-    assert sorted(totals.values()) == [55, 939, 939, 939, 3385], totals
-    assert round(100.0 * 812 / totals["supervisor(跨用户)"], 1) == 86.5, totals
-    assert round(100.0 * 207 / totals["doc 应答(跨用户)"], 1) == 6.1, totals
+    assert shares["doc 应答(跨用户)"][0] == FRAME_SYSTEM + DOC_PROMPT + "\n" + FRAME_USER
     assert len(as_bytes(shares["闲聊作答"][0])) == len(FRAME_USER), "闲聊腿今天没有固定段：前缀只剩角色标签"
 
 

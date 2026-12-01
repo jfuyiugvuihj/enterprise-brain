@@ -323,7 +323,10 @@ def test_the_rest_of_the_answer_is_unchanged(client, headers, memory_store):
     # 画像存储这轮什么都没写，所以那三列不该凭空出现（R383 的「部分但诚实」那张脸没被折坏）
     for column in ("position", "preferences", "updated_at"):
         assert column not in body, f"画像没写过 {column}，回执却凭空有了它：{body}"
-    assert set(body) == {"username", "role", "department", "clearance"}, body
+    assert body["status"] == "active"
+    assert body["auth_version"] == 0
+    assert body["must_change_password"] is False
+    assert set(body) == {"username", "role", "department", "clearance", "status", "auth_version", "must_change_password"}
 
 
 def test_a_self_reported_department_is_still_refused_whole(client, headers, memory_store):

@@ -20,7 +20,7 @@
 判据 ④/⑤/⑥ 一并钉住：判定语义（规则、阈值、落章部门、行级 scope）一字未动；新词只是内部
 摘要，不是对外错误码；摘要里只许出现文件名，不许出现服务端路径。
 
-全部离线：不起服务、不连库、不打模型；夹具坐在 `tmp_path` + 文件形态的登记表上。
+测试在临时目录和独立 PostgreSQL 登记表中运行，不调用模型或发送通知。
 """
 from __future__ import annotations
 
@@ -33,6 +33,7 @@ from typing import get_args
 
 import pytest
 from fastapi.testclient import TestClient
+from test_alert_scan_scope import alert_pg, calculation_postgres
 
 ROOT = Path(__file__).resolve().parents[1]
 ALERTS_PY = ROOT / "app" / "api" / "v1" / "alerts.py"
@@ -99,10 +100,18 @@ def _empty_csv(directory: Path, name: str = EMPTY_CSV) -> Path:
     return path
 
 
+def _register(registry, path: Path):
+    """Store the uploaded bytes under a version path, with the original name in the catalog."""
+    stored = registry.new_version_path(path.name)
+    path.replace(stored)
+    return registry.register(stored, principal=_principal(), filename=path.name)
+
+
 @pytest.fixture()
 def sweep(monkeypatch, tmp_path):
-    """租户 DATA_DIR + 登记表 + 内存规则：整条巡检在离线态跑完，一条真库连接都不发。"""
+    """Use an isolated tenant directory and catalog, with notification delivery disabled."""
     from app.api.v1 import alerts, data
+    from app.common import auth
     from app.storage import datasets as dataset_storage
     from app.storage.datasets import DatasetRegistry
 
@@ -111,6 +120,7 @@ def sweep(monkeypatch, tmp_path):
     registry = DatasetRegistry(root=root, metadata_path=root / ".dataset-metadata.json")
     monkeypatch.setattr(dataset_storage, "dataset_registry", registry)
     monkeypatch.setattr(data, "DATA_DIR", str(root))
+    monkeypatch.setattr(auth, "get_user", lambda username: _account(OWNER) if username == OWNER else None)
     monkeypatch.setattr(alerts, "_database_available", lambda: False)
     monkeypatch.setattr(alerts, "_MEM_RULES", [dict(_rule())])
     monkeypatch.setattr(alerts, "_MEM_ALERTS", [])
@@ -128,14 +138,14 @@ def _skipped_names(summary: dict) -> dict[str, str]:
 
 def test_a_file_that_cannot_be_read_is_named_instead_of_vanishing(sweep):
     """一份读不开的文件必须在摘要里点名，并带着异常类名。"""
-    alerts, root, _ = sweep
-    _csv(root, GOOD_CSV, 42.0)
-    _broken_xlsx(root)
+    alerts, root, registry = sweep
+    _register(registry, _csv(root, GOOD_CSV, 42.0))
+    _register(registry, _broken_xlsx(root))
 
     summary: dict = {}
     triggered = alerts.evaluate_all(scan_summary=summary)
 
-    assert [item["message"] for item in triggered] == ["profit-floor: profit=42.0 (gt 1.0)"]
+    assert [item["message"] for item in triggered] == ["profit-floor: profit=42 (gt 1)"]
     assert summary["evaluated_files"] == [GOOD_CSV]
     assert _skipped_names(summary) == {BROKEN_XLSX: "BadZipFile"}
     # 还读得起来一份：这一格就不是「一份都没读成功」，不许抢答那个词。
@@ -144,11 +154,11 @@ def test_a_file_that_cannot_be_read_is_named_instead_of_vanishing(sweep):
 
 def test_the_summary_counts_read_and_skipped(sweep):
     """「评估了几份 / 跳了几份」两格相加必须等于扫到的份数，不许漏记也不许重记。"""
-    alerts, root, _ = sweep
-    _csv(root, GOOD_CSV, 42.0)
-    _csv(root, "west.csv", 30.0)
-    _broken_xlsx(root)
-    _empty_csv(root)
+    alerts, root, registry = sweep
+    _register(registry, _csv(root, GOOD_CSV, 42.0))
+    _register(registry, _csv(root, "west.csv", 30.0))
+    _register(registry, _broken_xlsx(root))
+    _register(registry, _empty_csv(root))
 
     summary: dict = {}
     alerts.evaluate_all(scan_summary=summary)
@@ -168,9 +178,9 @@ def test_every_file_unreadable_is_not_reported_as_an_all_clear(sweep):
     旧实现下这一把必红：`reason` 是空串、`evaluated_files` 还留着两份根本没读进来的文件名，
     前端拿到的就是「本轮按 2 个数据文件判定，没有任何一条规则被触发」——一句假话。
     """
-    alerts, root, _ = sweep
-    _broken_xlsx(root)
-    _empty_csv(root)
+    alerts, root, registry = sweep
+    _register(registry, _broken_xlsx(root))
+    _register(registry, _empty_csv(root))
 
     summary: dict = {}
     triggered = alerts.evaluate_all(scan_summary=summary)
@@ -197,7 +207,7 @@ def test_the_check_route_does_not_render_an_all_clear_when_nothing_was_read(swee
     _alerts, root, registry = sweep
     legacy = root / LEGACY_XLS
     legacy.write_bytes(LEGACY_XLS_BYTES)
-    registry.register(legacy, principal=_principal(), filename=LEGACY_XLS)
+    _register(registry, legacy)
     monkeypatch.setattr(auth, "get_user", lambda username: _account(username))
 
     response = TestClient(app).post("/api/v1/alerts/check", headers=_headers(OWNER))
@@ -220,13 +230,13 @@ def test_a_readable_sibling_still_carries_the_legacy_xls_by_name(sweep):
     legacy = root / LEGACY_XLS
     legacy.write_bytes(LEGACY_XLS_BYTES)
     keeper = _principal()
-    registry.register(legacy, principal=keeper, filename=LEGACY_XLS)
-    registry.register(root / GOOD_CSV, principal=keeper, filename=GOOD_CSV)
+    _register(registry, legacy)
+    _register(registry, root / GOOD_CSV)
 
     summary: dict = {}
     triggered = alerts.evaluate_all(principal=keeper, scan_summary=summary)
 
-    assert [item["message"] for item in triggered] == ["profit-floor: profit=42.0 (gt 1.0)"]
+    assert [item["message"] for item in triggered] == ["profit-floor: profit=42 (gt 1)"]
     assert summary["evaluated_files"] == [GOOD_CSV]
     assert _skipped_names(summary) == {LEGACY_XLS: "UnsupportedDataFile"}
 
@@ -236,8 +246,8 @@ def test_a_readable_sibling_still_carries_the_legacy_xls_by_name(sweep):
 
 def test_the_read_failure_is_logged_with_the_file_and_the_exception_class(sweep, caplog):
     """日志必须说清是哪一份文件、什么异常类，并且带着栈。"""
-    alerts, root, _ = sweep
-    _broken_xlsx(root)
+    alerts, root, registry = sweep
+    _register(registry, _broken_xlsx(root))
     caplog.set_level(logging.WARNING, logger="enterprise_brain")
 
     alerts.evaluate_all()
@@ -282,10 +292,10 @@ def test_no_server_side_path_leaks_into_the_summary(sweep, monkeypatch):
     `str(exc)` 是服务端的东西（`FileNotFoundError` 就把整条路径写进 message），而 `scan_scope`
     要出网：客户看得见的是文件名，同 `_scan_data_files` 只放 `path.name` 那一条理由。
     """
-    alerts, root, _ = sweep
-    _csv(root, GOOD_CSV, 42.0)
+    alerts, root, registry = sweep
+    _register(registry, _csv(root, GOOD_CSV, 42.0))
 
-    def exploding_load(path: str):
+    def exploding_load(path: str, *, query: str = ""):
         raise FileNotFoundError(2, "No such file or directory", path)
 
     monkeypatch.setattr("app.tools.excel.load_excel", exploding_load)
@@ -346,14 +356,14 @@ def test_the_rule_hit_and_the_department_stamp_are_untouched_by_the_new_cell(swe
 
     _alerts, root, registry = sweep
     _csv(root, GOOD_CSV, 42.0)
-    _broken_xlsx(root)
+    _register(registry, _broken_xlsx(root))
     keeper = _principal()
-    registry.register(root / GOOD_CSV, principal=keeper, filename=GOOD_CSV)
+    _register(registry, root / GOOD_CSV)
 
     alerts.evaluate_all(principal=keeper)
 
     recorded = alerts._MEM_ALERTS
-    assert [row["message"] for row in recorded] == ["profit-floor: profit=42.0 (gt 1.0)"]
+    assert [row["message"] for row in recorded] == ["profit-floor: profit=42 (gt 1)"]
     assert [row["rule_id"] for row in recorded] == [7]
     assert [row["department"] for row in recorded] == [DEPT], "落章部门被这单碰动了"
 
@@ -395,10 +405,10 @@ def test_evaluate_all_never_raises_when_a_file_explodes(sweep, monkeypatch):
     """把读腿换成必炸：巡检要照常返回，不许把异常顶穿路由（旧行为保留，只是不再无声）。"""
     from app.api.v1 import alerts
 
-    _alerts, root, _ = sweep
-    _csv(root, GOOD_CSV, 42.0)
+    _alerts, root, registry = sweep
+    _register(registry, _csv(root, GOOD_CSV, 42.0))
 
-    def exploding_load(path: str):
+    def exploding_load(path: str, *, query: str = ""):
         raise ValueError("boom")
 
     monkeypatch.setattr("app.tools.excel.load_excel", exploding_load)

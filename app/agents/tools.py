@@ -1911,7 +1911,8 @@ def _analyze_data(query: str, config: RunnableConfig) -> str:
                 continue
             produced += 1
             try:
-                df = filter_explicit_categories(df, question or query, category_frame=category_frame)
+                df = filter_explicit_categories(df, question or query, category_frame=category_frame,
+                                                source_filename=fname)
                 from app.semantics.execution import binding_from_config, calculate_metric
                 binding = binding_from_config(config)
                 if binding:
@@ -2205,7 +2206,8 @@ def _query_data(query: str, config: RunnableConfig, *, expression: str | None = 
             unreadable += 1
             continue
         try:
-            df = filter_explicit_categories(df, question or query, category_frame=category_frame)
+            df = filter_explicit_categories(df, question or query, category_frame=category_frame,
+                                            source_filename=fname)
         except ValueError as exc:
             _fail_calculation(calculation_id, "validation_error")
             return f"查询未完成：{exc}"
@@ -2836,6 +2838,9 @@ def _require_requested_metric(df, question: str) -> list[str]:
         # A source reference can likewise precede the metric.
         if phrase and not any(phrase in column for column in columns):
             phrase = re.sub(r'^(?:这份|这张|该|当前|所选|本次)?(?:经营)?(?:数据表|数据|表格|表)(?:中|里|内)',
+                            '', phrase).strip()
+        if phrase and not any(phrase in column for column in columns):
+            phrase = re.sub(r'^(?:并且|并|再|同时|另外)?(?:写出|列出|注明|附上|展示|标注|给出|写明)',
                             '', phrase).strip()
         names = [phrase] if any(phrase in column for column in columns) else re.split(r'以及|和|与|及', phrase)
         for name in names:
@@ -3473,6 +3478,11 @@ def _export_report(report_title: str, sections_json: str,
             return _denial_text(config, tool="export_report", code="validation_error", head=_EXPORT_BAD_SECTIONS_HEAD)
         conf = (config or {}).get("configurable", {}) or {}
         filename = str(conf.get("data_filename") or "").strip()
+        execution_question = str(conf.get("execution_question") or conf.get("data_question") or "")
+        if not conf.get("report_part_key"):
+            explicit_title = re.search(r'标题\s*(?:为|是|[:：])?\s*[「《“"]([^」》”"\r\n]{1,80})[」》”"]', execution_question)
+            if explicit_title:
+                report_title = explicit_title[1].strip() or report_title
         original_body = str(conf.get('report_body') or (conf.get('task_context') or conf.get('data_context') or {}).get('report_body') or '')
         from app.agents.task_review import requested_documents_valid
         if not requested_documents_valid(conf.get('task_context') or conf.get('document_selection') or {}, principal):
@@ -3485,7 +3495,7 @@ def _export_report(report_title: str, sections_json: str,
                 head='原分析引用的制度版本已变化或当前无权访问，未生成报告。请重新核对原文后导出。')
         from app.agents.task_review import report_delivery
         if (filename and not conf.get('report_part_key')
-                and report_delivery(conf.get('execution_question') or conf.get('data_question') or '') == 'separate'):
+                and report_delivery(execution_question) == 'separate'):
             return _export_separate_reports(report_title, str(conf.get('data_question') or ''), config, principal)
         if filename:
             # Re-read the selected table through the authorized data tool. This survives
@@ -3559,9 +3569,8 @@ def _export_report(report_title: str, sections_json: str,
         sections = [item for item in sections if item.get("type") != "chart"]
         #: 装箱由产品自己做：模型交回的 sections 里那一格图永远填不出来（它只拿到 URL，
         #: 拿不到容器路径），所以这里按台账取本轮的图，连同 include_charts 里它点名的那几枚。
-        question = str(conf.get("execution_question") or conf.get("data_question") or "")
         from app.agents.task_review import output_constraints
-        chart_intent, prohibited = output_constraints(question)
+        chart_intent, prohibited = output_constraints(execution_question)
         needs_chart = 'chart' not in prohibited and bool(re.search(
             r"含图|带图|图表.*报告|(?:柱状图|柱图).*(?:导出|PDF|报告)", chart_intent, re.I))
         data_question = str(conf.get('data_question') or '')
@@ -3585,7 +3594,6 @@ def _export_report(report_title: str, sections_json: str,
         if referenced_charts and len(charts) != len(referenced_charts):
             return _denial_text(config, tool='export_report', code='validation_error',
                 head='原分析图表已失效或当前无权访问，未生成缺图报告。请重新核对分析后导出。')
-        question = str(conf.get("execution_question") or conf.get("data_question") or "")
         if filename and needs_chart and not charts:
             if query_chart:
                 return _denial_text(config, tool='export_report', code='validation_error',

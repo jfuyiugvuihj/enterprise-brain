@@ -6,8 +6,7 @@ R231 把读路径、版本台账出料、publication 落账三处收成同一个
 pgvector、热集键仍写 chroma。今天不出错（切读态下热集整层让路，`retriever._hot_hits` 在
 app/rag/retriever.py:1129 直接 return None），但它是 R231 明写的种子，本单按交回单反引。
 
-形状表沿用 R231 的 `test_r231_no_half_switch.SHAPES` 风格：env 不设时首轴仍是 chroma，
-env 设了 pgvector 时首轴跟着走；两值不一致时 env 赢；非法值回落到 shipped 引擎。
+热集和索引发布采用同一组配置用例。默认与有效配置使用 PGVector，过期或非法配置明确拒绝。
 再加一枚 AST 棘轮：`app/rag/hot_index.py` 里不许再有裸读 `INDEX_BACKEND` 的地方，
 而 `current_scope_key` 必须**真的在调用** `read_backend()`。
 
@@ -20,52 +19,31 @@ from pathlib import Path
 import pytest
 
 from app.rag import hot_index, indexing
+from tests.test_r231_no_half_switch import SHAPES, _configure
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 HOT_INDEX_SOURCE = REPO_ROOT / "app" / "rag" / "hot_index.py"
 
-#: (env 值, 模块常量值, 期望) —— None 表示"这一路没人说话"。与 R231 同表同序。
-SHAPES = [
-    (None, None, "chroma"),                 # shipped 默认：谁都没翻
-    ("pgvector", None, "pgvector"),         # 只有 env —— 最容易一半生效的形状
-    (None, "pgvector", "pgvector"),         # 只有常量
-    ("pgvector", "chroma", "pgvector"),     # 同时给且不一致：env 赢
-    ("chroma", "pgvector", "chroma"),       # 不一致反过来：仍是 env 赢
-    (" PGVECTOR ", None, "pgvector"),       # 大小写与空格
-    ("", None, "chroma"),                   # 空串＝没说话
-    ("", "pgvector", "pgvector"),           # 空串落回常量
-    ("pg_vetcor", None, "chroma"),          # 非法：回落 shipped 引擎
-    ("pg_vetcor", "pgvector", "chroma"),    # 非法：常量不许救场
-    ("pgvector", "pg_vetcor", "pgvector"),  # 常量坏了不影响 env 的答复
-]
-
-
-def _backend_of_scope_key(monkeypatch, env, constant):
-    """喂一枚输入形状，交回三个读数：解析器 / 热集首轴 / 热集整键。"""
-    if env is None:
-        monkeypatch.delenv(indexing.INDEX_BACKEND_ENV, raising=False)
-    else:
-        monkeypatch.setenv(indexing.INDEX_BACKEND_ENV, env)
-    monkeypatch.setattr(
-        indexing, "INDEX_BACKEND",
-        indexing.INDEX_BACKEND_DEFAULT if constant is None else constant)
-
-    return indexing.read_backend(), hot_index.current_scope_key()
-
-
 @pytest.mark.parametrize("env,constant,expected", SHAPES)
 def test_the_hot_index_scope_key_moves_with_the_read_path(monkeypatch, env, constant, expected):
-    """判据③的形状钉：任何输入下首轴 == `read_backend()` == 期望值。"""
-    switch, scope_key = _backend_of_scope_key(monkeypatch, env, constant)
+    """读取和热集使用同一引擎，对非法配置给出同一错误。"""
+    _configure(monkeypatch, env, constant)
+    if expected is None:
+        with pytest.raises(ValueError, match="请配置 pgvector") as read:
+            indexing.read_backend()
+        with pytest.raises(ValueError, match="请配置 pgvector") as hot:
+            hot_index.current_scope_key()
+        assert str(read.value) == str(hot.value)
+        return
 
-    assert switch == expected
-    assert scope_key[0] == expected, "热集首轴与读路径不同源"
+    assert hot_index.current_scope_key()[0] == indexing.read_backend() == expected
 
 
-@pytest.mark.parametrize("env,constant,expected", SHAPES)
+@pytest.mark.parametrize("env,constant,expected", [shape for shape in SHAPES if shape[2] is not None])
 def test_only_the_first_axis_moved(monkeypatch, env, constant, expected):
     """零语义夹带：另外三轴仍是 R22 口径源的原样，元组长度也没变。"""
-    _switch, scope_key = _backend_of_scope_key(monkeypatch, env, constant)
+    _configure(monkeypatch, env, constant)
+    scope_key = hot_index.current_scope_key()
     scope = indexing.configured_embedding_scope()
 
     assert len(scope_key) == 4

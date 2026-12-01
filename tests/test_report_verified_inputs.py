@@ -231,6 +231,18 @@ def test_equivalent_filter_wording_keeps_report_input_total():
     assert set(result["状态"]) == {"已支付", "已批准"}
 
 
+def test_report_instructions_do_not_turn_into_metric_column_names():
+    import pandas as pd
+    import pytest
+    from app.agents.tools import _require_requested_metric
+
+    frame = pd.DataFrame({"金额（元）": [200, 340, 770]})
+    assert _require_requested_metric(frame, "按类别汇总金额（元），同时给出合计和纳入记录数。") == []
+    assert _require_requested_metric(frame, "请同时给出金额合计。") == ["金额（元）"]
+    with pytest.raises(ValueError, match="预算"):
+        _require_requested_metric(frame, "请同时给出预算合计。")
+
+
 def test_numeric_condition_filters_the_same_rows_used_in_answer_and_report():
     import pandas as pd
     import pytest

@@ -16,9 +16,9 @@ SessionRecord 加部门维，不写新 migration**——作用域不在会话上
 ① 挪完部门再读同一条会话        test_the_move_takes_the_old_department_turn_off_the_screen 等三枚
 ② 判定只许用仓里那枚闸门        test_the_readback_partition_is_the_same_scope_allows（矩阵逐行对拍）
                                 + test_the_face_carries_no_department_or_classification_value
-③ owner 对自己文件照旧读写      test_the_owner_still_reads_their_own_file_after_the_move
-                                + test_counter_evidence_tightening_owner_match_...（反证④）
-⑤ 反证常驻                      test_counter_evidence_... 三枚（摘闸门 / 换恒真 / 收紧 owner_match）
+③ 下载与历史使用当前权限        test_moving_departments_revokes_an_owned_private_file
+                                + test_republishing_an_owned_document_restores_current_access
+⑤ 历史过滤反证                  test_counter_evidence_...（摘闸门 / 换恒真）
 
 全程离线：进程内 TestClient + 假用户表（只换 auth.get_user 这一枚现成读点）+ 假目录行，
 一发模型都不打、一个端口都不开、一行生产库都不写、被跟踪文件零字节落盘。
@@ -247,6 +247,28 @@ def test_the_move_takes_the_old_department_turn_off_the_screen(history, client, 
     assert payload["withheld_turns"] == 2
 
 
+def test_history_uses_saved_sources_when_the_answer_never_names_the_file(history, client, monkeypatch):
+    from app.storage.calculations import calculation_storage
+
+    monkeypatch.setattr(calculation_storage, "session_access_denied", lambda *args: False)
+    monkeypatch.setattr(history, "_MEM_SESSION_MESSAGES", {})
+    monkeypatch.setattr(history, "_get_session_messages", lambda session: history._MEM_SESSION_MESSAGES[session])
+    source = {"source": FIN_DOC, "document_version_id": "v2"}
+    sensitive = "合成验收数据：自查记录金额为 1072 元。"
+    history._save_message(SESSION, "assistant", sensitive, sources=[source])
+    history._save_message(SESSION, "assistant", PLAIN_TURN_BODY)
+
+    initial = _read(client).json()
+    assert sensitive in _blob(initial)
+    assert FIN_DOC not in _blob(initial)
+
+    monkeypatch.setattr(history, "current_documents", lambda: [row for row in _catalog() if row["filename"] != FIN_DOC])
+    after_removal = _read(client).json()
+    assert after_removal["withheld_turns"] == 1
+    assert sensitive not in _blob(after_removal) and FIN_DOC not in _blob(after_removal)
+    assert PLAIN_TURN_BODY in _blob(after_removal)
+
+
 def test_the_face_says_authority_and_never_blames_execution(history, client, store):
     """判据①那半条「一张脸」：说的是可见范围，不是「没有数据」，也不是「代码没跑通」。"""
     store.move(KEEPER, DEPT_RES)
@@ -425,7 +447,6 @@ def test_a_non_owner_still_gets_404_and_the_face_never_runs(history, client, sto
 
 # ==================== 判据③：owner 对自己文件的读写是另一件事 ====================
 
-#: 这枚钉钉的是既有设计（app/common/policy.py:150-155 的 owner_match），本单一格都不许顺手改。
 OWN_FILE_BYTES = b"R295-OWN-BYTES the bytes of a file KEEPER uploaded personally"
 
 
@@ -449,21 +470,21 @@ def _open_own_file(client, username):
     return client.get("/api/v1/documents/" + OWN_DOC + "/file")
 
 
-def test_the_owner_still_reads_their_own_file_after_the_move(history, client, store, own_document_on_disk):
-    """判据③：部门挪走了，本人对自己那份文件的下载照旧通——这一格一格都不许动。
-
-    同一个人、同一时刻、同一份文档：历史里引用它的那一轮换了脸，文件本身仍然打得开。
-    两格出自两枚不同的闸门（检索闸门没有 owner 这个概念，资源闸门有），这正是本条钉
-    要钉住的分界——不许有人把「回读收紧」顺手做成「owner 对自己文件也读不到」。
-    """
+def test_moving_departments_revokes_an_owned_private_file(history, client, store, own_document_on_disk):
+    before = _open_own_file(client, KEEPER)
+    assert before.status_code == 200
+    assert before.content == OWN_FILE_BYTES
     store.move(KEEPER, DEPT_RES)
     response = _open_own_file(client, KEEPER)
-    assert response.status_code == 200, response.text
-    assert response.content == OWN_FILE_BYTES
+    assert response.status_code == 403, response.text
+    assert response.json()["detail"] == "department_scope_denied"
+    assert OWN_FILE_BYTES not in response.content
 
     payload = _read(client).json()
-    assert OWN_TURN_BODY not in _blob(payload), "反证：历史那一格没裁住"
-    assert _masked(payload), "历史那一轮必须仍然带着那张脸"
+    for hidden in (OWN_TURN_BODY, OWN_DOC, OLD_TURN_BODY, FIN_DOC):
+        assert hidden not in _blob(payload)
+    assert len(_masked(payload)) == 2
+    assert NEW_TURN_BODY in _blob(payload) and PLAIN_TURN_BODY in _blob(payload)
 
 
 def test_a_foreign_account_still_cannot_open_that_file(history, client, store, own_document_on_disk):
@@ -531,24 +552,19 @@ def test_counter_evidence_an_always_true_gate_widens_the_visible_surface(
     assert _masked(payload) == []
 
 
-def test_counter_evidence_tightening_owner_match_goes_red_on_the_document_leg_only(
+def test_republishing_an_owned_document_restores_current_access(
     history, client, store, monkeypatch, own_document_on_disk
 ):
-    """反证③（判据③）：把 owner_match 那一格一起收紧，红的只有文档腿，回读那张脸一字不变。
-
-    这就是「两格确实被分开了」的证明：两枚判定若共用一套口径，收紧 owner_match 会同时
-    改变回读的可见集，本枚当场红。
-    """
-    from app.common import policy
-
     store.move(KEEPER, DEPT_RES)
-    assert _open_own_file(client, KEEPER).status_code == 200
-    before = _read(client).json()
+    assert _open_own_file(client, KEEPER).status_code == 403
+    assert OWN_TURN_BODY not in _blob(_read(client).json())
 
-    monkeypatch.setattr(policy, "_OWNER_CONTROLLED_ACTIONS", frozenset())
-    refused = _open_own_file(client, KEEPER)
-    assert refused.status_code == 403, "反证失效：收紧 owner_match 之后本人还是读得到自己的文件"
-    assert refused.json()["detail"] == "department_scope_denied"
+    own_document_on_disk["visibility"] = "enterprise_shared"
+    current = [own_document_on_disk if row["filename"] == OWN_DOC else row for row in _catalog()]
+    monkeypatch.setattr(history, "current_documents", lambda *args, **kwargs: current)
 
-    after = _read(client).json()
-    assert after == before, "回读那一格不许被 owner_match 带着动：两枚闸门必须分开"
+    shared = _open_own_file(client, KEEPER)
+    assert shared.status_code == 200 and shared.content == OWN_FILE_BYTES
+    payload = _read(client).json()
+    assert OWN_TURN_BODY in _blob(payload)
+    assert FIN_DOC not in _blob(payload) and len(_masked(payload)) == 1

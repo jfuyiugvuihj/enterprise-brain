@@ -19,6 +19,7 @@ from app.rag.retriever import (
     EmbeddingUnavailableError,
     VectorWriteRejectedError,
 )
+from test_r21_answer_side_degradation import alert_pg, pg_retriever
 
 
 @pytest.fixture(autouse=True)
@@ -34,8 +35,8 @@ def _http_error(code: int = 404, body: bytes = b'{"error":"model not found"}'):
     )
 
 
-def _vector(value: float = 0.1, dim: int = EMBEDDING_DIM) -> list:
-    vector = [0.0] * dim
+def _vector(value: float = 0.1, dim: int | None = None) -> list:
+    vector = [0.0] * (r.EMBEDDING_DIM if dim is None else dim)
     vector[-1] = value
     return vector
 
@@ -104,7 +105,7 @@ class _ScriptedEmbeddings:
     def embed_documents(self, texts):
         self.document_calls += 1
         if self.failure is not None:
-            return [[0.0] * EMBEDDING_DIM for _ in texts]
+            return [[0.0] * r.EMBEDDING_DIM for _ in texts]
         return list(self.vectors)[: len(texts)]
 
     def embed_query(self, text):
@@ -314,39 +315,40 @@ def test_the_write_gate_lets_a_real_vector_through():
     assert r.assert_writable_embeddings([_vector(), _vector(0.5)], 2) is None
 
 
-def test_add_document_never_hands_a_zero_vector_to_the_collection():
-    collection = _FakeCollection()
+def test_add_document_never_hands_a_zero_vector_to_the_collection(pg_retriever):
     failure = EmbeddingUnavailableError("model not found", reason="model_missing")
-    retriever = _retriever(collection, _ScriptedEmbeddings(failure=failure))
+    retriever = pg_retriever
+    retriever.embedding = _ScriptedEmbeddings(failure=failure)
 
     with pytest.raises(VectorWriteRejectedError) as raised:
         retriever.add_document("policy.txt", "住宿费标准为500元", 1, "finance")
 
     assert raised.value.reason == "all_zero_vector"
-    assert collection.added == [], "拒收必须是挡下，而不是换个值继续写"
+    assert retriever.document_chunks("policy.txt") == []
 
 
-def test_add_document_writes_a_real_vector_through_the_gate():
-    collection = _FakeCollection()
+def test_add_document_writes_a_real_vector_through_the_gate(pg_retriever):
     embedding = _ScriptedEmbeddings(vectors=[_vector(), _vector(0.25)])
-    retriever = _retriever(collection, embedding, _FakeSplitter(["a", "b"]))
+    retriever = pg_retriever
+    retriever.embedding = embedding
+    retriever.splitter = _FakeSplitter(["a", "b"])
 
     ok, message = retriever.add_document("policy.txt", "住宿费标准为500元", 1, "finance")
 
     assert ok is True
-    assert len(collection.added) == 1
-    assert [len(row) for row in collection.added[0]["embeddings"]] == [EMBEDDING_DIM] * 2
-    assert all(any(row) for row in collection.added[0]["embeddings"])
+    stored = retriever.collection.get(where={"filename": "policy.txt"}, include=["embeddings"])
+    assert stored["documents"] == ["a", "b"]
+    assert stored["embeddings"] == [_vector(), _vector(0.25)]
 
 
-def test_a_real_indexing_run_fails_loudly_when_the_model_is_not_installed(monkeypatch, tmp_path):
-    """端到端：真 DocumentRetriever + 真 Chroma，只有 Ollama 换成 404。"""
+def test_a_real_indexing_run_fails_loudly_when_the_model_is_not_installed(monkeypatch, pg_retriever):
+    """端到端写入 PostgreSQL，只有 Ollama 的响应替换成 404。"""
 
     def refuse(request, timeout=None):
         raise _http_error(404)
 
     monkeypatch.setattr(r.urllib.request, "urlopen", refuse)
-    retriever = r.DocumentRetriever(str(tmp_path))
+    retriever = pg_retriever
 
     with pytest.raises(EmbeddingError):
         retriever.add_document("policy.txt", "住宿费标准为500元", 1, "finance")
@@ -425,9 +427,11 @@ def test_degraded_hits_keep_the_fail_closed_classification():
     assert hits[0]["retrieval_mode"] == retriever.MODE_KEYWORD
 
 
-def test_a_working_embedding_keeps_the_semantic_marker():
-    collection = _FakeCollection(rows=_rows())
-    retriever = _retriever(collection, _ScriptedEmbeddings())
+def test_a_working_embedding_keeps_the_semantic_marker(pg_retriever):
+    retriever = pg_retriever
+    embedding = _ScriptedEmbeddings(vectors=[_vector()])
+    retriever.embedding = embedding
+    assert retriever.add_document("policy.txt", "住宿费标准为500元", 1, "finance")[0]
 
     hits = retriever.search("住宿费标准", k=3)
 
@@ -435,8 +439,8 @@ def test_a_working_embedding_keeps_the_semantic_marker():
     assert all(hit["retrieval_mode"] == retriever.MODE_SEMANTIC for hit in hits)
     assert retriever.last_search_mode == retriever.MODE_SEMANTIC
     assert retriever.last_search_reason == ""
-    assert len(collection.queried) == 1
-    assert collection.queried[0]["query_embeddings"] == [_vector()]
+    assert embedding.query_calls == 1
+    assert {hit["source"] for hit in hits} == {"policy.txt"}
     assert r.embedding_diagnostics()["degraded_searches"] == 0
 
 

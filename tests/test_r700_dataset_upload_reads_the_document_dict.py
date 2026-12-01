@@ -20,6 +20,7 @@ from __future__ import annotations
 import asyncio
 import io
 import os
+from pathlib import Path
 from types import SimpleNamespace
 
 import openpyxl
@@ -207,7 +208,10 @@ def test_refutation_dropping_the_filename_guard_lets_a_nested_name_land(monkeypa
     response = brain.upload("sub/台账.csv", _csv_bytes())
 
     assert response.status_code == 200, (response.status_code, response.text)
-    assert (brain.data_dir / "台账.csv").is_file()
+    stored = brain.registry.get_active_by_filename("台账.csv")
+    assert stored is not None
+    assert Path(stored.storage_path).is_relative_to(brain.data_dir)
+    assert Path(stored.storage_path).read_bytes() == _csv_bytes()
     assert len(brain.leg.add_document_calls) == 1
 
 

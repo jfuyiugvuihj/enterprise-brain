@@ -104,11 +104,11 @@ def make_client(monkeypatch, tmp_path, department: str) -> TestClient:
     return TestClient(app, raise_server_exceptions=False)
 
 
-def post_upload(client: TestClient, filename: str):
+def post_upload(client: TestClient, filename: str, content: bytes = b"payload bytes here"):
     """表单里**故意**写一枚空 department：出口该认的是主体，不是这一格。"""
     return client.post(
         UPLOAD_PATH,
-        files={"file": (filename, b"payload bytes here", "text/plain")},
+        files={"file": (filename, content, "text/plain")},
         data={"classification": "1", "department": ""},
         headers={"Authorization": "Bearer " + auth.create_token(ADMIN)},
     )
@@ -245,26 +245,22 @@ def test_the_documents_upsert_overwrites_the_department_per_upload():
 
 
 def test_the_upload_exit_does_not_refuse_a_department_free_principal_today(monkeypatch, tmp_path):
-    """现状读数：出口对空部门主体答 200，回执那一格就是空串。
-
-    这一枚钉的是今天的事实，不是替它背书：它红起来的唯一方式就是有人真把拒收加了进来，那时候
-    本件那三条开工条件必须一起重裁（``test_the_seed_route_dies_...`` 会先它一步红）。
-    """
+    """未配置部门的上传账号收到拒绝，且资料目录不会留下文件。"""
     client = make_client(monkeypatch, tmp_path, department="")
 
     response = post_upload(client, "r414-empty-department.txt")
 
-    assert response.status_code == 200, (response.status_code, response.text[:240])
-    assert response.json()["department"] == "", response.json()
-    assert SCOPE_CODE not in response.text, "出口偷偷兜住了那一格：拒收其实落地了"
+    assert response.status_code == 403
+    assert response.json()["detail"] == "authorization_unavailable"
+    assert list((tmp_path / "docs").iterdir()) == []
 
 
 def test_the_same_name_can_be_uploaded_twice_by_that_principal(monkeypatch, tmp_path):
-    """停手条件③的另一半：同名重传今天是通的（版本号往上走，不被部门那一格拦住）。"""
-    client = make_client(monkeypatch, tmp_path, department="")
+    """已登记部门的管理员同名重传后，回执仍使用当前账号的部门。"""
+    client = make_client(monkeypatch, tmp_path, department="finance")
 
     first = post_upload(client, "r414-reupload.txt")
-    second = post_upload(client, "r414-reupload.txt")
+    second = post_upload(client, "r414-reupload.txt", b"version two, different uploaded bytes")
 
     assert first.status_code == 200 and second.status_code == 200, (
         first.status_code, first.text[:200], second.status_code, second.text[:200])
@@ -273,7 +269,7 @@ def test_the_same_name_can_be_uploaded_twice_by_that_principal(monkeypatch, tmp_
     assert second_body["stored_name"] and second_body["stored_name"] != first_body["stored_name"], (
         "第二发同名上传没有落成新的一版：停手条件③的现场没了"
     )
-    assert first_body["department"] == "" and second_body["department"] == ""
+    assert first_body["department"] == second_body["department"] == "finance"
 
 
 # ==================== 出口形状：真落地时必须走具名码，不许造第二枚 ====================

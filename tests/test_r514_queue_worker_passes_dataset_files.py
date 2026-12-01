@@ -250,7 +250,7 @@ def test_a_declared_filename_in_the_payload_never_becomes_the_terminal_cell(monk
     """载荷写着 `data_filename` 而本轮压根没跑数据 ⇒ 那一格仍不许出现。
 
     `AskRequest.data_filename` 说的是「调用方点了哪份」，终态那一格说的是「服务端真算了哪份」，
-    两枚同名不同义（契约 R414 节）。worker 今天也不该去读载荷里那一格。
+    worker 可以把请求数据交给执行器，响应字段仍由实际计算证据确定。
     """
     ctx = _report_turn(
         monkeypatch,
@@ -264,9 +264,6 @@ def test_a_declared_filename_in_the_payload_never_becomes_the_terminal_cell(monk
     assert ctx.worker.process_one() is True
 
     assert _cell(_terminal(ctx)) is NO_CELL, "请求方向的声明值被抄成了响应方向的读数"
-    assert 'payload.get("data_filename")' not in WORKER_PY.read_text(encoding="utf-8"), (
-        "worker 开始从载荷里取声明值了：那正是回显的起点"
-    )
 
 
 # ==================== 判据①：三处调用点一枚都不许多拿、一枚都不许漏 ====================

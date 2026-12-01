@@ -1,5 +1,6 @@
 """Level-1 enterprise sharing reaches every department; levels 2/3 do not."""
 import pytest
+from test_alert_scan_scope import alert_pg
 
 from app.agents.contracts import Principal
 from app.common.policy import authorization_decision
@@ -263,38 +264,68 @@ def test_the_semantic_leg_keeps_the_visibility_label(monkeypatch):
     assert hits[0]["visibility"] == "enterprise_shared"
 
 
-def test_the_bm25_leg_keeps_the_visibility_label(monkeypatch):
-    import numpy as np
+def test_the_bm25_leg_keeps_the_visibility_label(monkeypatch, alert_pg):
+    from urllib.parse import quote
 
-    from app.rag import retrieval_pipeline
-    from app.rag import pg_store
+    from app.rag.retrieval_pipeline import BM25Searcher
+    from app.rag.retriever import DocumentRetriever, EmbeddingError
 
-    metadata = {
-        "filename": "policy.md",
-        "chunk_index": 0,
-        "classification": 1,
-        "department": "财务部",
-        "visibility": "enterprise_shared",
-    }
+    with alert_pg() as connection:
+        info = connection.info
+        monkeypatch.setenv("DATABASE_URL",
+            f"postgresql://{quote(info.user, safe='')}:{quote(info.password, safe='')}"
+            f"@{info.host}:{info.port}/{info.dbname}")
+        monkeypatch.setenv("EMBEDDING_DIMENSION", "8")
+        monkeypatch.setenv("EMBEDDING_MODEL", "isolated-alert-test")
+        seed = [
+            ("policy.md", "星河采购单笔上限 8888 元", "enterprise_shared"),
+            ("inventory.md", "设备盘点", "private"),
+            ("schedule.md", "出勤排班", "private"),
+        ]
+        for name, content, visibility in seed:
+            connection.execute(
+                """INSERT INTO chunk_vectors (
+                    vector_id, filename, chunk_index, content, classification, department,
+                    visibility, embedding, embedding_model, embedding_dimension, distance_function,
+                    index_version_id, content_sha256
+                ) VALUES (%s, %s, 0, %s, 1, 'finance', %s, '[1,0,0,0,0,0,0,0]',
+                          'isolated-alert-test', 8, 'l2', 'source-v3', %s)""",
+                (name, name, content, visibility, "a" * 64),
+            )
 
-    class _Scorer:
-        def __init__(self, corpus):
-            pass
-
-        def get_scores(self, tokens):
-            return np.array([1.0])
-
-    monkeypatch.setattr(
-        pg_store,
-        "switched_corpus",
-        lambda: {"documents": ["星河采购单笔上限 8888 元"], "metadatas": [dict(metadata)]},
-    )
-    monkeypatch.setattr(retrieval_pipeline, "BM25Okapi", _Scorer)
-
-    searcher = retrieval_pipeline.BM25Searcher()
+    searcher = BM25Searcher()
     searcher.build_index()
 
-    assert searcher.documents[0]["visibility"] == "enterprise_shared"
+    scope = resolve_document_retrieval_scope(_principal())
+    hits = searcher.search("星河采购上限", pred=scope.allows)
+    assert [hit["source"] for hit in hits] == ["policy.md"]
+    assert hits[0]["visibility"] == "enterprise_shared"
+
+    retriever = DocumentRetriever(activity_prior=lambda: {}, engagement_prior=lambda: {})
+
+    def embedding_unavailable(query):
+        raise EmbeddingError("isolated test", reason="model_unavailable")
+
+    monkeypatch.setattr(retriever.embedding, "embed_query", embedding_unavailable)
+    fallback = retriever.search("星河采购上限", where=scope.filters)
+    assert [hit["source"] for hit in fallback if scope.allows(hit)] == ["policy.md"]
+    assert fallback[0]["index_version_id"] == "source-v3"
+    assert fallback[0]["content_sha256"] == "a" * 64
+
+    with alert_pg() as connection:
+        connection.execute("UPDATE chunk_vectors SET visibility = 'private' WHERE filename = 'policy.md'")
+    cached = next(document for document in searcher.documents if document["source"] == "policy.md")
+    assert cached["visibility"] == "enterprise_shared"
+    assert searcher.search("星河采购上限", pred=scope.allows) == []
+    assert retriever.search("星河采购上限", where=scope.filters) == []
+
+    with alert_pg() as connection:
+        connection.execute("""
+            UPDATE chunk_vectors
+            SET visibility = 'enterprise_shared', content = '星河采购新增规则', index_version_id = 'source-v4'
+            WHERE filename = 'policy.md'
+        """)
+    assert searcher.search("星河采购上限", pred=scope.allows) == []
 
 
 def test_revoking_enterprise_sharing_refreshes_the_live_keyword_index(monkeypatch):

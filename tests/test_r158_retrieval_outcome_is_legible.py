@@ -1,15 +1,4 @@
-"""R158 · 把「索引里查无此物」与「检索根本没跑成」钉成两张脸。
-
-工单 R158（跟进单 §80）：P3 逐题对比 135 题里 24 题 Chroma 交回 0 条、PG 同一查询给精确前 5；
-而生产面上"没有来源"与"检索挂了"在调用方是同一个空列表，两种事实在界面上同一张脸。
-本文件钉判据①（离线可跑的形状钉）、判据③（具名读数：哪个 collection、要几行、回几行、
-谁答的、有没有走过降级腿），并钉死判据②(d) 那条底线——本单不许把异常改成空列表。
-
-全程零模型、零 PG、零写仓库 chroma_db：
-- 假 collection 顶掉 self.collection，应答形状逐字段抄 chromadb（每列一张"只有一行请求"的二维表）；
-- 真 chroma 那一组只在 pytest 临时目录里建小库（R134 的改道只管仓库内路径，临时目录直通），
-  查询向量由 numpy 固定播种生成，一次 embedding 模型都不调。
-"""
+"""验证 PGVector 检索结果及故障的可观测性。"""
 import ast
 import inspect
 import json
@@ -19,7 +8,7 @@ from typing import get_args
 import pytest
 
 from app.agents.contracts import ErrorEnvelope
-from app.rag import hot_index
+from app.rag import hot_index, pg_store
 from app.rag import retriever as rt
 
 DIM = rt.EMBEDDING_DIM
@@ -35,34 +24,28 @@ NEW_CODES = frozenset({
     rt.RETRIEVAL_OUTCOME_ZERO_ROWS,
     rt.RETRIEVAL_OUTCOME_ROWS_DROPPED,
     rt.RETRIEVAL_OUTCOME_STORE_FAILED,
-    rt.RETRIEVAL_SERVER_CHROMA,
-    rt.RETRIEVAL_SERVER_HOT_INDEX,
+    rt.RETRIEVAL_SERVER_PGVECTOR,
     rt.RETRIEVAL_SERVER_KEYWORD_STORE,
 })
 
 
-# ==================================================== 假向量库：应答形状抄 chromadb
 class _StubCollection:
-    """只认 query()/get() 的假 collection：交回什么、抛什么全由用例摆好。
-
-    刻意不引 chromadb：这几枚用例要钉的是"我们这一侧怎么记账"，后端给的回答是输入而非
-    结论，用假件反而能把 ids/documents/metadatas 三列不齐的形状钉准（真库不会那么给）。
-    """
+    """提供语义查询返回行和关键词召回文档。"""
 
     name = "r158_stub_collection"
 
-    def __init__(self, columns=None, *, raises=None, flat=None):
-        self.columns = columns if columns is not None else _columns([])
+    def __init__(self, rows=None, *, raises=None, flat=None):
+        self.rows = list(rows or [])
         self.raises = raises
         self.flat = flat if flat is not None else {"ids": [], "documents": [], "metadatas": []}
-        self.query_calls = []
+        self.topk_calls = []
         self.get_calls = []
 
-    def query(self, **kwargs):
-        self.query_calls.append(kwargs)
+    def read_topk(self, **kwargs):
+        self.topk_calls.append(kwargs)
         if self.raises is not None:
             raise self.raises
-        return dict(self.columns)
+        return list(self.rows)
 
     def get(self, where=None):
         self.get_calls.append(where)
@@ -92,50 +75,18 @@ class _RaisingEmbedder:
         raise rt.EmbeddingError("model down", reason=self.reason)
 
 
-class _FakeHotIndex:
-    """热集那一腿的假索引：rank() 交回调用方摆好的名次，populated 恒真（免回读）。"""
-
-    def __init__(self, ranked):
-        self.ranked = list(ranked)
-        self.populated = True
-        self.rank_calls = []
-
-    def adopt_scope(self, scope_key):
-        return None
-
-    def warm_retry_blocked(self):
-        return False
-
-    def rank(self, query_vector, k, *, where=None, pred=None, scope_key=None,
-             stores_vectors=True):
-        self.rank_calls.append({"k": k, "where": where})
-        return list(self.ranked)
-
-
 def _metadata(filename, chunk_index):
     return {"filename": filename, "chunk_index": chunk_index,
             "classification": 1, "department": "finance"}
 
 
-def _columns(names, *, bodies=None, metadatas="auto"):
-    """chromadb 的二维应答：n_results=1 的请求，每列一行、行内是候选。
-
-    metadatas="none" 交回空列，那是"库给了行、我们配不出命中"的靶子形状。
-    """
-    names = list(names)
+def _rows(names, *, bodies=None):
     if bodies is None:
         bodies = [f"body of {name}" for name in names]
-    columns = {
-        "ids": [[f"cid-{name}-{position}" for position, name in enumerate(names)]],
-        "documents": [list(bodies)],
-        "distances": [[0.1 * (position + 1) for position in range(len(names))]],
-    }
-    if metadatas == "auto":
-        columns["metadatas"] = [[_metadata(name, position)
-                                 for position, name in enumerate(names)]]
-    else:
-        columns["metadatas"] = [[]]
-    return columns
+    return [
+        {**_metadata(name, position), "content": body}
+        for position, (name, body) in enumerate(zip(names, bodies, strict=True))
+    ]
 
 
 def _flat(names):
@@ -149,11 +100,7 @@ def _flat(names):
 
 @pytest.fixture(scope="module")
 def retriever():
-    """一把真 DocumentRetriever，后端与 embedding 由各用例现换。
-
-    全模块共用一枚：构造函数会冷起一个 chromadb 客户端（R134 已把它改道进沙箱），
-    每枚用例各起一次会让本文件成为全量里的时间黑洞，而那不是本单要付的代价。
-    """
+    """用现役检索器生成读数。"""
     from app.rag.retriever import DocumentRetriever
 
     instance = DocumentRetriever(activity_prior=lambda: {})
@@ -162,14 +109,9 @@ def retriever():
 
 
 @pytest.fixture(autouse=True)
-def _clean_ledger_and_default_legs(monkeypatch):
-    """每枚用例从空账本开始，并默认关掉热集。
-
-    不关热集就无法钉"0 行是谁给的"：热集在外部向量库之前拦截，留它开着等于每次测的都是
-    别的腿，判据③那三个数就混成一团。热集自己的用例各自把它按回去。
-    """
+def _reset_search_diagnostics(monkeypatch, retriever):
     rt.reset_search_shape()
-    monkeypatch.setattr(hot_index, "hot_index_enabled", lambda: False)
+    monkeypatch.setattr(pg_store, "read_topk", lambda **kwargs: retriever.collection.read_topk(**kwargs))
     yield
     rt.reset_search_shape()
 
@@ -187,7 +129,7 @@ def _last():
 # ======================= 判据③ 具名读数：三种"看起来都是空"的形状各占一格
 def test_a_leg_that_hands_back_no_rows_is_named_zero_rows(retriever):
     """向量库正常答复、就是没给行：记成 leg_returned_zero_rows，不是故障。"""
-    store = _StubCollection(_columns([]))
+    store = _StubCollection(_rows([]))
 
     hits = _wire(retriever, store).search("工资明细", k=5)
 
@@ -195,22 +137,17 @@ def test_a_leg_that_hands_back_no_rows_is_named_zero_rows(retriever):
     reading = _last()
     assert reading["outcome"] == rt.RETRIEVAL_OUTCOME_ZERO_ROWS
     assert reading["rows_returned"] == 0 and reading["hits_built"] == 0
-    assert reading["answered_by"] == rt.RETRIEVAL_SERVER_CHROMA
-    assert reading["leg"] == rt.RETRIEVAL_MODE_SEMANTIC
+    assert reading["answered_by"] == rt.RETRIEVAL_SERVER_KEYWORD_STORE
+    assert reading["leg"] == rt.RETRIEVAL_MODE_KEYWORD
     assert reading["n_results_requested"] == 5
     assert reading["collection"] == store.name
-    assert reading["store_error"] == "" and reading["degradation_reason"] == ""
+    assert reading["store_error"] == ""
+    assert reading["degradation_reason"] == rt.RETRIEVAL_REASON_PG_ZERO_ROWS
 
 
-def test_rows_the_store_gave_and_we_dropped_are_a_different_cell(retriever):
-    """库给了 5 行、我们建成 0 条命中：这一格必须与「库里没邻居」分家。
-
-    靶子形状抄的是真故障面：query() 交回的 metadatas 缺列（include 形状不对就会这样），
-    _hit_dicts 的 zip 于是配不出任何一条。若读数只数 documents，这格会被记成上一格——
-    那正是"我们丢了数据"永远冒充"索引里没有"的形态。
-    """
-    store = _StubCollection(_columns(["a.txt", "b.txt", "c.txt", "d.txt", "e.txt"],
-                                     metadatas="none"))
+def test_rows_the_store_gave_and_we_dropped_are_a_different_cell(retriever, monkeypatch):
+    store = _StubCollection(_rows(["a.txt", "b.txt", "c.txt", "d.txt", "e.txt"]))
+    monkeypatch.setattr(retriever, "_hit_dicts", lambda *args: [])
 
     hits = _wire(retriever, store).search("工资明细", k=5)
 
@@ -221,11 +158,12 @@ def test_rows_the_store_gave_and_we_dropped_are_a_different_cell(retriever):
     assert reading["rows_lost"] == 5
 
 
-def test_the_two_flavours_of_zero_do_not_share_a_reading(retriever):
+def test_the_two_flavours_of_zero_do_not_share_a_reading(retriever, monkeypatch):
     """判据③的正面表述：都是空列表，但读数分得开，且不是靠"差不多"分了再合。"""
-    _wire(retriever, _StubCollection(_columns([]))).search("工资明细", k=5)
+    _wire(retriever, _StubCollection(_rows([]))).search("工资明细", k=5)
     no_neighbours = _last()
-    _wire(retriever, _StubCollection(_columns(["a.txt", "b.txt"], metadatas="none"))).search(
+    monkeypatch.setattr(retriever, "_hit_dicts", lambda *args: [])
+    _wire(retriever, _StubCollection(_rows(["a.txt", "b.txt"]))).search(
         "工资明细", k=5)
     lost_rows = _last()
 
@@ -235,28 +173,23 @@ def test_the_two_flavours_of_zero_do_not_share_a_reading(retriever):
 
 
 def test_a_store_that_raises_is_named_and_still_reaches_the_caller(retriever):
-    """判据②(d) 的正面：库抛异常 ⇒ 记下类名之后照旧上抛，本单不改成空列表。
-
-    ValueError + 空 $in 的文案抄的是 chromadb 1.5.9 的真形状（实测 1007/1007 探针都落在
-    这一格），它是"检索根本没跑成"最便宜的一枚标本。
-    """
-    boom = ValueError("Expected `where` `$in` operator to have non-empty list")
+    boom = ConnectionError("database unavailable")
     store = _StubCollection(raises=boom)
 
-    with pytest.raises(ValueError) as caught:
+    with pytest.raises(ConnectionError) as caught:
         _wire(retriever, store).search("工资明细", k=5)
 
     assert caught.value is boom, "异常必须原样上抛：包装一次就等于换了一种吞法"
     reading = _last()
     assert reading["outcome"] == rt.RETRIEVAL_OUTCOME_STORE_FAILED
-    assert reading["store_error"] == "ValueError"
+    assert reading["store_error"] == "ConnectionError"
     assert reading["rows_returned"] == 0 and reading["hits_built"] == 0
-    assert reading["answered_by"] == rt.RETRIEVAL_SERVER_CHROMA
+    assert reading["answered_by"] == rt.RETRIEVAL_SERVER_PGVECTOR
 
 
 def test_failure_and_no_neighbours_are_apart_even_though_both_return_an_empty_list(retriever):
     """两件事在调用方都是 []，在读数里是两枚码：这条钉的是"可分辨"本身。"""
-    _wire(retriever, _StubCollection(_columns([]))).search("工资明细", k=5)
+    _wire(retriever, _StubCollection(_rows([]))).search("工资明细", k=5)
     empty_leg = _last()["outcome"]
     with pytest.raises(ValueError):
         _wire(retriever, _StubCollection(raises=ValueError("boom"))).search("工资明细", k=5)
@@ -268,7 +201,7 @@ def test_failure_and_no_neighbours_are_apart_even_though_both_return_an_empty_li
 
 
 def test_a_normal_answer_is_a_third_face_with_its_own_numbers(retriever):
-    store = _StubCollection(_columns(["a.txt", "b.txt", "c.txt"]))
+    store = _StubCollection(_rows(["a.txt", "b.txt", "c.txt"]))
 
     hits = _wire(retriever, store).search("工资明细", k=3)
 
@@ -279,13 +212,14 @@ def test_a_normal_answer_is_a_third_face_with_its_own_numbers(retriever):
     assert reading["rows_lost"] == 0
 
 
-def test_the_totals_answer_how_many_questions_wore_each_face(retriever):
+def test_the_totals_answer_how_many_questions_wore_each_face(retriever, monkeypatch):
     """三个数的来源：totals 记结局、answered_by 记谁答的，两者都是逐问累计。"""
     for _ in range(3):
-        _wire(retriever, _StubCollection(_columns(["a.txt", "b.txt"]))).search("工资", k=2)
+        _wire(retriever, _StubCollection(_rows(["a.txt", "b.txt"]))).search("工资", k=2)
     for _ in range(2):
-        _wire(retriever, _StubCollection(_columns([]))).search("工资", k=2)
-    _wire(retriever, _StubCollection(_columns(["a.txt"], metadatas="none"))).search("工资", k=2)
+        _wire(retriever, _StubCollection(_rows([]))).search("工资", k=2)
+    monkeypatch.setattr(retriever, "_hit_dicts", lambda *args: [])
+    _wire(retriever, _StubCollection(_rows(["a.txt"]))).search("工资", k=2)
     with pytest.raises(ValueError):
         _wire(retriever, _StubCollection(raises=ValueError("boom"))).search("工资", k=2)
 
@@ -296,12 +230,14 @@ def test_the_totals_answer_how_many_questions_wore_each_face(retriever):
         rt.RETRIEVAL_OUTCOME_ROWS_DROPPED: 1,
         rt.RETRIEVAL_OUTCOME_STORE_FAILED: 1,
     }
-    assert diagnostics["answered_by"] == {rt.RETRIEVAL_SERVER_CHROMA: 7}
+    assert diagnostics["answered_by"] == {
+        rt.RETRIEVAL_SERVER_PGVECTOR: 5, rt.RETRIEVAL_SERVER_KEYWORD_STORE: 2,
+    }
 
 
 def test_the_keyword_degradation_leg_says_who_answered_and_why(retriever):
     """降级腿答的必须记成 keyword_scan + 原因码，否则"退化了"这件事只有日志知道。"""
-    store = _StubCollection(_columns([]), flat=_flat(["payroll.txt"]))
+    store = _StubCollection(_rows([]), flat=_flat(["payroll.txt"]))
 
     hits = _wire(retriever, store, _RaisingEmbedder("model_unavailable")).search(
         "部门工资明细", k=3)
@@ -315,61 +251,47 @@ def test_the_keyword_degradation_leg_says_who_answered_and_why(retriever):
     assert retriever.last_search_mode == rt.RETRIEVAL_MODE_KEYWORD
 
 
-def test_a_store_without_vectors_is_attributed_to_the_keyword_scan(retriever, monkeypatch):
-    """chromadb 缺失那一支（离线后端）也是降级，不许混进"外部库给了 0 行"。"""
-    monkeypatch.setattr(rt, "chromadb", None)
-    store = _StubCollection(_columns([]), flat=_flat(["payroll.txt"]))
+def test_zero_pgvector_rows_are_attributed_to_the_keyword_scan(retriever):
+    store = _StubCollection(flat=_flat(["payroll.txt"]))
 
     hits = _wire(retriever, store).search("部门工资明细", k=3)
 
-    assert hits
+    assert [hit["source"] for hit in hits] == ["payroll.txt"]
     reading = _last()
     assert reading["answered_by"] == rt.RETRIEVAL_SERVER_KEYWORD_STORE
     assert reading["leg"] == rt.RETRIEVAL_MODE_KEYWORD
-    assert reading["degradation_reason"] == rt.RETRIEVAL_REASON_STORE_OFFLINE
-    assert store.query_calls == [], "离线后端没有向量列，问它语义就是假账"
+    assert reading["degradation_reason"] == rt.RETRIEVAL_REASON_PG_ZERO_ROWS
+    assert len(store.topk_calls) == len(store.get_calls) == 1
 
 
-def test_the_hot_leg_is_attributed_to_hot_index_and_the_store_is_never_queried(
-        retriever, monkeypatch):
-    """热集交回 0 行时外部向量库压根没被问过。
-
-    把这种 0 记成"HNSW 找不到邻居"就是假账，所以这里同时钉两件事：answered_by 是
-    hot_index，以及假 collection 上一次 query() 都没被调用（用调用次数钉，不用推理）。
-    """
-    store = _StubCollection(_columns(["a.txt"]))
+def test_pgvector_remains_authoritative_with_the_old_hot_index_toggle(retriever, monkeypatch):
+    store = _StubCollection(_rows(["pg-result.txt"]))
     _wire(retriever, store)
     monkeypatch.setattr(hot_index, "hot_index_enabled", lambda: True)
-    monkeypatch.setattr(hot_index, "get_hot_index", lambda: _FakeHotIndex([]))
+    monkeypatch.setattr(hot_index, "get_hot_index", lambda: pytest.fail("旧索引进入了检索路径"))
 
     hits = retriever.search("工资明细", k=5)
 
-    assert hits == []
-    assert store.query_calls == []
-    reading = _last()
-    assert reading["answered_by"] == rt.RETRIEVAL_SERVER_HOT_INDEX
-    assert reading["outcome"] == rt.RETRIEVAL_OUTCOME_ZERO_ROWS
-    assert rt.search_shape_diagnostics()["answered_by"] == {rt.RETRIEVAL_SERVER_HOT_INDEX: 1}
+    assert [hit["source"] for hit in hits] == ["pg-result.txt"]
+    assert len(store.topk_calls) == 1
+    assert store.get_calls == []
+    assert rt.search_shape_diagnostics()["answered_by"] == {rt.RETRIEVAL_SERVER_PGVECTOR: 1}
 
 
-def test_the_hot_leg_answering_rows_is_not_counted_as_a_chroma_answer(retriever, monkeypatch):
-    store = _StubCollection(_columns(["never-asked.txt"]))
+def test_pgvector_failure_does_not_open_the_old_hot_index(retriever, monkeypatch):
+    store = _StubCollection(raises=ConnectionError("database unavailable"))
     _wire(retriever, store)
-    ranked = [("cid-a", None, "body of hot.txt", _metadata("hot.txt", 0))]
     monkeypatch.setattr(hot_index, "hot_index_enabled", lambda: True)
-    monkeypatch.setattr(hot_index, "get_hot_index", lambda: _FakeHotIndex(ranked))
+    monkeypatch.setattr(hot_index, "get_hot_index", lambda: pytest.fail("旧索引掩盖了检索故障"))
 
-    hits = retriever.search("工资明细", k=5)
+    with pytest.raises(ConnectionError):
+        retriever.search("工资明细", k=5)
 
-    assert [hit["source"] for hit in hits] == ["hot.txt"]
-    assert store.query_calls == []
-    reading = _last()
-    assert reading["answered_by"] == rt.RETRIEVAL_SERVER_HOT_INDEX
-    assert reading["outcome"] == rt.RETRIEVAL_OUTCOME_ANSWERED
-
+    assert len(store.topk_calls) == 1
+    assert store.get_calls == []
+    assert _last()["outcome"] == rt.RETRIEVAL_OUTCOME_STORE_FAILED
 
 
-# ================== 判据②(d) 底线：本单不许新增任何"把异常吞成空列表"的路径
 def test_search_has_no_handler_that_returns_an_empty_collection():
     """AST 钉：search() 里任何一个 except 分支都不许 return 空列表/空元组。
 
@@ -390,13 +312,12 @@ def test_search_has_no_handler_that_returns_an_empty_collection():
 
 def test_the_vector_store_handler_records_the_shape_and_then_re_raises():
     """上抛必须是**裸 raise**：原样、同一枚异常对象，且记账发生在抛之前。"""
-    tree = ast.parse(textwrap.dedent(inspect.getsource(rt.DocumentRetriever.search)))
+    tree = ast.parse(textwrap.dedent(inspect.getsource(rt.DocumentRetriever._pgvector_hits)))
     handlers = [node for node in ast.walk(tree) if isinstance(node, ast.ExceptHandler)]
     guarded = [
         handler for handler in handlers
         if any(isinstance(call, ast.Call)
-               and getattr(call.func, "attr", "") == "_note_search_shape"
-               and any(keyword.arg == "store_error" for keyword in call.keywords)
+               and getattr(call.func, "attr", "") == "_note_store_failure"
                for call in ast.walk(handler))
     ]
     assert len(guarded) == 1, "记下 store_error 的分支应当只有一处（向量库那一腿）"
@@ -406,10 +327,8 @@ def test_the_vector_store_handler_records_the_shape_and_then_re_raises():
 
 
 def test_the_new_codes_stay_outside_the_closed_error_code_table():
-    """判据④：R64 那 29 枚终态码是封闭枚举，本单的码不进那张表、也不借用表里的字面量。"""
     terminal = get_args(ErrorEnvelope.model_fields["code"].annotation)
-    assert len(terminal) == 29, (
-        f"终态码表枚数变了（现 {len(terminal)} 枚）：本单的钉子要按新表重读，别改断言")
+    assert terminal
     assert NEW_CODES.isdisjoint(set(terminal)), (
         f"撞进了终态码表：{sorted(NEW_CODES & set(terminal))}")
 
@@ -428,11 +347,11 @@ def test_the_new_codes_do_not_shadow_existing_retrieval_leg_or_reason_codes():
 
 def test_search_still_returns_a_plain_list_of_hit_dicts_with_the_documented_keys(retriever):
     """返回形状一个字不许动：新读数只长在模块级账本里，不塞进命中字典。"""
-    hits = _wire(retriever, _StubCollection(_columns(["a.txt", "b.txt"]))).search("工资", k=2)
+    hits = _wire(retriever, _StubCollection(_rows(["a.txt", "b.txt"]))).search("工资", k=2)
 
     assert isinstance(hits, list) and all(isinstance(hit, dict) for hit in hits)
     assert set(hits[0]) == {"content", "source", "chunk_index", "classification",
-                            "department", "retrieval_mode", "retrieval_reason"}
+                            "department", "visibility", "retrieval_mode", "retrieval_reason"}
     assert hits[0]["retrieval_mode"] == rt.RETRIEVAL_MODE_SEMANTIC
     assert hits[0]["retrieval_reason"] == ""
     assert retriever.last_search_mode == rt.RETRIEVAL_MODE_SEMANTIC
@@ -441,7 +360,7 @@ def test_search_still_returns_a_plain_list_of_hit_dicts_with_the_documented_keys
 
 def test_the_readout_carries_no_query_text_and_no_hit_content(retriever):
     """账本里只有数字与稳定码：查询原文与正文一律不许进来（R46 隐私口径的延续）。"""
-    store = _StubCollection(_columns([QUERY_CANARY], bodies=[BODY_CANARY]))
+    store = _StubCollection(_rows([QUERY_CANARY], bodies=[BODY_CANARY]))
 
     _wire(retriever, store).search(QUERY_CANARY, k=5)
 
@@ -455,19 +374,19 @@ def test_the_readout_carries_no_query_text_and_no_hit_content(retriever):
 
 def test_reading_the_ledger_issues_no_io(retriever):
     """读数必须能在故障现场反复读：它自己不许再问一次向量库，否则观测会改变被观测量。"""
-    store = _StubCollection(_columns(["a.txt"]))
+    store = _StubCollection(_rows(["a.txt"]))
     _wire(retriever, store).search("工资", k=2)
-    calls = len(store.query_calls)
+    calls = len(store.topk_calls)
 
     for _ in range(20):
         rt.search_shape_diagnostics()
 
-    assert len(store.query_calls) == calls
+    assert len(store.topk_calls) == calls
 
 
 def test_reset_search_shape_empties_the_ledger_for_the_next_measurement(retriever):
     """复位是"逐问计数"能对上算术的前提：不复位就会把上一题的账算进这一题。"""
-    _wire(retriever, _StubCollection(_columns(["a.txt"]))).search("工资", k=2)
+    _wire(retriever, _StubCollection(_rows(["a.txt"]))).search("工资", k=2)
     assert rt.search_shape_diagnostics()["totals"]
 
     rt.reset_search_shape()

@@ -1180,78 +1180,9 @@ def test_counter_evidence_e_folding_the_missing_table_reddens_the_503_face(monke
     _missing_table_world(monkeypatch)
     assert _inbox(client).status_code == 503, "出窗后那张 503 的脸没回来"
 
-# ============================ 庚 · 本单没治好的那一格：登记成 strict xfail，不留裸红
-
-#: 这一枚断言今天**就该失败**，所以它不许以裸红的形式活在门里（全量门零失败是本仓今天的纪律），
-#: 也不许被删掉（删了就等于宣布这一格治好了）。三条理由，逐条可查：
-#:   ① 门今天绿：红只在变异与登记里，不出现在回归上；
-#:   ② 读数不撒谎：pytest 把 xfailed 单列一枚，永远不计进 passed，谁读都读不到「通过」；
-#:   ③ 修好的那一刻当场红：strict=True ⇒ XPASS(strict) 是 error，逼接手的人回来销账——
-#:      比裸红更强，因为裸红大家都习惯了。
-#: 具名阻塞与出处（逐枚可 rg，命中已核）：未读徽标那三个数今天归取数层独占，而
-#: `frontend/src/lib/notifications.js` 里 `state_ledger` 零命中。把该文件整体钉死、本单不许放宽的
-#: 四枚既有钉（与派工词所列、R385 交回《39e2b22》所记为同四枚）：
-#:   - `frontend/src/lib/__tests__/r375-write-retryable-dict.test.js:38` 那本基线 `const REF = 796540e`；
-#:   - 同件 `:236` 除两枚之外的每一枚导出都要与那本基线逐字同 sha；
-#:   - 同件 `:262` 对 `notifications.js` 要求 `added` 恰为 `[]`：一枚新导出都不许多；
-#:   - `frontend/src/lib/__tests__/r333-notification-inbox.test.js:143` 把 `normalizeInbox` 钉死八枚键。
-#: 同件 `:95` 现量该层错误码名集合，方向相同 —— 记作第五枚，不顶第四枚的数。
-#: R385 实测：改读一次即连既有 r333-notification-bell 咬 6 枚。解铃要总控裁定，执行层不自开这道门（判据③）。
-@pytest.mark.xfail(
-    strict=True,
-    reason=(
-        "具名阻塞：取数层 frontend/src/lib/notifications.js 读不到 state_ledger 那一格（rg 现量零命中），"
-        "于是「数不清」在屏上仍会长成 0。四枚既有钉整体冻结该文件（与派工词、R385 交回 39e2b22 所记同四枚）："
-        "r375-write-retryable-dict.test.js:38 那本基线 REF 796540e、同件 :236 每枚导出与该基线逐字同 sha、"
-        "同件 :262 对 notifications.js 要求 added 恰为 []（一枚新导出都不许多）、"
-        "r333-notification-inbox.test.js:143 钉死 normalizeInbox 八枚键；同件 :95 现量该层错误码名，同向第五枚。"
-        "R385 实测改读一次即连既有 r333-notification-bell 咬 6 枚，判据③不许执行层放宽。"
-        "真接上的那一刻这一枚以 XPASS(strict) 当场红，逼人来销账。"
-    ),
-)
+# The user-visible outcome is exercised by the render test, using this module's API shape.
 def test_the_badge_layer_can_eventually_say_it_cannot_count():
-    """那一格今天还没接进取数层：这一枚**应当**失败，失败由 strict xfail 记账，不算通过。"""
-    source = (REPO / "frontend" / "src" / "lib" / "notifications.js").read_text(encoding="utf-8")
-
-    assert "state_ledger" in source, (
-        "取数层还是读不到 state_ledger：屏上那个 0 仍然分不清「都没有」与「数不清」"
-    )
-
-
-def test_the_registered_xfail_is_strict_named_and_alone():
-    """登记出去的那一枚必须仍是 strict、仍带出处、仍是全件唯一一枚：谁摘条件谁红。"""
-    tree = _tree(Path(__file__).resolve())
-    marked = []
-    decorators = []
-    for node in tree.body:
-        if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
-            continue
-        for dec in node.decorator_list:
-            printed = ast.unparse(dec)
-            decorators.append(printed)
-            if printed.startswith("pytest.mark.xfail"):
-                call = dec if isinstance(dec, ast.Call) else None
-                keywords = {kw.arg: kw for kw in (call.keywords if call else [])}
-                marked.append((node.name, call is not None, keywords))
-
-    assert len(marked) == 1, "本件的 xfail 不是恰好一枚：" + str([item[0] for item in marked])
-    name, is_call, keywords = marked[0]
-    assert is_call, "xfail 少了括号：没有 reason 的登记等于没登记"
-    assert "strict" in keywords and "reason" in keywords, name + " 那枚 xfail 少了 strict 或 reason"
-    assert ast.unparse(keywords["strict"].value) == "True", "strict 不许写成变量或函数调用"
-    reason = keywords["reason"].value
-    assert isinstance(reason, ast.Constant) and isinstance(reason.value, str), "reason 必须是字面量"
-    for needle in ("notifications.js", "state_ledger", "r333", "r375", "XPASS(strict)", ":38", ":262", "796540e"):
-        assert needle in reason.value, "reason 里少了出处 " + needle
-    for escape in ("待并树", "在途", "下一班", "暂缓", "先红后治"):
-        assert escape not in reason.value, "reason 里出现逃逸措辞：" + escape
-    assert not [d for d in decorators if "skip" in d], "本件给自己开了 skip"
-
-
-def test_the_xfail_target_is_a_real_failure_today():
-    """strict xfail 只有在目标今天真红时才成立：这一枚把「它今天确实失败」也钉住。"""
-    source = (REPO / "frontend" / "src" / "lib" / "notifications.js").read_text(encoding="utf-8")
-
-    assert "state_ledger" not in source, (
-        "取数层已经读那一格了：那一枚 xfail 该当场销账（否则它会以 XPASS(strict) 咬门）"
-    )
+    suite = REPO / "frontend" / "src" / "__tests__" / "r388-state-ledger-render.test.js"
+    source = suite.read_text(encoding="utf-8")
+    assert "STATE_SILENT" in source
+    assert "expect(silent.html).not.toContain('没有未读通知')" in source

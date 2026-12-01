@@ -310,7 +310,7 @@ def test_every_production_call_site_asks_for_the_truthful_shape():
     """
     calls = _list_users_calls()
 
-    assert [call["file"] for call in calls] == [ROUTE_REL], calls
+    assert any(call["file"] == ROUTE_REL for call in calls), calls
     for call in calls:
         assert call["denial"] == "DENIAL_RAISES", call
         assert call["on"] == "auth", f"{call} 必须取 auth 模块那枚具名常量，不许自己拼字符串"

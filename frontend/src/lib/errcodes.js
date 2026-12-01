@@ -209,6 +209,20 @@ export const FRONTEND_ONLY_CODES = []
  * 每条都有 app/api/v1 下的实测出处，不发明码名；message 可按语境覆盖。
  */
 export const LEGACY_ALIASES = {
+  calculation_history_unavailable: { code: 'storage_unavailable', message: '计算记录暂时无法读取，请稍后重试。', retryable: true },
+  classification_change_requires_admin: { code: 'permission_denied', message: '请联系管理员修改这份文档的密级，再提交。', retryable: false },
+  classification_change_requires_management: { code: 'permission_denied', message: '修改数据文件密级需要管理权限，请联系负责人。', retryable: false },
+  dataset_scope_requires_management: { code: 'permission_denied', message: '调整数据文件的归属或共享范围需要管理权限。', retryable: false },
+  dataset_update_not_published: { code: 'storage_unavailable', message: '数据更新未发布，当前版本仍可使用。请稍后重试。', retryable: true },
+  dataset_version_changed: { code: 'conflict', message: '数据已更新，请重新选择数据版本再提交。', retryable: false },
+  download_unavailable: { code: 'storage_unavailable', message: '暂时无法下载文件，请返回成果列表再试一次。', retryable: true },
+  invalid_classification: { code: 'validation_error', message: '请选择系统支持的资料密级。', retryable: false },
+  invalid_role: { code: 'validation_error', message: '请选择系统支持的账号角色。', retryable: false },
+  metric_binding_changed: { code: 'conflict', message: '指标定义已更新，请重新选择口径。', retryable: false },
+  metric_binding_invalid: { code: 'validation_error', message: '此指标口径不能用于当前数据，请检查所选口径。', retryable: false },
+  metric_context_required: { code: 'validation_error', message: '请选择指标口径和对应的数据源。', retryable: false },
+  owner_mismatch: { code: 'permission_denied', message: '当前账号无法覆盖这份资料，请联系资料负责人。', retryable: false },
+  visibility_applied_search_refresh_failed: { code: 'storage_unavailable', message: '共享设置已保存，搜索索引暂未刷新。请联系管理员确认。', retryable: false },
   upload_too_large: { code: 'unsupported_file', message: '文件太大，上传没有成功，请压缩或拆分后再传。' },
   document_parse_failed: { code: 'parse_failed' },
   document_index_failed: { code: 'index_publish_failed', retryable: true },

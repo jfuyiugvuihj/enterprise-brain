@@ -203,6 +203,11 @@ def _poll(monkeypatch, ctx, *, user_id=USER_ID, username=USERNAME):
     from app.main import app as fastapi_app
 
     monkeypatch.setattr(chat, "_get_reliable_queue", lambda: ctx.queue)
+    monkeypatch.setattr(chat, "current_documents", lambda: [
+        {"filename": hit["source"], "classification": hit["classification"],
+         "department": hit["department"]}
+        for hit in retriever_hits()
+    ])
     monkeypatch.setattr(
         auth,
         "get_user",

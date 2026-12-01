@@ -286,15 +286,25 @@ def store(registry, username, filename, **fields):
 # --------------------------------------------------------------------------- 判据① 三张账的现读读数
 
 
-def test_the_row_publishes_exactly_the_fields_that_have_a_column(client, registry, account):
+def test_the_row_publishes_exactly_the_fields_that_have_a_column(client, registry, account, monkeypatch, tmp_path):
+    from app.agents.contracts import Principal
+    from app.storage import datasets
+
     account("keeper", "finance")
-    record = store(registry, "keeper", "chart.png", source_version_id="dv-1")
+    source_registry = datasets.DatasetRegistry(root=tmp_path, store=datasets.InMemoryDatasetTableStore())
+    monkeypatch.setattr(datasets, "dataset_registry", source_registry)
+    source_path = tmp_path / "expenses.csv"
+    source_path.write_text("department,amount\nfinance,100\n", encoding="utf-8")
+    source = source_registry.register(source_path, principal=Principal.from_user(_account("keeper")))
+    assert source.version_id
+    record = store(registry, "keeper", "chart.png", source_version_id=source.version_id)
 
     row = client.get(LIST_PATH, headers=_headers("keeper")).json()["artifacts"][0]
 
-    assert set(row) == set(ROW_KEYS), sorted(set(row) ^ set(ROW_KEYS))
-    probe_row_field_set(row)
-    assert row["source_version_id"] == "dv-1", "那一枚来源形字段本来就在行上，喂了就会交回"
+    assert set(row) == set(ROW_KEYS) | {"source_version_label"}
+    probe_row_field_set({key: value for key, value in row.items() if key != "source_version_label"})
+    assert row["source_version_id"] == source.version_id
+    assert row["source_version_label"] == f"生成时版本：{source.version_id}"
     # R509 的反向钉：这一笔没有登记血缘，所以两枚键必须整格不在（枚数还是那 12 枚）。
     probe_lineage_absent_when_unrecorded(row, record)
     probe_backed_lineage_matches_the_record(row, record)

@@ -11,14 +11,10 @@ WHAT THIS COMMAND GUARANTEES
 1. It refuses to write anything until the embedder has actually produced one vector of the
    declared width that is not all zeros. A rebuild that could not embed would otherwise
    delete live vectors and leave an empty knowledge base behind.
-2. It never deletes a document's vectors to make room for new ones it has not produced
-   yet. When the text moved, add_document embeds and vets the new vectors before it retires
-   the old ones, so the document keeps answering from its old vectors for the whole
-   re-embedding. When only the embedding profile moved -- the one case where the store would
-   otherwise answer "content unchanged" and write nothing -- the command first asks the
-   embedder for one of that document's own chunks and checks the answer, and only then
-   deletes. An embedder that dies half-way through a library used to leave every document it
-   had reached with no vectors at all; now it leaves them as they were.
+2. It prepares and checks all replacement embeddings before touching the old vectors.
+   PGVector commits the vector replacement and index version together, after checking
+   the current permissions and document version. A failed rebuild leaves the previous
+   version searchable.
 3. It publishes one new index version per rebuilt document, bound to the embedding profile
    that produced the vectors, and it keeps every previous version so the operator can still
    name and roll back to it.
@@ -55,6 +51,7 @@ unmeasured gate never prints like a passed one.
 from __future__ import annotations
 
 import argparse
+from dataclasses import replace
 import json
 import os
 from pathlib import Path
@@ -552,11 +549,74 @@ def documents_to_rebuild(current_documents, *, only_names=None) -> list[dict]:
 
 
 
+def _rebuild_pg_document(*, row, content, retriever, publisher, result, planned, force_reembed):
+    from app.documents.catalog import lock_latest_document_index_scope
+    from app.rag.pg_store import document_vector_rows
+
+    filename = result["filename"]
+    version = int(row.get("version") or 1)
+    classification = int(row.get("classification") or 1)
+    department = str(row.get("department") or "")
+    visibility = str(row.get("visibility") or "private")
+    owner_id = row.get("owner_id")
+    outcome = None
+
+    def check_catalog(connection):
+        # A visibility update locks the same catalog row before touching vectors.
+        expected = (version, classification, department, visibility, owner_id)
+        if lock_latest_document_index_scope(connection, filename) != expected:
+            raise IndexPublicationError("catalog", "document version or permissions changed during rebuild")
+
+    def publish(connection):
+        nonlocal outcome
+        rows = document_vector_rows(filename=filename, connection=connection)
+        if not rows or (planned and planned.chunk_count and len(rows) != planned.chunk_count):
+            raise IndexPublicationError("validate", "vector rows differ from the rebuild plan")
+        expected_hash = retriever._file_hash(content)
+        if any(item["hash"] != expected_hash for item in rows):
+            raise IndexPublicationError("validate", "indexed content changed during rebuild")
+        publication = DocumentIndexPublication(
+            filename=filename, version=version, owner_id=owner_id, classification=classification,
+            department=department, visibility=visibility,
+            chunks=tuple(item["content"] for item in rows),
+            vector_ids=tuple(item["vector_id"] for item in rows),
+            content_hash=str(rows[0]["hash"] or ""),
+        )
+        outcome = publisher.apply(publication, connection=connection)
+
+    try:
+        added, message = retriever.add_document(
+            filename, content, classification, department, visibility,
+            force_reembed=force_reembed, before_write=check_catalog, commit_with=publish,
+            publish_unchanged=True,
+        )
+    except IndexPublicationError as exc:
+        result["reason"] = f"publish_failed (stage={exc.stage})"
+        return result
+    except Exception as exc:
+        result["reason"] = f"embed_failed ({type(exc).__name__})"
+        return result
+    if outcome is None:
+        result["reason"] = f"add_rejected ({message})"
+        return result
+    result.update(
+        status="rebuilt", index_version_id=outcome.index_version_id,
+        chunk_count=outcome.chunk_count, embedded_texts=outcome.chunk_count if added else 0,
+        swap=SWAP_INCREMENTAL if added else SWAP_PUBLISH_ONLY,
+        after=vector_census(retriever, filename, outcome.dimension),
+    )
+    return result
+
+
 def rebuild_document(*, row: dict, retriever, publisher, scope: EmbeddingScope,
                      load_text: Callable[[str], str], documents_dir: str, apply: bool,
                      planned: IndexPlanEntry | None = None,
                      chunk_texts: Callable[[str], list] | None = None) -> dict:
     """Re-embed one document and publish the version that describes it.
+
+    For PGVector, prepare embeddings before changing storage, then commit the
+    replacement vectors and the published version together. A failure leaves the
+    previous version queryable. The fallback below serves offline test stores.
 
     Two jobs used to be run as one, and they want opposite orders.
 
@@ -629,14 +689,20 @@ def rebuild_document(*, row: dict, retriever, publisher, scope: EmbeddingScope,
     before = vector_census(retriever, filename, scope.dimension)
     result["before"] = before
     result["previous_index_version_id"] = _current_version_id(publisher, filename)
+    atomic_pg = isinstance(getattr(publisher, "store", None), PostgresIndexStore)
     if not apply:
         # Report the size of the job without starting it.
         rows = list(reader(filename)) if callable(reader) else []
         predicted = planned.chunk_count if planned is not None else len(rows)
         result["chunk_count"] = predicted
-        result["embedded_texts"] = predicted + (1 if pre_flight else 0)
+        result["embedded_texts"] = predicted + int(pre_flight and not atomic_pg)
         result["after"] = {"measurable": False, "total": 0, "wrong_dimension": 0, "zero_vectors": 0}
         return result
+    if atomic_pg:
+        return _rebuild_pg_document(
+            row=row, content=content, retriever=retriever, publisher=publisher,
+            result=result, planned=planned, force_reembed=forced_retire,
+        )
     if pre_flight:
         # Prove the embedder is alive and at the declared width for *this* document, while
         # its vectors are still in the store. One text is enough for that: what is being
@@ -857,6 +923,20 @@ def run_rebuild(*, targets, retriever, publisher, scope: EmbeddingScope,
         entries = plan.by_filename()
         report["planned_documents"] = plan.rebuild_documents
         report["planned_embeddings"] = plan.embedded_texts
+        store = getattr(publisher, "store", None)
+        if apply and isinstance(store, PostgresIndexStore):
+            # A process interruption can leave a local checkpoint ahead of the database.
+            matching = [entry for entry in entries.values() if entry.reason == PLAN_REASON_MATCHES]
+            try:
+                committed = store.current_version_ids([entry.index_id for entry in matching])
+            except Exception as exc:
+                raise RebuildRefused("cannot verify the committed PGVector rebuild checkpoint") from exc
+            for entry in matching:
+                if committed.get(entry.index_id) != entry.current_index_version_id:
+                    entries[entry.filename] = replace(entry, rebuild=True, reason=PLAN_REASON_FORCED,
+                                                     embedded_texts=entry.chunk_count)
+                    report["planned_documents"] += 1
+                    report["planned_embeddings"] += entry.chunk_count
 
     report["planned"] = len(targets)
     started = clock()
@@ -1199,6 +1279,13 @@ def main(argv: list[str] | None = None) -> int:
 
     retriever = DocumentRetriever()
     publisher = IndexPublisher(registry, store=PostgresIndexStore(available=lambda: True))
+    display_names = {
+        path: row["filename"] for row in targets if (path := resolve_storage_path(row, documents_dir))
+    }
+
+    def load_catalog_document(path: str) -> str:
+        return load_document(path, display_name=display_names.get(path))
+
     try:
         report = run_rebuild(
             targets=targets,
@@ -1206,7 +1293,7 @@ def main(argv: list[str] | None = None) -> int:
             publisher=publisher,
             scope=scope,
             documents_dir=documents_dir,
-            load_text=load_document,
+            load_text=load_catalog_document,
             apply=bool(args.apply),
             manual=manual,
             incremental=bool(args.incremental),

@@ -18,6 +18,7 @@ authorization_decision，只把 allowed 的收进 permitted，全被裁掉就返
 from __future__ import annotations
 
 import pytest
+from test_alert_scan_scope import alert_pg
 
 from app.agents import evidence, tools
 
@@ -63,13 +64,13 @@ def _config(**overrides) -> dict:
     return {"configurable": configurable}
 
 
-def _registry(monkeypatch, tmp_path, slug: str = "main"):
+def _registry(monkeypatch, tmp_path, slug: str = "main", *, store=None):
     """一枚用例一座临时台账：文件名在台账里是唯一的，共用一份就会互相顶掉。"""
     from app.storage import datasets as dataset_storage
     from app.storage.datasets import DatasetRegistry
 
     root = tmp_path / slug
-    registry = DatasetRegistry(root=root, metadata_path=tmp_path / (slug + "-meta.json"))
+    registry = DatasetRegistry(root=root, metadata_path=tmp_path / (slug + "-meta.json"), store=store)
     monkeypatch.setattr(dataset_storage, "dataset_registry", registry)
     return registry
 
@@ -242,9 +243,17 @@ def test_the_three_faces_are_pairwise_different_sentences(monkeypatch, tmp_path,
 
 
 @pytest.mark.parametrize("leg", LEGS)
-def test_a_permitted_dataset_still_reaches_the_tool(monkeypatch, tmp_path, leg) -> None:
+def test_a_permitted_dataset_still_reaches_the_tool(monkeypatch, tmp_path, leg, alert_pg) -> None:
     """三张脸都只在「读不到」时说话；该看得见的时候必须真的看得见，否则全套断言是空转。"""
-    registry = _registry(monkeypatch, tmp_path)
+    from app.storage import calculations
+    from app.storage.datasets import PostgresDatasetTableStore
+    from app.storage.persistence import PostgresPersistenceAdapter
+
+    with alert_pg() as connection:
+        connection.execute("TRUNCATE datasets CASCADE")
+    monkeypatch.setattr(calculations, "calculation_storage",
+        calculations.CalculationStorage(PostgresPersistenceAdapter(alert_pg)))
+    registry = _registry(monkeypatch, tmp_path, store=PostgresDatasetTableStore(connection_factory=alert_pg))
     _register(registry, tmp_path, FILE_A, department=DEPT_FOREIGN)
     config = _config(department=DEPT_FOREIGN)
 

@@ -95,12 +95,14 @@ EXPECTED_LEGACY_ROW = {
     "message": LEGACY_MESSAGE, "created_at": "2026-09-25T08:00:00",
     "status": "open", "acknowledged_by": "", "acknowledged_at": "",
     "closed_by": "", "closed_at": "", "assignee": "", "assigned_by": "", "assigned_at": "",
+    "artifacts": [],
 }
 EXPECTED_OWN_ROW = {
     "id": 1, "rule_id": 7, "ai_analysis": "", "read": False,
     "message": OWN_MESSAGE, "created_at": "2026-09-26T09:00:00", "department": DEPT_OWN,
     "status": "open", "acknowledged_by": "", "acknowledged_at": "",
     "closed_by": "", "closed_at": "", "assignee": "", "assigned_by": "", "assigned_at": "",
+    "artifacts": [],
 }
 EXPECTED_RULE_ROW = {
     "id": 1, "name": "r359-profit", "metric": "profit", "op": "lt", "threshold": 10.0,
@@ -455,8 +457,8 @@ def test_the_development_row_count_order_and_shape_are_untouched(dev):
     assert [row["id"] for row in body["alerts"]] == list(range(250, 150, -1))
     # 投影 = 种子那四枚列 + 八枚处置列；名单自己先对一次账，免得 EXPECTED_* 抄漏了还绿着。
     assert set(EXPECTED_LEGACY_ROW) - {"id", "rule_id", "ai_analysis", "read",
-                                       "message", "created_at"} == set(DISPOSAL_COLUMNS)
-    assert set(body["alerts"][0]) == {"id", "rule_id", "message", "read", *DISPOSAL_COLUMNS}
+                                       "message", "created_at", "artifacts"} == set(DISPOSAL_COLUMNS)
+    assert set(body["alerts"][0]) == {"id", "rule_id", "message", "read", "artifacts", *DISPOSAL_COLUMNS}
 
 
 def test_the_development_detail_and_rule_list_still_answer(dev):
@@ -658,6 +660,8 @@ def _callees(function) -> dict[str, list[int]]:
     for node in ast.walk(function):
         if isinstance(node, ast.Call) and isinstance(node.func, ast.Name):
             found.setdefault(node.func.id, []).append(node.lineno)
+            if node.func.id == "run_in_threadpool" and node.args and isinstance(node.args[0], ast.Name):
+                found.setdefault(node.args[0].id, []).append(node.lineno)
     return found
 
 
@@ -776,9 +780,15 @@ def test_the_gate_is_wired_after_the_authorization_gate_everywhere():
     tree = _tree()
 
     for route, node in sorted(_router_routes(tree).items()):
+        handler = route
         calls = _callees(node)
+        if "run_in_threadpool" in calls:
+            delegates = [name for name in calls if name in functions]
+            assert len(delegates) == 1, f"{route} 的线程委托入口不明确"
+            handler = delegates[0]
+            calls = _callees(functions[handler])
         assert AUTH_GATE in calls, f"{route} 不先过授权门"
-        assert min(calls[AUTH_GATE]) < _gate_entry_lineno(route, functions), (
+        assert min(calls[AUTH_GATE]) < _gate_entry_lineno(handler, functions), (
             f"{route} 把存储闸排到了授权门之前：401/403 与 503 之差会漏出部署状态"
         )
 
@@ -857,7 +867,8 @@ def test_every_static_detail_in_the_module_is_a_ratified_code():
     assert len(shapes) >= 6, f"扫描器只认出 {len(shapes)} 枚 detail，多半是形状变了"
     resolved = {code for _symbol, _kind, code in shapes if code is not None}
 
-    unaccounted = sorted(code for code in resolved if code not in codes)
+    # The HTTP dataset-version conflict is shared by data, chat and alert routes.
+    unaccounted = sorted(resolved - codes - {"dataset_version_changed"})
     assert unaccounted == [], f"本模块出现了枚举之外的裸码：{unaccounted}"
     assert STORAGE_CODE in resolved, "闸那一枚码没进对账，本件的钉就是空的"
 

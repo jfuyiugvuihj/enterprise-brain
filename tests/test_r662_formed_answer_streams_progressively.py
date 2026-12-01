@@ -531,7 +531,11 @@ def test_the_offline_reply_that_ran_as_one_block_now_streams_pieces(monkeypatch,
     seen: list = []
     body, delivered = _ask_round(monkeypatch, tmp_path, leg=_data_12_leg,
                                  worker="data", seen=seen)
-    assert delivered == _formed_body(REGISTERED_CHARS["data-12"])
+    introduction, excerpt, omitted = delivered.split("\n\n")
+    assert "模型不可用" in introduction and "未经整理" in introduction
+    original = _formed_body(REGISTERED_CHARS["data-12"])
+    assert excerpt == original[:600]
+    assert f"余下 {len(original) - 600:,} 字未显示" in omitted
     assert len(seen) > 1, f"出口只交回 {len(seen)} 片：判据① 没落地"
     frames = _text_contents(body)
     assert len(frames) > 1, f"屏上只落一枚帧：{[len(f) for f in frames]}"
@@ -589,7 +593,7 @@ def test_knife_a_dropping_the_formed_piece_producer_goes_red_naming_the_row(monk
     readings, _arrivals = _round_readings([_wire(body)], delivered)
     assert readings["text_frames"] == 1, readings
     assert readings["max_stream_frames"] == 1, readings
-    assert readings["answer_chars"] == REGISTERED_CHARS[question_id], readings
+    assert readings["answer_chars"] == len(delivered) < REGISTERED_CHARS[question_id], readings
     assert (readings["missing_chars"], readings["extra_chars"]) == (0, 0)
     assert readings["last_frame_covers_answer"] is True
     assert readings["uncorrected_breaks"] == 0

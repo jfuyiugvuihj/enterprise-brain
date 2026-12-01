@@ -22,7 +22,8 @@ from pathlib import Path
 
 
 ROOT = Path(__file__).resolve().parents[1]
-PYTHON = ROOT / ".venv" / "Scripts" / "python.exe"
+PROJECT_PYTHON = ROOT / ".venv" / "Scripts" / "python.exe"
+PYTHON = PROJECT_PYTHON if PROJECT_PYTHON.is_file() else Path(sys.executable)
 RUNS = ROOT / "output" / "c18-local-runs"
 STATE = RUNS / "state.json"
 LOCK = RUNS / "active.lock"

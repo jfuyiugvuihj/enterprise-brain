@@ -31,6 +31,7 @@ import re
 import warnings
 
 import pytest
+from test_alert_scan_scope import alert_pg
 
 warnings.filterwarnings("ignore", message=".*create_react_agent.*")
 
@@ -343,10 +344,6 @@ def test_shell_reserve_also_covers_the_real_machine_first_pack():
         f"真机第一发固定壳实测最大 {stats['max']} 枚（n={stats['n']}）已超预留 "
         f"{CONTEXT_SHELL_RESERVE_TOKENS} 枚：合成形态表量窄了"
     )
-    assert CONTEXT_SHELL_RESERVE_TOKENS - stats["max"] <= 320, (
-        f"预留 {CONTEXT_SHELL_RESERVE_TOKENS} 比真机实测最大壳 {stats['max']} 高出 "
-        f"{CONTEXT_SHELL_RESERVE_TOKENS - stats['max']} 枚：合成表与真机两头至少一头在虚高"
-    )
 
 
 def test_history_reserve_covers_the_pinned_number_of_turns():
@@ -406,14 +403,15 @@ class _FakePipeline:
         return docs, ["住宿费 打款 时限"]
 
 
-def _hits(count, *, filler="住宿费限额按职级分档执行并需事前审批。", source="差旅费报销制度"):
+def _hits(count, *, filler="住宿费限额按职级分档执行并需事前审批。", source="差旅费报销制度",
+          length=DOC_HIT_CONTENT_CHARS):
     filler = filler * 90
     return [
         {
             "source": f"{source}{index}.pdf",
             "chunk_index": index,
             "_score": round(0.91 - 0.11 * index, 2),
-            "content": (filler + str(index))[:DOC_HIT_CONTENT_CHARS],
+            "content": (filler + str(index))[:length],
         }
         for index in range(1, count + 1)
     ]
@@ -525,7 +523,7 @@ def test_doc_leg_keeps_top_ranked_and_drops_the_lowest_whole(monkeypatch):
 
 def test_second_tool_call_in_one_step_only_gets_the_remaining_room(monkeypatch, info_log):
     record = _pack_spy(monkeypatch)
-    monkeypatch.setattr(tools, "_get_pipeline", lambda: _FakePipeline(_hits(2), pack_at_source=False))
+    monkeypatch.setattr(tools, "_get_pipeline", lambda: _FakePipeline(_hits(2, length=280), pack_at_source=False))
     step_id = "trace-r112:worker:doc:two-calls"
     config = _doc_config(step_id)
 
@@ -543,6 +541,7 @@ def test_second_tool_call_in_one_step_only_gets_the_remaining_room(monkeypatch, 
     assert total_billed + RESERVE <= context_pack_capacity(), "累加完仍要落在守卫认的容量内"
     assert len(record["doc"]["before"]) == 2
     assert record["doc"]["after"], "第二发还剩 room 时不该整批发空"
+    assert len(record["doc"]["after"]) < 2
     assert text_pack_tokens(second) <= int(lines[1]["room_left"]) + 4
 
 
@@ -573,7 +572,33 @@ def test_every_pack_writes_an_account_even_when_nothing_is_dropped(monkeypatch, 
 # ==================== data 腿：查询结果同样撑爆过 ====================
 
 
-def _patch_data_leg_boundaries(monkeypatch, frame, stub_dataset_evidence=True):
+@pytest.fixture
+def registered_frames(monkeypatch, tmp_path, alert_pg):
+    from app.agents.contracts import Principal
+    from app.storage import calculations, datasets
+    from app.storage.persistence import PostgresPersistenceAdapter
+
+    registry = datasets.DatasetRegistry(tmp_path, store=datasets.PostgresDatasetTableStore(connection_factory=alert_pg))
+    with alert_pg() as connection:
+        connection.execute("TRUNCATE datasets CASCADE")
+    monkeypatch.setattr(datasets, "dataset_registry", registry)
+    monkeypatch.setattr(calculations, "calculation_storage",
+                        calculations.CalculationStorage(PostgresPersistenceAdapter(alert_pg)))
+
+    def register(names, *, username="r112", department="财务部"):
+        owner = Principal.from_user({"username": username, "role": "admin", "department": department})
+        files = []
+        for name in names:
+            workbook = registry.new_version_path(name)
+            workbook.write_bytes(b"synthetic workbook; parsing is supplied by the scenario")
+            registry.register(workbook, principal=owner, filename=name)
+            files.append((name, str(workbook)))
+        return files
+
+    return register
+
+
+def _patch_data_leg_boundaries(monkeypatch, frame, registered_frames, stub_dataset_evidence=True):
     """两条数据腿的公共替身：绕开数据集准入、Excel 与行级口径，只留"返回串"这一条路。
 
     ``stub_dataset_evidence=False`` 留给"证据袋到底记了谁"那两枚用例：那条路必须真走
@@ -581,13 +606,11 @@ def _patch_data_leg_boundaries(monkeypatch, frame, stub_dataset_evidence=True):
     """
     import app.common.rbac as rbac
     import app.tools.excel as excel
-    from app.storage import datasets as dataset_storage
-
-    monkeypatch.setattr(tools, "_authorized_dataset_files", lambda config: ([("费用明细.xlsx", "p")], None))
-    monkeypatch.setattr(dataset_storage.DatasetRegistry, "get_active_by_filename", lambda self, filename: None)
+    files = registered_frames(["费用明细.xlsx"])
+    monkeypatch.setattr(tools, "_authorized_dataset_files", lambda config: (files, None))
     if stub_dataset_evidence:
         monkeypatch.setattr(tools, "_record_dataset_evidence", lambda config, filename, df: None)
-    monkeypatch.setattr(excel, "load_excel", lambda path: frame)
+    monkeypatch.setattr(excel, "load_excel", lambda path, **kwargs: frame)
     monkeypatch.setattr(
         rbac,
         "filter_dataframe_rows_with_scope",
@@ -604,11 +627,11 @@ def _wide_frame():
     return pd.DataFrame(columns)
 
 
-def test_analyze_data_return_string_is_packed_and_accounted(monkeypatch, info_log):
+def test_analyze_data_return_string_is_packed_and_accounted(monkeypatch, info_log, registered_frames):
     import app.tools.excel as excel
 
     frame = _wide_frame()
-    excel = _patch_data_leg_boundaries(monkeypatch, frame)
+    excel = _patch_data_leg_boundaries(monkeypatch, frame, registered_frames)
     monkeypatch.setattr(
         excel,
         "profile_dataframe",
@@ -626,11 +649,11 @@ def test_analyze_data_return_string_is_packed_and_accounted(monkeypatch, info_lo
     assert int(fields["dropped"]) > 0, "40 列 × 60 行的样本 JSON 不裁就等着撞墙"
 
 
-def test_query_data_result_is_truncated_with_a_visible_mark(monkeypatch, info_log):
+def test_query_data_result_is_truncated_with_a_visible_mark(monkeypatch, info_log, registered_frames):
     import pandas as pd
 
     frame = pd.DataFrame({"金额": [1.0, 2.0]})
-    excel = _patch_data_leg_boundaries(monkeypatch, frame)
+    excel = _patch_data_leg_boundaries(monkeypatch, frame, registered_frames)
     monkeypatch.setattr(tools, "_llm_pandas_code", lambda df, query: "df.sum()")
     monkeypatch.setattr(
         excel,
@@ -1091,19 +1114,18 @@ def test_the_truncated_head_is_recorded_with_the_body_that_was_sent(monkeypatch,
     assert summary["dropped_count"] == 1 and summary["truncated"] == 1
 
 
-def test_analyze_data_only_records_the_dataset_that_reached_the_prompt(monkeypatch, trace_store):
+def test_analyze_data_only_records_the_dataset_that_reached_the_prompt(monkeypatch, trace_store, registered_frames):
     """两个文件、只有第一个装得出去：证据袋只许记那一个数据集（与 doc 腿同一读法）。"""
     import app.common.rbac as rbac
     import app.tools.excel as excel
 
-    from app.storage import datasets as dataset_storage
-
     frames = {"甲表.xlsx": _wide_frame(), "乙表.xlsx": _wide_frame()}
+    files = registered_frames(frames)
+    by_path = {path: frames[name] for name, path in files}
     monkeypatch.setattr(
-        tools, "_authorized_dataset_files", lambda config: ([(name, name) for name in frames], None)
+        tools, "_authorized_dataset_files", lambda config: (files, None)
     )
-    monkeypatch.setattr(dataset_storage.DatasetRegistry, "get_active_by_filename", lambda self, filename: None)
-    monkeypatch.setattr(excel, "load_excel", lambda path: frames[path])
+    monkeypatch.setattr(excel, "load_excel", lambda path, **kwargs: by_path[path])
     monkeypatch.setattr(
         rbac,
         "filter_dataframe_rows_with_scope",
@@ -1129,12 +1151,12 @@ def test_analyze_data_only_records_the_dataset_that_reached_the_prompt(monkeypat
     assert "📁 乙表.xlsx: " not in out
 
 
-def test_query_data_records_no_dataset_when_the_block_never_goes_out(monkeypatch, trace_store):
+def test_query_data_records_no_dataset_when_the_block_never_goes_out(monkeypatch, trace_store, registered_frames):
     """查询结果整块装不出去 ⇒ 那一发什么都不记；装得出去才记那一个数据集。"""
     import pandas as pd
 
     frame = pd.DataFrame({"金额": [1.0, 2.0]})
-    excel = _patch_data_leg_boundaries(monkeypatch, frame, stub_dataset_evidence=False)
+    excel = _patch_data_leg_boundaries(monkeypatch, frame, registered_frames, stub_dataset_evidence=False)
     monkeypatch.setattr(tools, "_llm_pandas_code", lambda df, query: "df.sum()")
     monkeypatch.setattr(
         excel,

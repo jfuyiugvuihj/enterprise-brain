@@ -1355,7 +1355,8 @@ def test_counter_evidence_a_narrowed_gate_turns_the_gate_pin_red() -> None:
     narrowed = gate.replace('"-q",', '"-q", "-m", "not counter_evidence",', 1)
     assert narrowed != gate and regression_gate_breaches(narrowed, pyproject), (
         "门默认参数里塞进「-m not counter_evidence」，实质钉没咬")
-    targeted = gate.replace('"--no-header"]', '"--no-header", "tests/test_evaluation_report.py"]', 1)
+    targeted = gate.replace('"--continue-on-collection-errors"]',
+                            '"--continue-on-collection-errors", "tests/test_evaluation_report.py"]', 1)
     assert targeted != gate and regression_gate_breaches(targeted, pyproject), "门改成定向，实质钉没咬"
     serialised = gate.replace("loadfile", "worksteal")
     assert regression_gate_breaches(serialised, pyproject), "门不再 loadfile，实质钉没咬"

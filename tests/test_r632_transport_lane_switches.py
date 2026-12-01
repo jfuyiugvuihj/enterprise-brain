@@ -44,7 +44,6 @@ import itertools
 import json
 import os
 import re
-from unittest import mock
 
 import pytest
 
@@ -140,14 +139,14 @@ class HeaderEgress:
 def stage(tmp_path, env=None, source_path=SCRIPT_PATH, tag="r632", headerless_ever=False):
     """把采集器按指定环境与指定源码装进一个格子：两份既有产物与第三份件全落 tmp_path。"""
     stamp = tag + "-" + str(next(_TAG))
-    with mock.patch.dict(os.environ, {}, clear=False):
+    with pytest.MonkeyPatch.context() as environment:
         for key in ALL_LANE_ENV_KEYS:
-            os.environ.pop(key, None)
+            environment.delenv(key, raising=False)
         for key, value in (env or {}).items():
             if value is None:
-                os.environ.pop(key, None)
+                environment.delenv(key, raising=False)
             else:
-                os.environ[key] = value
+                environment.setenv(key, value)
         spec = importlib.util.spec_from_file_location("r632_ruler_" + stamp, str(source_path))
         assert spec is not None and spec.loader is not None
         module = importlib.util.module_from_spec(spec)

@@ -831,7 +831,7 @@ def test_the_cache_guard_uses_the_recogniser_before_it_writes():
     assert "cache_answer(rewritten_msg, full_text" in source, "the write this pin is about moved"
     assert "if full_text:" in source, "an empty answer would now be cached, re-read this"
     assert (
-        "if use_answer_cache and not intr and not is_offline_reply_text(full_text):" in source
+        "if use_answer_cache and not intr and not terminal_error and not is_offline_reply_text(full_text):" in source
     ), "a canned offline sentence can be cached again"
 # ==================== judgement 1: the calibration artefact ================================
 

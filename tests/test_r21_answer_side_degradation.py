@@ -18,6 +18,7 @@ from app.rag.retriever import (
     VectorWriteRejectedError,
     retrieval_degradation_notice,
 )
+from test_alert_scan_scope import alert_pg
 
 
 @pytest.fixture(autouse=True)
@@ -27,8 +28,24 @@ def _isolate_diagnostics():
     r.reset_embedding_diagnostics()
 
 
+@pytest.fixture
+def pg_retriever(monkeypatch, alert_pg):
+    from urllib.parse import quote
+
+    with alert_pg() as connection:
+        info = connection.info
+        monkeypatch.setenv("DATABASE_URL",
+            f"postgresql://{quote(info.user, safe='')}:{quote(info.password, safe='')}"
+            f"@{info.host}:{info.port}/{info.dbname}")
+        connection.execute("TRUNCATE chunk_vectors")
+    monkeypatch.setenv("EMBEDDING_MODEL", "isolated-alert-test")
+    monkeypatch.setenv("EMBEDDING_DIMENSION", "8")
+    monkeypatch.setattr(r, "EMBEDDING_DIM", 8)
+    return r.DocumentRetriever(activity_prior=lambda: {}, engagement_prior=lambda: {})
+
+
 def _vector(value=0.25):
-    vector = [0.0] * EMBEDDING_DIM
+    vector = [0.0] * r.EMBEDDING_DIM
     vector[-1] = value
     return vector
 
@@ -107,7 +124,7 @@ class _StubEmbeddings:
 
     def embed_documents(self, texts):
         if self.last_error is not None:
-            return [[0.0] * EMBEDDING_DIM for _ in texts]
+            return [[0.0] * r.EMBEDDING_DIM for _ in texts]
         return [self.vectors[index % len(self.vectors)] for index in range(len(texts))]
 
     def embed_query(self, text):
@@ -203,29 +220,29 @@ def test_the_reason_labels_cover_every_stable_code():
 # --------------------------------------------- 判据①②：先验后删，失败不留数据缺口
 
 
-def test_a_failed_reupload_keeps_the_previous_version_indexed():
+def test_a_failed_reupload_keeps_the_previous_version_indexed(pg_retriever):
     """重传同名文档时 embedding 挂了：旧向量必须原地不动。
 
     这是本单唯一会造成数据丢失的窗口。R21 把写库改成硬失败之后，若仍然先删后写，
     "上传失败"就等于"文档从索引里消失"，比原来的静默零向量更难发现。
     """
-    collection = _RecordingCollection(_stored_rows())
-    embedding = _StubEmbeddings(failure_reason="model_missing")
-    retriever = _retriever(collection, embedding)
+    retriever = pg_retriever
+    retriever.embedding = _StubEmbeddings(vectors=[_vector()])
+    assert retriever.add_document("policy.md", "旧版住宿标准", 1, "finance")[0]
+    before = retriever.document_chunks("policy.md")
+    retriever.embedding = _StubEmbeddings(failure_reason="model_missing")
 
     with pytest.raises(VectorWriteRejectedError) as raised:
         retriever.add_document("policy.md", "新版住宿标准", 1, "finance")
 
     assert raised.value.reason == "all_zero_vector"
-    assert collection.events == [], "失败路径既不许写，也不许先删"
-    assert [row["document"] for row in collection.rows] == ["旧版住宿标准"]
+    assert retriever.document_chunks("policy.md") == before
     assert retriever.list_documents() == ["policy.md"]
 
 
-def test_the_rejected_write_reports_the_underlying_embedding_reason():
-    collection = _RecordingCollection()
-    embedding = _StubEmbeddings(failure_reason="model_missing")
-    retriever = _retriever(collection, embedding)
+def test_the_rejected_write_reports_the_underlying_embedding_reason(pg_retriever):
+    retriever = pg_retriever
+    retriever.embedding = _StubEmbeddings(failure_reason="model_missing")
 
     with pytest.raises(VectorWriteRejectedError) as raised:
         retriever.add_document("policy.md", "新版住宿标准", 1, "finance")
@@ -233,41 +250,50 @@ def test_the_rejected_write_reports_the_underlying_embedding_reason():
     assert "model_missing" in str(raised.value), "拒写要能把「为什么没有向量」一起交出来"
 
 
-def test_a_successful_reupload_deletes_the_old_version_then_writes():
-    collection = _RecordingCollection(_stored_rows())
+def test_a_successful_reupload_deletes_the_old_version_then_writes(pg_retriever):
+    retriever = pg_retriever
     embedding = _StubEmbeddings(vectors=[_vector(0.5), _vector(0.75)])
-    retriever = _retriever(collection, embedding, _FakeSplitter(["新版住宿标准", "差旅补贴"]))
+    retriever.embedding = embedding
+    assert retriever.add_document("policy.md", "旧版住宿标准", 1, "finance")[0]
+    retriever.splitter = _FakeSplitter(["新版住宿标准", "差旅补贴"])
 
     ok, message = retriever.add_document("policy.md", "新版住宿标准", 1, "finance")
 
     assert ok is True
-    assert collection.events == ["delete", "add"], "删旧与写新都要发生，且删在写之前"
-    assert sorted(row["id"] for row in collection.rows) == ["policy.md_0", "policy.md_1"]
+    rows = retriever.document_chunks("policy.md")
+    assert [row["content"] for row in rows] == ["新版住宿标准", "差旅补贴"]
+    assert [row["vector_id"] for row in rows] == ["policy.md_0", "policy.md_1"]
 
 
-def test_an_empty_document_wipes_nothing():
-    collection = _RecordingCollection(_stored_rows())
-    embedding = _StubEmbeddings(vectors=[_vector()])
-    retriever = _retriever(collection, embedding, _FakeSplitter([]))
+def test_an_empty_document_wipes_nothing(pg_retriever):
+    retriever = pg_retriever
+    retriever.embedding = _StubEmbeddings(vectors=[_vector()])
+    assert retriever.add_document("policy.md", "旧版住宿标准", 1, "finance")[0]
+    before = retriever.document_chunks("policy.md")
 
-    ok, message = retriever.add_document("policy.md", "新版住宿标准", 1, "finance")
+    ok, message = retriever.add_document("policy.md", "", 1, "finance")
 
     assert ok is False
-    assert collection.events == []
-    assert len(collection.rows) == 1, "内容为空是拒绝，不是删除"
+    assert retriever.document_chunks("policy.md") == before
 
 
-def test_an_unchanged_document_never_touches_the_store():
-    collection = _RecordingCollection(_stored_rows(hash_value="x"))
-    embedding = _StubEmbeddings(failure_reason="model_missing")
-    retriever = _retriever(collection, embedding)
+def test_an_unchanged_document_never_touches_the_store(pg_retriever, monkeypatch):
+    retriever = pg_retriever
     content = "新版住宿标准"
-    collection.rows[0]["metadata"]["hash"] = retriever._file_hash(content)
+    retriever.embedding = _StubEmbeddings(vectors=[_vector()])
+    assert retriever.add_document("policy.md", content, 1, "finance")[0]
+    before = retriever.document_chunks("policy.md")
+
+    def no_write_transaction():
+        pytest.fail("unchanged content must not open a write transaction")
+
+    monkeypatch.setattr(retriever, "_open_vector_mirror", no_write_transaction)
+    retriever.embedding = _StubEmbeddings(failure_reason="model_missing")
 
     ok, message = retriever.add_document("policy.md", content, 1, "finance")
 
     assert ok is False
-    assert collection.events == []
+    assert retriever.document_chunks("policy.md") == before
 
 
 def test_the_write_gate_is_still_the_only_way_in():
@@ -321,10 +347,10 @@ def test_the_embedding_state_opens_no_socket(monkeypatch):
     }
 
 
-def test_failure_counters_never_become_problem_codes(monkeypatch):
+def test_failure_counters_never_become_problem_codes(pg_retriever):
     """rejected_writes 是历史计数，不是当前故障；把它变成 problems 会让健康页永远红。"""
-    collection = _RecordingCollection()
-    retriever = _retriever(collection, _StubEmbeddings(failure_reason="model_missing"))
+    retriever = pg_retriever
+    retriever.embedding = _StubEmbeddings(failure_reason="model_missing")
     with pytest.raises(VectorWriteRejectedError):
         retriever.add_document("policy.md", "新版住宿标准", 1, "finance")
 

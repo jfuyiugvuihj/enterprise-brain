@@ -261,6 +261,7 @@ import {
   beginStream,
   consumeSseStream,
   endStream,
+  getStreamSignal,
   ensureSession,
   flush,
   friendlyErrorText,
@@ -1220,8 +1221,9 @@ async function send(dataFilename = activeDataFilename.value) {
       const metricRefused = ['metric_context_required', 'metric_binding_invalid', 'metric_binding_changed'].includes(code)
         || (bindingForSend?.expected_sha256 && typeof detail === 'string' && /指标|口径/.test(detail))
       if (code === 'dataset_version_changed' || metricRefused) {
+        const detailMessage = metricRefused && typeof detail?.message === 'string' ? detail.message : detail
         aiMsg.content = metricRefused
-          ? `${errorDetail({ status: response.status, detail })} 本轮未开始计算。请重新选择口径，或取消口径后检查问题再发送。`
+          ? `${errorDetail({ status: response.status, detail: detailMessage })} 本轮未开始计算。请重新选择口径，或取消口径后检查问题再发送。`
           : '资料在准备问题后又有更新，本轮未开始计算。请核对当前版本和字段，再发起分析。'
         input.value = text
         reuseStatus.value = aiMsg.content
@@ -1242,7 +1244,7 @@ async function send(dataFilename = activeDataFilename.value) {
       onHitl: ({ pending, labels }) => {
         // 挂起期间仍可中断，所以先结束 loading 再展示待确认卡。
         hitl.value = { pending, labels, interrupted: false }
-        endStream()
+        endStream(signal)
       },
       onText: streamTick,
       onBatch: streamTick,
@@ -1319,7 +1321,7 @@ async function send(dataFilename = activeDataFilename.value) {
     }
     syncActive()
   } finally {
-    endStream()
+    endStream(signal)
     persist()
   }
 }
@@ -1332,6 +1334,8 @@ function requestCancel() {
 async function confirmCancel() {
   cancelPhase.value = 'idle'
   const sessionId = activeId.value
+  const signal = getStreamSignal()
+  const isCurrentTurn = () => activeId.value === sessionId && (!getStreamSignal() || getStreamSignal() === signal)
   const awaitingHitl = !!hitl.value
   const executingApproval = awaitingHitl && deciding.value && loading.value
 
@@ -1352,10 +1356,10 @@ async function confirmCancel() {
       cancelled = body?.cancelled
     }
   } catch (err) {
-    if (activeId.value !== sessionId) return
+    if (!isCurrentTurn()) return
     note(`中断请求未能送达：${err.message || err}`, 'error')
   }
-  if (activeId.value !== sessionId) return
+  if (!isCurrentTurn()) return
 
   // The approval stream carries the server's terminal decision. Keep it open until it settles.
   if (executingApproval) {
@@ -1469,7 +1473,7 @@ async function approve(approved) {
       },
       onHitl: ({ pending: nextPending, labels }) => {
         hitl.value = { pending: nextPending, labels, interrupted: false }
-        endStream()
+        endStream(signal)
       },
       onText: streamTick,
       onBatch: streamTick,
@@ -1530,7 +1534,7 @@ async function approve(approved) {
     syncActive()
   } finally {
     // 无论走到哪条分支都必须复位，否则界面会永远停在「处理中」。
-    endStream()
+    endStream(signal)
     deciding.value = false
     cancelPhase.value = 'idle'
     persist()

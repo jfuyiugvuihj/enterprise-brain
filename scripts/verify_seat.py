@@ -143,7 +143,11 @@ def main():
             blocked = 1
 
     tests = [t.strip() for t in args.tests.split(",") if t.strip()]
-    if tests:
+    if not tests:
+        if args.tests:
+            print("[verify_seat] --tests 必须至少指定一个用例。", flush=True)
+            return 2
+    else:
         py = str(VENV_PY) if VENV_PY.is_file() else sys.executable
         cmd = [py, "-m", "pytest", "-q", "--no-header", "-p", "no:cacheprovider", "-o", "addopts="] + tests
         print("  5 同名件 态=" + (args.stage or "未标（必须标，两态各跑一遍）") + "：" + "、".join(tests), flush=True)

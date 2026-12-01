@@ -1,13 +1,4 @@
-"""R58 判据⑤：Chroma ⇄ PGVector 双写的离线可证部分。
-
-本文件不连真实 PostgreSQL、不起服务、不写磁盘上的 Chroma 目录：所有 PG 语句都落在
-FakeConnection 上，它把每一条 SQL 记进 statements，并可按令牌注入失败。
-"两侧都不落地"在这里的可证形式是：PG 侧 rollback 计数 +1 且 commit 计数为 0
-（psycopg3 在第一句话开事务、到 commit() 才可见，回滚即"这一行从未存在"），
-Chroma 侧是 FakeCollection 里最终没有这一条 id。
-
-每条用例都钉着一处具体实现，删掉那处实现本用例必须变红（反证刀清单见交付说明）。
-"""
+"""PGVector 写入、回滚及迁移边界的验证，兼存已退出回归的双写用例。"""
 
 from __future__ import annotations
 
@@ -16,6 +7,9 @@ import json
 import shutil
 
 import pytest
+from psycopg.errors import DivisionByZero
+
+from test_r21_answer_side_degradation import alert_pg, pg_retriever
 
 from app.db import migrations as mig
 from app.rag import indexing, pg_store, retriever
@@ -287,22 +281,24 @@ def test_open_vector_mirror_hook_follows_the_switch(monkeypatch):
 # --------------------------------------------------------------- 判据⑤a / ②
 
 
-def test_postgres_upsert_failure_leaves_neither_leg(monkeypatch):
-    """判据⑤a：PG upsert 失败 ⇒ Chroma 没写、PG 回滚、原样抛，不降级成只写 Chroma。"""
-    _scope_env(monkeypatch)
-    connection = FakeConnection(
-        scope_row=_scope_row(), column_type=f"vector({DIM})", fail_on={"upsert"}
-    )
-    _wire(monkeypatch, connection)
-    collection = FakeCollection()
+def _seed_current_vectors(pg_retriever, filename="policy.md"):
+    pg_retriever.embedding.embed_documents = lambda chunks: [[1.0] + [0.0] * 7 for _ in chunks]
+    assert pg_retriever.add_document(filename, "旧版差旅政策", 1, "finance")[0]
+    return pg_retriever.document_chunks(filename)
 
-    with pytest.raises(retriever.VectorWriteRejectedError) as excinfo:
-        _retriever(monkeypatch, collection).add_document("c.md", "one\ntwo")
-    assert excinfo.value.reason == retriever.REASON_VECTOR_MIRROR_WRITE_FAILED
-    assert collection.rows == {}
-    assert connection.commits == 0
-    assert connection.rollbacks == 1
-    assert connection.closes == 1
+
+def test_postgres_upsert_failure_leaves_neither_leg(monkeypatch, pg_retriever):
+    pg_retriever.embedding.embed_documents = lambda chunks: [[1.0] + [0.0] * 7 for _ in chunks]
+    original = pg_store.VectorMirror.add
+
+    def fail_after_writing(mirror, **values):
+        original(mirror, **values)
+        mirror.connection.execute("SELECT 1 / 0")
+
+    monkeypatch.setattr(pg_store.VectorMirror, "add", fail_after_writing)
+    with pytest.raises(DivisionByZero):
+        pg_retriever.add_document("policy.md", "报销政策", 1, "finance")
+    assert pg_retriever.document_chunks("policy.md") == []
 
 
 def test_chroma_failure_rolls_back_postgres(monkeypatch):
@@ -320,40 +316,30 @@ def test_chroma_failure_rolls_back_postgres(monkeypatch):
     assert any("INSERT INTO chunk_vectors" in sql for sql, _ in connection.statements)
 
 
-def test_commit_failure_rolls_back_both_legs(monkeypatch):
-    """两腿都写完、PG 提交失败 ⇒ 同样整体退回（Chroma 靠补偿删除，PG 靠事务回滚）。"""
-    _scope_env(monkeypatch)
-    connection = FakeConnection(
-        scope_row=_scope_row(), column_type=f"vector({DIM})", fail_on={"commit"}
-    )
-    _wire(monkeypatch, connection)
-    collection = FakeCollection(timeline=connection.timeline)
+def test_commit_failure_rolls_back_both_legs(monkeypatch, pg_retriever):
+    previous = _seed_current_vectors(pg_retriever)
 
-    with pytest.raises(retriever.VectorWriteRejectedError) as excinfo:
-        _retriever(monkeypatch, collection).add_document("e.md", "one\ntwo")
-    assert excinfo.value.reason == retriever.REASON_VECTOR_MIRROR_WRITE_FAILED
-    assert collection.rows == {}
-    assert "chroma:delete" in connection.timeline
-    assert connection.commits == 0
-    assert connection.rollbacks == 1
+    def fail_commit(mirror):
+        raise RuntimeError("injected commit failure")
+
+    monkeypatch.setattr(pg_store.VectorMirror, "commit", fail_commit)
+    with pytest.raises(RuntimeError, match="injected commit failure"):
+        pg_retriever.add_document("policy.md", "更新的政策", 1, "finance")
+    assert pg_retriever.document_chunks("policy.md") == previous
 
 
-def test_stale_document_survives_failed_mirror_delete(monkeypatch):
-    """判据⑤a 的半态：PG 删旧失败 ⇒ Chroma 的旧向量一个字都不动。"""
-    _scope_env(monkeypatch)
-    stale = _row("f.md_0", metadata={"filename": "f.md", "chunk_index": 0, "hash": "old"})
-    connection = FakeConnection(
-        scope_row=_scope_row(), column_type=f"vector({DIM})", fail_on={"delete"}
-    )
-    _wire(monkeypatch, connection)
-    collection = FakeCollection(rows=[stale])
-
-    with pytest.raises(retriever.VectorWriteRejectedError):
-        _retriever(monkeypatch, collection).add_document("f.md", "brand new")
-    assert collection.rows == {"f.md_0": stale}
-    assert "chroma:delete" not in connection.timeline
-    assert connection.commits == 0
-    assert connection.rollbacks == 1
+def test_stale_document_survives_failed_mirror_delete(monkeypatch, pg_retriever):
+    previous = _seed_current_vectors(pg_retriever)
+    original = pg_store.VectorMirror.delete
+
+    def fail_delete(mirror, ids):
+        original(mirror, ids)
+        mirror.connection.execute("SELECT 1 / 0")
+
+    monkeypatch.setattr(pg_store.VectorMirror, "delete", fail_delete)
+    with pytest.raises(DivisionByZero):
+        pg_retriever.add_document("policy.md", "更新的政策", 1, "finance")
+    assert pg_retriever.document_chunks("policy.md") == previous
 
 
 def test_postgres_leg_is_written_before_chroma(monkeypatch):
@@ -388,29 +374,16 @@ def test_delete_document_dual_deletes(monkeypatch):
     assert connection.commits == 1
 
 
-def test_delete_document_commit_failure_restores_both_legs(monkeypatch):
-    """删到一半提交失败 ⇒ PG 回滚 + Chroma 放回旧行，不留"PG 有 ⇔ Chroma 无"。"""
-    _scope_env(monkeypatch)
-    stale = _row("i.md_0")
-    connection = FakeConnection(
-        scope_row=_scope_row(), column_type=f"vector({DIM})", fail_on={"commit"}
-    )
-    _wire(monkeypatch, connection)
-    collection = FakeCollection(rows=[stale], timeline=connection.timeline)
+def test_delete_document_commit_failure_restores_both_legs(monkeypatch, pg_retriever):
+    previous = _seed_current_vectors(pg_retriever)
 
-    with pytest.raises(retriever.VectorWriteRejectedError) as excinfo:
-        _retriever(monkeypatch, collection).delete_document("i.md")
-    assert excinfo.value.reason == retriever.REASON_VECTOR_MIRROR_WRITE_FAILED
-    assert collection.rows == {"i.md_0": stale}
-    # 提交失败 → PG 回滚 → Chroma 把刚删掉的行放回：两腿又一致了
-    assert connection.timeline[-4:] == [
-        "chroma:delete",
-        "commit",
-        "rollback",
-        "chroma:add",
-    ]
-    assert connection.commits == 0
-    assert connection.rollbacks == 1
+    def fail_commit(mirror):
+        raise RuntimeError("injected commit failure")
+
+    monkeypatch.setattr(pg_store.VectorMirror, "commit", fail_commit)
+    with pytest.raises(RuntimeError, match="injected commit failure"):
+        pg_retriever.delete_document("policy.md")
+    assert pg_retriever.document_chunks("policy.md") == previous
 
 
 # --------------------------------------------------------------- 判据⑤c / ⑤d
@@ -579,24 +552,17 @@ def _stale_row(name):
     )
 
 
-def test_add_refuses_when_old_vectors_cannot_be_read(monkeypatch):
-    """判据②：读不到旧向量快照 ⇒ 两腿一个字都不动地拒写，不是"先删了再说"。"""
-    _scope_env(monkeypatch)
-    stale = _stale_row("j.md")
-    connection = FakeConnection(scope_row=_scope_row(), column_type=f"vector({DIM})")
-    _wire(monkeypatch, connection)
-    collection = _SnapshotReadFailure(rows=[stale], timeline=connection.timeline)
+def test_add_refuses_when_old_vectors_cannot_be_read(monkeypatch, pg_retriever):
+    previous = _seed_current_vectors(pg_retriever)
 
-    with pytest.raises(retriever.VectorWriteRejectedError) as excinfo:
-        _retriever(monkeypatch, collection).add_document("j.md", "brand new")
-    assert excinfo.value.reason == retriever.REASON_VECTOR_MIRROR_UNAVAILABLE
-    assert collection.rows == {"j.md_0": stale}
-    assert "delete" not in connection.timeline
-    assert "chroma:delete" not in connection.timeline
-    assert "upsert" not in connection.timeline
-    assert connection.commits == 0
-    assert connection.rollbacks == 1
-    assert connection.closes == 1
+    def fail_read(**kwargs):
+        raise RuntimeError("injected old document read failure")
+
+    with monkeypatch.context() as fault:
+        fault.setattr(pg_store, "document_vector_rows", fail_read)
+        with pytest.raises(RuntimeError, match="injected old document read failure"):
+            pg_retriever.add_document("policy.md", "更新的政策", 1, "finance")
+    assert pg_retriever.document_chunks("policy.md") == previous
 
 
 def test_add_refuses_when_snapshot_loses_vectors(monkeypatch):
@@ -615,18 +581,14 @@ def test_add_refuses_when_snapshot_loses_vectors(monkeypatch):
     assert connection.commits == 0
 
 
-def test_delete_refuses_when_old_vectors_cannot_be_read(monkeypatch):
-    """delete_document 同一条闸门：读不出快照就不许删，否则回滚时无货可放回。"""
-    _scope_env(monkeypatch)
-    stale = _stale_row("l.md")
-    connection = FakeConnection(scope_row=_scope_row(), column_type=f"vector({DIM})")
-    _wire(monkeypatch, connection)
-    collection = _SnapshotReadFailure(rows=[stale], timeline=connection.timeline)
+def test_delete_refuses_when_old_vectors_cannot_be_read(monkeypatch, pg_retriever):
+    previous = _seed_current_vectors(pg_retriever)
 
-    with pytest.raises(retriever.VectorWriteRejectedError) as excinfo:
-        _retriever(monkeypatch, collection).delete_document("l.md")
-    assert excinfo.value.reason == retriever.REASON_VECTOR_MIRROR_UNAVAILABLE
-    assert collection.rows == {"l.md_0": stale}
-    assert "delete" not in connection.timeline
-    assert connection.commits == 0
-    assert connection.rollbacks == 1
+    def fail_read(**kwargs):
+        raise RuntimeError("injected old document read failure")
+
+    with monkeypatch.context() as fault:
+        fault.setattr(pg_store, "document_vector_rows", fail_read)
+        with pytest.raises(RuntimeError, match="injected old document read failure"):
+            pg_retriever.delete_document("policy.md")
+    assert pg_retriever.document_chunks("policy.md") == previous

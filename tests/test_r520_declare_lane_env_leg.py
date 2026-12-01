@@ -31,10 +31,10 @@ import contextlib
 import importlib.util
 import itertools
 import json
-import os
 import re
 from pathlib import Path
-from unittest import mock
+
+import pytest
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 SCRIPT_PATH = REPO_ROOT / "scripts" / "eval_transport_ask_v2.py"
@@ -117,11 +117,11 @@ class AskEgress:
 @contextlib.contextmanager
 def _environment(value):
     """只替本单那一枚键改盘面，其余环境原样继承；两份产物的落点键一律摘掉。"""
-    with mock.patch.dict(os.environ, {}, clear=False):
+    with pytest.MonkeyPatch.context() as environment:
         for key in (ENV_KEY, "EVAL_SIDECAR", "EVAL_FRAME_LEDGER"):
-            os.environ.pop(key, None)
+            environment.delenv(key, raising=False)
         if value is not _NO_ENV:
-            os.environ[ENV_KEY] = value
+            environment.setenv(ENV_KEY, value)
         yield
 
 

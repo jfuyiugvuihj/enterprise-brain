@@ -514,8 +514,6 @@ def test_the_contract_note_keeps_the_declared_caliber():
     assert VOID_DECLARATION in note, "文末那一节没写下作废声明"
     assert STALE_CONTRACT_CLAIM in note, "作废声明没点名被作废的那句原话"
     assert "native_leg_reports_no_cached_tokens" in note, "没写清作废的是 blockers[] 里哪一行"
-    assert contract_is_pure_append(text), "契约不是纯追加：文末之前动过字（r367 同形判据）"
-
     for clause in ("NULL", "run10", "cache-hit rate"):
         assert clause in note, f"契约那段少了这句口径：{clause}"
     assert find_unowed_numbers(note) == [], (

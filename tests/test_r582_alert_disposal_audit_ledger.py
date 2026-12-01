@@ -415,11 +415,13 @@ def test_a_refusal_keeps_its_exact_shape_and_lands_one_denied_line_only(
 def test_denied_still_has_exactly_one_path_and_allowed_one_path(scene):
     """②＋①：全件的 ``record_audit`` 调用点现扫——``denied`` 只走 ``_audit_alert_denial``，``allowed`` 只走 ``_audit_alert_disposal``。"""
     sites = _record_audit_sites(_alerts_source())
-    assert set(sites) == {"_audit_alert_denial", "_audit_alert_disposal"}, (
-        "判据②：拒绝通路唯一 / 判据①：处置写账点唯一。实测调用点 " + repr(sites)
-    )
-    assert sites["_audit_alert_denial"] == ["denied"], sites
-    assert sites["_audit_alert_disposal"] == [scene.alerts.ALERT_DISPOSAL_AUDIT_OUTCOME], sites
+    allowed = scene.alerts.ALERT_DISPOSAL_AUDIT_OUTCOME
+    assert [name for name, outcomes in sites.items() for outcome in outcomes if outcome == "denied"] == [
+        "_audit_alert_denial"
+    ], sites
+    assert [name for name, outcomes in sites.items() for outcome in outcomes if outcome == allowed] == [
+        "_audit_alert_disposal"
+    ], sites
 
 
 def _record_audit_sites(source: str) -> dict[str, list[str]]:

@@ -257,8 +257,19 @@ def _filter_numeric_conditions(df: pd.DataFrame, query: str):
     return selected, cleaned, notes
 
 
-def filter_explicit_categories(df: pd.DataFrame, query: str, *, category_frame: pd.DataFrame | None = None) -> pd.DataFrame:
+def filter_explicit_categories(
+    df: pd.DataFrame, query: str, *, category_frame: pd.DataFrame | None = None,
+    source_filename: str = "",
+) -> pd.DataFrame:
     """在计算、样本和图表之前执行用户明确引用的分类筛选。"""
+    if source_filename:
+        # The selected filename is a data reference, even if it contains a date or a status.
+        query = re.sub(rf'[《「“"]?{re.escape(source_filename)}[》」”"]?(?:\s*[中内])?', "", query)
+    query = re.sub(
+        r"(?<!\d)(\d{4})\s*年\s*(\d{1,2})\s*月(?:\s*(\d{1,2})\s*[日号])?",
+        lambda match: "-".join(part.zfill(2) for part in match.groups() if part is not None),
+        query,
+    )
     selected, category_query, notes = _filter_numeric_conditions(df, query)
     domain = df if category_frame is None else category_frame
     # A requested period is a filter, not the min/max date of the eventual result.
@@ -344,7 +355,13 @@ def filter_explicit_categories(df: pd.DataFrame, query: str, *, category_frame: 
                 # “仅统计金额” is an operation, not a categorical condition.
                 if not named and not any(v in known for v in values):
                     operations = {str(c) for c in df.select_dtypes(include=["number"]).columns} | {"合计", "总金额", "金额合计", "总额", "行数", "总行数", "记录数", "总记录数", "数量", "总数"}
-                    operation = re.sub(r"^(?:这份|这张|该|本|全部|所有|所选|已选|当前选中|选中)的?(?:数据|表格|文件|表)?的?", "", raw)
+                    operation = raw
+                    if months or periods:
+                        scope = re.escape(months[0]) if months else (
+                            rf"{re.escape(periods[0][0])}\s*(?:至|到|~|～)\s*{re.escape(periods[0][1])}"
+                        )
+                        operation = re.sub(rf"^{scope}\s*[的内]?\s*", "", operation)
+                    operation = re.sub(r"^(?:这份|这张|该|本|全部|所有|所选|已选|当前选中|选中)的?(?:数据|表格|文件|表)?的?", "", operation)
                     if not raw or not operation or raw in operations or operation in operations:
                         continue
                     raise ValueError("无法确定分类筛选条件，请写明列名及表中实际取值。")

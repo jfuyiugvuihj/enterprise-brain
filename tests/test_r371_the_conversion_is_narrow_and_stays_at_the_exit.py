@@ -41,6 +41,7 @@ WRAPPED_ROUTES = {
 #: - `check_now`：它那一腿的 `_ensure()` 在 `evaluate_all` 里已被既有宽捕获吃掉（R345 钉「永不上抛」）。
 #: - `_dispose_alert`：三条处置写口共用的 helper，不是 HTTP 出口（判据 2 的层界）。
 EATEN_ROUTES = {"check_now": "evaluate_all"}
+THREADED_ROUTES = {"list_alerts": "_list_alerts"}
 SCHEMA_HELPERS = {"_dispose_alert"}
 #: 三条处置写口不直接调 `_ensure()`：它们调共用的 `_dispose_alert`，所以出现在「带转换」名单
 #: 里而不出现在「直接查 schema」名单里。
@@ -49,7 +50,7 @@ DISPOSAL_ROUTES = {"acknowledge_alert", "close_alert", "assign_alert"}
 #: 交付现场读到的六枚既有宽捕获所属函数（`git show HEAD:app/api/v1/alerts.py` 数出来的存量）。
 PREEXISTING_BROAD_CATCHES = {
     "_dataset_department_index", "_ai_analysis", "_permitted_dataset_files",
-    "evaluate_all", "daily_report",
+    "evaluate_all", "daily_report", "_current_owner",
 }
 
 #: 三句消息文本（判据 3）：逐字比对，改口即红。
@@ -222,8 +223,17 @@ def test_the_shared_disposal_helper_does_not_translate_itself():
 
 @pytest.mark.parametrize("route", sorted(WRAPPED_ROUTES))
 def test_every_escaping_exit_carries_its_own_conversion(route):
-    """八枚能逃的出口逐枚点名：路由函数里必须有一次转换器调用（判据 1 的形状那一半）。"""
-    node = _functions(_tree())[route]
+    """每个 HTTP 出口的实现必须通过同一个转换器。"""
+    functions = _functions(_tree())
+    implementation = THREADED_ROUTES.get(route, route)
+    if implementation != route:
+        assert any(
+            isinstance(call, ast.Call) and isinstance(call.func, ast.Name)
+            and call.func.id == "run_in_threadpool" and call.args
+            and isinstance(call.args[0], ast.Name) and call.args[0].id == implementation
+            for call in ast.walk(functions[route])
+        ), f"{route} 没有调用 {implementation}"
+    node = functions[implementation]
 
     assert HELPER in _callees(node), f"{route} 不再翻译同族错误：它会交裸 500"
     assert _calls_route_with_its_own_name(route, node), f"{route} 的 operation 名不是自己"
@@ -249,9 +259,10 @@ def test_every_schema_probe_call_site_is_accounted_for():
         name for name, node in functions.items() if HELPER in _callees(node)
     }
 
-    assert callers == (WRAPPED_ROUTES - DISPOSAL_ROUTES) | SCHEMA_HELPERS \
+    wrapped_implementations = (WRAPPED_ROUTES - THREADED_ROUTES.keys()) | set(THREADED_ROUTES.values())
+    assert callers == (wrapped_implementations - DISPOSAL_ROUTES) | SCHEMA_HELPERS \
         | set(EATEN_ROUTES.values()), sorted(callers)
-    assert wrapped == WRAPPED_ROUTES, sorted(wrapped)
+    assert wrapped == wrapped_implementations, sorted(wrapped)
     assert DISPOSAL_ROUTES <= wrapped, "三条处置写口不再各自带转换：helper 被当成了出口"
 
 

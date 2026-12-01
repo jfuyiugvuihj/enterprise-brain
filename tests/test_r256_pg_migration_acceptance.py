@@ -11,7 +11,7 @@ RuntimeError —— 本文件会 CREATE / DROP DATABASE，所以它比 R249 那�
 每枚用例自己造库、自己拆库。
 
 三件事各自会漂，分开钉：
-1. 整条目录（0001..0015）在一枚空库上跑到尾，账本尾号就是 0015（A-1/A-3）；
+1. 从空库应用整个现行目录，登记表逐项包含 0015 及其后的迁移（A-1/A-3）；
 2. 0015 这个文件**本身**可以被重放：列的形状与行数逐字不变（A-2）；
 3. 两列在真库上是有类型的东西，而版本行真的存得下自己那一份口径，换一枚登记表（=重启）
    读回来还是那一份；抹成 0015 之前的形状 ⇒ 交回 None，不继承父行（A-3/A-4/A-5）。
@@ -157,7 +157,7 @@ def _write(tmp_path: Path, filename: str, body: str) -> Path:
 
 
 def test_the_whole_catalog_applies_on_a_real_database(live_url, migrated) -> None:
-    """A-1：空库上从 0001 跑到 0015，账本尾号就是 0015。
+    """A-1：空库应用现行迁移目录，逐项校验登记表。
 
     这就是裸机那条路（``python scripts/migrate.py`` 背后同一个入口）今天真实的走法：0010 之前
     由 runner 申报 embedding profile，缺申报就停 —— 那一格不猜宽度。
@@ -166,19 +166,21 @@ def test_the_whole_catalog_applies_on_a_real_database(live_url, migrated) -> Non
 
     assert versions, "runner 说一枚都没落：这枚库不是空库，本文件的证据不成立"
     assert VERSION in versions
-    assert versions == [f"{number:04d}" for number in range(1, int(VERSION) + 1)], versions
+    expected = [(item.version, item.name, item.checksum) for item in MIGRATIONS]
+    assert versions == [version for version, _, _ in expected], versions
 
     connection = psycopg.connect(live_url, connect_timeout=5)
     try:
         with connection.cursor() as cur:
-            cur.execute("SELECT version, name FROM schema_migrations ORDER BY version")
-            ledger = [(str(v), str(n)) for v, n in cur.fetchall()]
+            cur.execute("SELECT version, name, checksum FROM schema_migrations ORDER BY version")
+            ledger = cur.fetchall()
     finally:
         connection.rollback()
         connection.close()
 
-    assert ledger[-1] == (VERSION, "dataset_version_scope_columns"), ledger[-1]
-    assert len(ledger) == len(MIGRATIONS), (len(ledger), len(MIGRATIONS))
+    assert ledger == expected
+    assert any(version == VERSION and name == "dataset_version_scope_columns"
+               for version, name, _ in ledger)
 
 
 def test_re_applying_0015_changes_nothing_on_a_real_database(live_url, migrated) -> None:

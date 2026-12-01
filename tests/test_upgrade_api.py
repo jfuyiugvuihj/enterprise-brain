@@ -27,8 +27,15 @@ def test_approval_endpoint_never_auto_approves():
     assert response.json()["approved"] is False
 
 
-def test_graph_endpoint_returns_source_backed_relation():
-    response = client.post("/api/v1/knowledge-graph/relations", json={"source_entity": "制度", "relation": "规定", "target": "住宿费", "source": "制度.pdf 第3页"}, headers=headers())
+def test_graph_endpoint_returns_source_backed_relation(monkeypatch, tmp_path):
+    from app.api.v1 import intelligence
+    from app.common import auth
+    from app.knowledge_graph.service import KnowledgeGraph
+
+    account = {"id": "graph-manager", "username": "graph-manager", "role": "manager", "department": "finance"}
+    monkeypatch.setattr(auth, "get_user", lambda username: account if username == account["username"] else None)
+    monkeypatch.setattr(intelligence, "_graph", KnowledgeGraph(tmp_path / "relations.json"))
+    response = client.post("/api/v1/knowledge-graph/relations", json={"source_entity": "制度", "relation": "规定", "target": "住宿费", "source": "制度.pdf 第3页"}, headers=headers("graph-manager"))
     assert response.status_code == 200
     assert response.json()["status"] == "candidate"
 

@@ -45,7 +45,10 @@ def test_retrieval_debug_report_records_scope_versions_and_trace(tmp_path):
     assert report["permission_filter"] == {
         "$and": [
             {"classification": {"$in": [1, 2]}},
-            {"department": {"$in": ["finance"]}},
+            {"$or": [
+                {"department": {"$in": ["finance"]}},
+                {"$and": [{"classification": {"$in": [1]}}, {"visibility": {"$in": ["enterprise_shared"]}}]},
+            ]},
         ]
     }
     assert report["rewrites"] == ["finance reimbursement policy"]

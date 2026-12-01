@@ -418,8 +418,11 @@ STORAGE_EXIT_REASONS: dict[str, tuple[str, str]] = {
     "queue_stats": ("dict:code+message", "存量：队列腿"),
     "queue_status": ("dict:code+message", "存量：队列腿"),
     # R397：两枚会话读腿。这里加的是条目与理由，不是某一行的数。
-    "get_session": (STORAGE_CODE, "R397：`GET /sessions/{id}` 两条读腿共用一枚窄接法"),
+    "_read_session": (STORAGE_CODE, "会话详情在线程中读，缺表时拒绝返回空历史"),
     "list_sessions": (STORAGE_CODE, "R397：`GET /sessions` 缺表那一格从裸 500 折成已有的那一码"),
+    "approve": (STORAGE_CODE, "待确认记录无法读取时暂停执行"),
+    "_indexed_document_names": (STORAGE_CODE, "资料目录无法核对索引时拒绝返回空结果"),
+    "update_document_visibility": ("visibility_applied_search_refresh_failed", "共享设置已写入，检索刷新失败"),
 }
 #: 现查闸的在册持有者（子集判：新加一枚持有者不出声，在册那几枚被拆掉算红）。
 PROBE_HOLDER_ANCHORS = (
@@ -428,7 +431,7 @@ PROBE_HOLDER_ANCHORS = (
     "_ensure_sessions_table",         # R384 在册
 )
 #: 接这一族具名错的转换点：R384 起于一枚，R397 给两枚会话读腿各接一枚。
-FAMILY_CONVERSION_SITES = ("ask", "get_session", "list_sessions")
+FAMILY_CONVERSION_SITES = ("ask", "_read_session", "list_sessions")
 
 
 def _exits_by_owner(tree: ast.Module | None = None) -> dict[str, list]:
@@ -609,7 +612,7 @@ def test_the_upload_metadata_leg_still_answers_200_when_documents_is_missing(mon
     ledger = SubstituteLedger(set())
     recorder = LogRecorder()
     monkeypatch.setattr(
-        auth, "get_user", lambda username: dict(ACCOUNT) if username == ADMIN else None)
+        auth, "get_user", lambda username: dict(ACCOUNT, department="finance") if username == ADMIN else None)
     monkeypatch.setattr(chat, "DOCUMENTS_DIR", str(tmp_path))
     monkeypatch.setattr(chat, "catalog_database_available", lambda: True)
     monkeypatch.setattr(chat, "_sess_conn", lambda: ledger)

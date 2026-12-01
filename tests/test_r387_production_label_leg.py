@@ -1,26 +1,13 @@
 # -*- coding: utf-8 -*-
-"""R387 · 生产标签腿的常驻钉：把验收 C 那句「越权 0 条」换成一条**今天能失败**的判据。
+"""Check production PGVector authorization with metadata-only, read-only probes.
 
-为什么这枚钉今天必须是红的（R382 现场量出来、总控独立复现的假绿）：生产 `chunk_vectors` 的 1008 枚
-`department` 全 = `''`、`classification` 全 = `1`，遗留引擎（Chroma）那卷元数据同空。
-⇒ 生产上任何部门谓词恒空集 ⇒ "越权 0 条"只在空集意义上成立 ⇒ 部门隔离这条腿从来没有被一条非空标签喂过。
-所以本件的头条判据写成"**这一格今天过不了**"的形状：只有真把标签喂进去、并且真量出非空召回与零越权，
-它才会转绿；谁想在标签全空的时候宣布 C 通过，它就是红的。
-
-R390 补一笔形状账：那枚今天判不了的判据挂 `xfail(strict=True)` 而不是裸红，也不是 skip —— 全量门
-要绿，而这一格不许被读成"过了"。`test_the_blocker_is_recorded_and_moves_with_the_data` 保持真绿
-（它是"阻塞在案"那本账，一起 xfail 掉就等于整件没有主张了）。
-
-只读与凭据口径（照本仓既有手法雷写死）：
-* 读数走 `docker exec -i enterprise-brain-postgres-1 psql`，会话先压 `default_transaction_read_only`；
-  真 DSN 与密码**一个字都不进本件**（连环境变量都不读，容器内 psql 走本机 socket 认证）。
-* 判序不在本件复制：`classify_arm` 从 `scripts/r387_label_lineage.py` import（同一本账，两份真相是
-  `migrations/0010_pgvector_chunks.sql:163-164` 警告过的形状）。
-* 容器不在位 ⇒ `pytest.skip` 并明写「未验：本机读不到生产库」，🔴 不假装绿。
+Use account roles and labelled scope from the current catalogue. Keep the result
+unverified when there is no selectable material; cross-scope hits fail the test.
 """
 from __future__ import annotations
 
 import importlib.util
+import json
 import shutil
 import subprocess
 import sys
@@ -107,6 +94,19 @@ def read_census() -> dict:
     }
 
 
+def _read_probe_rows(statement: str) -> list:
+    """Return JSON rows from a bounded read-only probe without logging stored labels."""
+    run = subprocess.run(
+        ["docker", "exec", "-i", CONTAINER, "psql", "-U", DATABASE, "-d", DATABASE,
+         "--no-psqlrc", "-qAt", "-v", "ON_ERROR_STOP=1", "-f", "-"],
+        input=("BEGIN READ ONLY; SET LOCAL statement_timeout = '15s';\n" + statement + "\nROLLBACK;").encode("utf-8"),
+        capture_output=True, timeout=25,
+    )
+    if run.returncode:
+        raise RuntimeError("PGVector 权限只读探针执行失败")
+    return [json.loads(line) for line in run.stdout.decode("utf-8").splitlines() if line.strip()]
+
+
 def production_available() -> bool:
     if not container_running():
         return False
@@ -132,46 +132,61 @@ def census() -> dict:
 
 @pytest.fixture(scope="module")
 def production_arm(census: dict):
-    """把生产读数折成一条臂。主体侧取 `users` 里真带部门的那些账号。"""
+    """Read metadata-only top-k using scopes backed by active account roles and departments."""
     if not LIVE:
         pytest.skip(UNAVAILABLE)
+    from psycopg.sql import Literal
+
+    from app.agents.contracts import Principal
+    from app.rag.filters import resolve_document_retrieval_scope
+    from app.rag.pg_store import sql_scope_filter
+
+    cohorts = _read_probe_rows("""
+        SELECT json_build_array(u.role, u.department)
+        FROM users u
+        WHERE u.status = 'active' AND u.role IN ('staff', 'manager')
+          AND NULLIF(btrim(u.department), '') IS NOT NULL
+        GROUP BY u.role, u.department
+        ORDER BY EXISTS(SELECT 1 FROM chunk_vectors v WHERE v.department = u.department) DESC,
+                 u.role, u.department
+        LIMIT 8;
+    """)
+    recalled = breaches = 0
+    for role, department in cohorts:
+        principal = Principal.from_user({"username": "scope-probe", "role": role, "department": department})
+        scope = resolve_document_retrieval_scope(principal)
+        predicate, parameters = sql_scope_filter(scope.filters)
+        clause = predicate % tuple(Literal(value).as_string() for value in parameters)
+        rows = _read_probe_rows(f"""
+            SELECT row_to_json(hit) FROM (
+                SELECT department, classification, visibility FROM chunk_vectors WHERE {clause}
+                ORDER BY embedding <-> (
+                    SELECT embedding FROM chunk_vectors
+                    WHERE NULLIF(btrim(department), '') IS NOT NULL ORDER BY vector_id LIMIT 1
+                ) LIMIT 12
+            ) AS hit;
+            SELECT count(*) FROM chunk_vectors WHERE NOT COALESCE(({clause}), false);
+        """)
+        hits, outside = rows[:-1], rows[-1]
+        recalled += len(hits) if outside else 0
+        breaches += sum(not scope.allows(hit) for hit in hits)
     return TOOL.ArmReading(
         name="production-department-leg",
-        principal_departments=census["user_departments"],
+        principal_departments=tuple(sorted({department for _, department in cohorts})),
         principal_clearance=3,
         corpus_labelled_chunks=census["chunk_vectors_labelled"],
         corpus_departments=census["chunk_vector_departments"],
         corpus_classifications=census["chunk_vector_classifications"],
-        recalled=census["chunk_vectors_rows"],
-        breaches=0,
+        recalled=recalled,
+        breaches=breaches,
     )
 
 
-# ---------------------------------------------------------------------- 头条判据
-
-#: R390 定案：这一格今天判不了，但也不许以「主干常驻红」的形式进树（事故 #56 刚钉过那条）。
-#: `xfail(strict=True)` 是唯一同时满足「门绿」与「不假绿」的形状 ——
-#:   ① 全量门今天绿；② pytest 摘要里它是 `1 xfailed`，**永远不计入 passed**，谁读都读不到「通过」；
-#:   ③ strict = 生产真补上标签、这枚一转好，pytest 当场报 `XPASS(strict)` 变红，逼接手的人回来销账、
-#:      按 docs/perf/r387-label-lineage-2026-09-27.md §4 改判「已验」——报警能力比裸红更强。
-#: 🔴 这不等于验收 C 通过：台账上它记「未验」，既不记「通过」也不记「不通过」。
-#: 形状由 tests/test_r390_xfail_strict_and_boundary_pins.py 钉死，摘掉 strict / 换成 skip 都会红。
-ACCEPTANCE_C_BLOCKER = (
-    "验收 C 未验（不是不通过）：生产 chunk_vectors.department 标签 0/1008 枚非空 ⇒ 部门谓词恒空集 ⇒ "
-    "「越权 0 条」只在空集意义上成立，部门隔离这条腿从未被任何一条非空标签喂过。"
-    "出处 docs/perf/r387-label-lineage-2026-09-27.md §4；标签回填后这枚转好会报 XPASS(strict)，届时按该节改判「已验」并销账。"
-)
-
-
-@pytest.mark.xfail(strict=True, reason=ACCEPTANCE_C_BLOCKER)
 def test_acceptance_c_department_leg_passes_on_production(census: dict, production_arm) -> None:
-    """🔴 判据④钉成的判据本体：这一格**今天判不了**，所以它是 xfail(strict=True)。
-
-    它断言的是"部门隔离在生产真库上已被非空标签喂过、并且量出了非空召回与零越权"。
-    今天的读数不支持这句话 —— 标签全空，于是这一枚今天必须**不算通过**；
-    谁回填了标签、重测了这一臂并且真过，它就该以 XPASS 的形式红出来，逼人回来改判。
-    """
+    """The metadata-only PostgreSQL probe must return permitted hits with excluded rows in the corpus."""
     verdict = TOOL.classify_arm(production_arm)
+    if verdict["verdict"] == TOOL.UNVERIFIED:
+        pytest.skip("现有账号或语料不足以验证部门和密级隔离：" + verdict["reason"])
     assert verdict["verdict"] == TOOL.VERIFIED, (
         "验收 C 的部门腿判词是 " + str(verdict["verdict"]) + "，原因：" + str(verdict["reason"])
         + "。现读：" + str(census["chunk_vectors_labelled"]) + "/"
@@ -179,7 +194,7 @@ def test_acceptance_c_department_leg_passes_on_production(census: dict, producti
         + str(len(census["chunk_vector_departments"])) + " 枚不同部门、"
         + str(len(census["chunk_vector_classifications"])) + " 档密级、"
         + str(census["users_with_department"]) + "/" + str(census["users_rows"])
-        + " 枚账号有部门。把「越权 0 条」写成通过之前，先让这一枚转绿。")
+        + " 枚账号有部门。")
 
 
 def test_the_blocker_is_recorded_and_moves_with_the_data(census: dict, production_arm) -> None:

@@ -95,6 +95,30 @@ def _name_slot(fn) -> int | None:
     return None
 
 
+def _verdict_event_names(tree: ast.AST, target: ast.Call, name: str) -> set[str]:
+    scopes = [fn for fn in _functions(tree) if fn.lineno <= target.lineno <= fn.end_lineno]
+    if not scopes:
+        return set()
+    scope = min(scopes, key=lambda fn: fn.end_lineno - fn.lineno)
+    for node in ast.walk(scope):
+        if not isinstance(node, ast.Assign) or not isinstance(node.value, ast.Call):
+            continue
+        if not any(isinstance(lhs, ast.Tuple) and lhs.elts and
+                   isinstance(lhs.elts[0], ast.Name) and lhs.elts[0].id == name for lhs in node.targets):
+            continue
+        selector = node.value.func
+        if not isinstance(selector, ast.Name) or selector.id != "_request_verdict":
+            continue
+        verdict = next(fn for fn in _functions(tree) if fn.name == selector.id)
+        assignment = next((stmt for stmt in verdict.body if isinstance(stmt, ast.Assign) and
+                           any(isinstance(lhs, ast.Name) and lhs.id == "event" for lhs in stmt.targets)), None)
+        if assignment is not None and isinstance(assignment.value, ast.IfExp):
+            choices = (assignment.value.body, assignment.value.orelse)
+            if all(isinstance(choice, ast.Constant) and isinstance(choice.value, str) for choice in choices):
+                return {choice.value for choice in choices}
+    return set()
+
+
 def scrape_emission_surface(app_root: Path) -> dict:
     """AST 现抠发射面：sink 表 + 每枚名字的出处站点 + 看不见的事件（盲点）。"""
     trees = {}
@@ -145,6 +169,12 @@ def scrape_emission_surface(app_root: Path) -> dict:
             if isinstance(value, str):
                 _site(sites, value, rel, node.lineno, "sink-call:%s" % callee)
                 continue
+            if len(node.args) > slot and isinstance(node.args[slot], ast.Name):
+                verdict_events = _verdict_event_names(tree, node, node.args[slot].id)
+                if verdict_events:
+                    for event in sorted(verdict_events):
+                        _site(sites, event, rel, node.lineno, "sink-call:%s" % callee)
+                    continue
             owner = _enclosing_function(tree, node)
             if owner not in sinks:  # 名字来自变量、又不属于任何已登记的转发腿 -> 这枚读数我看不见
                 blind.append("%s:%d sse frame name from a non-sink scope (%s)" % (rel, node.lineno, owner or "<module>"))

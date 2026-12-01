@@ -39,12 +39,15 @@ def test_approve_stream_emits_worker_result_when_no_plain_ai_message(monkeypatch
     )
 
     seen = {}
+    answer = "图表已生成：/api/v1/artifacts/approval-chart/content"
 
     def fake_run_interrupt_stream(
-        thread_id: str, approved: bool, user=None, cancel_event=None, stream_piece_sink=None
+        thread_id: str, approved: bool, user=None, cancel_event=None, stream_piece_sink=None,
+        *, request_id=None, trace_id=None, task_id=None,
     ):
         seen["thread_id"] = thread_id
         seen["user"] = user
+        seen["turn_ids"] = (request_id, trace_id, task_id)
         # /approve 必须把取消标记交给编排，否则工作线程永远停不下来（R12）。
         seen["cancel_event"] = cancel_event
         # R524 差格 a：/approve 现在把续跑道的流式片段出口一并交下来。本假件一轮都不产片，
@@ -52,8 +55,8 @@ def test_approve_stream_emits_worker_result_when_no_plain_ai_message(monkeypatch
         seen["stream_piece_sink"] = stream_piece_sink
         yield {"messages": [AIMessage(content="需要确认后生成图表")]}
         yield {
-            "messages": [AIMessage(content="【chart Agent 返回】\n图表已生成：/static/chart.png")],
-            "worker_results": {"chart": "图表已生成：/static/chart.png"},
+            "messages": [AIMessage(content=f"【chart Agent 返回】\n{answer}")],
+            "worker_results": {"chart": answer},
         }
 
     monkeypatch.setattr(
@@ -71,14 +74,13 @@ def test_approve_stream_emits_worker_result_when_no_plain_ai_message(monkeypatch
 
     assert response.status_code == 200
     text_events = _event_payloads(response.text, "text")
-    assert [event["content"] for event in text_events] == [
-        "图表已生成：/static/chart.png"
-    ]
+    assert [event["content"] for event in text_events] == [answer]
 
 
     # Resuming without the caller principal runs the approved action as nobody, and
     # every tool then refuses with authorization_required.
     assert seen["thread_id"] == "approval-worker-result-test"
+    assert all(seen["turn_ids"])
     assert isinstance(seen["cancel_event"], threading.Event)
     principal = seen["user"]["principal"]
     assert principal.username == "admin"
@@ -158,8 +160,8 @@ def test_a_declined_action_is_recorded_so_it_cannot_run_again(monkeypatch, tmp_p
     monkeypatch.setattr(orchestrator, "multi_agent_graph", graph)
     list(orchestrator.run_interrupt_stream(sid, False, {"username": "tester"}))
     update = graph.get_state({"configurable": {"thread_id": sid}}).values
-    assert update["worker_results"]["chart"] == "已取消，未执行：📈 生成图表"
-    assert any(str(message.content) == "已取消，未执行：📈 生成图表" for message in update["messages"])
+    assert update["worker_results"]["chart"] == "已拒绝，未执行：📈 生成图表"
+    assert any(str(message.content) == "已拒绝，未执行：📈 生成图表" for message in update["messages"])
     assert not (tmp_path / "chart").exists() and not (tmp_path / "export").exists()
     assert orchestrator.check_interrupt(sid)["pending"] == ["export"]
 

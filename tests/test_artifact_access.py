@@ -114,15 +114,22 @@ def test_artifact_content_and_download_are_limited_to_the_registered_scope(monke
 
 
 def test_short_lived_attachment_rechecks_current_permissions(monkeypatch, tmp_path):
+    from contextlib import closing
+    from pathlib import Path
+
+    import pypdfium2
+
     from app.agents.contracts import Principal
     from app.api.v1 import artifacts as artifact_api
     from app.common import auth
     from app.common.cache import _MemoryRedis
     from app.main import app
+    from app.tools import export
 
     registry = _registry(monkeypatch, tmp_path)
-    path = tmp_path / "report.pdf"
-    path.write_bytes(b"%PDF-1.4\nreview")
+    marker = "Synthetic check: authorized revenue 2000"
+    monkeypatch.setattr(export, "EXPORT_DIR", str(tmp_path))
+    path = Path(export.generate_pdf_report("Sales review", [{"type": "text", "content": marker}]))
     artifact = registry.register(path, artifact_type="report", principal=Principal.from_user(_user("owner")))
     users = {"owner": _user("owner"), "viewer": _user("viewer")}
     monkeypatch.setattr(auth, "get_user", lambda username: users.get(username))
@@ -139,6 +146,12 @@ def test_short_lived_attachment_rechecks_current_permissions(monkeypatch, tmp_pa
     assert downloaded.content == path.read_bytes()
     assert downloaded.headers["content-disposition"].startswith("attachment;")
     assert downloaded.headers["cache-control"] == "no-store"
+    with pypdfium2.PdfDocument(downloaded.content) as document:
+        assert len(document) == 2
+        for index, expected in enumerate(("Sales review", marker)):
+            with closing(document[index]) as page:
+                with closing(page.get_textpage()) as text_page:
+                    assert expected in text_page.get_text_range()
 
     users["viewer"]["department"] = "hr"
     assert client.get("/api/v1/artifacts/attachment", headers=headers).status_code == 403

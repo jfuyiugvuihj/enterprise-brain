@@ -202,17 +202,15 @@ def test_a_dead_turn_now_speaks_its_reason_on_the_polling_surface(monkeypatch, c
     assert body["failure"]["last_error"] == CONTEXT_LIMIT_CODE
 
 
-def test_the_readout_state_is_the_very_word_the_queue_wrote():
-    """判据①：`terminal_state` 逐字回显状态键上那枚词，不在第二处拼写它。"""
-    from app.api.v1 import chat
+def test_the_readout_state_is_the_very_word_the_queue_wrote(monkeypatch):
+    queue, request_id = _queue("dead-state-roundtrip")
+    assert queue.reserve().request_id == request_id
+    result = queue.fail_or_retry(request_id, "model_unavailable", retryable=False)
 
-    queue_source = open(reliable_queue.__file__, encoding="utf-8").read()
-    assert reliable_queue.DEAD_STATUS == "dead"
-    assert 'self.redis.set(self._status_key(request_id), "dead")' in queue_source
-
-    chat_source = open(chat.__file__, encoding="utf-8").read()
-    assert "elif status == reliable_queue.DEAD_STATUS:" in chat_source
-    assert chat_source.count('"terminal_state": status,') == 1
+    body = _status_body(monkeypatch, queue, request_id)
+    stored = queue.status(request_id)
+    assert stored == result == "dead"
+    assert body["status"] == body["terminal_state"] == stored
 
 
 @pytest.mark.parametrize(
@@ -285,9 +283,10 @@ def test_the_fallback_is_the_one_registered_code_and_no_new_code_lives_in_the_re
     codes = set(re.findall(r'"([a-z][a-z_]+)"', block)) & set(ENUM_CODES)
     assert codes == {"internal_error"}, sorted(codes)
 
-    queue_codes = set(re.findall(r'"([a-z][a-z_]+)"', open(
-        reliable_queue.__file__, encoding="utf-8").read())) & set(ENUM_CODES)
-    assert queue_codes == {"queue_unavailable"}, "持久面那一段一枚在册码都没新写：它只搬不调码"
+    import inspect
+    queue_codes = set(re.findall(r'"([a-z][a-z_]+)"', inspect.getsource(
+        reliable_queue.ReliableQueue.fail_or_retry))) & set(ENUM_CODES)
+    assert queue_codes == set(), "失败持久化应保留调用方的原因码"
 
 
 def _r585_block(source: str) -> str:

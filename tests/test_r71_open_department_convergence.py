@@ -255,7 +255,7 @@ def test_a_forged_department_header_is_refused_even_when_the_body_agrees_with_it
 
 
 def test_the_converged_department_is_the_label_on_the_answer(monkeypatch):
-    _install(monkeypatch, hits=STANDARD_CHUNKS)
+    _install(monkeypatch, hits=STANDARD_CHUNKS[:1])
     app_info = _register(departments=[CALLER_DEPARTMENT])
 
     response = _preview(_body(department=CALLER_DEPARTMENT), app_info=app_info)
@@ -324,7 +324,9 @@ def test_an_insight_is_labelled_with_the_server_s_own_department_when_the_caller
     assert response.status_code == 200, response.text
     insight = response.json()["insights"][0]
     assert insight["department"] == CALLER_DEPARTMENT
-    assert insight["title"] == f"{CALLER_DEPARTMENT}营收异常"
+    assert insight["title"] == f"{CALLER_DEPARTMENT}营收输入试算提醒"
+    assert insight["evidence_status"] == "caller_supplied_unverified"
+    assert any("未核验可比期间" in reason for reason in insight["reasons"])
 
 
 def test_an_insight_still_works_when_the_caller_repeats_its_own_department():

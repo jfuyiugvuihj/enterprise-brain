@@ -133,11 +133,9 @@ APPROVE_ARM_CUT = (
     "                for event in run_interrupt_stream(\n"
 )
 APPROVE_RESET_ANCHOR = (
-    '                result_queue.put(("error", str(e)))\n'
-    "            finally:\n"
-    "                reset_retrieval_trace(trace_token)\n"
+    "                    reset_retrieval_trace(trace_token)\n"
 )
-APPROVE_RESET_CUT = '                result_queue.put(("error", str(e)))\n'
+APPROVE_RESET_CUT = "                    pass\n"
 
 
 # ------------------------------------------------------------------------ 刀架

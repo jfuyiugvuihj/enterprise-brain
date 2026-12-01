@@ -2,6 +2,38 @@ import pandas as pd
 import pytest
 
 
+@pytest.mark.parametrize("excerpt, expected", [
+    ("合成验收部应在费用发生后7个工作日内提交原始凭证。", "7个工作日"),
+    ("审批通过后7个工作日内提交原始凭证。", None),
+    ("费用发生后7个工作日内提交原始凭证。费用发生后10个工作日内提交原始凭证。", None),
+])
+def test_named_policy_deadline_reaches_answer_body_only_with_matching_evidence(monkeypatch, excerpt, expected):
+    from types import SimpleNamespace
+
+    from langchain_core.messages import AIMessage
+    from app.agents import orchestrator
+    from app.agents.evidence import new_evidence_bag
+
+    name = "合成费用制度.txt"
+    question = f"只依据《{name}》回答：费用发生后几个工作日内提交原始凭证？"
+
+    def retrieved(_message, config):
+        config["configurable"]["evidence_bag"]["documents"].append(
+            {"source_name": name, "excerpt": excerpt}
+        )
+        return _message
+
+    monkeypatch.setattr(orchestrator, "_doc_question_with_evidence", retrieved)
+    graph = SimpleNamespace(invoke=lambda *args, **kwargs: {"messages": [AIMessage(content="需人工核对。")]})
+    bag = new_evidence_bag()
+    answer = orchestrator._answer_scoped_documents(graph, [("", question)], {"evidence_bag": bag}, mixed=False)
+    assert bag["documents"][0]["source_name"] == name
+    if expected:
+        assert expected in answer and excerpt in answer
+    else:
+        assert answer == "需人工核对。"
+
+
 def test_multiquestion_embedded_chart_report_does_not_dispatch_an_unscoped_chart():
     from app.agents.orchestrator import _initial_execution_state, route_main
     from langchain_core.messages import AIMessage

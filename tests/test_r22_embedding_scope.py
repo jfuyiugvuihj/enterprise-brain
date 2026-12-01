@@ -81,7 +81,7 @@ def _version(registry, *, index_id=INDEX, source="policy.txt|v1", chunks=3, chec
     return registry.create_version(
         index_id=index_id,
         source_version_id=source,
-        backend="chroma",
+        backend="pgvector",
         chunk_count=chunks,
         checksum=checksum,
     )
@@ -117,7 +117,7 @@ def test_naming_only_the_width_still_keeps_the_configured_model(tmp_path):
     version = registry.create_version(
         index_id=INDEX,
         source_version_id="policy.txt|v1",
-        backend="chroma",
+        backend="pgvector",
         chunk_count=1,
         checksum="a" * 64,
         dimension=DIM_NARROW,
@@ -146,7 +146,7 @@ def test_an_unusable_dimension_is_refused_rather_than_recorded_as_unknown(tmp_pa
             registry.create_version(
                 index_id=INDEX,
                 source_version_id="policy.txt|v1",
-                backend="chroma",
+                backend="pgvector",
                 chunk_count=1,
                 checksum="a" * 64,
                 dimension=bad,
@@ -524,7 +524,7 @@ def test_the_mirror_records_the_profile_on_the_version_row(tmp_path):
         index_version_id="document:policy.txt:v1",
         index_id=INDEX,
         source_version_id="policy.txt|v1",
-        backend="chroma",
+        backend="pgvector",
         chunk_count=1,
         checksum="a" * 64,
         status="building",

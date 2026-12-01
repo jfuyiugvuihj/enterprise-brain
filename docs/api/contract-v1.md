@@ -87,6 +87,7 @@ Error responses use a stable `code` from:
 - `conflict`
 - `rate_limited`
 - `queue_unavailable`
+- `queue_full`
 - `model_unavailable`
 - `context_limit_exceeded`
 - `retrieval_unavailable`
@@ -265,6 +266,7 @@ a hit whose metadata is unusable is invisible, never partially shown.
 | `document_version_id`, `index_version_id` | which document version and which index version produced the hit | may be null; the evidence record carries only a filename today, which is why the stamp below is keyed on the index |
 | `content_sha256` | evidence metadata | may be null |
 | `classification`, `department` | evidence metadata - these are the two values `DocumentRetrievalScope.allows` actually weighed | may be null; kept in the event so 「why was this one visible」 can be re-checked without re-deriving the caller's scope |
+| `visibility` | scope recorded on the retrieved document version | present when available, for example `private` or `enterprise_shared` |
 | `permission_checked` | `bool(...)` of the evidence flag | always a boolean |
 | `provenance_status` | evidence-level provenance marker | may be null |
 | `published_at` | **not** in the constructor: stamped afterwards, in place, by `app/api/v1/chat.py::_stamp_source_publications`, and only onto rows already granted to this caller | optional, and absence is a real answer (see the R154 compatibility note below) |
@@ -1025,6 +1027,7 @@ of its own has to make this page say so.
       "owner_id": "u-17",
       "size_bytes": 20480,
       "parse_status": "ready",
+      "visibility": "private",
       "ownership": "owned",
       "index_status": "indexed",
       "index_reason": ""
@@ -1039,6 +1042,7 @@ of its own has to make this page say so.
       "owner_id": null,
       "size_bytes": 4096,
       "parse_status": "ready",
+      "visibility": "private",
       "ownership": "legacy"
     }
   ],
@@ -1075,6 +1079,7 @@ For a caller nothing was refused from, the answer is one key shorter:
       "owner_id": "u-17",
       "size_bytes": 20480,
       "parse_status": "ready",
+      "visibility": "private",
       "ownership": "owned",
       "index_status": "indexed",
       "index_reason": ""
@@ -1143,6 +1148,7 @@ once, in the canon at the head of this subsection; the routes add no tally of th
   "owner_id": "u-17",
   "size_bytes": 20480,
   "parse_status": "ready",
+  "visibility": "private",
   "ownership": "owned",
   "index_status": "indexed",
   "index_reason": ""
@@ -1163,6 +1169,7 @@ must read the absence as no decision, never as not indexed:
   "owner_id": null,
   "size_bytes": 4096,
   "parse_status": "ready",
+  "visibility": "private",
   "ownership": "legacy"
 }
 ```
@@ -1184,6 +1191,7 @@ decision somebody made.
 | `owner_id` | string / null | always | the owning account, or `null` for a row that predates document ownership |
 | `size_bytes` | int | always | the stored size the catalogue resolved for that version |
 | `parse_status` | string | always | how the parse of that version ended |
+| `visibility` | string | always | `private` follows the department scope; `enterprise_shared` can widen viewing for level 1 documents |
 | `ownership` | string | always | which of the two visibility groups this row belongs to: `owned` or `legacy` |
 | `index_status` | string | only when recorded | whether the assistant can find this version: `indexed`, `excluded` or `unknown`; the pair is absent when no decision was ever recorded |
 | `index_reason` | string | only when recorded | the stable reason an `excluded` row gives; the empty string for every other state |
@@ -5203,6 +5211,10 @@ used as the fourth. R385 measured, knife six: 「它一红就连既有 r333-noti
 badge numbers through the component bites those six. This ticket therefore leaves the badge owned by that layer,
 which cannot yet say 「cannot count」 and so still shows `0`.
 
+**2026-11-30 UI update.** When `state_ledger.included` is `false`, the notification bell and inbox show
+「未读数还没读出来」 and omit the badge and per-row unread markers. An actual zero keeps the normal empty-count
+wording. The browser-facing render test replaces the original expected-failure check.
+
 `tests/test_r388_read_leg_answers_absence.py` (56 pins: 55 pass, 1 strict xfail; offline) walks both worlds from one seeded three-leg
 world: the two read faces, `{}` against `None`, the single-item read that must raise rather than answer
 `None`, no connection opened on the way to saying 「cannot answer」, the ready-store and missing-table faces
@@ -5455,7 +5467,7 @@ Physical lines, read off `git diff --numstat c0c4bcd`: `app/api/v1/chat.py` +55 
 上传那一屏选择框旁边的说明句必须把这枚缺省说成人话，且屏上**零技术串**（`classification=1` 这类字面量一律不许上屏）。今天上屏的那一句：
 
 ```text
-这一发按 密级 1 级 上传 · 不选就是默认档 密级 1 级：不设密级门槛，全公司的人都读得到（部门由服务端按你的账号判定）
+本次上传按 密级 1 级 上传，不选就是默认档 密级 1 级：本部门成员可读，其他部门不可读，部门由服务端按你的账号判定。
 ```
 
 句里「密级 N 级」那一段出自全站唯一那份措辞 `classificationLabel`（`frontend/src/lib/provenance.js`），本单没有第二套词汇；档位数字与 `DEFAULT_UPLOAD_CLASSIFICATION` 同源，而它与上面第 1 条那枚 `Form(1)` 由 `tests/test_r467_classification_default_is_ratified.py`（判据①）与 `frontend/src/components/__tests__/r467-upload-default-plainwords.test.js`（判据②）两头钉住。

@@ -43,6 +43,7 @@ HELPER_NAME = "r449_nested_basetemp"
 
 #: 现读名册：posix 相对路径 -> (允许当父 scratch 的形参名, 该件里起嵌套会话的处数)。
 ROSTER: dict[str, tuple[tuple[str, ...], int]] = {
+    "tests/test_c18_progress.py": (("tmp_path",), 2),
     "tests/fixtures/r305_refutation_driver.py": (("shadow",), 1),
     "tests/fixtures/r349_catalog_tail_probe_driver.py": (("shadow",), 1),
     "tests/fixtures/r356_r357_refutation_driver.py": (("shadow",), 1),

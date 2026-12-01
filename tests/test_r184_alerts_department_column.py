@@ -180,7 +180,7 @@ def test_the_column_is_appended_by_the_migration_not_rewritten_by_product_code()
     assert all(
         spec.column_guarded
         and spec.not_null
-        and spec.data_type == "TEXT"
+        and spec.data_type in {"TEXT", "JSONB"}
         and spec.default_literal is not None
         for spec in specs
     ), ["守卫/类型/默认值不齐：" + statement for statement in altered]
@@ -198,8 +198,8 @@ def test_the_column_is_appended_by_the_migration_not_rewritten_by_product_code()
         "alerts.py 就地补的列与迁移目录给 alerts 建的列分家了："
         + str(sorted({spec.column for spec in specs} ^ migration_columns))
     )
-    assert {spec.column: spec.default_literal for spec in specs} == {
-        spec.column: spec.default_literal for spec in migration_specs
+    assert {spec.column: spec.definition for spec in specs} == {
+        spec.column: spec.definition for spec in migration_specs
     }, altered
     assert "CREATE TABLE IF NOT EXISTS alerts" in source, "开发库懒建表那一腿仍要在"
     assert "run migrations first" in source, "生产缺列必须指名去找迁移，而不是自行补建"
@@ -467,9 +467,12 @@ def test_the_alert_writer_binds_only_columns_the_migrated_ledger_has():
     table, columns = insert_columns(statement)
 
     assert table == "alerts"
-    assert set(columns) <= set(post_columns()), columns
+    from app.db.migrations import MIGRATIONS
+
+    assert set(columns) <= set(schema_through(MIGRATIONS[-1].version)["alerts"]), columns
     assert "department" not in pre_columns()
-    assert set(columns) & set(pre_columns()) == set(columns) - {"department"}
+    assert "department" in columns
+    assert {"rule_id", "message", "ai_analysis"} <= set(columns) & set(pre_columns())
 
 
 # ============================================================ 判据 5：普查脚本已核、不需改

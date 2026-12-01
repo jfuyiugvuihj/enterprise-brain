@@ -506,7 +506,7 @@ def test_backup_restores_schema_ownership_and_vectors(administrator, targets, tm
 
         admin.execute("CREATE DATABASE " + restore_name)
         assert restore_database(
-            archive, target, pg_restore_path=_tool("pg_restore")
+            archive, target, pg_restore_path=_tool("pg_restore"), psql_path=_tool("psql")
         ) == restore_name
 
         with psycopg.connect(source, connect_timeout=5) as original, psycopg.connect(

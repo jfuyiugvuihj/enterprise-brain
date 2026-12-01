@@ -847,6 +847,21 @@ def current_documents() -> list[dict]:
     return _public_rows(_apply_index_policy(ordered))
 
 
+def lock_latest_document_index_scope(connection, filename: str) -> tuple | None:
+    """Lock and read the current catalog scope before committing a vector replacement."""
+    row = connection.execute(
+        "SELECT version, classification, department, visibility, owner_id "
+        "FROM document_versions WHERE filename = %s ORDER BY version DESC LIMIT 1 FOR UPDATE",
+        (filename,),
+    ).fetchone()
+    if row is None:
+        return None
+    version, classification, department, visibility, owner_id = (
+        row.values() if isinstance(row, dict) else row
+    )
+    return version, classification, department or "", visibility, None if _is_unowned(owner_id) else owner_id
+
+
 def list_document_versions(filename: str, limit: int | None = None) -> list[dict]:
     """Read catalog versions, including the latest row used by upload authorization."""
     # 与 current_documents 同一口径：入口不闸，缺表那一格由下面的 catch-all 现查之后拒答。

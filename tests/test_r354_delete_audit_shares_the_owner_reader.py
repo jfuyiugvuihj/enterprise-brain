@@ -238,9 +238,10 @@ def test_an_owned_row_still_names_its_owner_in_the_audit(monkeypatch, tmp_path):
     _data, registry, root = _wire(monkeypatch, tmp_path)
     calls = _capture_audits(monkeypatch, data)
 
-    _delete(data, "alice", MINE)
+    result = _delete(data, "root", MINE)
 
     before = _completion(calls)["before_summary"]
+    assert result["record_status"] == "deleted"
     assert before["owner_id"] == OWNER_OF[MINE] == "alice", before["owner_id"]
 
 

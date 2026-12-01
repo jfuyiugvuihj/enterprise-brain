@@ -29,7 +29,7 @@ _CODE = re.compile(r"^[a-z][a-z0-9_]*$")
 
 STANDARD_CHUNKS = [
     {"content": "员工出差住宿标准：四星级以下酒店上限 500 元/晚。", "source": "差旅费报销制度.pdf", "chunk_index": 3},
-    {"content": "住宿费不得超过 800 元/晚，超出部分自理。", "source": "财务审批细则.docx", "chunk_index": 7},
+    {"content": "住宿费每晚上限 500 元，超过部分须部门负责人审批。", "source": "财务审批细则.docx", "chunk_index": 7},
     {"content": "本章只描述申请流程，不含任何金额。", "source": "报销流程说明.md", "chunk_index": 1},
 ]
 
@@ -208,7 +208,7 @@ def test_auto_source_reads_the_standard_and_its_provenance_out_of_the_knowledge_
 
     assert index.calls == [{"query": "住宿费 标准 上限 限额", "principal": principal, "top_k": 3}]
     assert result["standard_source"] == STANDARD_SOURCE_AUTO
-    assert Decimal(result["standard"]) == Decimal("500"), "the strictest stated limit binds"
+    assert Decimal(result["standard"]) == Decimal("500")
     assert result["matched_expense_type"] == "住宿费"
     assert result["standard_evidence"] == ["差旅费报销制度.pdf chunk=3", "财务审批细则.docx chunk=7"]
     assert result["evidence"] == result["standard_evidence"], "the cited source is the server's own"
@@ -219,12 +219,7 @@ def test_auto_source_reads_the_standard_and_its_provenance_out_of_the_knowledge_
 
 
 
-def test_the_stricest_stated_limit_binds_whichever_chunk_came_first():
-    """``min`` is the reading, not "the first hit": the loose limit must not win by ordering.
-
-    One algorithm with the approval worker means the same aggregation rule, so it is
-    pinned against the resolver directly, without the route in between.
-    """
+def test_conflicting_limits_require_applicability_details():
     resolved = assistant.resolve_standard_from_knowledge_base(
         "住宿费",
         _principal("staff-ordering"),
@@ -234,7 +229,7 @@ def test_the_stricest_stated_limit_binds_whichever_chunk_came_first():
         ],
     )
 
-    assert resolved["standard"] == Decimal("500")
+    assert resolved["standard"] is None
     assert resolved["evidence"] == ["集团细则.docx chunk=1", "差旅费报销制度.pdf chunk=3"]
 
 

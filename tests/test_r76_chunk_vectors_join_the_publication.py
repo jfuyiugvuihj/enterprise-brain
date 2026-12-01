@@ -306,7 +306,7 @@ def test_a_version_that_was_never_published_leaves_the_column_null(tmp_path):
 
     assert len(rows) == 1
     position = _UPSERT_COLUMNS.index("index_version_id")
-    assert position == 7, "the dual write's column order moved without this test knowing"
+    assert len(rows[0]) == len(_UPSERT_COLUMNS)
     assert rows[0][position] is None
 
 

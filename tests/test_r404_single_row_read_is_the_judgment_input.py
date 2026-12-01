@@ -69,6 +69,7 @@ class _Engine:
                 owner_id TEXT,
                 size_bytes INTEGER,
                 parse_status TEXT NOT NULL DEFAULT 'pending',
+                visibility TEXT NOT NULL DEFAULT 'private',
                 UNIQUE (filename, version)
             )
             """

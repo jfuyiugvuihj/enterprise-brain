@@ -41,7 +41,7 @@ import pytest
 
 from app.api.v1 import chat
 from app.common import stage_timing
-from app.common.model_handler import ModelHandler, ModelReply
+from app.common.model_handler import ModelReply
 from app.rag import retrieval_pipeline
 from app.trace import spans
 
@@ -205,7 +205,7 @@ def stub_rewrite_model(monkeypatch) -> list[dict]:
         return ModelReply(REWRITTEN_QUESTION, finish_reason="stop")
 
     #: 桩打在**类目标**上（r516 的在册治法：进程级单例不许落方法桩，那枚账全仓量出来）。
-    monkeypatch.setattr(ModelHandler, "chat", fake_chat)
+    monkeypatch.setattr(type(chat.model_handler), "chat", fake_chat)
     return seen
 
 

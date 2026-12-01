@@ -296,13 +296,14 @@ def test_task0_left_the_migrations_directory_alone():
     assert sha256(on_disk.encode("utf-8")).hexdigest() == BASELINE_0010_SHA256
     assert manifest["0010_pgvector_chunks.sql"] == BASELINE_0010_SHA256
     assert registered.checksum == BASELINE_0010_SHA256
-    # 0010 之后只站着九枚：R46 的 0011、R183/R184 的 0012、R190 的 0013、R251 的 0014、R256 的 0015、
+    # 0010 之后的迁移逐一登记：R46 的 0011、R183/R184 的 0012、R190 的 0013、R251 的 0014、R256 的 0015、
     # R299 的 0016（通知中心的读者生命周期表 notification_states）、
     # R509 的 0017（artifacts 的两枚可空生成血缘列 session_id / request_id，存量行全 NULL）与
     # R523 的 0018（model_calls 的一枚可空 cached 计数列 cached_tokens，存量行全 NULL，不回填）。
     # R46 差格 a 的 0019（document_engagement_events：出处点击/浏览的事件表，七列全是标识·名次·枚举·时刻，无一列装得下正文）。
     # 0020（alert_observation_evidence：告警观测的证据与观察序列，落在 alerts 行上供恢复与再触发读取）。
     # 0021（document_visibility：文档、版本与向量片段的 private/enterprise_shared 共享范围）。
+    # 0022 增加账号凭据状态，0023 增加账号启用和停用状态。
     # 本单没加前滚迁移；别人加了就必须回到这里指名——枚数与名字一起点，静默多一枚就不是"别人加了"而是"没人看过"。
     forward = [item for item in mig.MIGRATIONS if item.version > "0010"]
     assert [item.version for item in forward] == [
@@ -317,6 +318,8 @@ def test_task0_left_the_migrations_directory_alone():
         "0019",
         "0020",
         "0021",
+        "0022",
+        "0023",
     ], (
         "the only forward migrations past 0010 are R46's, R183/R184's, "
         "R190's, R251's, R256's, R299's, R509's, R523's and R46c's: "
@@ -331,6 +334,10 @@ def test_task0_left_the_migrations_directory_alone():
     assert forward[6].name == "artifact_generation_lineage", forward[6].name
     assert forward[7].name == "prompt_cache_tokens", forward[7].name
     assert forward[8].name == "document_engagement_events", forward[8].name
+    assert forward[9].name == "alert_observation_evidence", forward[9].name
+    assert forward[10].name == "document_visibility", forward[10].name
+    assert forward[11].name == "account_credentials", forward[11].name
+    assert forward[12].name == "account_status", forward[12].name
     path_0011 = MIGRATIONS_DIR / "0011_document_activity_signals.sql"
     on_disk_0011 = path_0011.read_text(encoding="utf-8")
     registered_0011 = forward[0].checksum

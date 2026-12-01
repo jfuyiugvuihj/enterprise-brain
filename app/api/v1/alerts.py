@@ -176,6 +176,16 @@ _ALERT_DISPOSAL_LAZY_DDLS: tuple[str, ...] = (
     "ALTER TABLE alerts ADD COLUMN IF NOT EXISTS assigned_at TEXT NOT NULL DEFAULT ''",
 )
 
+_ALERT_OBSERVATION_LAZY_DDLS = (
+    "ALTER TABLE alert_rules ADD COLUMN IF NOT EXISTS options JSONB NOT NULL DEFAULT '{}'::jsonb",
+    "ALTER TABLE alerts ADD COLUMN IF NOT EXISTS finding_key TEXT NOT NULL DEFAULT ''",
+    "ALTER TABLE alerts ADD COLUMN IF NOT EXISTS evidence JSONB NOT NULL DEFAULT '{}'::jsonb",
+    "ALTER TABLE alerts ADD COLUMN IF NOT EXISTS observations JSONB NOT NULL DEFAULT '[]'::jsonb",
+    "ALTER TABLE alerts ADD COLUMN IF NOT EXISTS recovered_at TEXT NOT NULL DEFAULT ''",
+    "ALTER TABLE alerts ADD COLUMN IF NOT EXISTS last_observed_at TEXT NOT NULL DEFAULT ''",
+    "CREATE INDEX IF NOT EXISTS alerts_finding_key_idx ON alerts (finding_key, id DESC) WHERE finding_key <> ''",
+)
+
 
 def _ensure():
     global _initialized
@@ -240,6 +250,8 @@ def _ensure():
         # 处置列同一套路：IF NOT EXISTS 幂等补列，给这一版之前已经自建过的开发库让出位置。
         for _disposal_ddl in _ALERT_DISPOSAL_LAZY_DDLS:
             conn.execute(_disposal_ddl)
+        for observation_ddl in _ALERT_OBSERVATION_LAZY_DDLS:
+            conn.execute(observation_ddl)
         conn.commit()
     _initialized = True
 
@@ -1072,8 +1084,8 @@ def evaluate_all(principal=None, scan_summary: dict | None = None, rule_ids: lis
     dfs: list[tuple[str, object]] = []
     unreadable: list[dict[str, str]] = []
     for data_path in data_paths:
+        display_name = registered_paths.get(str(data_path), data_path.name)
         try:
-            display_name = registered_paths.get(str(data_path.resolve()), data_path.name)
             dfs.append((display_name, load_excel(str(data_path))))
         except Exception as exc:
             # R345: 读不开的那一份必须留下名字与原因。旧实现是裸的一句 except Exception: continue，
@@ -1081,9 +1093,9 @@ def evaluate_all(principal=None, scan_summary: dict | None = None, rule_ids: lis
             # 伪装成零，正是本仓最忌的那类病。摘要只放文件名与异常类名: str(exc) 常常带着服务端绝对
             # 路径（FileNotFoundError 就是），而这份摘要是要出网的（_scan_data_files 只放 path.name，
             # 同一条理由）。栈留在日志里，不吞。
-            unreadable.append({"filename": data_path.name, "error": type(exc).__name__})
+            unreadable.append({"filename": display_name, "error": type(exc).__name__})
             logger.warning(
-                f"[Alert] 数据文件读不开，本次巡检跳过这一份: file={data_path.name} "
+                f"[Alert] 数据文件读不开，本次巡检跳过这一份: file={display_name} "
                 f"error={type(exc).__name__}: {exc}",
                 exc_info=True,
             )

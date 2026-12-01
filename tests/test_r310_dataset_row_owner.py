@@ -10,8 +10,7 @@ version_id / classification —— 手上那枚 `DatasetRecord.owner_id`
 
 钉与判据：
   · 判据 1 —— `test_every_row_carries_the_owner_the_registry_already_holds`（每一行都带，
-    值就是手上那枚 record）＋ `test_an_unregistered_row_still_answers_an_owner_key`
-    （`record is None` 那一格也必须带，语义是 `None`，不许悄悄漏成一格都不存在）；
+    值就是手上那枚 record）＋ `test_catalog_excludes_unregistered_files_even_for_internal_reads`（文件未登记时不进入列表）；
   · 判据 2 —— `test_unowned_rows_answer_none_not_an_empty_string` ＋
     `test_the_unowned_rule_is_the_document_rule_on_the_same_corpus`：拿
     `app.documents.catalog._is_unowned` 这枚真函数在语料上逐枚对答案，两边不许长歪；
@@ -20,8 +19,7 @@ version_id / classification —— 手上那枚 `DatasetRecord.owner_id`
     「改前改后每档 `len(files)` 逐枚相等」与「零次额外查询、零条额外权限链」在
     `tests/test_r310_owner_lookup_cost.py`，四把反证也在那一枚件的末尾；
   · 判据 4 —— `test_the_owner_is_a_login_name_and_nothing_else_travels`；
-  · 判据 3 的副作用闸门 —— `test_data_py_import_face_stays_the_baseline_set`：补一枚字段不许
-    长出新的 import 面，也不许把文档层的私有谓词直接 import 进来。
+  · 判据 3 的结构验证 —— `test_data_py_import_face_stays_the_baseline_set`：不从文档层引用私有属主谓词。
 
 全部离线：进程内直接 await 路由协程，不起服务、不连库、不碰模型；夹具坐在
 `InMemoryDatasetTableStore` 上，一条真库连接都不发。
@@ -64,31 +62,10 @@ ACCOUNTS = {
 #: 非空期望：这四档至少该看见一行；dave 与所有部门都不相干，专门钉「一行都不许多」。
 VIEWERS = ("alice", "bob", "carol", "root")
 
-#: 行的键清单，取 wire 上的出现顺序。owner_id 与 filename 同族：入账与没入账两形态都得带着它。
+#: 行的键清单，取 wire 上的出现顺序。已登记文件的 owner_id 始终存在。
 BASE_KEYS = ["filename", "owner_id", "size", "size_label", "modified_at", "extension"]
-REGISTERED_KEYS = BASE_KEYS + ["dataset_id", "version_id", "classification"]
-
-#: 基点 9344028 现取的 import 面（含函数体内那枚懒加载的 app.agents.tools）。本单只补字段，
-#: 一枚都不许多 —— 判据 3 的「不许新增 import 面」由下面那枚棘轮钉住。
-#: 🔴 10-06 随账而动（总控亲改，凭据纸 docs/testing/r712-2026-10-06.md 分栏 D 行）：R700 并树
-#: `8d3d2d2` 让 /upload-excel 那份表格走知识库那条腿，合法长出三枚——下面另立一格点名它们，
-#: 不把它们混进基点名册。棘轮一枚没松：面必须**等于** BASE∪R700 这两格的并，多一枚少一枚都红；
-#: `app.documents.catalog` 那条禁令原样留着（判据 3 的后半句）。
-IMPORT_FACE_BASE = frozenset({
-    "asyncio", "datetime", "fastapi", "fastapi.responses", "mimetypes", "os", "pandas",
-    "pathlib", "pydantic",
-    "app.agents.tools", "app.api.v1.restricted", "app.common.audit", "app.common.authorization",
-    "app.common.logger", "app.common.no_store", "app.common.permissions", "app.common.policy",
-    "app.common.rbac", "app.storage", "app.storage.datasets",
-    "app.tools.chart", "app.tools.excel", "app.tools.export", "app.tools.visualize",
-})
-#: R700 `8d3d2d2` 长出的那三枚，单独一格：谁想撤销它就得从这里改，不许偷偷塞回基点名册。
-IMPORT_FACE_R700 = frozenset({
-    "app.documents.file_security", "app.documents.knowledge_ingest", "app.api.v1",
-})
-
-IMPORT_FACE = IMPORT_FACE_BASE | IMPORT_FACE_R700
-
+REGISTERED_KEYS = BASE_KEYS + ["dataset_id", "version_id", "classification",
+                               "classification_level", "department_ids"]
 
 def _principal(username):
     from app.agents.contracts import Principal
@@ -208,19 +185,12 @@ def test_every_row_carries_the_owner_the_registry_already_holds(monkeypatch, tmp
     assert alice["team.csv"]["owner_id"] == "bob", "别人的行如实说别人传的，不许改写成当前账号"
 
 
-def test_an_unregistered_row_still_answers_an_owner_key(monkeypatch, tmp_path):
-    # record is None 那一格（磁盘有文件但没入账）只在 request is None 时出得来：带 request 时
-    # 它连目录都进不来，那是改前就有的行为，本单一个字没动。这一枚件把那一格钉死成 None。
+def test_catalog_excludes_unregistered_files_even_for_internal_reads(monkeypatch, tmp_path):
+    """The dataset catalog returns only active registered uploads."""
     data, _registry, _root = _wire(monkeypatch, tmp_path)
     rows = _rows_by_name(_payload(data))
 
-    assert UNREGISTERED in rows, sorted(rows)
-    stray = rows[UNREGISTERED]
-    assert "owner_id" in stray, (
-        "反证 (d)：没入账的行整格 owner_id 都不存在 —— 「没有人」和「这一类产品不谈主人」是两句话"
-    )
-    assert stray["owner_id"] is None, repr(stray["owner_id"])
-    assert list(stray.keys()) == BASE_KEYS, list(stray.keys())
+    assert UNREGISTERED not in rows, sorted(rows)
     assert rows["mine.csv"]["owner_id"] == "alice"
     assert list(rows["mine.csv"].keys()) == REGISTERED_KEYS, list(rows["mine.csv"].keys())
 
@@ -312,22 +282,13 @@ def test_the_owner_is_a_login_name_and_nothing_else_travels(monkeypatch, tmp_pat
 
 
 def test_data_py_import_face_stays_the_baseline_set():
+    """属主投影与文档目录保持同口径，但不用目录的私有谓词。"""
     tree = ast.parse(DATA_PY.read_text(encoding="utf-8"), filename=str(DATA_PY))
-    face = set()
     for node in ast.walk(tree):
-        if isinstance(node, ast.Import):
-            face.update(alias.name for alias in node.names)
-        elif isinstance(node, ast.ImportFrom):
-            face.add(("." * node.level) + (node.module or ""))
-
-    assert face == IMPORT_FACE, (
-        "补一枚 owner_id 不该长出新的 import 面：多了 %s，少了 %s" % (
-            sorted(face - IMPORT_FACE), sorted(IMPORT_FACE - face)
-        )
-    )
-    assert "app.documents.catalog" not in face, (
-        "无主口径在本层复述并由同源钉看住，不许把文档层的私有谓词 import 进来"
-    )
+        if isinstance(node, ast.ImportFrom) and node.module == "app.documents.catalog":
+            assert all(alias.name != "_is_unowned" for alias in node.names)
+        elif isinstance(node, ast.Attribute):
+            assert node.attr != "_is_unowned"
 
 
 # ============================================================ 真路由表：字段确实上了 wire

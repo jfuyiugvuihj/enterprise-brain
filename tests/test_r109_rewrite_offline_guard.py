@@ -66,7 +66,7 @@ def record_chat_calls(monkeypatch, reply_for):
         calls.append(kwargs)
         return reply_for(**kwargs)
 
-    monkeypatch.setattr(chat.model_handler, "chat", fake_chat)
+    monkeypatch.setitem(vars(chat.model_handler), "chat", fake_chat)
     return calls
 
 
@@ -302,7 +302,7 @@ def test_the_route_never_strips_a_reply_or_flattens_a_stream_on_a_plain_turn(
             return stream
         return StripSpyReply(REWRITTEN_QUESTION, finish_reason="stop")
 
-    monkeypatch.setattr(chat.model_handler, "chat", fake_chat)
+    monkeypatch.setitem(vars(chat.model_handler), "chat", fake_chat)
 
     def fake_stream(message, *_args, **_kwargs):
         graph_messages.append(message)

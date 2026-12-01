@@ -407,6 +407,8 @@ def test_a_degraded_retrieval_stack_is_reported_as_degraded(app_client, users, m
 
     username = users("s3-admin-env", "admin")
     monkeypatch.setattr(observability, "_pipeline", lambda: _FakePipeline())
+    real_available = observability._module_available
+    monkeypatch.setattr(observability, "_module_available", lambda name: name != "psycopg" and real_available(name))
 
     body = app_client.post(DEBUG_PATH, json={"query": "p"}, headers=_headers(username)).json()
     environment = body["retrieval_environment"]
@@ -414,12 +416,12 @@ def test_a_degraded_retrieval_stack_is_reported_as_degraded(app_client, users, m
     expected_missing = [
         name
         for name, _capability, _installed, _fallback in observability._RETRIEVAL_CAPABILITIES
-        if importlib.util.find_spec(name) is None
+        if name == "psycopg" or importlib.util.find_spec(name) is None
     ]
     assert environment["missing_dependencies"] == expected_missing
     assert environment["degraded"] is bool(expected_missing)
-    if not environment["optional_dependencies"]["chromadb"]:
-        assert environment["engines"]["vector_store"] == "offline_json_collection"
+    assert environment["optional_dependencies"]["psycopg"] is False
+    assert environment["engines"]["vector_store"] == "unavailable"
     if not environment["optional_dependencies"]["jieba"]:
         assert environment["engines"]["tokenizer"] == "naive_char_or_whitespace"
     assert body["stages"][-1]["name"] == "reranked"

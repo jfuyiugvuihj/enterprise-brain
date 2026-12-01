@@ -568,7 +568,7 @@ PASSWORD_STYLE_GATE = """principal = principal_from_request(request)
 
 def _route_node(source: str, name: str = "update_user_department"):
     for node in ast.parse(source).body:
-        if isinstance(node, ast.AsyncFunctionDef) and node.name == name:
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and node.name == name:
             return node
     raise AssertionError(f"找不到 {name}，本钉无从下手")
 

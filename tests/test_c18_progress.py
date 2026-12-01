@@ -4,8 +4,14 @@ import json
 import os
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
 from types import SimpleNamespace
+
+
+def r449_nested_basetemp(tmp_path: Path) -> Path:
+    tmp_path.mkdir(parents=True, exist_ok=True)
+    return Path(tempfile.mkdtemp(prefix="pytest-", dir=tmp_path))
 
 
 def _load(name):
@@ -103,7 +109,8 @@ def test_real_pytest_records_failures_and_collection_errors(tmp_path):
     progress_dir = tmp_path / "journal"
     scripts = Path(__file__).resolve().parents[1] / "scripts"
     result = subprocess.run(
-        [sys.executable, "-m", "pytest", "-p", "c18_progress", "--continue-on-collection-errors", "-q"],
+        [sys.executable, "-m", "pytest", "-p", "c18_progress", "--continue-on-collection-errors", "-q",
+         "--basetemp", str(r449_nested_basetemp(tmp_path)), "test_cases.py", "test_collection.py"],
         cwd=tmp_path, capture_output=True, text=True,
         env={**os.environ, "PYTHONPATH": str(scripts), "EB_C18_PROGRESS_DIR": str(progress_dir)},
         timeout=30,
@@ -143,7 +150,7 @@ def test_real_xdist_crash_is_failed_and_not_still_active(tmp_path):
     progress_dir = tmp_path / "journal"
     result = subprocess.run(
         [sys.executable, "-m", "pytest", "-p", "xdist.plugin", "-p", "c18_progress",
-         "-n", "1", "--max-worker-restart=0", "-q"],
+         "-n", "1", "--max-worker-restart=0", "-q", "--basetemp", str(r449_nested_basetemp(tmp_path)), "test_crash.py"],
         cwd=tmp_path, capture_output=True, text=True,
         env={**os.environ, "PYTHONPATH": str(scripts), "PYTEST_DISABLE_PLUGIN_AUTOLOAD": "1",
              "EB_C18_PROGRESS_DIR": str(progress_dir)}, timeout=30,

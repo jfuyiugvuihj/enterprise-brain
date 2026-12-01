@@ -36,6 +36,7 @@ import re
 from typing import Any
 
 import pytest
+from test_alert_scan_scope import alert_pg, calculation_postgres
 from langchain_core.messages import HumanMessage
 from langgraph.prebuilt import create_react_agent
 

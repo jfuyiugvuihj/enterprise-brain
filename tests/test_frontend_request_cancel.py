@@ -15,11 +15,12 @@ def test_chat_panel_exposes_cancel_action_and_abort_controller():
     assert "abortStream()" in source
     assert "controller = new AbortController()" in sessions
     assert "export function abortStream()" in sessions
-    # 重指向：会话主键改名 sessionId.value -> activeId.value（ChatPanel.vue:243）
-    assert "/ask/${activeId.value}/cancel" in source
+    assert "const sessionId = activeId.value" in source
+    assert "authedFetch(`/ask/${sessionId}/cancel`, { method: 'POST' })" in source
+    assert "if (activeId.value !== sessionId) return" in source
     # V7-4 把旧断言的方向反过来了：「取消生成」是假承诺——它既不拒绝挂起动作，也不撤销
     # 后端已受理的动作，所以这个字样必须消失；按钮要说真话，二次确认要写清副作用边界。
     assert "取消生成" not in source
     assert "中断本次回答" in source
     assert 'data-testid="chat-cancel"' in source
-    assert "不会撤销任何动作" in source
+    assert "已完成的动作不会撤销" in source

@@ -409,10 +409,10 @@ def test_the_wire_name_is_visible_to_the_frontend_claim_gate():
 
 
 def _run_r150_patterns(js_source, chat_source):
-    """把 r150 里那三条正则现抠出来跑：正则仍归那枚文件所有，本件不抄第二份。"""
+    """复用 r150 的事件发现模式，包括采用统一事件工厂的出口。"""
     block = js_source.split("function collectWireNames(src)", 1)[1].split("return names", 1)[0]
     literals = re.findall(r"^\s{4}/(.+)/g,$", block, re.MULTILINE)
-    assert len(literals) == 3, "r150 的枚举形制不再是三条正则（%d 条），本枚要重写" % len(literals)
+    assert literals, "未能从 r150 读取事件发现模式"
     found = set()
     for literal in literals:
         # 不做任何改写：JS 与 Python 的这枚字面同形（源里的 ``\\n`` 两边都读成「字面反斜杠

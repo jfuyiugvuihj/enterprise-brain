@@ -23,6 +23,7 @@ from types import SimpleNamespace
 
 import pytest
 from fastapi.testclient import TestClient
+from test_alert_scan_scope import alert_pg, calculation_postgres
 
 from app.agents.contracts import Principal
 from app.common.auth import create_token
@@ -269,7 +270,11 @@ def tenant_data(monkeypatch, tmp_path):
 
 def _registered_own_dataset(tenant_data, cell_id: str, filename: str):
     """登记一份 r176-own 的数据集，返回它的 manager principal。"""
-    keeper = _principal("keeper", cell_id)
+    from app.common import auth
+
+    user = _account("keeper", cell_id)
+    keeper = Principal.from_user(user)
+    tenant_data.mp.setattr(auth, "get_user", lambda name: user if name in {user["id"], user["username"]} else None)
     tenant_data.registry.register(
         tenant_data.csv(filename, 42.0), principal=keeper, filename=filename
     )
@@ -285,10 +290,13 @@ def test_scoped_sweep_stamps_the_alert_with_its_owning_department(tenant_data):
 
     triggered = alerts.evaluate_all(principal=keeper)
 
-    assert [item["message"] for item in triggered] == ["profit-floor: profit=42.0 (gt 1.0)"]
+    assert [item["message"] for item in triggered] == ["profit-floor: profit=42 (gt 1)"]
     recorded = alerts._MEM_ALERTS
     assert len(recorded) == 1
     assert recorded[0].get("department") == DEPT_OWN, f"写侧没落归属：{recorded[0]!r}"
+    evidence = recorded[0]["evidence"]
+    assert evidence["current"] == 42 and evidence["threshold"] == 1
+    assert evidence["version_id"] and evidence["calculation_run_id"]
 
 
 def test_alert_written_for_one_department_is_invisible_to_the_other(tenant_data):
@@ -321,14 +329,16 @@ def test_sweep_without_a_principal_uses_the_datasets_own_department(tenant_data)
 
 
 def test_sweep_over_an_unregistered_file_stays_unattributed(tenant_data):
-    """没登记、也没 Principal ⇒ 无归属历史行，不许瞎猜一个部门。"""
+    """Loose files are skipped completely by the scheduler."""
     alerts = tenant_data.alerts
     tenant_data.csv("r176-unregistered.csv", 42.0)
     alerts._MEM_RULES.append(dict(tenant_data.rule))
 
-    alerts.evaluate_all()
-
-    assert alerts._MEM_ALERTS[0].get("department") == ""
+    summary = {}
+    assert alerts.evaluate_all(scan_summary=summary) == []
+    assert summary["reason"] == "no_data_files"
+    assert summary["evaluated_files"] == []
+    assert alerts._MEM_ALERTS == []
 
 
 # ==================== 有库那一腿必须把归属落进 SQL ====================
@@ -390,23 +400,28 @@ def test_offline_and_sql_branches_share_one_scope_decision(ledger):
     assert seen == {1: False, 2: True, 3: True}, seen
 
 
-def test_database_write_inserts_the_department(tenant_data):
-    """有库那条 INSERT 也带着归属列；rule_id / message 的位次是既存件钉着的，不许动。"""
+def test_database_write_inserts_the_department(tenant_data, alert_pg):
+    """Verify that PostgreSQL persists both the department and calculation lineage."""
     alerts = tenant_data.alerts
     keeper = _registered_own_dataset(
         tenant_data, "alert_route.sql_write_stamps_department", "r176-own-book.csv"
     )
-    connection = _RecordingConnection(rows=[dict(tenant_data.rule)], row={"id": 11})
+    with alert_pg() as connection:
+        connection.execute(
+            "INSERT INTO alert_rules (id, name, metric, op, threshold) VALUES (7, 'profit-floor', 'profit', 'gt', 1)"
+        )
     tenant_data.mp.setattr(alerts, "_database_available", lambda: True)
     tenant_data.mp.setattr(alerts, "_ensure", lambda: None)
-    tenant_data.mp.setattr(alerts, "_conn", lambda: connection)
+    tenant_data.mp.setattr(alerts, "_conn", alert_pg)
 
-    alerts.evaluate_all(principal=keeper)
+    assert len(alerts.evaluate_all(principal=keeper)) == 1
 
-    inserts = [params for sql, params in connection.executed if "INSERT INTO alerts" in sql]
-    assert len(inserts) == 1, connection.executed
-    assert inserts[0][0] == 7 and str(inserts[0][1]).startswith("profit-floor")
-    assert DEPT_OWN in list(inserts[0]), f"归属没进 INSERT：{inserts[0]!r}"
+    with alert_pg() as connection:
+        saved = connection.execute("SELECT department, message, evidence FROM alerts WHERE rule_id = 7").fetchall()
+    assert len(saved) == 1
+    assert saved[0]["department"] == DEPT_OWN
+    assert saved[0]["message"] == "profit-floor: profit=42 (gt 1)"
+    assert saved[0]["evidence"]["calculation_run_id"]
 
 
 def test_lazy_schema_makes_room_for_the_ownership_column(ledger):

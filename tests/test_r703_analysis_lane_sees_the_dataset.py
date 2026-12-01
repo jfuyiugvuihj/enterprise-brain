@@ -35,6 +35,7 @@ import re
 from uuid import uuid4
 
 import pytest
+from test_alert_scan_scope import alert_pg, calculation_postgres
 from langchain_core.messages import HumanMessage
 
 from app.agents import evidence, nodes, orchestrator, tools

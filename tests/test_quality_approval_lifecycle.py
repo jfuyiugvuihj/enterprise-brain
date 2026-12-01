@@ -1,6 +1,7 @@
 """Local control-plane regressions; live PG/model/browser acceptance is separate."""
 from uuid import uuid4
 
+import pytest
 from langchain_core.messages import AIMessage, HumanMessage
 from langgraph.checkpoint.memory import MemorySaver
 from langgraph.graph import StateGraph, START, END
@@ -93,12 +94,16 @@ def test_resuming_keeps_one_primary_answer_in_history():
     assert "导出报告" in rows[-1]["content"]
 
 
-def test_approval_history_keeps_actual_step_verdict():
+@pytest.mark.parametrize("answer", ["执行失败，未生成报告", None])
+def test_approval_history_keeps_actual_step_verdict(answer):
     sid = uuid4().hex
     chat._ensure_session(sid, user_id='synthetic-finance')
     chat._save_message(sid, 'assistant', '等待确认', [{'tool': 'export', 'status': 'unknown'}])
-    chat._save_approval_answer(sid, '执行失败，未生成报告', [{'tool': 'export', 'status': 'failed'}])
-    assert chat._get_session_messages(sid)[-1]['steps'] == [{'tool': 'export', 'status': 'failed'}]
+    chat._save_approval_answer(sid, answer, [{'tool': 'export', 'status': 'failed'}])
+    rows = chat._get_session_messages(sid)
+    assert len(rows) == 1
+    assert rows[0]['steps'] == [{'tool': 'export', 'status': 'failed'}]
+    assert rows[0]['content'] == (answer or '等待确认')
 
 
 def test_display_interruption_does_not_swallow_following_explicit_refusal():

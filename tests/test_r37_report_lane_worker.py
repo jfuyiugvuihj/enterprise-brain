@@ -358,7 +358,7 @@ def test_a_payload_without_a_lane_keeps_the_old_graph_entry_point(monkeypatch, t
     """判据①：没声明档位的存量任务仍旧走 run_orchestrator_result，一字未动。"""
     calls = []
 
-    def fake_run(user_message, thread_id="default", user=None):
+    def fake_run(user_message, thread_id="default", user=None, **_kwargs):
         calls.append({"user_message": user_message, "thread_id": thread_id})
         return AgentResult.model_validate(
             {

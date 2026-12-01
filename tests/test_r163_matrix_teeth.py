@@ -44,6 +44,7 @@ import tempfile
 from pathlib import Path
 
 import pytest
+from test_alert_scan_scope import alert_pg
 
 import test_r159_cross_scope_matrix as matrix
 from test_r159_cross_scope_matrix import (  # noqa: F401  -- ctx 复用矩阵那枚夹具，不另起一套现场
@@ -193,6 +194,7 @@ def r449_nested_basetemp(parent_scratch: Path) -> Path:
 def _run_nail(cwd: Path, target: str, parent_scratch: Path) -> subprocess.CompletedProcess[str]:
     env = dict(os.environ)
     env.pop("PYTEST_CURRENT_TEST", None)
+    env["PYTHONPATH"] = os.pathsep.join(filter(None, (str(TESTS_DIR), env.get("PYTHONPATH", ""))))
     return subprocess.run(
         [
             sys.executable, "-m", "pytest", target, "-k", NAIL_SELECTOR,

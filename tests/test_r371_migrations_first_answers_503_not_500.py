@@ -200,6 +200,8 @@ class _Catalog:
             self.tables.add(created.group(1))
         elif upper.startswith("ALTER") and added:
             self.columns.add(added.group(1))
+        elif upper.startswith("CREATE INDEX IF NOT EXISTS ALERTS_FINDING_KEY_IDX ON ALERTS"):
+            assert "finding_key" in self.columns
         elif upper.startswith("SELECT * FROM ALERT_RULES"):
             self._result = [dict(rule) for rule in self.rules]
         elif upper.startswith("INSERT INTO ALERT_RULES"):

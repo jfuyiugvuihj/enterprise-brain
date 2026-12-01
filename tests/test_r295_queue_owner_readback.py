@@ -35,6 +35,7 @@ import logging
 import pytest
 from fastapi.testclient import TestClient
 
+from app.agents.contracts import Principal
 from app.common import auth
 
 #: 单子载荷里的正文：这一刻它只属于排队的那一个人的那一轮。
@@ -132,7 +133,7 @@ def audit_rows(monkeypatch):
     return rows
 
 
-def _enqueue(queue, *, subject, claimed_id, include_roles_only=False, drop_principal=False):
+def _enqueue(queue, *, subject, claimed_id, include_roles_only=False, drop_principal=False, suffix=""):
     """把一张「归谁」只由载荷自己说的单子放进真队列，返回任务 id。"""
     if drop_principal:
         payload = {
@@ -144,9 +145,11 @@ def _enqueue(queue, *, subject, claimed_id, include_roles_only=False, drop_princ
             "roles": ["manager"],
         }
     else:
-        snapshot = {"user_id": claimed_id, "username": subject}
         if include_roles_only:
-            snapshot["roles"] = ["manager"]
+            snapshot = {"user_id": claimed_id, "username": subject, "roles": ["manager"]}
+        else:
+            snapshot = Principal.from_user(_ROWS[subject]).model_dump(mode="json")
+            snapshot["user_id"] = claimed_id
         payload = {
             "task_type": "ask",
             "message": TASK_BODY,
@@ -154,7 +157,7 @@ def _enqueue(queue, *, subject, claimed_id, include_roles_only=False, drop_princ
             "username": subject,
             "principal": snapshot,
         }
-    return str(queue.enqueue(payload, "r295-idem-" + subject + "-" + str(claimed_id)).request_id)
+    return str(queue.enqueue(payload, "r295-idem-" + subject + "-" + str(claimed_id) + suffix).request_id)
 
 
 def _as(client, username):
@@ -175,6 +178,57 @@ def _finish(queue, target):
 
 def _status(client, target):
     return client.get("/api/v1/queue/status/" + target)
+
+
+def test_terminal_queue_answer_is_withheld_after_source_unsharing(client, queue, monkeypatch):
+    from app.api.v1 import chat
+
+    row = {"filename": "synthetic-policy.pdf", "classification": 1,
+           "department": "another-team", "visibility": "enterprise_shared"}
+    monkeypatch.setattr(chat, "current_documents", lambda: [dict(row)])
+    subject = next(user for user, account in _ROWS.items() if account.get("role") == "manager"
+                   and account.get("department"))
+    principal = Principal.from_user(_ROWS[subject])
+    target = _enqueue(queue, subject=subject, claimed_id=principal.user_id)
+    assert queue.reserve().request_id == target
+    terminal = chat.build_queue_terminal(
+        terminal_state=chat.TERMINAL_STATE_ANSWERED, answer_present=True, worker_status="success",
+        sources=[{"source": row["filename"], "excerpt": ANSWER_BODY}],
+        claims=[{"text": ANSWER_BODY}],
+    )
+    assert queue.complete(target, ANSWER_BODY, terminal=terminal)
+    _as(client, subject)
+    assert _status(client, target).json()["result"] == ANSWER_BODY
+
+    row["visibility"] = "private"
+    masked = _status(client, target).json()
+
+    assert masked["status"] == "done" and masked["answer_present"] is False
+    assert ANSWER_BODY not in _blob(masked) and row["filename"] not in _blob(masked)
+    assert masked["sources"] == [] and "claims" not in masked
+
+
+def test_terminal_queue_checks_calculations_for_this_request_only(client, queue, monkeypatch):
+    from types import SimpleNamespace
+
+    from app.api.v1 import chat
+    from app.storage import calculations
+
+    targets = [_enqueue(queue, subject=OWNER, claimed_id=LIVE_ID, suffix=str(index)) for index in range(2)]
+    for target in targets:
+        assert queue.reserve().request_id == target
+        assert queue.complete(target, ANSWER_BODY, terminal=chat.build_queue_terminal(
+            terminal_state=chat.TERMINAL_STATE_ANSWERED, answer_present=True, worker_status="success",
+        ))
+
+    def denied(principal, session_id, request_id):
+        assert principal.user_id == LIVE_ID and session_id == "r295-session"
+        return request_id == targets[0]
+
+    monkeypatch.setattr(calculations, "calculation_storage", SimpleNamespace(turn_access_denied=denied))
+    _as(client, OWNER)
+    assert ANSWER_BODY not in _blob(_status(client, targets[0]).json())
+    assert _status(client, targets[1]).json()["result"] == ANSWER_BODY
 
 
 # ==================== 判据④：归属现取，不读快照 ====================
@@ -255,10 +309,12 @@ def test_legacy_payload_shapes_neither_crash_nor_escalate(client, queue):
     _as(client, OWNER)
 
     roles_only = _enqueue(queue, subject=OWNER, claimed_id=LIVE_ID, include_roles_only=True)
-    assert _status(client, roles_only).status_code == 200
+    partial = _status(client, roles_only)
+    assert partial.status_code == 403 and ANSWER_BODY not in partial.text
 
     top_level = _enqueue(queue, subject=OWNER, claimed_id=LIVE_ID, drop_principal=True)
-    assert _status(client, top_level).status_code == 200
+    top_level_read = _status(client, top_level)
+    assert top_level_read.status_code == 403 and ANSWER_BODY not in top_level_read.text
 
     idless = _enqueue(queue, subject=OWNER, claimed_id="", drop_principal=True)
     idless_read = _status(client, idless)
@@ -405,6 +461,7 @@ def test_counter_evidence_the_snapshot_rule_lets_another_account_read(client, qu
         return str(owner.get("user_id") or ""), ""
 
     monkeypatch.setattr(chat, "queue_task_owner_user_id", _old_rule)
-    leaked = _status(client, target)
-    assert leaked.status_code == 200, "反证失效：退回载荷快照之后跨账号仍然读不到，说明挡它的不是归属现取"
-    assert leaked.json()["result"] == ANSWER_BODY, "反证失效：退回载荷快照却没把别人的正文交出来"
+    still_denied = _status(client, target)
+    assert still_denied.status_code == 403
+    assert still_denied.json()["detail"] == "permission_denied"
+    assert ANSWER_BODY not in still_denied.text

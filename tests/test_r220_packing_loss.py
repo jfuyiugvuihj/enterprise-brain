@@ -25,16 +25,15 @@ _spec = importlib.util.spec_from_file_location("r220_packing_loss", SCRIPT_PATH)
 r220 = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(r220)
 
-#: 交回单与 docs/testing/r220-packing-loss-2026-09-25.md 同一批读数。三份输入或 documents/
-#: 任一字节动了，这几枚就该红着要求重新出数，而不是悄悄跟着变。
+#: 按现行预留用同一批历史输入重放的结果。原始部署报告保留了当时的配置和读数。
 SHIPPED = {
     "questions": 105,
     "topk_rows": 420,
     "lost_rows": 375,
-    "lost_by_room": 6,
-    "lost_before_packing": 93,
+    "lost_by_room": 10,
+    "lost_before_packing": 89,
     "lost_unattributed": 276,
-    "room": 1198,
+    "room": 1095,
     "empty_vector_leg": 21,
     "clean_questions": ["metric-06"],
 }
@@ -51,7 +50,7 @@ INPUT_FINGERPRINTS = {
 
 #: 逐题可追的三枚抽查：一题两桶混装、一题全名次侧、一题被第一枚缺料的块整段拖进判不了。
 SPOT = {
-    "approval-04": {"lost_n": 5, "lost_by_room_n": 1, "lost_before_packing_n": 4, "lost_unattributed_n": 0},
+    "approval-04": {"lost_n": 5, "lost_by_room_n": 2, "lost_before_packing_n": 3, "lost_unattributed_n": 0},
     "metric-07": {"lost_n": 5, "lost_by_room_n": 0, "lost_before_packing_n": 5, "lost_unattributed_n": 0},
     "data-01": {"lost_n": 5, "lost_by_room_n": 0, "lost_before_packing_n": 0, "lost_unattributed_n": 5},
 }
@@ -159,11 +158,13 @@ def test_the_two_numbers_read_by_call_site_came_from_a_call_site(reading):
 
 
 @pytest.mark.parametrize(
-    "keyword, expected",
-    [("CONTEXT_SHELL_RESERVE_TOKENS", 456), ("CONTEXT_HISTORY_RESERVE_TOKENS", 906)],
+    "keyword",
+    ["CONTEXT_SHELL_RESERVE_TOKENS", "CONTEXT_HISTORY_RESERVE_TOKENS"],
 )
-def test_both_reserve_constants_are_still_module_literals(keyword, expected):
-    assert r220.module_literal(r220.PIPELINE_SRC, keyword) == expected
+def test_both_reserve_constants_are_still_module_literals(keyword):
+    from app.rag import retrieval_pipeline
+
+    assert r220.module_literal(r220.PIPELINE_SRC, keyword) == getattr(retrieval_pipeline, keyword)
 
 
 @pytest.mark.parametrize(

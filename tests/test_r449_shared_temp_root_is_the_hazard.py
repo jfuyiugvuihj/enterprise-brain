@@ -248,7 +248,7 @@ def test_r449_r163_run_nail_keeps_the_parent_dir_out_of_the_pruning_queue(tmp_pa
     namespace, _ = _site_function(
         "tests/test_r163_matrix_teeth.py",
         ["_run_nail", "r449_nested_basetemp"],
-        {"NAIL_SELECTOR": PROBE_SELECTOR},
+        {"NAIL_SELECTOR": PROBE_SELECTOR, "TESTS_DIR": REPO_ROOT / "tests"},
     )
     monkeypatch.setenv("PYTEST_DEBUG_TEMPROOT", str(temproot))
     run_nail = namespace["_run_nail"]
@@ -263,7 +263,7 @@ def test_r449_r163_run_nail_keeps_the_parent_dir_out_of_the_pruning_queue(tmp_pa
     stripped_ns, stripped = _site_function(
         "tests/test_r163_matrix_teeth.py",
         ["_run_nail", "r449_nested_basetemp"],
-        {"NAIL_SELECTOR": PROBE_SELECTOR},
+        {"NAIL_SELECTOR": PROBE_SELECTOR, "TESTS_DIR": REPO_ROOT / "tests"},
     )
     stripped_by_name = dict(stripped)
     exec(compile(_strip_basetemp(stripped_by_name["_run_nail"]), "<r163 _run_nail 摘刀>", "exec"), stripped_ns)

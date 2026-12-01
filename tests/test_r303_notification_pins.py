@@ -99,6 +99,10 @@ def document_store(monkeypatch, tmp_path):
     root = tmp_path / "documents"
     root.mkdir()
     monkeypatch.setattr(catalog, "DOCUMENTS_DIR", str(root))
+    from app.api.v1 import chat
+
+    indexed = set()
+    monkeypatch.setattr(chat.retriever, "list_documents", lambda: sorted(indexed))
 
     def add(filename: str, *, department: str, owner: str, classification: int = 1,
             index_status: str = "indexed") -> str:
@@ -113,6 +117,8 @@ def document_store(monkeypatch, tmp_path):
             owner_id=owner,
             index_status=index_status,
         )
+        if index_status == "indexed":
+            indexed.add(filename)
         return filename
 
     return add

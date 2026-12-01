@@ -24,6 +24,7 @@ import inspect
 import types
 import pytest
 from app.rag import retriever as rt
+from test_r46_activity_signals import _install_pg_candidates
 from test_r46c_engagement_signals import (
     ACTION_VIEW,
     BODY_TEXT,
@@ -457,16 +458,12 @@ def test_end_to_end_one_click_moves_the_next_ranking_and_a_control_does_not(monk
 # ==================================================== 真接线：摘掉这一路就会红的靶子
 def test_the_search_call_itself_reorders_when_a_source_was_clicked(monkeypatch):
     """🔴 先验必须长在 search() 上，不是只长在工具函数里：摘掉合并那一手，本件红。"""
-    from app.rag import hot_index
-    from app.rag.retriever import DocumentRetriever
-    from test_r46_activity_signals import _FakeCollection, _StubEmbedder
-    monkeypatch.setattr(hot_index, "hot_index_enabled", lambda: False)
-    instance = DocumentRetriever(
+    monkeypatch.setenv(rt.ACTIVITY_PRIOR_ENV, "on")
+    instance = rt.DocumentRetriever(
         activity_prior=lambda: {},
         engagement_prior=lambda: {"b.txt": {"clicks": 6, "views": 0}},
     )
-    instance.collection = _FakeCollection(["a.txt", "b.txt", "c.txt"])
-    instance.embedding = _StubEmbedder()
+    _install_pg_candidates(monkeypatch, instance, ["a.txt", "b.txt", "c.txt"])
     found = instance.search("随便问一句", k=3)
     assert [hit["source"] for hit in found] == ["b.txt", "a.txt", "c.txt"], found
     assert found[0]["activity_prior"]["shift_ranks"] > 0
@@ -474,16 +471,11 @@ def test_the_search_call_itself_reorders_when_a_source_was_clicked(monkeypatch):
 
 def test_the_retriever_reads_the_default_click_loader_when_nothing_is_injected(monkeypatch):
     """不注入读取方时它也得得住：读不到＝不动排序，而不是抛穿到问答里。"""
-    from app.rag import hot_index
-    from app.rag.retriever import DocumentRetriever
-    from test_r46_activity_signals import _FakeCollection, _StubEmbedder
-    monkeypatch.setattr(hot_index, "hot_index_enabled", lambda: False)
     monkeypatch.setattr(rt, "_read_engagement_rows", lambda: (_ for _ in ()).throw(RuntimeError("no db")))
     monkeypatch.setattr(rt, "_read_activity_signal_rows", lambda: (_ for _ in ()).throw(RuntimeError("no db")))
     rt.reset_signal_priors()
-    instance = DocumentRetriever()
-    instance.collection = _FakeCollection(["a.txt", "b.txt"])
-    instance.embedding = _StubEmbedder()
+    instance = rt.DocumentRetriever()
+    _install_pg_candidates(monkeypatch, instance, ["a.txt", "b.txt"])
     found = instance.search("随便", k=2)
     assert [hit["source"] for hit in found] == ["a.txt", "b.txt"], "读不到时名次必须一动不动"
     assert rt.engagement_prior_diagnostics()["source"] == "error"

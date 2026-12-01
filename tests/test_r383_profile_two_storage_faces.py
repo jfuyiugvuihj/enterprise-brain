@@ -360,9 +360,7 @@ def test_the_route_translates_exactly_one_named_refusal():
             caught.append(ast.unparse(node.type) if node.type else "bare")
 
     assert caught == ["ProfileStoreUnavailable"], caught
-    exits = _raise_sites_with_status(tree, 503)
-    assert len(exits) == 2, f"auth.py 里那道存储拒答应当只有名册与画像两枚出口：{exits}"
-    assert route.lineno <= exits[-1] <= route.end_lineno, "503 不在 PUT /profile 里：翻译搬了家"
+    assert len(_raise_sites_with_status(route, 503)) == 1
 
 
 def test_the_route_does_not_re_derive_the_refusal_itself():
@@ -393,7 +391,7 @@ def test_the_refusal_reuses_a_code_the_enumeration_already_ratifies():
     assert STORAGE_CODE in codes, "本单不许为了「存储拒答」新造一枚码"
     # 🔴 反证刀 4b 的收口（R383 自钉收紧）：出口那两枚 503 交出的都必须逐字是这枚码。
     details = _raise_details_with_status(ast.parse(_source(ROUTE_REL)), 503)
-    assert details == [STORAGE_CODE, STORAGE_CODE], f"auth.py 那两枚 503 交出的不是已批准的码：{details}"
+    assert details and set(details) == {STORAGE_CODE}, details
 
 
 def test_the_source_layer_still_raises_the_bare_named_sentence(world):

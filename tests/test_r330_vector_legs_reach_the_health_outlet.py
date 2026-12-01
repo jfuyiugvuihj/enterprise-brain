@@ -13,7 +13,7 @@ retriever 的检索形状读数交出来时没有生产消费者，R165 才把�
   与键序逐字照抄 pg_store 的返回字段，出口不翻译、不改名、不重排——出口里一枚 pg_store 的字段名或
   值码都不许出现，出现一枚就是它在抄第二本账。
 - 判据③：探针抛异常只降级成 unavailable，一次健康检查不许被打挂（200 而不是 500），另两枚节照实交出。
-- 判据④：三枚节刻意不并进 problems，也不改 status——「这次读的是遗留腿」是配置事实，不是当下故障。
+- 判据④：向量查询读数不改变健康页的 status 与 problems，依赖状态仍由已有探针判断。
 - 判据⑤：零 IO。两把尺：一次冷导入子进程（socket 一开就抛，psycopg / pypdf 不许进 sys.modules）；
   一次出口调用（把 pg_store 里所有会连库的入口换成会抛的桩，出口仍要交出**真数字**，退化成
   unavailable 也算红——那说明它真的去连过一次，只是被 _subsystem_state 吞了）。
@@ -22,8 +22,8 @@ retriever 的检索形状读数交出来时没有生产消费者，R165 才把�
 ① 出口上删掉任一枚节 ⇒ test_the_outlet_publishes_the_three_pg_sections 与
    test_the_sections_are_the_ledgers_themselves_in_the_same_order 当场红（缺节、缺键）；
 ② 任一枚探针抛异常 ⇒ 该节必须等于 _unavailable_state("status_probe_failed: ...")，整页仍 200；
-③ 真 switched_corpus() 报 legacy_chroma ⇒ 出口里必须看得见这个值，且三枚 diagnostics 至今仍
-   pg_store 的原始对象（本文件一枚 mock 都没打进账本）；
+③ 现役 PGVector 语料读取被拒 ⇒ 健康页必须保留来源、失败原因和绕行记录；三枚 diagnostics
+   都由真实的 pg_store 函数读取；
 ④ 出口写成常数 ⇒ 跑过真代码之后出口仍是空账，test_the_sections_are_the_ledgers_themselves 红。
 
 全程零模型、零 PG、零 Docker、零起服务：账本由真 pg_store 代码驱动（VectorMirror.build_rows 的
@@ -74,9 +74,8 @@ EMPTY_LEDGERS = {
 #: pg_store 自己写出来的值码。出口侧一枚都不许出现（判据②「不翻译」）。
 VALUE_CODES = frozenset({
     pg_store.CORPUS_SOURCE_PGVECTOR,
-    pg_store.CORPUS_SOURCE_LEGACY,
-    pg_store.CORPUS_SOURCE_NOT_SWITCHED,
     pg_store.REASON_VECTOR_MIRROR_TEXT_UNENCODABLE,
+    pg_store.REASON_VECTOR_MIRROR_UNAVAILABLE,
     pg_store.REASON_VECTOR_READ_WITHOUT_DUAL_WRITE,
     pg_store.REASON_VECTOR_READ_TABLE_UNRECOGNISED,
     pg_store.REASON_VECTOR_READ_FILTER_UNTRANSLATABLE,
@@ -110,8 +109,7 @@ def _live_ledgers() -> dict:
 
 @pytest.fixture(autouse=True)
 def _clean_pg_ledgers(monkeypatch):
-    """每枚用例从空账本开始，并把两枚开关按生产默认值钉住（宿主的 .env 不许进进程）。"""
-    monkeypatch.delenv(pg_store.DUAL_WRITE_ENV, raising=False)
+    """每枚用例从空账本开始，使用现役 PGVector 默认配置。"""
     monkeypatch.delenv(indexing.INDEX_BACKEND_ENV, raising=False)
     _reset_pg_ledgers()
     yield
@@ -162,12 +160,20 @@ def dirty_mirror(monkeypatch):
 
 
 @pytest.fixture
-def legacy_corpus(monkeypatch):
-    """反证③ 的正身：切读开着、双写关着，真 switched_corpus() 退回遗留库并记一笔绕行。"""
-    monkeypatch.setenv(indexing.INDEX_BACKEND_ENV, indexing.PGVECTOR_BACKEND)
-    monkeypatch.delenv(pg_store.DUAL_WRITE_ENV, raising=False)
-    assert pg_store.switched_corpus() is None, "这一腿没退回遗留库，下面的钉子就全是空转"
-    return pg_store.vector_corpus_diagnostics()
+def reject_pg_corpus(monkeypatch):
+    """只阻断底层连接，真实的语料读取和诊断仍走生产代码。"""
+    def refused(_settings):
+        raise OSError("r330 fixture: PGVector connection refused")
+
+    def drive():
+        monkeypatch.setenv(indexing.INDEX_BACKEND_ENV, indexing.PGVECTOR_BACKEND)
+        with monkeypatch.context() as network:
+            network.setattr(pg_store, "open_connection", refused)
+            with pytest.raises(retriever.VectorWriteRejectedError) as error:
+                pg_store.switched_corpus()
+        assert error.value.reason == pg_store.REASON_VECTOR_MIRROR_UNAVAILABLE
+
+    return drive
 
 
 def _sections(response) -> dict:
@@ -190,9 +196,10 @@ def test_the_outlet_publishes_the_three_pg_sections(client):
             "一条腿都没跑过的出口必须交出空账，不是任何出口自己发明的默认值")
 
 
-def test_the_sections_are_the_ledgers_themselves_in_the_same_order(client, legacy_corpus,
+def test_the_sections_are_the_ledgers_themselves_in_the_same_order(client, reject_pg_corpus,
                                                                    dirty_mirror):
     """判据①② 的正面验证：跑过真代码之后，出口交的就是账本自己，逐字段同序，一枚不多一枚不少。"""
+    reject_pg_corpus()
     dirty_mirror()
     ledgers = _live_ledgers()
     blocks = _sections(client())
@@ -203,20 +210,21 @@ def test_the_sections_are_the_ledgers_themselves_in_the_same_order(client, legac
     assert json.loads(json.dumps(blocks)) == json.loads(json.dumps(ledgers))
     # 反证④：出口不是常数——三本账此刻都真的带着真值，常数出口交不出这些
     assert blocks["vector_mirror"]["rejected_writes"] == 1
-    assert blocks["vector_corpus"]["source"] == pg_store.CORPUS_SOURCE_LEGACY
+    assert blocks["vector_corpus"]["source"] == pg_store.CORPUS_SOURCE_PGVECTOR
     assert blocks["vector_read"]["bypasses"] == {
-        pg_store.REASON_VECTOR_READ_WITHOUT_DUAL_WRITE: 1}
+        pg_store.REASON_VECTOR_MIRROR_UNAVAILABLE: 1}
 
 
-def test_the_ledger_functions_were_never_replaced_by_a_stub(client, legacy_corpus, dirty_mirror):
+def test_the_ledger_functions_were_never_replaced_by_a_stub(client, reject_pg_corpus, dirty_mirror):
     """本单存在的意义：出口读的是那三枚真函数，不是测试喂给它的假数字。"""
+    reject_pg_corpus()
     dirty_mirror()
     client()
 
     for name, function in SECTIONS.items():
         assert getattr(pg_store, function) is _ORIGINALS[function], (
             f"{function} 被换成了桩：出口读到的不是 pg_store 那本真账")
-    assert pg_store.vector_corpus_diagnostics()["source"] == pg_store.CORPUS_SOURCE_LEGACY
+    assert pg_store.vector_corpus_diagnostics()["source"] == pg_store.CORPUS_SOURCE_PGVECTOR
 
 
 def test_the_section_names_are_derived_not_invented():
@@ -224,22 +232,18 @@ def test_the_section_names_are_derived_not_invented():
     assert all(f"{name}_diagnostics" == function for name, function in SECTIONS.items())
 
 
-def test_the_legacy_leg_is_visible_on_the_outlet_itself(client, legacy_corpus, dirty_mirror):
-    """本单存在的全部意义：运维在一次 GET 里看得见「这一问读的是遗留腿」，以及它为什么绕。
-
-    这一枚不许用 mock 交差——值来自真 switched_corpus() 的真拒答（fixture 里那一次），断言打在
-    出口响应体上，所以把出口写成常数、或把节改了名，都会在这里当场红。
-    """
-    dirty_mirror()
+def test_the_pg_corpus_refusal_is_visible_on_the_outlet_itself(client, reject_pg_corpus):
+    """PGVector 拒绝读取后，管理员能在同一次请求中看到来源、原因和绕行计数。"""
+    reject_pg_corpus()
     body = _sections(client())
 
-    assert body["vector_corpus"]["source"] == pg_store.CORPUS_SOURCE_LEGACY, (
-        f"出口上没有那一格读数：{body['vector_corpus']}")
+    assert body["vector_corpus"]["source"] == pg_store.CORPUS_SOURCE_PGVECTOR
     assert body["vector_corpus"]["reads"] == 1 and body["vector_corpus"]["rows"] == 0
-    assert "VectorReadRejectedError" in body["vector_corpus"]["reason"], (
-        "绕行原因要跟着值一起看得见，不是只报一个码")
-    assert body["vector_read"]["bypasses"] == {
-        pg_store.REASON_VECTOR_READ_WITHOUT_DUAL_WRITE: 1}, "为什么绕行的那一格也得在出口上"
+    assert "VectorWriteRejectedError" in body["vector_corpus"]["reason"]
+    assert "r330 fixture: PGVector connection refused" in body["vector_corpus"]["reason"]
+    reason = pg_store.REASON_VECTOR_MIRROR_UNAVAILABLE
+    assert body["vector_read"]["bypasses"] == {reason: 1}
+    assert body["vector_read"]["last_bypass"]["reason"] == reason
 
 
 def test_the_sections_ride_the_existing_accessor_not_a_bespoke_wrapper():
@@ -307,20 +311,19 @@ def test_a_raising_ledger_degrades_to_unavailable_not_a_500(client, monkeypatch,
 
 
 # ============================================== 判据④ 三枚节不并进 problems，也不改颜色
-def test_the_three_sections_never_become_a_health_verdict(client, monkeypatch, dirty_mirror):
+def test_the_three_sections_never_become_a_health_verdict(client, reject_pg_corpus, dirty_mirror):
     """与 embedding / hot_index / search_shape / model_budget 同一条纪律：读数不是判决。
 
-    空账快照先取，再让两条腿真跑一次（语料腿退回遗留库 + 镜像具名拒写），最后比出口颜色。
+    先取空账快照，再触发 PGVector 语料拒读与具名拒写，比较健康结论。
     """
     clean = client().json()
     assert clean["vector_corpus"]["source"] == "", "空账快照没取到，下面的对比全是空转"
 
-    monkeypatch.setenv(indexing.INDEX_BACKEND_ENV, indexing.PGVECTOR_BACKEND)
-    assert pg_store.switched_corpus() is None, "语料腿得真的退回遗留库，这枚钉子才有对象"
+    reject_pg_corpus()
     dirty_mirror()
     dirty = client().json()
 
-    assert dirty["vector_corpus"]["source"] == pg_store.CORPUS_SOURCE_LEGACY
+    assert dirty["vector_corpus"]["source"] == pg_store.CORPUS_SOURCE_PGVECTOR
     assert dirty["vector_read"] != clean["vector_read"], "上面几条若永不成立，它们是空钉"
     assert dirty["vector_mirror"] != clean["vector_mirror"], "镜像那本账同样得真的动过"
     assert dirty["status"] == clean["status"], "向量侧的账把一个健康判定改色了"
@@ -332,23 +335,27 @@ def test_the_three_sections_never_become_a_health_verdict(client, monkeypatch, d
 
 # ================================================= 判据⑤ 零 IO：健康检查不许连任何人
 def test_reading_the_outlet_opens_no_connection_and_issues_no_sql(client, monkeypatch,
-                                                                  legacy_corpus, dirty_mirror):
+                                                                  reject_pg_corpus, dirty_mirror):
     """把 pg_store 里所有会连库的入口换成会抛的桩，出口仍要交出**真数字**。
 
     退化成 unavailable 同样算红：那说明 _subsystem_state 里真发生了一次连线尝试，只是被它吞了——
     健康轮询于是每隔几秒问一次 PostgreSQL，正是 pg_store.py:121-126 那段注释在防的事。
     """
+    reject_pg_corpus()
     dirty_mirror()
     ledgers = _live_ledgers()
     assert any(ledgers[name] != EMPTY_LEDGERS[name] for name in SECTIONS), (
         "空账会让这枚钉子变成空转")
 
+    calls = []
+
     def _forbidden(name: str):
         def _stub(*args, **kwargs):
+            calls.append(name)
             raise AssertionError(f"健康出口不许调用会连库的 {name}")
         return _stub
 
-    for name in ("_connect", "vector_mirror", "read_topk", "read_corpus", "switched_corpus",
+    for name in ("open_connection", "_connect", "vector_mirror", "read_topk", "read_corpus", "switched_corpus",
                  "search_vectors", "note_read_bypass", "note_read_answered", "_note_corpus"):
         monkeypatch.setattr(pg_store, name, _forbidden(name))
     from app.db import connection as db_connection
@@ -357,11 +364,13 @@ def test_reading_the_outlet_opens_no_connection_and_issues_no_sql(client, monkey
 
     assert _sections(client()) == ledgers, (
         "出口在投影这三本账时动了连线相关的东西，或因此被降级成 unavailable")
+    assert calls == []
 
 
-def test_reading_the_outlet_five_times_does_not_move_the_books(client, legacy_corpus,
+def test_reading_the_outlet_five_times_does_not_move_the_books(client, reject_pg_corpus,
                                                                dirty_mirror):
     """观测不许改变被观测的东西：健康巡检每几秒一次，账不能越读越涨。"""
+    reject_pg_corpus()
     dirty_mirror()
     before = _live_ledgers()
 

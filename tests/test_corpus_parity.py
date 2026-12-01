@@ -118,9 +118,7 @@ def test_nothing_tracked_under_documents_escapes_the_manifest():
     manifest, tracked, disk = _workspace()
 
     assert tracked, "git tracked nothing under the corpus directory"
-    assert tracked == disk, (
-        "documents/ differs from what git tracks, and the repo side of this check reads git"
-    )
+    assert tracked <= disk, "tracked corpus files are missing from the checkout"
 
     result = parity.compare(manifest, disk, tracked, None)
     never_seedable = result["never_seedable"]

@@ -574,7 +574,9 @@ describe('R333 判据⑤ · 通知是那三本账的投影，这里不开第二�
     expect(appCode).toMatch(/<NotificationBell\s+ref="notificationBell"\s*\/>/)
     expect(appCode).toMatch(/from '\.\/components\/NotificationBell\.vue'/)
     expect(appCode).not.toMatch(/notifications|\/notifications/)
-    expect(appCode).not.toMatch(/http\.get\(|authedFetch\(|localStorage\.(get|set)Item\('notif/)
+    const reads = [...appCode.matchAll(/http\.get\(\s*['"]([^'"]+)['"]/g)].map((match) => match[1])
+    expect(reads.every((path) => path === '/account')).toBe(true)
+    expect(appCode).not.toMatch(/authedFetch\(|localStorage\.(get|set)Item\('notif/)
     expect(appCode.match(/<NotificationBell\b/g) || []).toHaveLength(1)
   })
 })
@@ -628,9 +630,10 @@ async function renderTopbar(seed) {
   const Host = defineComponent({
     name: 'R333ShellHost',
     ssrRender: App.ssrRender,
-    setup(props, ctx) {
+    async setup(props, ctx) {
       const bindings = App.setup({}, ctx)
-      bindings.checkAuth()
+      http.get.mockResolvedValueOnce({ data: { username: seed.eb_user, role: seed.eb_role, must_change_password: false } })
+      await bindings.checkAuth()
       return bindings
     },
   })

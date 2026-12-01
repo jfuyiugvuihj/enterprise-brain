@@ -9,7 +9,7 @@ def test_generated_chart_is_readable_by_owner_with_primary_department(monkeypatc
         "id": "finance-owner", "username": "finance-owner", "role": "manager",
         "department": "finance", "department_ids": [],
     })
-    dataset = SimpleNamespace(version_id="dataset:v1", classification="internal")
+    dataset = SimpleNamespace(version_id="dataset:v1", classification="internal", department_ids=["finance"])
     source_scope = ResourceScope(resource_type="dataset", resource_id="dataset",
         owner_id=principal.user_id, department_ids=["finance"], classification="internal",
         version_id="dataset:v1")

@@ -60,8 +60,8 @@ SHADOW_REPO_FILES = ("app/common/reliable_queue.py", "app/api/v1/chat.py",
 # ---- 刀口（逐枚原文锚点；锚点漂了本件当场红，见 test_z8）----
 CUT_K1 = ('            data["last_error"] = error\n',
           '            pass  # 摘刀：成因不再落进重试账本\n')
-CUT_K2 = ('            self.redis.set(self._status_key(request_id), "awaiting_approval")\n',
-          '            self.redis.set(self._status_key(request_id), "parked_for_approval")\n')
+CUT_K2 = ('                tx.set(self._status_key(request_id), "awaiting_approval")\n',
+          '                tx.set(self._status_key(request_id), "parked_for_approval")\n')
 CUT_K3 = ('                data[DEAD_VERDICT_LEDGER_KEY] = {"reason": str(error), '
           '"retryable": bool(retryable)}\n',
           '                pass  # 摘刀：终局判定不落账\n')

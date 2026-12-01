@@ -58,6 +58,7 @@ from pathlib import Path
 from typing import get_args
 
 import pytest
+from fastapi import HTTPException
 from psycopg import errors
 
 import test_r383_catalog_refuses_a_store_that_is_not_there as r383
@@ -87,8 +88,8 @@ class RefusingStore(r391.Store):
 
     error = None
 
-    def __init__(self, tables=(), fail_next_connect=False):
-        super().__init__(tables, fail_next_connect)
+    def __init__(self, tables=(), fail_next_connect=False, fail_record=False):
+        super().__init__(tables, fail_next_connect, fail_record)
         self.refused: list[str] = []
         self.commits = 0
 
@@ -173,7 +174,7 @@ def test_a_the_underlying_cause_is_still_logged_and_it_is_not_the_migration_face
 def test_b_the_migration_family_keeps_its_own_face_and_is_not_swallowed(monkeypatch, tmp_path):
     """R391 的 D 态一字不许漂：缺表那一格仍走 `migrations_missing`，不借①这张新脸。"""
     root, store, log = r391.world(monkeypatch, tmp_path, env="production", db_ready=True,
-                                  versions_present=False, blip=True, site=r391.SITE_OK)
+                                  versions_present=False, blip=False, site=r391.SITE_OK)
     response, body = r391.upload(r391.SITE_OK)
 
     assert response.status_code == 503, response.text
@@ -291,12 +292,15 @@ def test_e_the_split_between_the_two_ledgers_is_readable_after_the_refusal(monke
 
 # =============================================== 判据④：撞号覆盖只复核（不改行为）
 def test_the_collision_cell_still_holds_and_is_not_a_write_failure(monkeypatch, tmp_path, refusing):
-    """peek 回落本地台账 ⇒ 号从 1 重来 ⇒ 那一发仍走 ON CONFLICT DO UPDATE 覆盖旧行并 commit。"""
+    """生产查号断连须拒绝。存储恢复后，登记可正常写入。"""
     root, store, log = r391.world(monkeypatch, tmp_path, env="production", db_ready=True,
                                   versions_present=True, blip=True, site=r391.SITE_OK)
 
+    with pytest.raises(HTTPException) as refused:
+        catalog.peek_next_document_version("policy.txt")
+    assert refused.value.status_code == 503 and refused.value.detail == GATE_CODE
+    assert log.mentions("read_failed=true") and store.commits == 0
     assert catalog.peek_next_document_version("policy.txt") == 1, log.lines
-    assert log.mentions("version lookup fallback"), log.lines
 
     metadata = catalog.record_document_version("policy.txt", classification=2, department="finance",
                                                storage_path=str(root / "policy__v1.txt"), version=1)

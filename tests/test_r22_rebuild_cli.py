@@ -425,7 +425,7 @@ def test_a_rebuild_replaces_the_vectors_and_publishes_a_version_bound_to_the_new
     stale = registry.create_version(
         index_id=document_index_id("policy.txt"),
         source_version_id="policy.txt|v1",
-        backend="chroma",
+        backend="pgvector",
         chunk_count=1,
         checksum="a" * 64,
     )
@@ -555,7 +555,7 @@ def test_the_status_report_names_every_document_that_is_not_on_the_current_profi
     fresh = registry.create_version(
         index_id=document_index_id("fresh.txt"),
         source_version_id="fresh.txt|v1",
-        backend="chroma",
+        backend="pgvector",
         chunk_count=1,
         checksum="b" * 64,
     )
@@ -619,3 +619,24 @@ def test_the_metadata_file_the_app_reads_is_the_one_the_command_writes(tmp_path,
     monkeypatch.setenv("INDEX_METADATA_PATH", str(tmp_path / "index-versions.json"))
 
     assert default_metadata_path() == str(tmp_path / "index-versions.json")
+
+
+def test_the_rebuild_cli_keeps_the_catalog_name_in_spreadsheet_anchors(tmp_path, monkeypatch):
+    from app.documents import catalog
+
+    stored = tmp_path / "aabbcc00112233445566778899ddeeff.csv"
+    stored.write_text("department,amount\nfinance,30\n", encoding="utf-8")
+    filename = "费用明细.csv"
+    monkeypatch.setattr(catalog, "current_documents", lambda: [{
+        "filename": filename, "version": 1, "storage_path": str(stored),
+    }])
+
+    def inspect_source(**kwargs):
+        content = kwargs["load_text"](str(stored.resolve()))
+        assert content.startswith(filename)
+        assert stored.name not in content
+        return {"aborted": "", "failed": 0}
+
+    command = _command()
+    monkeypatch.setattr(command, "run_rebuild", inspect_source)
+    assert command.main(["--json", "--metadata-path", str(tmp_path / "index.json")]) == command.EXIT_OK

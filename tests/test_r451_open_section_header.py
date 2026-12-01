@@ -29,6 +29,7 @@ import logging
 import re
 
 import pytest
+from test_r112_prompt_packing import alert_pg, registered_frames
 
 from app.agents import tools
 from app.agents.contracts import ModelTier
@@ -126,20 +127,18 @@ def _pin_room(monkeypatch, room_tokens: int) -> int:
     return room_tokens
 
 
-def _patch_data_leg(monkeypatch, frames, recorded=None):
+def _patch_data_leg(monkeypatch, registered_frames, frames, recorded=None):
     """数据腿的公共替身：绕开准入、读文件与行级口径，只留"切 units + 装箱"这一条真路。
 
     ``recorded`` 给一个列表就把它当证据袋的收集口（钉 d 要用），不给就顶成 no-op。
     """
     import app.common.rbac as rbac
     import app.tools.excel as excel
-    from app.storage import datasets as dataset_storage
-
-    by_path = {f"path-{index}": frame for index, (_, frame) in enumerate(frames)}
-    files = [(fname, f"path-{index}") for index, (fname, _) in enumerate(frames)]
+    files = registered_frames((name for name, _ in frames), username="r451", department="finance")
+    by_name = dict(frames)
+    by_path = {path: by_name[name] for name, path in files}
     monkeypatch.setattr(tools, "_authorized_dataset_files", lambda config: (files, None))
-    monkeypatch.setattr(dataset_storage.DatasetRegistry, "get_active_by_filename", lambda self, filename: None)
-    monkeypatch.setattr(excel, "load_excel", lambda path: by_path[path])
+    monkeypatch.setattr(excel, "load_excel", lambda path, **kwargs: by_path[path])
     monkeypatch.setattr(
         rbac,
         "filter_dataframe_rows_with_scope",
@@ -235,9 +234,9 @@ def _pack(monkeypatch, room, units, step):
 # ==================== 钉 a：产品路径两条支都不许交出壳 ====================
 
 
-def test_prefix_fill_never_ships_the_sample_title_without_its_rows(monkeypatch, pack_log):
+def test_prefix_fill_never_ships_the_sample_title_without_its_rows(monkeypatch, pack_log, registered_frames):
     """a·前缀填装那一支：房账够标题不够正文时，改前交出 [概览, 裸标题]，改后只能整段不交。"""
-    _patch_data_leg(monkeypatch, [("费用明细.xlsx", _text_frame(rows=15, chars=80))])
+    _patch_data_leg(monkeypatch, registered_frames, [("费用明细.xlsx", _text_frame(rows=15, chars=80))])
     seen = _pack_spy(monkeypatch)
     room = _pin_room(monkeypatch, 60)
 
@@ -258,13 +257,13 @@ def test_prefix_fill_never_ships_the_sample_title_without_its_rows(monkeypatch, 
     assert line["truncated"] == "0" and line["stub"] == "none", line
 
 
-def test_rescue_never_ships_the_sample_title_without_its_rows(monkeypatch, pack_log):
+def test_rescue_never_ships_the_sample_title_without_its_rows(monkeypatch, pack_log, registered_frames):
     """a·名次救援那一支：正文裁出的桩够不上门槛就整段不交，不许退化成"只交标题"。
 
     这一发正是 §127 点名的在册读数（room=40 的 40 列宽帧：改前 ``fitted=1``、
     ``packed_tokens=9``、交回 ``数据分析结果:\n--- 数据样本(前15行) ---``）。
     """
-    _patch_data_leg(monkeypatch, [("费用明细.xlsx", _wide_frame(rows=20, columns=40))])
+    _patch_data_leg(monkeypatch, registered_frames, [("费用明细.xlsx", _wide_frame(rows=20, columns=40))])
     _pin_room(monkeypatch, 40)
 
     out = tools._analyze_data("按金额指标1排名", _config("r451:worker:data:rescue"))
@@ -277,9 +276,9 @@ def test_rescue_never_ships_the_sample_title_without_its_rows(monkeypatch, pack_
     assert line["fitted"] == "0" and line["truncated"] == "0" and line["stub"] == "refused", line
 
 
-def test_no_shell_survives_across_the_room_grid(monkeypatch):
+def test_no_shell_survives_across_the_room_grid(monkeypatch, registered_frames):
     """a·两条支同一把尺的网格版：逐档扫 room，任何一档都不许交出壳，也不许多杀装得下的概览。"""
-    _patch_data_leg(monkeypatch, [("费用明细.xlsx", _text_frame(rows=15, chars=80))])
+    _patch_data_leg(monkeypatch, registered_frames, [("费用明细.xlsx", _text_frame(rows=15, chars=80))])
     seen = _pack_spy(monkeypatch)
 
     violations = []
@@ -304,14 +303,14 @@ def test_no_shell_survives_across_the_room_grid(monkeypatch):
 # ==================== 钉 b：装得下的有料整条一枚都不许多杀 ====================
 
 
-def test_a_cheap_whole_section_still_goes_out_with_its_rows(monkeypatch, pack_log):
+def test_a_cheap_whole_section_still_goes_out_with_its_rows(monkeypatch, pack_log, registered_frames):
     """b·门槛只管桩不管整条：样本正文比 ``PACK_MIN_STUB_BODY_TOKENS`` 还短，装得下就得交。
 
     这一枚是"过度收紧"的靶子：把桩门槛那把尺挪去量整条，或凡是带标题的小节一律不交，本枚
     当场红——那正是跟进单 §121③c 刚治好的病形状换个格子复发（``test_r445_pack_priority.py``
     的钉 b/c 在同一件事上盯着另一条支）。
     """
-    _patch_data_leg(monkeypatch, [("费用明细.xlsx", _text_frame(rows=2, chars=1))])
+    _patch_data_leg(monkeypatch, registered_frames, [("费用明细.xlsx", _text_frame(rows=2, chars=1))])
     _pin_room(monkeypatch, 400)
 
     out = tools._analyze_data("这份表里都有哪些人", _config("r451:worker:data:whole"))
@@ -327,10 +326,10 @@ def test_a_cheap_whole_section_still_goes_out_with_its_rows(monkeypatch, pack_lo
     assert int(line["fitted"]) == int(line["candidates"]) == 2, line
 
 
-def test_rescue_still_delivers_a_later_files_whole_section(monkeypatch, pack_log):
+def test_rescue_still_delivers_a_later_files_whole_section(monkeypatch, pack_log, registered_frames):
     """b·救援那一支同尺：前面几名整批装不下时，后面那家的整段（标题+正文）必须照样交得出。"""
     _patch_data_leg(
-        monkeypatch,
+        monkeypatch, registered_frames,
         [("甲表.xlsx", _wide_frame(rows=20, columns=40)), ("乙表.xlsx", _text_frame(rows=2, chars=1))],
     )
     seen = _pack_spy(monkeypatch)
@@ -349,9 +348,9 @@ def test_rescue_still_delivers_a_later_files_whole_section(monkeypatch, pack_log
     assert line["fitted"] == "2" and line["dropped"] == "3" and line["stub"] == "none", line
 
 
-def test_the_sample_section_is_one_unit_at_the_source(monkeypatch):
+def test_the_sample_section_is_one_unit_at_the_source(monkeypatch, registered_frames):
     """甲形自身的形状钉：units 里标题与正文同在一枚，而整批装得下时返回串逐字节不变。"""
-    _patch_data_leg(monkeypatch, [("费用明细.xlsx", _text_frame(rows=3, chars=4))])
+    _patch_data_leg(monkeypatch, registered_frames, [("费用明细.xlsx", _text_frame(rows=3, chars=4))])
     seen = _pack_spy(monkeypatch)
     _pin_room(monkeypatch, 4000)
 
@@ -384,9 +383,9 @@ def test_a_trimmed_sample_section_still_carries_real_rows(monkeypatch):
 # ==================== 钉 c：台账字段一枚不改名、不改序、不加行 ====================
 
 
-def test_the_data_leg_still_writes_exactly_one_registered_pack_line(monkeypatch, pack_log):
+def test_the_data_leg_still_writes_exactly_one_registered_pack_line(monkeypatch, pack_log, registered_frames):
     """c·这一发装箱只许留下一行账，字段名与相对顺序逐字不动（判据 ③）。"""
-    _patch_data_leg(monkeypatch, [("费用明细.xlsx", _text_frame(rows=2, chars=1))])
+    _patch_data_leg(monkeypatch, registered_frames, [("费用明细.xlsx", _text_frame(rows=2, chars=1))])
     _pin_room(monkeypatch, 400)
 
     tools._analyze_data("这份表里都有哪些人", _config("r451:worker:data:ledger"))
@@ -414,7 +413,7 @@ def test_the_field_order_check_bites_on_a_renamed_or_added_field():
 # ==================== 钉 d：证据袋存活线继续按名次判 ====================
 
 
-def test_the_dataset_survives_by_rank_not_by_prefix_length(monkeypatch):
+def test_the_dataset_survives_by_rank_not_by_prefix_length(monkeypatch, registered_frames):
     """d·存活判据（R112 复验第 2 条）：交出去的是名次 [3,4]，前缀长度那一读法会认错文件。
 
     把 ``_ds_index in set(fitted.source_indexes)`` 退回 ``_ds_index < len(fitted)``，本枚两头都翻：
@@ -422,7 +421,7 @@ def test_the_dataset_survives_by_rank_not_by_prefix_length(monkeypatch):
     """
     recorded: list = []
     _patch_data_leg(
-        monkeypatch,
+        monkeypatch, registered_frames,
         [("甲表.xlsx", _wide_frame(rows=20, columns=40)), ("乙表.xlsx", _text_frame(rows=2, chars=1))],
         recorded=recorded,
     )

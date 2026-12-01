@@ -150,13 +150,14 @@ def _round(parked, *, answer, park_answer=None, worker="chart"):
     parked["monkeypatch"].setattr(orchestrator, "run_interrupt_stream",
                                   _resume_leg(answer, seen, worker=worker))
     ask_body = _drive_ask(parked["principal"])
+    on_screen = chat._round_screen_answer(SESSION_ID)
     parked["flag"]["pending"] = None
     approve_body = _drive_approve(parked["principal"])
     written = [str(row.get("content") or "") for row in parked["rows"][SESSION_ID]
                if str(row.get("role") or "") == "assistant"]
-    assert len(written) == 2, written
+    assert len(written) == 1, written
     return {"ask": ask_body, "approve": approve_body, "pieces": seen,
-            "on_screen": written[0], "delivered": written[-1]}
+            "on_screen": on_screen, "delivered": written[0]}
 
 # ==================== 判据①②③④：屏上只挂着挂起说明 ⇒ 逐片上屏 ====================
 
@@ -344,7 +345,7 @@ def test_the_opening_flag_is_derived_from_the_notice_at_open():
     source = _approve_source()
     assert "screen_holds_notice = is_hitl_park_notice(screen_at_open)" in source
     assert source.count("opening=screen_holds_notice") == 1
-    assert source.count("screen_holds_notice") == 2, source.count("screen_holds_notice")
+    assert source.count("screen_holds_notice = ") == 1
 
 
 def test_the_piece_branch_is_the_only_caller_that_passes_the_opening_flag():

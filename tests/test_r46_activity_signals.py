@@ -10,7 +10,7 @@
 - ③    ``test_free_text_smuggled_into_the_payload_is_rejected_and_never_stored``
         ——把 _reject_extra_fields 那一步摘掉，它当场红（反证二把）。
 
-库与模型都不在场：PG 走注入的假连接，向量库走假 collection，embedding 直接给常量向量。
+库与模型都不在场：写侧注入假 PostgreSQL 连接，语义读取替换 PGVector 的 read_topk，embedding 直接给常量向量。
 """
 import json
 import re
@@ -172,33 +172,6 @@ def test_an_unreadable_count_table_leaves_the_order_alone_and_says_why(monkeypat
     rt.reset_activity_priors()
 
 # ------------------------------------------ 判据①⑥ 真接线（摘掉先验读取就会红的靶子）
-class _FakeCollection:
-    """假向量库：只认 query()，按固定顺序交回命中，不碰 chromadb 也不碰模型。"""
-
-    def __init__(self, names):
-        self.names = list(names)
-        self.query_calls = []
-
-    def query(self, **kwargs):
-        self.query_calls.append(kwargs)
-        picked = self.names[: int(kwargs.get("n_results", len(self.names)))]
-        return {
-            "documents": [["body of " + name for name in picked]],
-            "metadatas": [
-                [
-                    {
-                        "filename": name,
-                        "chunk_index": 0,
-                        "classification": 1,
-                        "department": "finance",
-                    }
-                    for name in picked
-                ]
-            ],
-            "distances": [[0.1 * (index + 1) for index in range(len(picked))]],
-        }
-
-
 class _StubEmbedder:
     """常量向量的假 embedding：本文件不验向量算术，只验名次算术。"""
 
@@ -210,19 +183,34 @@ def _broken_reader():
     raise RuntimeError("no database in this test")
 
 
-def _retriever(names, priors):
-    """装一把只走语义腿的检索器：热集关着，向量库与 embedding 都是假的。
+def _pg_candidate_rows(names):
+    return [
+        {
+            "filename": name,
+            "content": f"document body for {name}",
+            "chunk_index": 0,
+            "classification": 1,
+            "department": "finance",
+            "visibility": "private",
+        }
+        for name in names
+    ]
 
-    chroma_dir 用 conftest 钉好的沙箱默认值而不是每次新开一个目录：本夹具根本不碰
-    真向量库（collection 立刻被 _FakeCollection 顶掉），但 chromadb 每个新路径都要
-    冷起一次客户端，实测三次自建目录就多花 33 秒——那是测试写法的时间，不是被测代码的。
-    """
-    from app.rag.retriever import DocumentRetriever
 
-    instance = DocumentRetriever(activity_prior=lambda: dict(priors))
-    instance.collection = _FakeCollection(names)
+def _install_pg_candidates(monkeypatch, instance, names):
+    """回放 PGVector 排序结果，保留 search 到命中字典与先验排序的真实接线。"""
+    from app.rag import pg_store
+
+    requests = []
+
+    def read_topk(*, query_vector, k, where):
+        requests.append(k)
+        return _pg_candidate_rows(names[:k])
+
+    monkeypatch.setenv("INDEX_BACKEND", "pgvector")
+    monkeypatch.setattr(pg_store, "read_topk", read_topk)
     instance.embedding = _StubEmbedder()
-    return instance
+    return requests
 
 
 def test_the_search_call_itself_reorders_when_a_document_was_adopted(monkeypatch):
@@ -231,10 +219,9 @@ def test_the_search_call_itself_reorders_when_a_document_was_adopted(monkeypatch
     把 search() 里那几处 self._apply_activity_prior(...) 摘掉，这条用例当场红——红在
     "原本第三名的 finance-q3.txt 还在第三名"，而不是红在"读不到计数"。
     """
-    from app.rag import hot_index
-
-    monkeypatch.setattr(hot_index, "hot_index_enabled", lambda: False)
-    instance = _retriever(["neutral.txt", "x.txt", "finance-q3.txt"], _priors())
+    monkeypatch.setenv(rt.ACTIVITY_PRIOR_ENV, "on")
+    instance = rt.DocumentRetriever(activity_prior=_priors, engagement_prior=lambda: {})
+    _install_pg_candidates(monkeypatch, instance, ["neutral.txt", "x.txt", "finance-q3.txt"])
 
     hits = instance.search("季度营收", k=3)
 
@@ -253,33 +240,46 @@ def test_the_search_call_itself_reorders_when_a_document_was_adopted(monkeypatch
     assert hits[0]["activity_prior"]["places_moved"] == 0, "没打过点的邻居一格都不许多动"
 
 
-def test_every_leg_of_search_routes_through_the_prior():
-    """四条腿（语义/热集/降级词法/store 离线）都得过先验，漏一条就是"某些问答没先验"。
+def test_every_leg_of_search_routes_through_the_prior(monkeypatch):
+    """语义命中、PGVector 零命中和嵌入失败时都要给合法候选应用同样的有界先验。"""
+    monkeypatch.setenv(rt.ACTIVITY_PRIOR_ENV, "on")
+    names = ["neutral.txt", "x.txt", "finance-q3.txt"]
+    expected = ["neutral.txt", "finance-q3.txt", "x.txt"]
 
-    这条读源码而不是跑四条腿：跑齐四条要造四套假后端，而"漏接线"本身看一眼源码就能钉住。
-    断言写成"不许有裸返回命中列表"，以后再加长腿时也拦得住。
-    """
-    import inspect
+    def unavailable(_):
+        raise rt.EmbeddingError("embedding unavailable in this test", reason="embedding_unavailable")
 
-    source = inspect.getsource(rt.DocumentRetriever.search)
-    assert source.count("self._apply_activity_prior(") >= 4, (
-        "search() 的每条命中出口都要过先验，实际接线次数不足 4"
-    )
-    for bare in ("return self._keyword_hits(", "return hot_hits", "return self._hit_dicts("):
-        assert bare not in source, "search() 里出现了没过先验的裸返回：" + bare
+    for failure in (None, "pg_zero_rows", "embedding_unavailable"):
+        with monkeypatch.context() as patches:
+            instance = rt.DocumentRetriever(activity_prior=_priors, engagement_prior=lambda: {})
+            requests = _install_pg_candidates(patches, instance, names if failure is None else [])
+            scans = []
+
+            def read_corpus():
+                scans.append(True)
+                rows = _pg_candidate_rows(names)
+                return {"documents": [row["content"] for row in rows], "metadatas": rows}
+
+            patches.setattr(instance.collection, "get", read_corpus)
+            if failure == "embedding_unavailable":
+                patches.setattr(instance.embedding, "embed_query", unavailable)
+
+            hits = instance.search("document", k=3)
+
+            assert [hit["source"] for hit in hits] == expected, failure
+            assert hits[1]["activity_prior"]["places_moved"] == 1
+            assert requests == ([] if failure == "embedding_unavailable" else [3])
+            assert scans == ([] if failure is None else [True])
+            expected_mode = rt.RETRIEVAL_MODE_SEMANTIC if failure is None else rt.RETRIEVAL_MODE_KEYWORD
+            assert all(hit["retrieval_mode"] == expected_mode for hit in hits)
 
 
 def test_the_retriever_reads_the_default_loader_when_nothing_is_injected(monkeypatch):
     """不注入读取方时它也得得住：读不到 = 不动排序，而不是抛穿到问答里。"""
-    from app.rag import hot_index
-    from app.rag.retriever import DocumentRetriever
-
-    monkeypatch.setattr(hot_index, "hot_index_enabled", lambda: False)
     monkeypatch.setattr(rt, "_read_activity_signal_rows", _broken_reader)
     rt.reset_activity_priors()
-    instance = DocumentRetriever()
-    instance.collection = _FakeCollection(["a.txt", "b.txt"])
-    instance.embedding = _StubEmbedder()
+    instance = rt.DocumentRetriever(engagement_prior=lambda: {})
+    _install_pg_candidates(monkeypatch, instance, ["a.txt", "b.txt"])
 
     hits = instance.search("随便", k=2)
 
@@ -777,27 +777,22 @@ def test_the_same_query_returns_the_same_snapshot_with_the_prior_off_and_with_no
     顺手把"没多要行"也钉住：发给向量库的 kwargs 在两态下一模一样——先验不改 n_results，
     所以它只在召回窗口内挪名次（窗口外的先验等 next-result 那一单，已写进回执）。
     """
-    from app.rag import hot_index
-
     names = ["neutral.txt", "x.txt", "finance-q3.txt"]
     snapshots = []
-    sent_kwargs = []
-    for label, priors in (("prior_off", _priors()), ("no_signals", {})):  # noqa: B007 - label 只作标识
-        monkeypatch.setattr(hot_index, "hot_index_enabled", lambda: False)
-        if label == "prior_off":
-            monkeypatch.setenv(rt.ACTIVITY_PRIOR_ENV, "off")
-        else:
-            monkeypatch.delenv(rt.ACTIVITY_PRIOR_ENV, raising=False)
-        instance = _retriever(names, priors)
+    sent_windows = []
+    for setting, priors in (("off", _priors()), ("on", {})):
+        monkeypatch.setenv(rt.ACTIVITY_PRIOR_ENV, setting)
+        instance = rt.DocumentRetriever(activity_prior=lambda: priors, engagement_prior=lambda: {})
+        requests = _install_pg_candidates(monkeypatch, instance, names)
 
         hits = instance.search("季度营收", k=3)
 
         snapshots.append(json.dumps(hits, ensure_ascii=False, sort_keys=True))
-        sent_kwargs.append(json.dumps(instance.collection.query_calls[-1]["n_results"]))
+        sent_windows.append(requests)
 
     assert snapshots[0] == snapshots[1], "开关两态的返回快照必须逐字相同"
-    assert sent_kwargs[0] == sent_kwargs[1] == "3", "先验一个候选都不许多 fetch"
-    assert "activity_prior" not in json.dumps(snapshots[0]), "无信号态不许长出先验键"
+    assert sent_windows == [[3], [3]], "先验一个候选都不许多 fetch"
+    assert "activity_prior" not in snapshots[0], "无信号态不许长出先验键"
 
 
 # ------------------------------------------------------------ 判据⑤ 迁移卫生
@@ -991,7 +986,7 @@ def test_a_malformed_hit_travels_through_instead_of_breaking_the_whole_search():
     )
 
     # 同一个形状再经 _apply_activity_prior 走一遍：检索器交回的是排好序的表，不是异常。
-    instance = _retriever(("a.txt", "finance-q3.txt"), _priors())
+    instance = rt.DocumentRetriever(activity_prior=_priors, engagement_prior=lambda: {})
     again = _hits("a.txt") + ["not-a-dict"] + _hits("finance-q3.txt")
     applied = instance._apply_activity_prior(again)
     assert [h if not isinstance(h, dict) else h["source"] for h in applied] == shape

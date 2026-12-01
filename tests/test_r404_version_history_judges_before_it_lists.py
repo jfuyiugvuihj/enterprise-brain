@@ -94,10 +94,11 @@ POLICY_ANCHOR = (
     "        policy_version=decision.policy_version,\n"
 )
 POLICY_ONLY = "        resource_scope=_document_resource_scope(filename, latest),\n"
-SINGLE_READ_ANCHOR = "    latest = latest_document_version(filename)\n"
+SINGLE_READ_ANCHOR = "    latest = latest_document_version(filename)\n    if not latest:\n"
 SINGLE_READ_LEGACY = (
     "    versions = list_document_versions(filename)\n"
     "    latest = versions[0] if versions else None\n"
+    "    if not latest:\n"
 )
 
 

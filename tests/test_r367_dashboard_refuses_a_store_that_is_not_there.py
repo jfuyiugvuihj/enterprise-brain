@@ -147,7 +147,7 @@ class Machine:
 
     def __init__(self, monkeypatch, tmp_path: Path) -> None:
         from app.api.v1 import alerts as alerts_module
-        from app.api.v1 import data
+        from app.api.v1 import chat, data
         from app.common import auth
         from app.documents import catalog
         from app.storage import datasets as datasets_module
@@ -165,6 +165,7 @@ class Machine:
         documents = tmp_path / "documents"
         documents.mkdir()
         monkeypatch.setattr(catalog, "DOCUMENTS_DIR", str(documents))
+        monkeypatch.setattr(chat.retriever, "list_documents", lambda: [])
         root = tmp_path / "data"
         root.mkdir()
         registry = DatasetRegistry(root=root, metadata_path=root / ".dataset-metadata.json")

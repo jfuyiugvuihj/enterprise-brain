@@ -230,7 +230,12 @@ export function beginStream() {
   return controller.signal
 }
 
-export function endStream() {
+export function getStreamSignal() {
+  return controller?.signal ?? null
+}
+
+export function endStream(signal) {
+  if (signal && signal !== getStreamSignal()) return
   controller = null
   loading.value = false
 }

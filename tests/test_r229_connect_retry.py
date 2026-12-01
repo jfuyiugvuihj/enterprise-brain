@@ -30,7 +30,14 @@ BLIP = psycopg.OperationalError(
 class _Rows:
     """`dict_row` 口径的假结果：行就是 dict，`get_user` 那句 `dict(row)` 才成立。"""
 
-    USER = {"username": "u1", "role": "staff", "department": "ops"}
+    USER = {
+        "username": "u1",
+        "role": "staff",
+        "department": "ops",
+        "auth_version": 0,
+        "must_change_password": False,
+        "status": "active",
+    }
 
     def __init__(self, row=USER):
         self._row = row
@@ -59,8 +66,10 @@ class _RecordingConn:
         text = sql.lower()
         if "select id from users" in text:
             return _Rows({"id": 7})
-        if "select username, role, department from users" in text:
-            return _Rows(_Rows.USER)
+        if sql == auth.USER_LOOKUP_SQL:
+            return _Rows(_Rows.USER if params == ("u1",) else None)
+        if text == "select username, role, status from users where username = %s":
+            return _Rows(_Rows.USER if params == ("u1",) else None)
         return _Rows(None)
 
     def commit(self):
@@ -132,27 +141,31 @@ def no_real_driver_connect(monkeypatch):
 
 
 # ------------------------------------------------------------------ 判据 1 的读数
-def test_call_site_counts_are_pinned():
-    """`_raw_conn` 直接调用点 2 枚、`_get_conn` 调用点 8 枚 —— 选路的依据钉死在这里。
+def assert_auth_connection_paths(source):
+    """请求只能由统一入口取得连接，底层连接只供启动探针和重连使用。"""
+    from collections import Counter
 
-    修前：`_raw_conn()` = import 探针 + `_get_conn()`；修后仍是 2 枚，只是第二枚挪进了
-    `_connect_for_request`（它只做一件事：调 `_raw_conn()`）。`_get_conn()` 那 8 枚调用者
-    = verify_password / list_users / create_user / get_user / upsert_sso_user /
-    delete_user / change_password / update_department（R290 的归属写口），即"每个
-    鉴权动作一条新连接"。数不一致就说明代码变了形而注释还在撒谎，两者都算红。
-    """
-    source = io.open(auth.__file__, encoding="utf-8").read()
     tree = ast.parse(source)
-    raw_calls = get_conn_calls = 0
-    for node in ast.walk(tree):
-        if isinstance(node, ast.Call):
-            name = getattr(node.func, "id", None)
-            if name == "_raw_conn":
-                raw_calls += 1
-            elif name == "_get_conn":
-                get_conn_calls += 1
-    assert raw_calls == 2, f"_raw_conn 直接调用点应为 2 枚，实测 {raw_calls}"
-    assert get_conn_calls == 8, f"_get_conn 调用点应为 8 枚，实测 {get_conn_calls}"
+    locations = {"_raw_conn": Counter(), "_get_conn": Counter()}
+    for branch in tree.body:
+        owner = branch.name if isinstance(branch, (ast.FunctionDef, ast.AsyncFunctionDef)) else "<module>"
+        for node in ast.walk(branch):
+            if isinstance(node, ast.Call):
+                name = getattr(node.func, "id", None)
+                if name in locations:
+                    locations[name][owner] += 1
+    assert locations["_raw_conn"] == {"<module>": 1, "_connect_for_request": 1}
+    request_callers = locations["_get_conn"]
+    assert {
+        "verify_password", "list_users", "create_user", "get_user", "upsert_sso_user",
+        "delete_user", "authenticate_user", "reset_password", "change_password",
+        "update_account_status", "update_department", "update_role",
+    } <= request_callers.keys()
+    assert set(request_callers.values()) == {1}
+
+
+def test_call_site_counts_are_pinned():
+    assert_auth_connection_paths(io.open(auth.__file__, encoding="utf-8").read())
 
 
 # -------------------------------------------------------------- 判据 2 乙案主钉
@@ -231,7 +244,7 @@ def test_write_path_keeps_one_commit_and_one_statement_set(pg_branch, no_sleep, 
 
     今天（修前）这格也红，但红法不同：`upsert_sso_user` 自己 `except Exception` 兜住，
     返回 (False, "SSO 用户同步失败: ...") —— 一次 DNS 抖动就把一次 SSO 同步整笔丢掉。
-    修后抖动被吸收，语句仍是 SELECT + UPDATE 两遍不多、commit 恰好一次。
+    抖动被吸收后，锁表、查询、更新和提交各执行一次。
     """
     conns = []
     fake, calls = _flaky_conn(conns=conns)
@@ -243,7 +256,11 @@ def test_write_path_keeps_one_commit_and_one_statement_set(pg_branch, no_sleep, 
     assert message == "SSO 用户已同步"
     assert len(calls) == 2, calls
     assert len(conns) == 1, "抖动只该多花一次建连，不该多花一条连接去写"
-    assert len(conns[0].statements) == 2, conns[0].statements
+    assert conns[0].statements == [
+        "LOCK TABLE users IN SHARE ROW EXCLUSIVE MODE",
+        "SELECT username, role, status FROM users WHERE username = %s",
+        "UPDATE users SET role = %s, department = %s WHERE username = %s",
+    ]
     assert conns[0].commits == 1, conns[0].commits
 
 

@@ -211,10 +211,10 @@ def test_a_loader_that_raises_at_the_hub_never_reaches_the_question(monkeypatch,
 @pytest.mark.skipif(not REAL_STORE_OPT_IN,
                     reason="R525_REAL_STORE=on 才真连面 B（宿主 PG，没跑 0011 的那台）")
 def test_the_host_pg_without_0011_really_raises_the_pinned_error(tmp_path):
-    """真库复跑：产品自己的读取器打面 B，拿回的必须是本件钉的那枚型与原文。
+    """验证缺表时的驱动异常、SQLSTATE 和检索降级结果。
 
     驱动器单独一枚子进程（面 B 的 DSN 只走临时文件，不进命令行、不进纸），断言三件事：
-    型名、服务端原文首行、观测面落下的 ``reason``。
+    型名和 SQLSTATE 不受服务器语言影响，观测面仍须给出相同的降级原因。
     """
     dotenv = os.environ.get("R525_DOTENV", "")
     assert dotenv, "R525_REAL_STORE=on 必须同时给 R525_DOTENV"
@@ -247,7 +247,7 @@ def test_the_host_pg_without_0011_really_raises_the_pinned_error(tmp_path):
         "    print('NO-ERROR')\n"
         "except Exception as exc:\n"
         "    print(type(exc).__module__ + '.' + type(exc).__name__)\n"
-        "    print(str(exc).splitlines()[0])\n"
+        "    print(getattr(exc, 'sqlstate', '') or '')\n"
         "    priors = rt.activity_priors()\n"
     "    diagnostics = rt.activity_prior_diagnostics()\n"
     "    print(len(priors), diagnostics['source'], diagnostics['reason'],\n"
@@ -260,6 +260,6 @@ def test_the_host_pg_without_0011_really_raises_the_pinned_error(tmp_path):
     lines = [line for line in proc.stdout.splitlines() if line.strip()]
     assert lines, proc.stdout + proc.stderr[-500:]
     assert lines[0] == MISSING_0011["module"] + "." + MISSING_0011["name"], lines
-    assert lines[1] == MISSING_0011["first_line"], lines
+    assert lines[1] == psycopg.errors.UndefinedTable.sqlstate, lines
     assert lines[2] == "0 error " + MISSING_0011["reason"] + " 0", lines
     assert proc.returncode == 0, proc.stderr[-500:]

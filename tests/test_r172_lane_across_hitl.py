@@ -158,7 +158,7 @@ def offline(monkeypatch, tmp_path):
     def _no_model(*_args, **_kwargs):
         raise AssertionError("跨过 HITL 这道门不许多花一发模型往返")
 
-    monkeypatch.setattr(chat.model_handler, "chat", _no_model)
+    monkeypatch.setitem(vars(chat.model_handler), "chat", _no_model)
 
     def _park_stream(*_args, **_kwargs):
         yield {"messages": [], "worker_results": {}, "final_answer": ""}

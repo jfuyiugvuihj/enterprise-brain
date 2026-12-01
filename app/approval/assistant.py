@@ -190,28 +190,35 @@ def parse_expense_request(question: str) -> dict:
     return {"amount": amount, "expense_type": expense_type}
 
 
-def extract_standard(excerpts: list[str]) -> Decimal | None:
-    """Read a monetary standard out of retrieved policy text, if one is stated."""
-    candidates: list[Decimal] = []
-    for excerpt in excerpts or []:
-        for clause in re.split(r'[。；;\n]', str(excerpt or '')):
-            if re.search(r'审批|批准|审核|签字', clause):
+def _standard_amounts(excerpt: str) -> set[Decimal]:
+    candidates = set()
+    for sentence in re.split(r'[。；;\n]', str(excerpt or '')):
+        has_approval = re.search(r'审批|批准|审核|签字', sentence)
+        for clause in re.split(r'，|(?<!\d),|,(?!\d)', sentence):
+            if has_approval and (
+                re.search(r'审批|批准|审核|签字', clause)
+                or not re.search(r'上限|标准|限额|最高', clause)
+            ):
                 continue
             for pattern in _STANDARD_PATTERNS:
                 for match in pattern.finditer(clause):
                     try:
                         value = Decimal(match.group(1))
-                        if match.lastindex and match.lastindex > 1 and match.group(2) == '万元':
+                        if match.lastindex == 2 and match.group(2) == '万元':
                             value *= Decimal('10000')
                     except InvalidOperation:
                         continue
                     if value > 0:
-                        candidates.append(value)
-    if not candidates:
-        return None
+                        candidates.add(value)
+    return candidates
+
+
+def extract_standard(excerpts: list[str]) -> Decimal | None:
+    """Read a single unambiguous monetary standard from the retrieved policy text."""
+    candidates = {value for excerpt in excerpts or [] for value in _standard_amounts(excerpt)}
     # Distinct amounts may belong to different cities, roles or versions. Without
     # those conditions, choosing the smallest amount invents a binding standard.
-    return next(iter(set(candidates))) if len(set(candidates)) == 1 else None
+    return next(iter(candidates)) if len(candidates) == 1 else None
 
 
 _STANDARD_QUERY_SUFFIX = "标准 上限 限额"
@@ -263,15 +270,14 @@ def resolve_standard_from_knowledge_base(
     query = f"{str(expense_type or '').strip() or '费用'} {_STANDARD_QUERY_SUFFIX}"
     hits = reader(query, principal, top_k=top_k) or []
 
-    candidates: list[Decimal] = []
+    candidates: set[Decimal] = set()
     evidence: list[str] = []
     for hit in hits:
         row = hit if isinstance(hit, dict) else {"content": str(hit)}
-        value = extract_standard([str(row.get("content") or "")])
-        if value is None:
-            # A passage that states no figure is not the source of this standard.
+        amounts = _standard_amounts(str(row.get("content") or ""))
+        if not amounts:
             continue
-        candidates.append(value)
+        candidates.update(amounts)
         source = str(row.get("source") or "unknown")
         chunk = str(row.get("chunk_index", "")).strip()
         entry = f"{source} chunk={chunk}" if chunk else source
@@ -280,7 +286,7 @@ def resolve_standard_from_knowledge_base(
 
     return {
         # Conflicting passage values require applicability details, not a minimum.
-        "standard": next(iter(set(candidates))) if len(set(candidates)) == 1 else None,
+        "standard": next(iter(candidates)) if len(candidates) == 1 else None,
         "evidence": evidence,
         "matched_expense_type": match_expense_type(expense_type),
     }

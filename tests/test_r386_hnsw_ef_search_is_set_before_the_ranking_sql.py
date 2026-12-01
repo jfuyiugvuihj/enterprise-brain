@@ -500,7 +500,7 @@ def test_a_refused_read_sends_no_statement_at_all():
                                 vector_table=pg_store.DEFAULT_VECTOR_TABLE,
                                 distance_function="cosinus", query_vector=list(QUERY), k=3)
     with pytest.raises(pg_store.ScopeFilterUntranslatable):
-        one_search(session, where={"$or": [{"classification": {"$in": [1]}}]})
+        one_search(session, where={"$or": [{"owner_id": {"$in": ["fixture"]}}]})
 
     assert session.log == [], "拒答的分支往连接上发了语句：%r" % (session.log,)
     assert session.width_statements() == [] and session.width_at_scan == {}

@@ -39,10 +39,9 @@ from app.common.auth import create_token
 from app.common.permissions import ACTION_VIEW
 from app.main import app
 from tests import _temp_edit_overlay as overlay
-from test_r349_catalog_tail_ledger import CATALOG_TAIL_NAME, CATALOG_TAIL_VERSION
 
 REPO = Path(__file__).resolve().parents[1]
-MIGRATION_REL = "migrations/0019_" + CATALOG_TAIL_NAME + ".sql"
+MIGRATION_REL = "migrations/0019_document_engagement_events.sql"
 POST_URL = "/api/v1/feedback/engagement"
 GET_URL = "/api/v1/feedback/engagement"
 
@@ -296,10 +295,7 @@ def test_the_table_has_no_column_that_could_hold_a_question():
 
 
 def test_the_new_migration_is_the_ledger_tail_and_manifest_gained_exactly_one_line():
-    """00 号只许用 0019，manifest 里只许加自己那一行（派工词的两枚同号死规矩）。"""
-    assert CATALOG_TAIL_VERSION == "0019", CATALOG_TAIL_VERSION
-    assert CATALOG_TAIL_NAME == "document_engagement_events", CATALOG_TAIL_NAME
-    assert MIGRATION_REL.endswith("0019_document_engagement_events.sql"), MIGRATION_REL
+    """0019 在迁移清单里登记，校验和匹配文件，允许有后续迁移。"""
     manifest = json.loads((REPO / "migrations" / "manifest.json").read_text(encoding="utf-8"))
     sql_files = sorted(p.name for p in (REPO / "migrations").glob("0*.sql"))
     assert sorted(manifest) == sql_files, (
@@ -307,8 +303,8 @@ def test_the_new_migration_is_the_ledger_tail_and_manifest_gained_exactly_one_li
     )
     # 与 app/db/migrations.py 同一口径：digest 取的是文本（通用换行）编成 UTF-8 的那笔字节，
     # 不是盘上带 CRLF 的原始字节——两把尺子必须能互相量到，否则这条钉永远是假红或假绿。
-    normalised = (REPO / "migrations" / "0019_document_engagement_events.sql").read_text(encoding="utf-8")
-    assert manifest["0019_document_engagement_events.sql"] == sha256(normalised.encode("utf-8")).hexdigest(), (
+    normalised = (REPO / MIGRATION_REL).read_text(encoding="utf-8")
+    assert manifest[Path(MIGRATION_REL).name] == sha256(normalised.encode("utf-8")).hexdigest(), (
         "0019 的 digest 与盘上的字节不是同一笔——要么改过文件没改账，要么相反"
     )
 
@@ -650,9 +646,10 @@ def test_no_stable_code_in_this_half_is_a_new_invention():
 
 
 def test_the_migration_number_is_reserved_for_this_ticket_and_no_other_was_opened():
-    """派工词的两枚死规矩：只许 0019，不许抢 0018，也不许另开 0020。"""
-    numbers = sorted(path.name.split("_")[0] for path in (REPO / "migrations").glob("0*.sql"))
-    assert numbers[-1] == "0019", numbers[-3:]
-    assert "0020" not in numbers and "0018" in numbers
-    ledger = (REPO / "tests" / "test_r349_catalog_tail_ledger.py").read_text(encoding="utf-8")
-    assert ledger.count('CATALOG_TAIL_VERSION = "0019"') == 1, "尾号字面量全仓只许出现在账本里一次"
+    """点击事件表仍由唯一的 0019 迁移负责。"""
+    from app.db.migrations import discover_migrations
+
+    migrations = discover_migrations(REPO / "migrations")
+    registered = [(migration.version, migration.name) for migration in migrations
+                  if migration.version == "0019" or migration.name == "document_engagement_events"]
+    assert registered == [("0019", "document_engagement_events")]

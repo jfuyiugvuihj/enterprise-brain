@@ -30,24 +30,23 @@ from app.rag import indexing
 REPO_ROOT = Path(__file__).resolve().parents[1]
 INDEXING_SOURCE = REPO_ROOT / "app" / "rag" / "indexing.py"
 
-#: (env 值, 模块常量值, 期望) —— None 表示"这一路没人说话"。每一格都要过四个读数。
+#: (环境值, 历史常量, 预期引擎)。预期引擎为空表示拒绝配置。
 SHAPES = [
-    (None, None, "chroma"),              # shipped 默认：谁都没翻
-    ("pgvector", None, "pgvector"),      # 只有 env —— 判据①，也是最容易一半生效的形状
-    (None, "pgvector", "pgvector"),      # 只有常量 —— R59b 那批钉的老路
-    ("pgvector", "chroma", "pgvector"),  # 同时给且不一致：env 赢
-    ("chroma", "pgvector", "chroma"),    # 不一致反过来：仍是 env 赢
-    (" PGVECTOR ", None, "pgvector"),    # 大小写与空格
-    ("", None, "chroma"),                # 空串＝没说话
-    ("", "pgvector", "pgvector"),        # 空串落回常量
-    ("pg_vetcor", None, "chroma"),       # 非法：回落 shipped 引擎
-    ("pg_vetcor", "pgvector", "chroma"),  # 非法：常量不许救场
-    ("pgvector", "pg_vetcor", "pgvector"),  # 常量坏了不影响 env 的答复
+    (None, None, "pgvector"),
+    ("pgvector", None, "pgvector"),
+    (None, "chroma", "pgvector"),
+    ("pgvector", "chroma", "pgvector"),
+    ("chroma", "pgvector", None),
+    (" PGVECTOR ", None, "pgvector"),
+    ("", None, "pgvector"),
+    ("", "chroma", "pgvector"),
+    ("pg_vetcor", None, None),
+    ("pg_vetcor", "pgvector", None),
+    ("pgvector", "pg_vetcor", "pgvector"),
 ]
 
 
-def _four_readings(monkeypatch, metadata_path, env, constant):
-    """喂一枚输入形状，交回四个读数（读路径 / 台账出料 / 落账值 / 盘上那份）。"""
+def _configure(monkeypatch, env, constant):
     if env is None:
         monkeypatch.delenv(indexing.INDEX_BACKEND_ENV, raising=False)
     else:
@@ -56,11 +55,19 @@ def _four_readings(monkeypatch, metadata_path, env, constant):
         indexing, "INDEX_BACKEND",
         indexing.INDEX_BACKEND_DEFAULT if constant is None else constant)
 
-    switch = indexing.read_backend()
+
+
+def _publish(metadata_path):
     registry = indexing.IndexRegistry(metadata_path)
     outcome = indexing.IndexPublisher(registry, store=None).publish(
         indexing.DocumentIndexPublication(
             filename="policy.txt", version=1, chunks=("一段正文",)))
+    return registry, outcome
+
+
+def _four_readings(metadata_path):
+    switch = indexing.read_backend()
+    registry, outcome = _publish(metadata_path)
     record = registry.current(outcome.index_id).backend
     sidecar = json.loads(metadata_path.read_text(encoding="utf-8"))
 
@@ -84,7 +91,18 @@ def test_the_ledger_and_the_read_path_cannot_be_set_apart(monkeypatch, tmp_path,
     把 `as_dict` 或 `create_version` 任一处改回裸常量：带 env 的那几格立刻红（"读路径已
     切、台账仍写旧引擎"就是它要抓的东西）；把优先级反过来：不一致那两格红。
     """
-    readings = _four_readings(monkeypatch, tmp_path / "index-versions.json", env, constant)
+    _configure(monkeypatch, env, constant)
+    metadata = tmp_path / "index-versions.json"
+    if expected is None:
+        with pytest.raises(ValueError, match="请配置 pgvector"):
+            indexing.read_backend()
+        with pytest.raises(indexing.IndexPublicationError) as exc:
+            _publish(metadata)
+        assert isinstance(exc.value.__cause__, ValueError)
+        assert not metadata.exists()
+        return
+
+    readings = _four_readings(metadata)
 
     assert readings["switch"] == expected
     assert readings["as_dict"] == expected, "台账出料与读路径不同源"
@@ -102,12 +120,14 @@ def test_the_published_record_survives_a_reload_with_the_same_backend(
     记录会跟着开关一起变色。盘上那一行是当时的事实，`as_dict()` 才是现在的事实。
     """
     metadata = tmp_path / "index-versions.json"
-    _four_readings(monkeypatch, metadata, env, constant)
+    _configure(monkeypatch, None, None)
+    _publish(metadata)
+    _configure(monkeypatch, env, constant)
 
     reopened = indexing.IndexRegistry(metadata)
 
-    assert [row.backend for row in reopened._versions.values()] == [expected]
-    assert reopened.current(indexing.document_index_id("policy.txt")).backend == expected
+    assert [row.backend for row in reopened._versions.values()] == ["pgvector"]
+    assert reopened.current(indexing.document_index_id("policy.txt")).backend == "pgvector"
 
 
 # ------------------------------------------------------------------ AST 棘轮
@@ -157,7 +177,7 @@ def test_only_the_resolver_reads_the_bare_constant():
     """
     scopes = {name[-1] if name else "<module>" for name in _scan().raw_reads}
 
-    assert scopes == {"read_backend"}, sorted(scopes)
+    assert not scopes, sorted(scopes)
 
 
 def test_the_two_ledger_sites_ask_the_resolver():

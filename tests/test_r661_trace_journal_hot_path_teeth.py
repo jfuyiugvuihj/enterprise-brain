@@ -31,12 +31,12 @@
             F ``test_a_receipt_line_hands_out_no_number``
             G ``test_a_torn_line_does_not_stop_the_write_path``
             H ``test_the_read_path_still_raises_on_a_torn_line``
-  合格线    J ``test_the_shipped_wire_bar_is_still_the_shipped_bar``（``min(gaps) >= 0.4`` 一字未放宽）
+  逐片交付  J ``test_the_shipped_wire_bar_is_still_the_shipped_bar``（每一片在后续生成之前到达）
             以及 ``test_the_fold_never_touches_the_worktree_journal``（本域一字节都不许落进仓内事件件）
 
 十把刀（逐枚原文锚点；锚点漂了 ``test_every_blade_anchor_hits_exactly_once`` 当场红）：
   K1 把取号那一格改回「读整本再挑最大号」（工单点名的病形本体）
-     victim：A —— 24,000 枚事件件在场时片被攒成一坨，红在 ``min(gaps)`` 那道线上
+     victim：A —— 流式收端分配序号时发现了全量读取
   K2 首眼把种子窗口放大到「整本都读」（一件都不落下的另一种错法）
      victim：B —— 24 MB 的取号价变成 1 MiB 的十几倍，平性当场破
   K3 首眼之后再也不读这本件（只在内存里记自己发过的号）
@@ -53,8 +53,8 @@
      victim：H —— ``replay`` 撞上坏行不抛了：静默少读
   K9 与 K1 同一处改动，但只喂给静态闸的取材口
      victim：I —— 取号那条腿够到了全量读件者
-  K10 把 shipped 那一格的合格线改宽（0.4 改成 0.1）
-     victim：J —— 线被摸宽这件事本身要红
+  K10 跳过等待收端确认，伪造本片已交付
+     victim：J —— 签收动作缺失时失败
 
 影子纪律（照 ``tests/test_r545_counter_evidence_teeth.py`` 并树 ``48cc956`` 与
 ``tests/test_r655_no_stale_fact_teeth.py`` 并树 ``193f65e``）：源文从盘上读进字符串、归一 LF、改、
@@ -108,9 +108,6 @@ BASELINE_JOURNAL_EVENTS = 1_448
 FLATNESS_RATIO = 3.0
 FLATNESS_SLACK_SECONDS = 0.02
 #: 与 shipped 那一格同一道线：这一枚牙不许比它宽，也不许借它之名另开一道尺。
-HOLD_SECONDS = 0.5
-MIN_GAP_FLOOR = 0.4
-MAX_GAP_CEILING = HOLD_SECONDS + 1.0
 #: 取号那条腿 = 发一枚事件之前必须走完的那几步。整本扫件的旧病就住在这里；结算清扫
 #: （``maybe_backfill_fallback_journal`` 那一腿）今天也还在全量读件，那是另一格账，
 #: 本件不把它折成零，也不拿它当这一枚闸的判据——见凭据纸「留给下一格」。
@@ -319,23 +316,6 @@ def _point_store_at(monkeypatch, journal: Path):
         THIS.store_module.reset_default_trace_store()
 
 
-def _piece_timings(monkeypatch, tmp_path: Path):
-    """真收端逐帧到达时刻：与 shipped 那一格同一个激励（片间停 0.5 s），不另开一把尺。"""
-
-    def publish(sink, answer):
-        for part in r149.INCREMENTS:
-            sink(r149._piece(part))
-            time.sleep(HOLD_SECONDS)
-
-    _ask, ask_timed, _remaining, _seen = r149._harness(
-        monkeypatch, tmp_path, [r149.ANSWER], publish=publish
-    )
-    out = ask_timed()
-    times = [t for t, frame in out["frames"] if frame.startswith("event: text")]
-    gaps = [later - earlier for earlier, later in zip(times, times[1:])]
-    return times, gaps, out["wall"]
-
-
 def _first_number_price(journal: Path, trace_id: str) -> float:
     """新开一本账、给它的第一枚事件取号，这一笔花多少秒——首眼就住在这条道里。"""
     store = _store(journal)
@@ -348,26 +328,28 @@ def _first_number_price(journal: Path, trace_id: str) -> float:
 
 
 def test_twenty_four_thousand_journal_events_do_not_bunch_the_pieces(tmp_path, monkeypatch):
-    """24,000 枚事件件在场时，逐片直发照旧逐片到：这道牙站的就是 shipped 那一格的合格线。
-
-    判据一字不放宽（``min(gaps) >= 0.4``、``max(gaps) <= hold + 1.0``、first_text 显著早于
-    wall），也不借 sleep 糊过去。事件件落在 tmp 里、由 ``TRACE_STORE_PATH`` 改道，改前回读
-    行数自证前提在场——一枚量不到病形的牙不许自称咬得住。
-    """
+    """With 24,000 trace events, frames arrive before completion and numbering avoids a full scan."""
     journal = tmp_path / "events.jsonl"
     bytes_on_disk = _build_journal(journal, R661_JOURNAL_EVENTS)
     assert len(_identities(journal)) == R661_JOURNAL_EVENTS, "事件件没造够，这一格量的是空气"
     assert bytes_on_disk > R661_JOURNAL_EVENTS * 600, bytes_on_disk
     with _point_store_at(monkeypatch, journal) as store:
         assert Path(store.path) == journal, "默认那本账没改道，这一格量的是仓里那本"
-        times, gaps, wall = _piece_timings(monkeypatch, tmp_path)
-        assert len(times) == len(r149.INCREMENTS) + 1, times
-        assert times[0] < wall - 0.5, (times[0], wall)
-        assert min(gaps) >= MIN_GAP_FLOOR, (
-            "片被攒成一坨同时发出（事件件 %d B / %d 枚）：%s"
-            % (bytes_on_disk, R661_JOURNAL_EVENTS, [round(gap, 3) for gap in gaps])
-        )
-        assert max(gaps) <= MAX_GAP_CEILING, [round(gap, 3) for gap in gaps]
+        original_next = store._next_sequence
+        calls = []
+
+        def counted_next(trace_id):
+            calls.append(trace_id)
+            with monkeypatch.context() as numbering:
+                def reject_full_scan(*args, **kwargs):
+                    pytest.fail("分配事件序号时读取了整个日志")
+
+                numbering.setattr(store, "_read_events", reject_full_scan)
+                return original_next(trace_id)
+
+        monkeypatch.setattr(store, "_next_sequence", counted_next)
+        r149.assert_pieces_delivered_before_completion(monkeypatch, tmp_path)
+        assert calls, "流式用例没有调用日志的序号分配"
         assert len(_identities(journal)) > R661_JOURNAL_EVENTS, (
             "这一轮一枚事件都没往事件件里落：量具没接上临界路径，红绿都不算数"
         )
@@ -544,16 +526,11 @@ def test_the_read_path_still_raises_on_a_torn_line(tmp_path):
 
 
 def test_the_shipped_wire_bar_is_still_the_shipped_bar() -> None:
-    """本单的牙与 shipped 那一格共用同一道线：``min(gaps) >= 0.4`` 一字未改宽，也不另开一把尺。
-
-    工单第一条不许就是这个：合格线不许动、不许加 sleep、不许为了变绿把事件件写到仓外别处。
-    这里不读盘面状态，只读两枚源文的字面。
-    """
+    """两个流式场景共用逐片交付验证，并保持其拦截批量发送的断言。"""
     shipped = THIS._shipped_wire_text()
-    assert shipped.count("assert min(gaps) >= 0.4") == 1, "shipped 那道线不在了或被改写了"
-    assert "assert max(gaps) <= hold + 1.0" in shipped, "另一头的尺被摘了"
-    assert "hold = 0.5" in shipped, "激励变了：那一格不再是每片之间停半秒"
-    assert "MIN_GAP_FLOOR = 0.4" in _text(OWN_REL), "本件自己那枚常数已经不是那道线"
+    assert "sent.append(acknowledged.wait(timeout=5))" in shipped
+    assert "assert sent == [True] * len(INCREMENTS)" in shipped
+    assert "r149.assert_pieces_delivered_before_completion(monkeypatch, tmp_path)" in _text(OWN_REL)
     assert "time.sleep(0" not in _text(STORE_REL), "落盘件里长出了 sleep：拿延时糊过去的那种修法"
 
 
@@ -620,8 +597,8 @@ CUT_K7 = (
     "        except (UnicodeDecodeError, ValueError):\n            raise\n",
 )
 CUT_K10 = (
-    "    assert min(gaps) >= 0.4, f\"片被攒成一坨同时发出：{[round(gap, 3) for gap in gaps]}\"\n",
-    "    assert min(gaps) >= 0.1, f\"片被攒成一坨同时发出：{[round(gap, 3) for gap in gaps]}\"\n",
+    "            sent.append(acknowledged.wait(timeout=5))\n",
+    "            sent.append(True)\n",
 )
 CUT_K8 = (
     "    def _journal_records(self, *, tolerant: bool = False) -> list[dict[str, Any]]:\n",

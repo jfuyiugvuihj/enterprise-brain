@@ -320,6 +320,7 @@ def test_the_two_legs_return_the_same_row_shape(monkeypatch, tmp_path):
         "size_bytes",
         "storage_path",
         "version",
+        "visibility",
     ]
 
 

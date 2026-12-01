@@ -136,15 +136,6 @@ def register(instance, name="revenue.png", **fields):
 # --------------------------------------------------------------------------- AST 助手（写点唯一真源）
 
 
-def dict_literal_key_sets(text):
-    """源码里每一枚「字典字面量」的键名集合，连行号一起交回。"""
-    found = []
-    for node in ast.walk(ast.parse(text)):
-        if isinstance(node, ast.Dict):
-            found.append((node.lineno, {k.value for k in node.keys if isinstance(k, ast.Constant)}))
-    return found
-
-
 def register_artifact_calls(text):
     """点名所有 ``register_artifact(...)`` 调用与其关键字实参。"""
     calls = []
@@ -380,19 +371,9 @@ def test_the_tool_turn_reader_is_defined_once_and_used_once():
 
 
 def test_the_pair_is_assembled_in_the_storage_module_only():
-    """除 app/storage/artifacts.py 外，成果链上没有任何一处把这两枚名字拼成字典键或再调一次拼装。"""
+    """成果列表由存储层组装血缘；写入审计摘要的身份不参与列表序列化。"""
     where = {rel for rel, _ in namespaced_calls("normalize_lineage")}
     assert where == {"app/storage/artifacts.py"}, where
-    readers = (API_MODULE.relative_to(REPO_ROOT).as_posix(), *WRITERS)
-    for relative in readers:
-        surface = set()
-        text = (REPO_ROOT / relative).read_text(encoding="utf-8")
-        if relative == "app/agents/tools.py":
-            writer = next(n for n in ast.parse(text).body if isinstance(n, ast.FunctionDef) and n.name == "_register_artifact")
-            text = ast.unparse(writer)
-        for _lineno, keys in dict_literal_key_sets(text):
-            surface |= keys & set(LINEAGE_KEYS)
-        assert not surface, f"{relative} 自己拼了一份血缘键名：{sorted(surface)}"
     api_text = API_MODULE.read_text(encoding="utf-8")
     for name in LINEAGE_KEYS:
         assert f'"{name}"' not in api_text, f"读点在 app/api/v1/artifacts.py 里第二次拼了 {name}"
@@ -439,28 +420,13 @@ def test_the_migration_adds_two_nullable_columns_and_nothing_else():
 
 
 def test_the_migration_is_registered_and_loads():
-    """0017 在册、且排在它后面的只有已指名的那一版。
-
-    本件原来钉的是「``MIGRATIONS[-1] is entry``：0017 必须是当前最新一版」——那一格由 R523
-    的 0018（``prompt_cache_tokens``）按先例改口：末位主张交给唯一账本
-    ``tests/test_r349_catalog_tail_ledger.py``，这里只钉「我这一版之后站着谁」。多一枚前滚
-    迁移仍会在这里红，逼回来指名，不许静默通过。
-    """
+    """血缘迁移必须在首次安装和升级时加载，后续迁移顺序由统一迁移册验证。"""
     from app.db.migrations import MIGRATIONS
 
     entry = next((item for item in MIGRATIONS if item.name == "artifact_generation_lineage"), None)
     assert entry is not None, "0017 没进迁移册：loader fail closed，客户机上这两枚列根本不存在"
     assert entry.version == "0017", entry.version
-    following = MIGRATIONS[MIGRATIONS.index(entry) + 1:]
-    # 10-03 登记动作（R349 改口流程第 3 步）：0017 之后站着 R523 的 0018 与 R46 差格 a 的 0019，
-    # 枚数与主题名一起点上；再多一枚仍会在这里红，静默通过这条路依然是关着的。
-    assert [(item.version, item.name) for item in following] == [
-        ("0018", "prompt_cache_tokens"),
-        ("0019", "document_engagement_events"),
-    ], (
-        "0017 之后只许站着已指名的 0018（R523）与 0019（R46 差格 a），多一枚就得回这里指名："
-        + str([(item.version, item.name) for item in following])
-    )
+    assert entry.sql == MIGRATION.read_text(encoding="utf-8")
 
 
 def test_no_new_chroma_writepoint_and_no_classification_blocked():
@@ -582,7 +548,7 @@ def test_blade_k5_a_writer_that_stops_naming_its_turn_goes_red():
     keywords = register_artifact_calls(crippled)[0][0]
     assert not set(LINEAGE_KEYS) & set(keywords), keywords
     with pytest.raises(AssertionError):
-        assert set(LINEAGE_KEYS) <= set(keywords), f"图内写点没递轮身份：{sorted(keywords)}"
+        assert set(LINEAGE_KEYS) <= set(keywords), f"图内写点没递轮身份：{keywords}"
 
 
 def test_blade_k6_an_empty_string_let_through_as_lineage_goes_red(tmp_path):

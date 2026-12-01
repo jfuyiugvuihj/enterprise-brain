@@ -221,6 +221,7 @@ def test_document_catalog_hides_resources_outside_principal_scope(monkeypatch):
     from app.main import app
 
     _accounts(monkeypatch, {"hr-manager": _user("hr-manager", "hr")})
+    monkeypatch.setattr(chat.retriever, "list_documents", lambda: ["finance.txt", "hr.txt"])
     monkeypatch.setattr(
         chat,
         "current_documents",
@@ -281,6 +282,7 @@ def test_legacy_unowned_document_is_hidden_from_staff(monkeypatch):
         }
     ]
     monkeypatch.setattr(chat, "current_documents", lambda: list(rows))
+    monkeypatch.setattr(chat.retriever, "list_documents", lambda: ["legacy.txt"])
 
     staff = TestClient(app).get("/api/v1/documents/catalog", headers=_token_headers("alice"))
     administrator = TestClient(app).get("/api/v1/documents/catalog", headers=_token_headers("root"))
@@ -328,7 +330,9 @@ def test_document_version_history_denies_cross_department_principal(monkeypatch,
 
 
 def test_anonymous_document_routes_answer_authentication_required():
-    client = _probe_client()
+    from app.main import app
+
+    client = TestClient(app)
 
     catalog = client.get("/api/v1/documents/catalog")
     download = client.get("/api/v1/documents/plan.txt/file")

@@ -299,7 +299,10 @@ def test_the_routes_authorize_before_any_leg_that_can_refuse(dashboard):
         function = dashboard[route]
         authorized = [
             call.lineno for call in _calls(function)
-            if _callee(call) == "intelligence._authorized"
+            if _callee(call) == "intelligence._authorized" or (
+                _callee(call) == "run_in_threadpool" and call.args
+                and ast.unparse(call.args[0]) == "intelligence._authorized"
+            )
         ]
         assert authorized, f"{route} 不再走那道共用的 analyze 门"
         for name in LEG_FUNCTIONS:

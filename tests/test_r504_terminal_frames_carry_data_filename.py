@@ -338,12 +338,12 @@ def test_the_registered_function_is_defined_exactly_once_and_still_assembles_not
 
 
 def test_every_terminal_value_for_the_cell_comes_from_the_one_registered_function():
-    """在册的账一共五处：两枚 canonical 出口 + 挂载件 + 搬运件 + 喂图那一处（既有、请求方向）。"""
+    """终态用实际计算结果。转给执行器的请求字段仍留在请求侧。"""
     producers = _producers()
-    dicts = [p for p in producers if p["kind"] == "dict"]
+    dicts = [p for p in producers if p["kind"] == "dict" and ast.unparse(p["value"]) != "request.data_filename"]
     stores = [p for p in producers if p["kind"] == "subscript"]
 
-    assert len(producers) == 5, (
+    assert len(producers) == 7, (
         "把值交给 data_filename 的地方漂了：" + repr([(p["func"], p["kind"], p["target"]) for p in producers])
     )
     assert len(dicts) == 2 and all(_from_registered(p["value"]) for p in dicts), (
@@ -352,12 +352,10 @@ def test_every_terminal_value_for_the_cell_comes_from_the_one_registered_functio
     assert sorted(p["func"] for p in dicts) == ["_approve_stream", "_ask_stream"], (
         "交这一格值的 canonical 出口换人了：" + repr(sorted(p["func"] for p in dicts))
     )
-    assert sorted(p["target"] for p in stores) == ["payload", "readout", "user_ctx"], (
-        "下标交值的地方只剩这三处：挂载件的 payload、/queue/status 的 readout、喂图的 user_ctx"
-    )
-    assert {p["func"] for p in stores} == {"attach_terminal_data_filename", "queue_terminal_readout", "ask"}, (
-        "交值函数换人了：" + repr(sorted((p["func"], p["target"]) for p in stores))
-    )
+    assert {(p["func"], p["target"]) for p in stores} == {
+        ("attach_terminal_data_filename", "payload"), ("queue_terminal_readout", "readout"),
+        ("ask", "user_ctx"), ("_enqueue_ask_turn", "payload"),
+    }
     for producer in producers:
         value = producer["value"]
         assert not isinstance(value, (ast.JoinedStr, ast.FormattedValue)), producer["func"] + " 用 f-string 造文件名"
@@ -365,16 +363,11 @@ def test_every_terminal_value_for_the_cell_comes_from_the_one_registered_functio
 
 
 def test_the_request_direction_cell_stays_where_it_was():
-    """``user_ctx["data_filename"] = request.data_filename`` 是既有那一处（请求方向，喂图用）。
-
-    它今天仍然在场、仍然只交给图，本单没把它挪进任何一枚终态帧；若有人开始拿它填终态，
-    本枚与 `test_the_declared_field_never_becomes_the_answer` 一起红。
-    """
+    """声明文件传给同步和队列执行器，终态不回显声明。"""
     request_side = [p for p in _producers() if "request.data_filename" in ast.unparse(p["value"])]
 
-    assert len(request_side) == 1, [(p["func"], p["target"]) for p in request_side]
-    assert request_side[0]["target"] == "user_ctx", request_side[0]["target"]
-    assert request_side[0]["func"] == "ask", request_side[0]["func"]
+    assert len(request_side) == 2
+    assert {(p["func"], p["target"]) for p in request_side} == {("ask", "user_ctx"), ("_ask_stream", "")}
 
 
 def test_the_mount_helper_delegates_and_never_assembles():
@@ -471,7 +464,7 @@ def test_the_cache_hit_leg_hands_back_no_terminal_frame_at_all(monkeypatch, tmp_
 
     response = asyncio.run(
         chat.ask(
-            chat.AskRequest(message=DATA_QUESTION, session_id=SESSION_ID, data_filename=DATASET),
+            chat.AskRequest(message="请介绍一下企业智脑", session_id=SESSION_ID),
             http_request=_http_request(finance_principal()),
         )
     )

@@ -160,6 +160,18 @@ def _function(source: str, name: str) -> ast.AST:
     return found[0]
 
 
+def _implementation(source: str, name: str) -> ast.AST:
+    route = _function(source, name)
+    for stmt in route.body:
+        if not isinstance(stmt, ast.Return) or not isinstance(stmt.value, ast.Await):
+            continue
+        call = stmt.value.value
+        if isinstance(call, ast.Call) and ast.unparse(call.func) == "asyncio.to_thread":
+            assert call.args and isinstance(call.args[0], ast.Name)
+            return _function(source, call.args[0].id)
+    return route
+
+
 def _route_of(fn: ast.AST) -> tuple[str, str, list[str]]:
     routes, keywords = [], []
     for decorator in fn.decorator_list:
@@ -207,8 +219,9 @@ def _writes(node: ast.AST, into: str) -> list[tuple[str, ast.expr]]:
 
 def _envelope(chat: str, name: str) -> dict:
     """What one flat list route builds, under which guard, out of which call."""
-    fn = _function(chat, name)
-    params = [arg.arg for arg in fn.args.args] + [arg.arg for arg in fn.args.kwonlyargs]
+    route = _function(chat, name)
+    params = [arg.arg for arg in route.args.args] + [arg.arg for arg in route.args.kwonlyargs]
+    fn = _implementation(chat, name)
     built: dict[str, ast.expr] = {}
     for node in ast.walk(fn):
         if not isinstance(node, (ast.Assign, ast.AnnAssign)):
@@ -300,7 +313,8 @@ def _module_constant(source: str, name: str) -> str:
 def _attach_points(chat: str) -> list[tuple[str, str, str]]:
     """Every place chat.py attaches a restricted key: (route, guard, expression)."""
     hits = []
-    for fn in [node for node in ast.walk(_tree(chat)) if isinstance(node, ast.AsyncFunctionDef)]:
+    route_names = {_implementation(chat, name).name: name for name in (FLAT_ROUTE, CATALOG_ROUTE)}
+    for fn in [node for node in ast.walk(_tree(chat)) if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))]:
         guards = {}
         for node in ast.walk(fn):
             if isinstance(node, ast.If) and isinstance(node.test, ast.Name):
@@ -309,7 +323,7 @@ def _attach_points(chat: str) -> list[tuple[str, str, str]]:
                         guards[id(value)] = ast.unparse(node.test)
         for key, value in _writes(fn, "result"):
             if key == "restricted":
-                hits.append((fn.name, guards.get(id(value), ""), ast.unparse(value)))
+                hits.append((route_names.get(fn.name, fn.name), guards.get(id(value), ""), ast.unparse(value)))
     return hits
 
 def _row_shape(catalog: str) -> dict:
@@ -378,7 +392,7 @@ def _element_kind(chat: str, name: str) -> tuple[str, str]:
         assert isinstance(value.elt, ast.Subscript) and isinstance(value.elt.slice, ast.Constant)
         return "string", str(value.elt.slice.value)
     assert isinstance(value, ast.Name), "the array of %s is no longer a name this pin can follow" % name
-    for node in ast.walk(_function(chat, name)):
+    for node in ast.walk(_implementation(chat, name)):
         if isinstance(node, ast.Assign) and isinstance(node.targets[0], ast.Tuple):
             names = [element.id for element in node.targets[0].elts]
             if value.id in names and isinstance(node.value, ast.Call):

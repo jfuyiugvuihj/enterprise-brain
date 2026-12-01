@@ -17,6 +17,7 @@ from pathlib import Path
 from uuid import uuid4
 
 import pytest
+from test_alert_scan_scope import alert_pg, calculation_postgres
 from fastapi.testclient import TestClient
 
 from app.agents import evidence, tools

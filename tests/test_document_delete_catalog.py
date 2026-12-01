@@ -236,7 +236,7 @@ def test_delete_document_versions_prunes_the_local_sidecar(tmp_path, monkeypatch
     assert [row["filename"] for row in catalog.current_documents()] == ["keep.txt"]
 
 
-def test_owner_deletes_their_own_document_end_to_end(monkeypatch, tmp_path, audit_journal):
+def test_document_owner_requires_admin_role_to_delete_end_to_end(monkeypatch, tmp_path, audit_journal):
     from app.api.v1 import chat
     from app.common import auth
     from app.common.permissions import ACTION_DELETE
@@ -258,10 +258,15 @@ def test_owner_deletes_their_own_document_end_to_end(monkeypatch, tmp_path, audi
     monkeypatch.setattr(
         auth,
         "get_user",
-        lambda username: _account(username, "finance", "staff"),
+        lambda username: _account(username, "finance", "admin" if username == "root" else "staff"),
     )
 
-    response = _delete(app, username="alice")
+    denied = _delete(app, username="alice")
+    assert denied.status_code == 403
+    assert newest.is_file()
+    assert store.deleted == []
+
+    response = _delete(app, username="root")
 
     assert response.status_code == 200, response.text
     assert response.json()["status"] == "ok"
@@ -273,9 +278,9 @@ def test_owner_deletes_their_own_document_end_to_end(monkeypatch, tmp_path, audi
         for event in audit_journal()
         if event["action"] == ACTION_DELETE and event["resource"] == "policy.txt"
     ]
-    assert [event["outcome"] for event in events] == ["allowed", "allowed"]
-    authorization, completion = events
-    assert authorization["reason"] == "owner_match"
+    assert [event["outcome"] for event in events] == ["denied", "allowed", "allowed"]
+    _, authorization, completion = events
+    assert authorization["reason"] == "administrator_scope"
     assert authorization["resource_scope"]["owner_id"] == "alice"
     assert authorization["policy_version"] == "resource-policy-v2"
     assert completion["before_summary"]["versions"] == 1

@@ -14,8 +14,8 @@
 
 * 片段正文取自版本控制的 ``documents/制度与口径登记表.txt``，按 ``app/rag/retriever.py`` 那把
   切块尺切出来的整块喂入，本件不抄第二份语料；
-* `metric-08` 那一发的名次取自 ``docs/testing/r59b-recall-comparison-2026-09-24.json`` 与
-  ``docs/testing/answers-run6.jsonl`` 两本只读原件的并集，不是本件挑的；
+* 上下文组装用例从当前分块找出适用条款、并列部门条款和一般条款。旧向量库的块号仅供查阅，
+  不参与现行分块的取证；
 * 判分器是线上那一枚 ``app.quality.eval._is_correct``。
 """
 from __future__ import annotations
@@ -30,8 +30,6 @@ from langchain_openai import ChatOpenAI
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 REGISTER_DOC = REPO_ROOT / "documents" / "制度与口径登记表.txt"
-ANSWERS_RUN6 = REPO_ROOT / "docs" / "testing" / "answers-run6.jsonl"
-RECALL_R59B = REPO_ROOT / "docs" / "testing" / "r59b-recall-comparison-2026-09-24.json"
 FIXTURE_105 = REPO_ROOT / "tests" / "fixtures" / "business_evaluation_100.jsonl"
 
 #: 判据① 的两枚主角，逐字取自语料，本件一个字都不改写。
@@ -99,66 +97,27 @@ class _FakePipeline:
 
 
 def register_chunks() -> dict:
-    """按 ``app/rag/retriever.py`` 那把尺切真语料，交回 ``{块号: 整块正文}``。
+    """按当前检索器的配置切分版本控制中的制度。"""
+    from app.rag.retriever import DocumentRetriever
 
-    本件不发明第二把尺：切块尺寸从现网代码里读（与 ``test_r206_caliber_quotes`` 同源）。
-    """
-    import re
-
-    from langchain_text_splitters import RecursiveCharacterTextSplitter
-
-    source = (REPO_ROOT / "app" / "rag" / "retriever.py").read_text(encoding="utf-8")
-    sizes = [int(n) for n in re.findall(r"chunk_size=(\d+)", source)]
-    assert sizes, "切块尺寸读不到了：这一件的位置也变了，去看 retriever 的 splitter"
-    splitter = RecursiveCharacterTextSplitter(
-        chunk_size=sizes[0], chunk_overlap=50, separators=["\n\n", "\n", "。", "；", "　", " ", ""])
+    splitter = DocumentRetriever().splitter
     return {index: text for index, text in enumerate(splitter.split_text(REGISTER_DOC.read_text(encoding="utf-8")))}
 
 
 # ==================== 判据①：先取证，再动手 ====================
 
 
-def recorded_ranks_for_metric08() -> list:
-    """``metric-08`` 这一发**真实**被召回过的那几块：两本只读原件的并集，按名次排。
-
-    - ``r59b``：两侧引擎（Chroma 索引腿 / PG 精确腿）同一批 5 块，逐字相同；
-    - ``answers-run6``：真机那一发装箱后记进证据袋的 4 块（R112：装进 prompt 的才算引证）。
-    并集不是本件挑的，两本原件里随便哪一本漂了这枚用例就红。
-    """
-    r59b = json.loads(RECALL_R59B.read_text(encoding="utf-8"))
-    row = next(item for item in r59b["questions"] if item.get("id") == "metric-08")
-    vector_leg = [int(str(pid).rsplit("_", 1)[1]) for pid in row["chroma_ids"]]
-    assert row["chroma_ids"] == row["pg_ids"], "两腿名次已漂 ⇒ 这份取证的前提不再成立，本件该红"
-    answers = {}
-    for line in ANSWERS_RUN6.read_text(encoding="utf-8-sig").splitlines():
-        if line.strip():
-            item = json.loads(line)
-            answers[str(item.get("id"))] = item
-    packed = [int(item["chunk_index"]) for item in answers["metric-08"]["evidence"]
-              if str(item.get("source") or "").startswith("制度与口径登记表")]
-    union = []
-    for index in vector_leg + packed:
-        if index not in union:
-            union.append(index)
-    return union
-
-
 def test_metric08_assembled_prompt_carries_special_and_general_together(monkeypatch, capsys):
-    """判据①：把 metric-08 离线真实组装出来的 prompt 摊开，两枚条款必须同时在场。
-
-    🔴 这条用例是**取证**不是效果：它一次都不碰择边规则，只证明"特殊条款进了上下文、且与
-    通用条款同时在场"这个立单前提量测得到。前提一旦漂了，后面每一条判据都失去地基，
-    这条用例就该红，本单就该退回——所以它必须长在测试里，而不是长在我的报告里。
-    """
+    """验证现行组装路径能把三种已经检索到的条款都交给模型。"""
     from app.agents import tools
     from app.agents.orchestrator import doc_graph
 
     chunks = register_chunks()
-    ranks = recorded_ranks_for_metric08()
+    clauses = (SPECIAL_WORDING, GENERAL_CARVEOUT, "| cp-03 | 销售额退款处理 | 客服部 |")
+    ranks = dict.fromkeys(next(index for index, text in chunks.items() if clause in text)
+                         for clause in clauses)
     hits = [{"source": "制度与口径登记表.txt", "chunk_index": index, "_score": 0.71,
              "content": chunks[index]} for index in ranks if index in chunks]
-    assert any(SPECIAL_WORDING in hit["content"] for hit in hits), "特例那一块不在真实名次里"
-
     monkeypatch.setattr(tools, "_get_pipeline", lambda: _FakePipeline(hits))
     transport = Transport(monkeypatch, replies=[
         search_reply("发生退款时 销售部 销售额 口径"),

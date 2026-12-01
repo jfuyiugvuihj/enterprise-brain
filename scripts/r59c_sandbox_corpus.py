@@ -163,28 +163,21 @@ def load_scope_resolver():
     from app.agents.contracts import Principal
     from app.rag.filters import resolve_document_retrieval_scope
 
-    def resolve(spec: dict) -> tuple:
+    def resolve(spec: dict):
         principal = Principal(user_id=spec["username"], username=spec["username"],
                               roles=[spec["role"]], permissions=[],
                               department=spec["department"], department_ids=[],
                               clearance=int(spec["clearance"]), status="active")
-        scope = resolve_document_retrieval_scope(principal)
-        return dict(scope.filters), scope.reason_code
+        return resolve_document_retrieval_scope(principal)
 
     return resolve
 
 
 def admits(scope: dict, row: dict) -> bool:
-    """离线复算一条块在给定谓词下进不进得来（与 DocumentRetrievalScope.allows 同判序）。"""
-    parsed = _parse_filter(scope)
-    if parsed is None:
-        return False
-    levels, departments = parsed
-    if levels is not None and row["classification"] not in levels:
-        return False
-    if departments is not None and str(row["department"] or "") not in departments:
-        return False
-    return True
+    """Reapply the current retrieval predicate to a synthetic result."""
+    from app.rag.retriever import metadata_matches
+
+    return bool(str(row.get("department") or "").strip()) and metadata_matches(row, scope)
 
 
 def _parse_filter(where):
@@ -238,13 +231,16 @@ def build_matrix(corpus: dict, *, top_k: int, queries: int = 12) -> dict:
                        "nearest_unfiltered": None})
     cells = []
     for spec in PRINCIPALS:
-        filters, reason = resolve(spec)
+        scope = resolve(spec)
+        filters, reason = dict(scope.filters), scope.reason_code
         pool = [row for row in rows if admits(filters, row)]
         share = round(len(pool) / len(rows), 4)
         cells.append({
             "principal": spec["label"], "username": spec["username"], "role": spec["role"],
             "department": spec["department"], "clearance": spec["clearance"],
             "scope_reason": reason, "filters": filters,
+            "levels": sorted(scope.classification_levels),
+            "departments": None if scope.departments is None else sorted(scope.departments),
             "admitted_chunks": len(pool), "corpus_chunks": len(rows), "admitted_share": share,
             "j1_selective": 0 < len(pool) < len(rows),
             "expected": [{"qid": probe["qid"], "query": probe["question"],
@@ -317,6 +313,7 @@ def emit_sql(corpus: dict, matrix: dict, *, database: str, table: str) -> dict:
         "    content TEXT NOT NULL,\n"
         "    classification INTEGER,\n"
         "    department TEXT NOT NULL DEFAULT '',\n"
+        "    visibility TEXT NOT NULL DEFAULT 'private',\n"
         "    content_sha256 TEXT,\n"
         "    index_version_id TEXT,\n"
         "    embedding vector({dim}) NOT NULL,\n"
@@ -326,7 +323,9 @@ def emit_sql(corpus: dict, matrix: dict, *, database: str, table: str) -> dict:
         "    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),\n"
         "    updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),\n"
         "    CONSTRAINT {tbl}_document_chunk_unique UNIQUE (filename, chunk_index)\n"
-        ");\n").format(tbl=table, dim=corpus["dimension"])
+        ");\n"
+        "ALTER TABLE {tbl} ADD COLUMN IF NOT EXISTS visibility TEXT NOT NULL DEFAULT 'private';\n"
+    ).format(tbl=table, dim=corpus["dimension"])
     scope = head + guard + (
         "CREATE TABLE IF NOT EXISTS vector_scope (\n"
         "    scope_key TEXT PRIMARY KEY,\n"
@@ -436,6 +435,9 @@ def emit_probe_queries(corpus: dict, matrix: dict, *, table: str, ef_search=None
     库没被这条会话用过之前，下面那条设定只会立一枚 pgvector 根本不读的占位参数（实测：它
     照样念回那个数），等库被别的语句带起来时占位值又被出厂档顶掉。探测在前，设定才有见证。
     """
+    from psycopg.sql import Literal
+    from app.rag.pg_store import sql_scope_filter
+
     width, width_source = resolve_probe_ef_search(ef_search)
     lines = ["-- R59c 沙盒只读探针（零写入；生成件）corpus_sha=" + matrix["corpus_sha"],
              "-- HNSW 候选宽度 = {0}；来历 = {1}".format(width, width_source),
@@ -446,15 +448,8 @@ def emit_probe_queries(corpus: dict, matrix: dict, *, table: str, ef_search=None
              render_apply_width_sql(width) + ";",
              ""]
     for cell in matrix["cells"]:
-        levels, departments = _parse_filter(cell["filters"])
-        clause = []
-        if levels:
-            clause.append("classification = ANY('{["
-                          + ",".join(str(item) for item in sorted(levels)) + "]}'::integer[])")
-        if departments:
-            clause.append("department = ANY('{["
-                          + ",".join(sorted(departments)) + "]}'::text[])")
-        where = (" WHERE " + " AND ".join(clause)) if clause else ""
+        clause, params = sql_scope_filter(cell["filters"])
+        where = " WHERE " + clause % tuple(Literal(value).as_string() for value in params) if clause else ""
         for expected in cell["expected"]:
             ordinal = int(expected["qid"].split("-")[1]) - 1
             probe_vector = synth_vector(5000 + ordinal * 104729, VECTOR_DIMENSION)
@@ -558,9 +553,9 @@ def principal_for_record(record: dict, matrix: dict) -> str:
     for cell in matrix["cells"]:
         if cell["scope_reason"] != reason:
             continue
-        parsed = _parse_filter(cell["filters"])
-        cell_levels = sorted(parsed[0]) if parsed[0] is not None else None
-        cell_departments = sorted(parsed[1]) if parsed[1] is not None else None
+        parsed = _parse_filter(cell["filters"]) if "levels" not in cell else None
+        cell_levels = cell["levels"] if "levels" in cell else (sorted(parsed[0]) if parsed and parsed[0] is not None else None)
+        cell_departments = cell["departments"] if "departments" in cell else (sorted(parsed[1]) if parsed and parsed[1] is not None else None)
         if cell_levels == (sorted(levels) if levels else None) \
                 and cell_departments == (sorted(departments) if departments else None):
             return cell["principal"]
@@ -708,7 +703,7 @@ def run_selfcheck(*, verbose: bool = False) -> int:
     staff = cells["staff-fin-l1"]
     _pin(pins, "S2 谓词取自产品本体且形状正确（fin / <=1）",
          staff["scope_reason"] == "department_scope"
-         and _parse_filter(staff["filters"]) == (frozenset({1}), frozenset({"fin"}))
+         and staff["levels"] == [1] and staff["departments"] == ["fin"]
          and all(row["department"] == "fin" and row["classification"] <= 1
                  for row in corpus["chunks"]
                  if row["vector_id"] in [item for item in

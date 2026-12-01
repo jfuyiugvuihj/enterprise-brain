@@ -366,18 +366,16 @@ const open = shallowRef(false)
 const bellEl = shallowRef(null)
 const panelEl = shallowRef(null)
 
-// 徽标与读屏句子的数字出处只有一个：后端全集未读。inbox 为 null 就是「未知」，不是 0。
-const unread = computed(() => (inbox.value ? inbox.value.unread : null))
-const isExact = computed(() => Boolean(inbox.value && inbox.value.isExact))
-// 判「这一屏还能不能说未读」只看响应里那一格，不拿未读数反推（反推=第二本账）。
 const stateUnknown = computed(() => !stateWordsKnown(stateLedger.value))
+// 状态存储不可用时，后端返回的零只代表没有可确认的未读记录。
+const unread = computed(() => stateUnknown.value ? null : (inbox.value?.unread ?? null))
+const isExact = computed(() => Boolean(inbox.value && inbox.value.isExact))
 const badge = computed(() => badgeText(unread.value, { isExact: isExact.value }))
-// 徽标只看 unread / isExact 这两格，台账一格都不参与（判据④）：缺席只往读屏里加句子，绝不动数字。
 const ariaLabel = computed(() => bellAriaLabel(
   bellLabel(unread.value, { isExact: isExact.value, failed: Boolean(failure.value) }),
   absence.value,
 ))
-const summary = computed(() => panelSummary(inbox.value))
+const summary = computed(() => inbox.value ? panelSummary({ ...inbox.value, unread: unread.value }) : '')
 const face = computed(() => inboxFace({ loading: loading.value, failure: failure.value, rowCount: rows.value.length }))
 const hasUnread = computed(() => unread.value !== null && unread.value > 0)
 const dismissCandidateCount = computed(() => dismissCandidates.value.length)

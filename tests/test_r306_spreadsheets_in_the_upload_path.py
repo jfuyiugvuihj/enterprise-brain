@@ -29,7 +29,6 @@ from pathlib import Path
 
 import openpyxl
 import pytest
-from fastapi import FastAPI, HTTPException, UploadFile
 from fastapi.testclient import TestClient
 
 from app.documents.file_security import (
@@ -346,9 +345,13 @@ def test_the_preview_whitelist_covers_every_upload_whitelist_type() -> None:
 
 
 def _upload_client(monkeypatch, tmp_path):
-    """把真实的路由挂在探针 app 上：不开端口、不跑 app.main 的 lifespan。"""
+    """通过应用的请求认证验证导入，不运行服务启动流程。"""
     from app.agents import tools
     from app.api.v1 import chat
+    from app.documents import catalog
+    from app.main import app
+    from app.rag.indexing import IndexPublisher, IndexRegistry
+    from test_document_route_authorization import _accounts, _token_headers, _user
 
     class FakeRetriever:
         def __init__(self):
@@ -358,16 +361,21 @@ def _upload_client(monkeypatch, tmp_path):
             self.indexed = {"filename": filename, "content": content}
             return True, "indexed 2 chunks"
 
+        def document_chunks(self, filename):
+            return [{"content": self.indexed["content"]}] if self.indexed.get("filename") == filename else []
+
     retriever = FakeRetriever()
     monkeypatch.setattr(chat, "DOCUMENTS_DIR", str(tmp_path))
     monkeypatch.setattr(chat, "retriever", retriever)
     monkeypatch.setattr(chat, "peek_next_document_version", lambda filename: 1)
-    monkeypatch.setattr(chat, "catalog_database_available", lambda: False, raising=False)
+    monkeypatch.setattr(catalog, "DOCUMENTS_DIR", str(tmp_path))
+    monkeypatch.setattr(catalog, "_database_available", lambda: False)
+    publisher = IndexPublisher(IndexRegistry(tmp_path / "index-metadata.json"))
+    monkeypatch.setattr(chat, "index_publisher", lambda: publisher)
     monkeypatch.setattr(tools, "rebuild_bm25", lambda: None)
+    _accounts(monkeypatch, {"sheet-owner": _user("sheet-owner", "finance")})
 
-    probe = FastAPI()
-    probe.include_router(chat.router, prefix="/api/v1")
-    return TestClient(probe), retriever
+    return TestClient(app, headers=_token_headers("sheet-owner")), retriever
 
 
 def _workbook_bytes() -> bytes:

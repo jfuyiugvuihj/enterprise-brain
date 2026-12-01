@@ -43,20 +43,26 @@ BLIP = psycopg.OperationalError(
 )
 
 ADMIN = "admin"
+STAFF = "r230-staff"
 ADMIN_PASSWORD = "admin123"
 NEW_PASSWORD = "brand-new-1"
 MOVED_DEPARTMENT = "finance"
+DENIED_WITH_EXCEPTION = object()
 
 # 修前逐格读数：这些就是 default-deny 今天对用户吐的东西（判据 3 一个字都不许改它们，
 # 本单只改"什么时候才允许走到它们面前"）。
 DENIED_NOW = {
+    "authenticate_user": None,
     "verify_password": False,
     "list_users": [],
     "get_user": None,
     "create_user": (False, "production_user_store_unavailable"),
     "upsert_sso_user": (False, "production_user_store_unavailable"),
     "delete_user": False,
-    "change_password": (False, "原密码错误"),
+    "change_password": (False, "production_user_store_unavailable"),
+    "reset_password": DENIED_WITH_EXCEPTION,
+    "update_account_status": DENIED_WITH_EXCEPTION,
+    "update_role": (False, "production_user_store_unavailable"),
     "update_department": (False, "production_user_store_unavailable"),
 }
 
@@ -66,13 +72,17 @@ DENIED_NOW = {
 # `update_user_department` 调 `auth.update_department`，它照的是同一枚 `_memory_store_denied`
 # 闸，所以在表里过同一把尺，不许开特例分支。
 ENTRY_POINTS = [
+    ("authenticate_user", (ADMIN, ADMIN_PASSWORD)),
     ("verify_password", (ADMIN, ADMIN_PASSWORD)),
     ("list_users", ()),
     ("get_user", (ADMIN,)),
     ("create_user", ("ghost", "pass1234")),
-    ("upsert_sso_user", (ADMIN,)),
-    ("delete_user", (1,)),
+    ("upsert_sso_user", (STAFF,)),
+    ("delete_user", (2,)),
     ("change_password", (ADMIN, ADMIN_PASSWORD, NEW_PASSWORD)),
+    ("reset_password", (STAFF, NEW_PASSWORD)),
+    ("update_account_status", (STAFF, "disabled")),
+    ("update_role", (STAFF, "manager")),
     ("update_department", (ADMIN, MOVED_DEPARTMENT)),
 ]
 
@@ -120,7 +130,12 @@ class _FakeUsers:
                     "created_at": "now",
                 }
             ]
+            rows.append({**rows[0], "id": 2, "username": STAFF, "role": "staff"})
         self.rows = rows
+        for row in self.rows:
+            row.setdefault("status", "active")
+            row.setdefault("auth_version", 0)
+            row.setdefault("must_change_password", False)
         self.statements = []
         self.commits = 0
         self.closes = 0
@@ -130,21 +145,25 @@ class _FakeUsers:
 
     def execute(self, sql, params=None):
         text = " ".join(sql.lower().split())
+        text = re.sub(r"\s*=\s*(?=%s)", " = ", text)
         params = tuple(params or ())
         self.statements.append(text)
         if text.startswith("select to_regclass"):
             return _Result(row={"table_name": "users"})
         if text.startswith("select count(*) as c from users"):
             return _Result(row={"c": len(self.rows)})
+        if text == "lock table users in share row exclusive mode":
+            return _Result()
         if text.startswith("select password_hash from users where username"):
             hit = self._by_name(params[0])
             return _Result(row={"password_hash": hit["password_hash"]} if hit else None)
-        if text.startswith("select username, role, department from users where username"):
+        if text.startswith(("select username, role, department,", "select username, role, status from users where username")):
             hit = self._by_name(params[0])
-            if not hit:
-                return _Result()
-            return _Result(row={key: hit[key] for key in ("username", "role", "department")})
-        if text.startswith("select id, username, role, department, created_at from users"):
+            return _Result(row=dict(hit) if hit else None)
+        if text.startswith("select username, role, status from users where id"):
+            hit = next((row for row in self.rows if row["id"] == params[0]), None)
+            return _Result(row=dict(hit) if hit else None)
+        if text.startswith("select id, username, role, department, created_at,"):
             return _Result(rows=list(self.rows), rowcount=len(self.rows))
         if text.startswith("select id from users where username"):
             hit = self._by_name(params[0])
@@ -163,17 +182,29 @@ class _FakeUsers:
             )
             return _Result()
         if text.startswith("update users set role"):
-            role, department, username = params
+            role, *update, username = params
             hit = self._by_name(username)
             if hit:
-                hit["role"], hit["department"] = role, department
-            return _Result()
+                hit["role"] = role
+                if update:
+                    hit["department"] = update[0]
+            return _Result(rowcount=1 if hit else 0)
         if text.startswith("update users set password_hash"):
             password_hash, username = params
             hit = self._by_name(username)
             if hit:
                 hit["password_hash"] = password_hash
-            return _Result()
+                if "auth_version+1" in text:
+                    hit["auth_version"] += 1
+                    hit["must_change_password"] = "must_change_password=true" in text
+            return _Result(rowcount=1 if hit else 0)
+        if text.startswith("update users set status"):
+            status, username = params
+            hit = self._by_name(username)
+            if hit:
+                hit["status"] = status
+                hit["auth_version"] += 1
+            return _Result(rowcount=1 if hit else 0)
         if text.startswith("update users set department"):
             # R290 的归属写口：按 username 定位单行，命中几行就照真 PG 报几行 rowcount；
             # `department=None` 在 PG 里落 NULL（只有内存表才把「无归属」折成空串）。
@@ -352,7 +383,8 @@ def test_the_blip_at_startup_heals_on_the_next_login_without_a_restart(monkeypat
     # ② 库其实已经回来了（第 2 发 connect 是好的），下一发查人就该放行。
     user = namespace["get_user"](ADMIN)
 
-    assert user == {"username": ADMIN, "role": "admin", "department": "ops"}, user
+    assert user == {"username": ADMIN, "role": "admin", "department": "ops", "status": "active",
+                    "auth_version": 0, "must_change_password": False}, user
     assert namespace["_db_ready"] is True
 
     # ③ 代价要数得出来：治好那一发多花一枚建连（探测一枚 + 它自己的查询一枚），
@@ -371,10 +403,10 @@ def test_the_blip_at_startup_heals_on_the_next_login_without_a_restart(monkeypat
 def test_every_authentication_entry_point_gets_its_recovery_chance(
     monkeypatch, operation, args
 ):
-    """8 枚入口一枚都不能漏：只有 `_memory_store_denied` 拿到重探机会才算解开死锁。
+    """12 枚入口一枚都不能漏：只有 `_memory_store_denied` 拿到重探机会才算解开死锁。
 
     `app/main.py:246` 的 `async def dispatch` 直调的是同步 `get_user`，但运维建号、
-    改密、SSO 同步、部门归属走另外 7 枚入口——漏一枚就是漏一条「只能重启」的路。
+    改密、SSO 同步、部门归属等走另外 11 枚入口——漏一枚就是漏一条「只能重启」的路。
     每一轮都把状态摆回「探针红过」（`_db_ready=False` + 节流清零）再打这一枚。
 
     上面那两枚数字不在这里记账：事实源是 `ENTRY_POINTS`，散文与矩阵同源由
@@ -572,9 +604,13 @@ def test_a_refused_request_never_gets_let_in_by_the_memory_table(monkeypatch, no
     untouched = {name: dict(row) for name, row in auth._MEM_USERS.items()}
 
     for operation, args in ENTRY_POINTS:
-        result = getattr(auth, operation)(*args)
-        assert result == DENIED_NOW[operation], (operation, result)
-        assert type(result) is type(DENIED_NOW[operation]), (operation, result)
+        expected = DENIED_NOW[operation]
+        if expected is DENIED_WITH_EXCEPTION:
+            with pytest.raises(auth.UserStoreUnavailable):
+                getattr(auth, operation)(*args)
+        else:
+            result = getattr(auth, operation)(*args)
+            assert result == expected and type(result) is type(expected), (operation, result)
 
     # 拒答的路上进程内表一枚都不许被就地改动：改了就是两台 worker 各记一份归属。
     assert auth._MEM_USERS == untouched, "拒答改写进程内表 = 内存表偷偷成了事实源"

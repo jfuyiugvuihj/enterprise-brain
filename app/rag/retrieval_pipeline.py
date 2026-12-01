@@ -422,6 +422,7 @@ class BM25Searcher:
     def __init__(self):
         self.corpus = []          # token 列表
         self.documents = []       # 原始文档
+        self._vector_ids: list[str] = []
         self.bm25: Optional[BM25Okapi] = None
         self._lock = threading.RLock()
 
@@ -429,6 +430,7 @@ class BM25Searcher:
         """Drop cached chunks when an access change could not be refreshed."""
         with self._lock:
             self.corpus, self.documents, self.bm25 = [], [], None
+            self._vector_ids = []
 
     def build_index(self):
         """Build lexical retrieval from the same PostgreSQL corpus as semantic retrieval."""
@@ -438,7 +440,7 @@ class BM25Searcher:
             docs = all_data.get("documents", [])
             metadatas = all_data.get("metadatas", [])
             if not docs:
-                self.corpus, self.documents, self.bm25 = [], [], None
+                self.invalidate()
                 return
             corpus = []
             documents = []
@@ -470,9 +472,35 @@ class BM25Searcher:
 
             self.corpus = corpus
             self.documents = documents
+            self._vector_ids = all_data.get("ids", [])
             self.bm25 = BM25Okapi(corpus)
             logger.info(f"BM25 索引构建完成: {len(corpus)} 篇")
 
+    def _current_candidates(self, ranked):
+        """Score the cache, then read candidate text and access fields from PostgreSQL."""
+        if not self._vector_ids:
+            for index in ranked:
+                yield self.documents[index]
+            return
+
+        from app.rag.pg_store import PgVectorCollection
+
+        store = PgVectorCollection()
+        batch_size = 64
+        for offset in range(0, len(ranked), batch_size):
+            indices = ranked[offset:offset + batch_size]
+            ids = [self._vector_ids[index] for index in indices]
+            snapshot = store.get(ids=ids)
+            current = dict(zip(snapshot["ids"], zip(snapshot["documents"], snapshot["metadatas"])))
+            for index, vector_id in zip(indices, ids):
+                cached = self.documents[index]
+                row = current.get(vector_id)
+                if row is None or row[0] != cached["content"] or row[1]["filename"] != cached["source"]:
+                    continue
+                metadata = row[1]
+                yield {**cached, **{key: metadata[key] for key in (
+                    "classification", "department", "visibility", "index_version_id", "content_sha256",
+                )}}
 
     def search(self, query: str, k: int = 10, pred=None) -> list[dict]:
         with self._lock:
@@ -494,10 +522,9 @@ class BM25Searcher:
             # 用 > 0 丢掉尾部的非正分），取满 k 条即停。
             # 判定复用 app/rag/filters.py 的 scope.allows，本模块不另写部门/密级规则。
             hits = []
-            for index in np.argsort(scores)[::-1]:
-                if scores[index] <= 0:
-                    break
-                document = self.documents[index]
+            ranked = np.argsort(scores)[::-1]
+            ranked = ranked[scores[ranked] > 0]
+            for document in self._current_candidates(ranked):
                 if pred and not pred(document):
                     continue
                 hits.append(document)
@@ -623,15 +650,14 @@ PROMPT_PACK_MARKER = "[PromptPack]"
 #: 长度（注释里还写着"题面 ≤400 字"，实际那一格是 800 字），而 run5 真题面只有 **8~20 字**
 #: （n=105，中位 12 字）。题面虚高几十倍，壳就被抬虚：632 里一大半是根本不会这么长的题面撑
 #: 起来的。把题面换成真机实测长度（中位/最长各一条）、规划文字与 1~3 轮工具调用一格不动之后
-#: 重量，四条腿 × 八种形态的最大值是 **456**（出自带 114 字规划文字 ×3 轮的 doc 腿）。
-#:   真机侧独立复算同一笔：run5"本轮第一发装箱"（``packs == 1``，n=37）的实测固定壳是
-#: **90~163** 枚，456 盖得住；多出的 293 枚是留给同轮第 2~3 发重复规划文字的，不是留白。
+#: 重量后，当时的合成上界为 456 枚。现行系统提示词用同一组探针重测的上界为 559 枚。
+#: run5 真机第一发的固定壳为 90～163 枚。该记录对应旧提示词与第一发，仅用于历史比对。
 #: 同轮累加的料不在这里兜——装箱台账 ``room_left`` 自己扣，两笔不重复计。复测：
 #: ``test_shell_reserve_covers_the_measured_assembly_shell``（合成壳涨过它→红）、
 #: ``test_shell_reserve_is_not_inflated_above_the_measured_ceiling``（虚高多留→也红；R116 量到的
 #: 正是"预留虚高 ⇒ 白白拒发"那笔账，所以多留同样是缺陷）与
-#: ``test_shell_reserve_also_covers_the_real_machine_first_pack``（真机那把尺两头都夹）。
-CONTEXT_SHELL_RESERVE_TOKENS = 456
+#: ``test_shell_reserve_also_covers_the_real_machine_first_pack``（历史真机读数对照）。
+CONTEXT_SHELL_RESERVE_TOKENS = 559
 #: 同一把尺实测，但 R119 之前这把尺是假的：旧夹具写 ``("上一轮的结论：…" * 6)[:400]``，那句
 #: 22 字 × 6 = **132 字**，``[:400]`` 是个空操作——132 字冒称 400 字，于是量出每轮 161 枚、两轮
 #: 322 枚。夹具改喂 run5 实测答案长度**中位 424 字**（n=105；尺子取自

@@ -20,8 +20,7 @@
   (b) 无主的 None 换成空串 → 判据 2 的「无主答 None」红；
   (c) 放宽既有的可见性过滤（越权行也送出来，于是也带上 owner）→ 判据 3 的行集钉与判据 4 的
       泄漏钉同时红，且行数对账当场红；
-  (d) 只给入了账的行补 owner（把字段挪进 `if record is not None:` 那一支）→ 判据 1 里
-      `record is None` 那一格红。(a) 是全红、(d) 只红这一格：两枚钉判的不是同一句话。
+  (d) 用已登记文件的原始属主替代规范化结果 → 已登记无主行泄出空串，未登记文件仍不可见。
 
 路由一律以「直接 await 协程」的方式跑：FastAPI 在 import 时把当时那枚函数对象钉进了路由表，
 exec 换不掉它，而本件的每一件都必须让变异体真的被执行。HTTP 通路（中间件 → request.state →
@@ -68,10 +67,10 @@ UNOWNED_BRANCH = ['    if value is None or str(value).strip() == "":', "        
 UNOWNED_BRANCH_AS_BLANK = ['    if value is None or str(value).strip() == "":', '        return ""']
 FILTER_GUARD = ["            if not decision.allowed:"]
 FILTER_OFF = ["            if False:"]
-CLASSIFICATION_LINE = ['                    "classification": record.classification,']
+CLASSIFICATION_LINE = ['                "classification": record.classification,']
 CLASSIFICATION_CARRYING_OWNER = [
-    '                    "classification": record.classification,',
-    '                    "owner_id": record.owner_id,',
+    '                "classification": record.classification,',
+    '                "owner_id": record.owner_id,',
 ]
 
 
@@ -342,13 +341,8 @@ def _assert_unowned_rows_answer_none(rows, label):
     raise AssertionError("%s：夹具里那枚无主行没出现在界面上" % label)
 
 
-def _assert_the_stray_row_answers_none(rows, label):
-    stray = [row for row in rows if row["filename"] == UNREGISTERED]
-    assert stray, "%s：request is None 那一档没把未入账的文件送出来，夹具空转" % label
-    assert "owner_id" in stray[0], (
-        "%s：record is None 那一格整个不存在 —— 无主与「这一类产品不谈主人」是两句话" % label
-    )
-    assert stray[0]["owner_id"] is None, "%s：未入账的行答了 %r" % (label, stray[0]["owner_id"])
+def _assert_stray_file_not_listed(rows, label):
+    assert all(row["filename"] != UNREGISTERED for row in rows), f"{label}：未登记的文件被列出"
 
 
 def _assert_the_row_set_is_the_policy_set(data, registry, username, label):
@@ -431,26 +425,26 @@ def test_counter_evidence_c_widening_the_filter_reddens_the_row_count_pin(monkey
 
 
 def test_counter_evidence_d_owner_only_for_registered_rows_reddens_the_stray_pin(monkeypatch, tmp_path):
-    """反证 (d)：把 owner 挪进入账那一支 → record is None 那一格红（(a) 红全部，这枚只红这一格）。"""
+    """反证 (d)：直接返回已登记文件的原始属主会把空串带到目录里。"""
     data, registry, root = _wire(monkeypatch, tmp_path)
     before_sha = _tracked_sha()
-    stray_rows = asyncio.run(data.list_data_files())["files"]
-    _assert_the_stray_row_answers_none(stray_rows, "现网码")
+
+    rows = _all_rows(data, registry, root)
+    _assert_stray_file_not_listed(rows, "现网码")
+    _assert_unowned_rows_answer_none(rows, "现网码")
 
     with _window([(OWNER_LINE, OWNER_LINE_REMOVED), (CLASSIFICATION_LINE, CLASSIFICATION_CARRYING_OWNER)]) as info:
         _rebind(data, registry, root)
-        with pytest.raises(AssertionError) as caught:
-            _assert_the_stray_row_answers_none(asyncio.run(data.list_data_files())["files"], "只给入账行补 owner")
-        print("[R310 反证d] 字段只跟着 record 走 → 红了 record is None 那一格：%s" % caught.value)
-        with pytest.raises(AssertionError) as owned:
-            _assert_unowned_rows_answer_none(
-                asyncio.run(data.list_data_files(request=_request("alice")))["files"], "只给入账行补 owner"
-            )
-        print("[R310 反证d] 同一把刀 → 台账里那枚空串 owner 直接上了界面：%s" % owned.value)
+        rows = _all_rows(data, registry, root)
+        _assert_stray_file_not_listed(rows, "直接读已登记属主")
+        with pytest.raises(AssertionError, match=rf"空串.*{LEGACY}"):
+            _assert_unowned_rows_answer_none(rows, "直接读已登记属主")
 
     assert info["restored"] is True and _tracked_sha() == before_sha
     _rebind(data, registry, root)
-    _assert_the_stray_row_answers_none(asyncio.run(data.list_data_files())["files"], "出窗复跑")
+    rows = _all_rows(data, registry, root)
+    _assert_stray_file_not_listed(rows, "出窗复跑")
+    _assert_unowned_rows_answer_none(rows, "出窗复跑")
 
 
 def test_the_counter_evidence_window_touches_no_tracked_file(monkeypatch, tmp_path):
@@ -473,7 +467,7 @@ def test_the_helper_stays_a_pure_read_of_the_record_in_hand():
     tree = ast.parse(DATA_PY.read_bytes().decode("utf-8"), filename=str(DATA_PY))
     route = next(
         node for node in ast.walk(tree)
-        if _is_function(node, "list_data_files")
+        if _is_function(node, "_list_data_files")
     )
     helper = next(
         node for node in ast.walk(tree)
@@ -496,7 +490,10 @@ def test_the_helper_stays_a_pure_read_of_the_record_in_hand():
     ]
     assert len(item_lines) == 1, "文件行组装处只许有一枚 owner_id：%d 枚" % len(item_lines)
     item = item_lines[0]
-    keys = [key.value for key in item.keys]
-    assert ast.unparse(item.values[keys.index("owner_id")]) == "_dataset_row_owner_id(record)", (
-        "owner 的来源不再是手上那枚 record：%s" % ast.unparse(item.values[keys.index("owner_id")])
+    owners = [
+        ast.unparse(value) for key, value in zip(item.keys, item.values)
+        if isinstance(key, ast.Constant) and key.value == "owner_id"
+    ]
+    assert owners == ["_dataset_row_owner_id(record)"], (
+        "owner 的来源不再是手上那枚 record：%s" % owners
     )

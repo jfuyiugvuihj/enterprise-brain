@@ -151,6 +151,40 @@ def _wire(monkeypatch, tmp_path):
     return data, registry, root
 
 
+def _literal_fields(item):
+    return [
+        (key.value, value)
+        for key, value in zip(item.keys, item.values)
+        if isinstance(key, ast.Constant) and isinstance(key.value, str)
+    ]
+
+
+def _raw_owner_uses_for_authorization_and_index(root):
+    """原始属主只供权限核对、索引落库使用，回执和审计必须走统一投影。"""
+    expected_comparisons = {
+        "upload_excel": "str(record.owner_id) != str(principal.user_id)",
+        "_publish_dataset_update": "actual.owner_id != current.user_id",
+    }
+    expected_index_values = {
+        ("upload_excel", "index_dataset_copy"): "str(dataset.owner_id)",
+        ("_publish_dataset_update", "index_dataset_copy"): "record.owner_id",
+        ("_publish_dataset_update", "record_document_version"): "updated.owner_id",
+    }
+    allowed = set()
+    for function in root.body:
+        if not isinstance(function, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            continue
+        for node in ast.walk(function):
+            if isinstance(node, ast.Compare) and ast.unparse(node) == expected_comparisons.get(function.name):
+                allowed.update(leaf for leaf, _ in _owner_read_nodes(node))
+            elif isinstance(node, ast.Call):
+                expected = expected_index_values.get((function.name, ast.unparse(node.func)))
+                for keyword in node.keywords:
+                    if keyword.arg == "owner_id" and ast.unparse(keyword.value) == expected:
+                        allowed.update(leaf for leaf, _ in _owner_read_nodes(keyword.value))
+    return allowed
+
+
 def owner_read_shape(source: str) -> dict:
     """纯函数：吃 data.py 的源码文本，吐两枚出口的 owner 取法取证。
 
@@ -161,6 +195,7 @@ def owner_read_shape(source: str) -> dict:
     「helper 一次都没被叫」那一形，取证处一抛就换不来一句人话。
     """
     tree = ast.parse(source)
+    allowed_raw_reads = _raw_owner_uses_for_authorization_and_index(tree)
     out: dict[str, dict] = {}
     for route, expect in EXIT_SHAPE.items():
         function = next(
@@ -170,8 +205,8 @@ def owner_read_shape(source: str) -> dict:
         )
         assert function is not None, "data.py 里找不到 %s：这把尺子当场失效" % route
         direct = [
-            ast.unparse(node) for node in ast.walk(function)
-            if isinstance(node, ast.Attribute) and node.attr == "owner_id"
+            spelled for node, spelled in _owner_read_nodes(function)
+            if node not in allowed_raw_reads
         ]
         helper_calls = [
             node for node in ast.walk(function)
@@ -185,18 +220,17 @@ def owner_read_shape(source: str) -> dict:
                  if isinstance(node, ast.Assign) and node.value is call),
                 None,
             )
-        dicts = [
-            node for node in ast.walk(function)
-            if isinstance(node, ast.Dict)
-            and any(key is not None and getattr(key, "value", None) == "owner_id" for key in node.keys)
+        dictionaries = [_literal_fields(node) for node in ast.walk(function) if isinstance(node, ast.Dict)]
+        fields_with_owner = [
+            fields for fields in dictionaries if any(key == "owner_id" for key, _ in fields)
         ]
-        one = [dicts[0]] if len(dicts) == 1 else []
-        keys = [key.value for key in one[0].keys] if one else []
-        owner_value = one[0].values[keys.index("owner_id")] if one and "owner_id" in keys else None
+        fields = fields_with_owner[0] if len(fields_with_owner) == 1 else []
+        keys = [key for key, _ in fields]
+        owner_value = next((value for key, value in fields if key == "owner_id"), None)
         out[route] = {
             "direct_attribute_reads": direct,
             "helper_call_count": len(helper_calls),
-            "owner_key_count": len(dicts),
+            "owner_key_count": sum(key == "owner_id" for fields in fields_with_owner for key, _ in fields),
             "helper_call": ast.unparse(call) if call is not None else None,
             "helper_argument": ast.unparse(call.args[0]) if call is not None and call.args else None,
             "helper_keyword_args": (
@@ -271,8 +305,8 @@ def module_owner_read_violations(source: str) -> list[str]:
     与 ``owner_shape_violations`` 的关系是**叠上去**，不是替换：那五行判据一个字不动，本函数补的是
     「没被点名的地方」——
 
-      · 除 helper 自己的身子以外，任何 ``X.owner_id`` / ``X["owner_id"]`` 都是违规（读与写都算）：
-        无主 = ``None`` 那套口径只许活在一处，别处再取一次就多长一套口径，改一处漏一处；
+      · 权限比较与索引层的属主参数可读原始值。除此以外，``X.owner_id`` / ``X["owner_id"]``
+        只能出现在 helper 内；
       · 任何带 ``owner_id`` 键的字典 —— 响应面与审计载荷一视同仁 —— 填的值必须是 helper 的读数：
         或直接叫 helper，或正是接住 helper 返回值的那枚名字；
       · helper 不在了 = 尺子当场抛红，不许静默退化成「全模块零违规」。
@@ -286,7 +320,7 @@ def module_owner_read_violations(source: str) -> list[str]:
         None,
     )
     assert helper is not None, "data.py 里找不到 %s：这把尺子当场失效" % OWNER_READER
-    inside_helper = {id(node) for node in ast.walk(helper)}
+    allowed_raw_reads = _raw_owner_uses_for_authorization_and_index(tree) | set(ast.walk(helper))
     scope_of = {}
     for function in [
         node for node in ast.walk(tree) if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
@@ -296,7 +330,7 @@ def module_owner_read_violations(source: str) -> list[str]:
     violations: list[str] = []
 
     for node, spelled in _owner_read_nodes(tree):
-        if id(node) in inside_helper:
+        if node in allowed_raw_reads:
             continue
         holder = scope_of.get(id(node), "<模块顶层>")
         if holder == OWNER_READER:
@@ -318,13 +352,11 @@ def module_owner_read_violations(source: str) -> list[str]:
             for target in node.targets
             if isinstance(target, ast.Name)
         }
-        for item in [
-            node for node in ast.walk(function)
-            if isinstance(node, ast.Dict)
-            and any(key is not None and getattr(key, "value", None) == "owner_id" for key in node.keys)
-        ]:
-            keys = [key.value for key in item.keys]
-            value = item.values[keys.index("owner_id")]
+        owner_values = [
+            value for node in ast.walk(function) if isinstance(node, ast.Dict)
+            for key, value in _literal_fields(node) if key == "owner_id"
+        ]
+        for value in owner_values:
             spelled = ast.unparse(value)
             direct = isinstance(value, ast.Call) and ast.unparse(value.func) == OWNER_READER
             if not (direct or spelled in accepted):
@@ -568,20 +600,19 @@ def test_the_three_faces_stay_three_and_are_never_merged(monkeypatch, tmp_path):
     assert alice_rows["restricted"]["count"] == 1, alice_rows
     face_refused = ("absent", refused.json()["detail"])
 
-    # 脸三：注册表查无此行 —— 预览 404；无 request 的目录里那一格仍然带键并答 null。
+    # 脸三：注册表查无此行，目录也不返回未登记的文件。
     unregistered = client.get("/api/v1/data-files/%s/preview" % UNREGISTERED, headers=_headers("root"))
     assert unregistered.status_code == 404, unregistered.text
     assert unregistered.json()["detail"] == "resource_not_found"
     stray = {row["filename"]: row for row in _catalogue(data, None)}
-    assert UNREGISTERED in stray, sorted(stray)
-    assert "owner_id" in stray[UNREGISTERED] and stray[UNREGISTERED]["owner_id"] is None
-    face_unregistered = ("present", stray[UNREGISTERED]["owner_id"])
+    assert UNREGISTERED not in stray, sorted(stray)
+    assert "owner_id" not in unregistered.json()
+    face_unregistered = ("absent", unregistered.json()["detail"])
 
     assert face_unowned == ("present", None), face_unowned
     assert face_refused == ("absent", "department_scope_denied"), face_refused
-    # 「确实无主」与「注册表查无此行」在 owner 这一格里今天同答 null（R310 已定的口径），
-    # 两者靠 dataset_id 那一格分得开；但它们与「无权看到这一行」绝不相同：那一格是整块缺席。
-    assert face_refused != face_unowned and face_refused != face_unregistered
+    assert face_unregistered == ("absent", "resource_not_found"), face_unregistered
+    assert len({face_unowned, face_refused, face_unregistered}) == 3
 
 
 # ================================================ 跨单闸门：别把 R310 的反证锚点撞成两处

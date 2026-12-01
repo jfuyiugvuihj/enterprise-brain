@@ -225,7 +225,7 @@ def test_an_open_platform_caller_cannot_reach_the_administrator_exemption():
 
 # --------------------------------------------------------------- where the standard came from
 def test_a_preview_that_asks_for_nothing_is_compared_against_the_knowledge_base(monkeypatch):
-    _install(monkeypatch, hits=STANDARD_CHUNKS)
+    _install(monkeypatch, hits=[STANDARD_CHUNKS[0], STANDARD_CHUNKS[2]])
     payload = _body()
     del payload["standard_source"]
 
@@ -301,7 +301,7 @@ def test_an_unknown_standard_source_is_refused_with_a_stable_code(value):
 
 
 def test_the_source_spelling_is_case_insensitive_but_not_fuzzy(monkeypatch):
-    _install(monkeypatch, hits=STANDARD_CHUNKS)
+    _install(monkeypatch, hits=[STANDARD_CHUNKS[0], STANDARD_CHUNKS[2]])
 
     response = _preview(_body(standard_source=f"  {STANDARD_SOURCE_AUTO.upper()} "))
 

@@ -234,6 +234,7 @@ def test_the_non_whitelist_ledger_line_keeps_its_own_code(caplog):
         "error": {"code": "model_unavailable", "message": "model down", "retryable": True},
     }
 
+    assert queue.reserve(timeout=0).request_id == request_id
     queue_worker._fail_report_turn(queue, request_id, record, session_id="", write_back=False)
 
     assert any("报告档未产生业务结论: model_unavailable" in m for m in _messages(caplog))
@@ -339,7 +340,8 @@ def test_both_report_lane_failure_sites_hand_the_recogniser():
 
 def test_the_legacy_lane_paths_and_the_reason_token_are_untouched():
     """R81 钉成逐字文案的那一支（deploy/queue_worker.py:838）本单不碰；原因码仍不是稳定码。"""
-    assert 'queue.fail_or_retry(request_id, str(e))' in WORKER_SOURCE
+    assert 'queue.fail_or_retry(request_id, "internal_error")' in WORKER_SOURCE
+    assert 'queue.fail_or_retry(request_id, str(e))' not in WORKER_SOURCE
     enum_codes = set(get_args(ErrorEnvelope.model_fields["code"].annotation))
     assert queue_worker.NON_RETRYABLE_DEAD_REASON not in enum_codes
     assert queue_worker.NO_MODEL_CALL_READOUT not in enum_codes

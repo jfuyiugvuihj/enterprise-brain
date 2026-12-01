@@ -4,6 +4,31 @@ from __future__ import annotations
 import re
 
 
+def quoted_receipt_deadline(question: str, filename: str, documents: list[dict]) -> str:
+    """Quote an unambiguous receipt deadline from the requested document."""
+    intent = question.replace(f"《{filename}》", "").strip()
+    match = re.fullmatch(
+        r"(?:(?:只|仅)?(?:根据|依据|按|参照)\s*(?:回答)?\s*[：:]\s*)?"
+        r"费用发生后\s*(?:几|多少)\s*个?\s*(工作日|自然日|天)\s*(?:内|以内)"
+        r"\s*(?:提交|提供)原始凭证[？?。]?",
+        intent,
+    )
+    if not match:
+        return ""
+    unit = re.escape(match[1])
+    pattern = rf"费用发生后\s*[0-9一二三四五六七八九十百两]+\s*个?\s*{unit}\s*(?:内|以内)\s*(?:提交|提供)原始凭证"
+    clauses = {
+        clause.strip()
+        for document in documents
+        if document.get("source_name") == filename
+        for clause in re.findall(r"[^。！？；\n]+[。！？；]?", str(document.get("excerpt") or ""))
+        if re.search(pattern, clause)
+    }
+    if len(clauses) != 1:
+        return ""
+    return f"依据《{filename}》的原文：\n\n> {next(iter(clauses))}"
+
+
 def output_constraints(question: str, *, empty_data: bool = False) -> tuple[str, set[str]]:
     """Remove explicit coordinated refusals from intent, retaining the refused actions."""
     output = r"(?:柱状图|折线图|饼图|图表|图|PDF(?:报告)?|报告|简报)"

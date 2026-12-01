@@ -26,10 +26,12 @@ from app.rag.indexing import (
     EmbeddingScope,
     IndexPublisher,
     IndexRegistry,
+    PostgresIndexStore,
     document_index_id,
     plan_index_refresh,
 )
 from app.rag.retriever import DocumentRetriever
+from test_alert_scan_scope import alert_pg
 
 MODEL = retriever_module.EMBED_MODEL
 WIDTH = retriever_module.EMBEDDING_DIM
@@ -414,12 +416,6 @@ def _axis_of(text: str) -> int:
     return SPARE
 
 
-def _one_hot(axis: int) -> list:
-    vector = [0.0] * WIDTH
-    vector[axis] = 1.0
-    return vector
-
-
 def _long_body(marker: str, segments: int) -> str:
     """每段约 90 字，段数直接决定真 splitter 会切出几块。"""
     return "\n\n".join(
@@ -432,15 +428,11 @@ def _edited(body: str) -> str:
 
 
 class _Live:
-    """真 chromadb + 真 splitter + 真写库闸门，只把出网那一点换成按文档定轴的桩。
+    """Use the live splitter, PGVector, and published versions with deterministic embeddings."""
 
-    桩里挂了一个 sampler：每一次 embedding 正在进行的那一刻，它就地发一次查询。旧写序
-    "先删后慢慢重嵌"恰好在这里露馅 —— 那一刻这一篇的向量已经被删掉了；新写序必须还给得出
-    完整的一套。查询要满全库（k = 库里总块数），所以"少一条"就是真的少一条。
-    采样点挑在能被确定性命中的位置，而不是开线程赌 sqlite 的锁时序。
-    """
+    def __init__(self, tmp_path, monkeypatch, connect):
+        from urllib.parse import quote
 
-    def __init__(self, tmp_path, monkeypatch):
         self.embedded: list[str] = []
         self.samples: list = []
         self.sampler = None
@@ -458,27 +450,36 @@ class _Live:
                         live.samples.append(live.sampler(text))
                     finally:
                         live._sampling = False
-            return _one_hot(_axis_of(text))
+            return [float(axis == _axis_of(text)) for axis in range(self.scope.dimension)]
 
         monkeypatch.setattr(retriever_module.OllamaEmbeddings, "_call_api", fake_call_api)
-        monkeypatch.setenv("EMBEDDING_MODEL", MODEL)
-        monkeypatch.setenv("EMBEDDING_DIMENSION", str(WIDTH))
+        self.scope = EmbeddingScope("isolated-alert-test", 8)
+        monkeypatch.setenv("EMBEDDING_MODEL", self.scope.embedding_model)
+        monkeypatch.setenv("EMBEDDING_DIMENSION", str(self.scope.dimension))
+        monkeypatch.setattr(retriever_module, "EMBEDDING_DIM", self.scope.dimension)
+        self.connect = connect
+        with connect() as connection:
+            info = connection.info
+            monkeypatch.setenv("DATABASE_URL",
+                f"postgresql://{quote(info.user, safe='')}:{quote(info.password, safe='')}"
+                f"@{info.host}:{info.port}/{info.dbname}")
+            connection.execute("TRUNCATE chunk_vectors, resource_versions, document_versions, documents CASCADE")
         self.dir = tmp_path / "docs"
         self.dir.mkdir(parents=True)
-        self.retriever = DocumentRetriever(chroma_dir=str(tmp_path / "chroma"))
-        self.registry = IndexRegistry(tmp_path / "index-versions.json", scope=SCOPE)
-        self.publisher = IndexPublisher(self.registry, store=None)
+        self.retriever = DocumentRetriever(activity_prior=lambda: {}, engagement_prior=lambda: {})
+        self.registry = IndexRegistry(tmp_path / "index-versions.json", scope=self.scope)
+        self.publisher = IndexPublisher(self.registry, store=PostgresIndexStore(connection_factory=connect))
         self.chunker = self.retriever.splitter.split_text
         self.published: list = []
         self._watch_pointer()
 
     def _watch_pointer(self):
         """指针每动一次就采一次样：切换点之后的那一读必须是完整的新的一套。"""
-        original = self.registry.publish
+        original = self.publisher.apply
         live = self
 
-        def spy(index_version_id):
-            version = original(index_version_id)
+        def spy(publication, **kwargs):
+            version = original(publication, **kwargs)
             live.published.append(version.index_id)
             if live.sampler is not None:
                 live._sampling = True
@@ -488,7 +489,7 @@ class _Live:
                     live._sampling = False
             return version
 
-        self.registry.publish = spy
+        self.publisher.apply = spy
 
     # ---- 语料 ----
 
@@ -500,14 +501,23 @@ class _Live:
         (self.dir / filename).write_text(_edited(body) if edited else body, encoding="utf-8")
 
     def upload(self, filename: str, segments: int) -> int:
+        from app.documents.catalog import record_document_version
+
         self.write(filename, segments)
+        visibility = "enterprise_shared" if filename == "alpha.txt" else "private"
         added, message = self.retriever.add_document(
-            filename, _read(self.dir / filename), 1, "finance"
+            filename, _read(self.dir / filename), 1, "finance", visibility
         )
         assert added is True, message
+        with self.connect() as connection:
+            record_document_version(
+                filename, 1, "finance", str(self.dir / filename), version=1,
+                owner_id="alice", visibility=visibility, connection=connection,
+            )
         outcome = self.publisher.apply(
             DocumentIndexPublication(
-                filename=filename, version=1, chunks=tuple(self.chunks_of(filename))
+                filename=filename, version=1, chunks=tuple(self.chunks_of(filename)),
+                vector_ids=tuple(row["vector_id"] for row in self.retriever.document_chunks(filename)),
             )
         )
         assert outcome is not None
@@ -522,6 +532,7 @@ class _Live:
                 "classification": 1,
                 "department": "finance",
                 "owner_id": "alice",
+                "visibility": "enterprise_shared" if name == "alpha.txt" else "private",
             }
             for name in sorted(path.name for path in self.dir.glob("*.txt"))
         ]
@@ -533,7 +544,7 @@ class _Live:
         return self.retriever.search(QUERY_PREFIX + marker, k=k)
 
     def rebuild(self, **kwargs):
-        kwargs.setdefault("scope", SCOPE)
+        kwargs.setdefault("scope", self.scope)
         kwargs.setdefault("documents_dir", str(self.dir))
         return _command().run_rebuild(
             targets=self.rows(),
@@ -547,8 +558,8 @@ class _Live:
 
 
 @pytest.fixture
-def live(tmp_path, monkeypatch):
-    brain = _Live(tmp_path, monkeypatch)
+def live(tmp_path, monkeypatch, alert_pg):
+    brain = _Live(tmp_path, monkeypatch, alert_pg)
     for name, segments in (
         ("alpha.txt", 5),
         ("bravo.txt", 3),
@@ -706,7 +717,9 @@ def test_the_switch_is_one_pointer_move_per_rebuilt_document(live):
             live.registry.current(document_index_id(name)).index_version_id
             == before[name].index_version_id
         ), "没点名的文档，指针一格都不许动"
-    queryable = live.registry.queryable_version_ids(embedding_model=MODEL, dimension=WIDTH)
+    queryable = live.registry.queryable_version_ids(
+        embedding_model=live.scope.embedding_model, dimension=live.scope.dimension
+    )
     for name in ("alpha.txt", "charlie.txt"):
         assert live.registry.current(document_index_id(name)).index_version_id in queryable
 
@@ -714,6 +727,8 @@ def test_the_switch_is_one_pointer_move_per_rebuilt_document(live):
 def test_a_publish_that_fails_leaves_readers_on_the_old_version(live, monkeypatch):
     """先建新、后切换的另一半：切换失败就退回旧指针，而且照样出一份能看的报告。"""
     old = live.registry.current(document_index_id("alpha.txt"))
+    count = live.stored_chunks()
+    before = _keyed(live.hits("alpha", k=count))
     live.write("alpha.txt", 5, edited=True)
 
     def explode(index_version_id):
@@ -732,23 +747,97 @@ def test_a_publish_that_fails_leaves_readers_on_the_old_version(live, monkeypatc
     assert len(live.registry.history(document_index_id("alpha.txt"))) == 1, "半成品不许留在注册表里"
     assert (
         live.registry.queryable_version(
-            document_index_id("alpha.txt"), embedding_model=MODEL, dimension=WIDTH
+            document_index_id("alpha.txt"), embedding_model=live.scope.embedding_model,
+            dimension=live.scope.dimension,
         ).index_version_id
         == old.index_version_id
     )
+    assert _keyed(live.hits("alpha", k=count)) == before
+
+
+def test_forced_rebuild_keeps_published_vectors_if_embedding_fails(live, monkeypatch):
+    count = live.stored_chunks()
+    before = _keyed(live.hits("alpha", k=count))
+    original_embed = live.retriever.embedding.embed_documents
+
+    def fail_document(chunks):
+        if len(chunks) > 1:
+            raise RuntimeError("embedding service disconnected during the rebuild")
+        return original_embed(chunks)
+
+    monkeypatch.setattr(live.retriever.embedding, "embed_documents", fail_document)
+    result = live.rebuild()
+
+    assert result["failed"] == 1
+    assert _keyed(live.hits("alpha", k=count)) == before
+
+
+def test_rebuilt_public_document_keeps_visibility_and_current_version(live):
+    live.write("alpha.txt", 5, edited=True)
+
+    result = live.rebuild(incremental=True)
+
+    assert result["rebuilt"] == 1, result["aborted"]
+    hits = [hit for hit in live.hits("alpha", k=live.stored_chunks()) if hit["source"] == "alpha.txt"]
+    active = live.registry.current(document_index_id("alpha.txt")).index_version_id
+    assert hits
+    assert {hit["visibility"] for hit in hits} == {"enterprise_shared"}
+    assert {hit.get("index_version_id") for hit in hits} == {active}
 
 
 
-def test_the_store_window_between_retire_and_rewrite_holds_no_model_call(live):
-    """判据③ 还剩多大的口子：把它量成数字，而不是含糊过去。
+def test_a_rebuild_does_not_restore_access_revoked_during_embedding(live, monkeypatch):
+    live.write("alpha.txt", 5, edited=True)
+    old = live.registry.current(document_index_id("alpha.txt")).index_version_id
+    original_embed = live.retriever.embedding.embed_documents
 
-    同名重嵌绕不开 chroma 的 id 复用（chunk id 是文件名的纯函数，两代向量无法共存），
-    所以"删旧"与"写新"之间确实有一段路。这一条钉的是那段路的成分：R21 的先验后删把所有
-    embedding 都推到删除之前，注册表指针又在这段之后才动 —— 窗口里只剩本地写库调用，宽度
-    由 chroma 决定，不由模型决定。判据③ 真正禁的是往这段里掺模型往返的旧写序（删完再慢慢
-    嵌，一嵌就是 N 次往返），那才是分钟级的忽有忽无。
-    """
+    def revoke(chunks):
+        if len(chunks) > 1:
+            with live.connect() as connection:
+                for table in ("document_versions", "documents", "chunk_vectors"):
+                    connection.execute(f"UPDATE {table} SET visibility = 'private' WHERE filename = 'alpha.txt'")
+        return original_embed(chunks)
+
+    monkeypatch.setattr(live.retriever.embedding, "embed_documents", revoke)
+    report = live.rebuild(incremental=True)
+    assert report["failed"] == 1
+    assert report["aborted"].endswith("publish_failed (stage=catalog)")
+    hits = [hit for hit in live.hits("alpha", k=live.stored_chunks()) if hit["source"] == "alpha.txt"]
+    assert hits and {hit["visibility"] for hit in hits} == {"private"}
+    assert {hit["index_version_id"] for hit in hits} == {old}
+
+
+def test_a_retry_ignores_a_local_checkpoint_that_postgres_never_committed(live):
+    filename = "alpha.txt"
+    original = live.registry.current(document_index_id(filename)).index_version_id
+    live.write(filename, 5, edited=True)
+    # A process can exit after writing the local pointer while PostgreSQL rolls back.
+    local_only = IndexPublisher(live.registry).apply(DocumentIndexPublication(
+        filename=filename, version=1, chunks=tuple(live.chunks_of(filename)),
+    ))
+
+    report = live.rebuild(incremental=True)
+
+    assert report["rebuilt"] == 1 and report["unchanged"] == 3, report
+    current = live.registry.current(document_index_id(filename)).index_version_id
+    assert current not in {original, local_only.index_version_id}
+    with live.connect() as connection:
+        old_status = connection.execute(
+            "SELECT status FROM index_versions WHERE index_version_id = %s", (original,),
+        ).fetchone()["status"]
+    assert old_status == "superseded"
+    hits = [hit for hit in live.hits("alpha", k=live.stored_chunks()) if hit["source"] == filename]
+    assert hits and {hit["index_version_id"] for hit in hits} == {current}
+
+
+def test_the_store_window_between_retire_and_rewrite_holds_no_model_call(live, monkeypatch):
+    """另一条连接在事务提交前能查齐旧版本，删写期间不等待模型。"""
+    from app.rag.pg_store import VectorMirror
+
     trace = []
+    total = live.stored_chunks()
+    before = _keyed(live.hits("alpha", k=total))
+    sampled = []
 
     embedder = live.retriever.embedding
     original_embed = embedder.embed_documents
@@ -760,14 +849,15 @@ def test_the_store_window_between_retire_and_rewrite_holds_no_model_call(live):
 
     embedder.embed_documents = watched_embed
 
-    collection = live.retriever.collection
     for name in ("add", "delete"):
-        def watched(*args, _name=name, _original=getattr(collection, name), **kwargs):
+        def watched(self, *args, _name=name, _original=getattr(VectorMirror, name), **kwargs):
             ids = kwargs.get("ids") or (args[0] if args else [])
             trace.append(("store_" + _name, len(list(ids))))
-            return _original(*args, **kwargs)
+            result = _original(self, *args, **kwargs)
+            sampled.append(_keyed(live.hits("alpha", k=total)))
+            return result
 
-        setattr(collection, name, watched)
+        monkeypatch.setattr(VectorMirror, name, watched)
 
     original_publish = live.registry.publish
 
@@ -791,6 +881,8 @@ def test_the_store_window_between_retire_and_rewrite_holds_no_model_call(live):
     assert "publish" not in window, trace
     assert kinds.index("publish") > last_add, "指针必须在这段写完之后才动"
     assert window.count("store_delete") == 1 and window.count("store_add") == 1, window
+    assert sampled == [before, before]
+    assert _keyed(live.hits("alpha", k=total)) != before
     print(
         "R50③ 残留窗口：删旧到写新之间 store 调用 " + str(len(window)) + " 次、模型往返 0 次、"
         "指针移动 0 次；整轮 trace " + str(len(kinds)) + " 个事件 = 重嵌在前、删旧写新居中、publish 在后"

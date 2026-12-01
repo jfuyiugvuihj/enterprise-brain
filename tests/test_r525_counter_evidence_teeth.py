@@ -6,15 +6,6 @@
 🔴 全程只在 ``tmp_path`` 的副本上动手：把 ``app/rag/retriever.py`` 读进内存、按锚点改一处、
 写成副本、按副本单独加载成模块，再在**同一枚加载路径**上跑正控与刀下两遍同一场判断。
 跟踪里的原件每把刀前后各核一次 sha256（最后一枚用例总清点）。
-
-## 本件顺手量出来的一格事实（写在这里，免得下一班误读在册覆盖）
-
-在册那条读腿覆盖 ``test_r46_activity_signals.py::test_every_leg_of_search_routes_through_the_prior``
-判的是「``search()`` 源码里 ``self._apply_activity_prior(`` 出现不少于 4 次」。今天实际出现 **5 次**
-（降级 / 热集 / PGVector / Chroma 语义 / 关键词兜底），所以摘掉任何一支都还剩 4 次——**那枚在册
-覆盖对「PGVector 那一支被摘」全盲**（``test_k1_is_invisible_to_the_registered_count_pin`` 当场量
-出来，不是推断）。K2 更彻底：接线还在、读取方被短路成空先验，计数一个字都没变，那枚覆盖同样
-全盲。这正是 R525 判据④要补的那一格。
 """
 from __future__ import annotations
 
@@ -38,9 +29,9 @@ from test_r525_displacement_on_real_ranks import REAL_WINDOWS, single_carrier_in
 #: 六把刀的锚点全部现取唯一（不唯一的刀等于没动东西，``load_retriever_copy`` 当场红）。
 KNIVES = {
     "K1_pg_exit_stripped": {
-        "anchor": "                return self._apply_activity_prior(pg_hits)",
-        "replace": "                return pg_hits",
-        "victim": "判据④（R525 的 PGVector 腿三档用例）；在册那枚计数覆盖对它全盲",
+        "anchor": "        return self._apply_activity_prior(self._pgvector_hits(query_embedding, k, where, query=query))",
+        "replace": "        return self._pgvector_hits(query_embedding, k, where, query=query)",
+        "victim": "判据④（R525 的 PGVector 语义结果必须应用排名先验）",
     },
     "K2_prior_loader_blinded": {
         "anchor": "            priors = self._activity_prior_loader() or {}",
@@ -82,19 +73,6 @@ class StubEmbedding:
         return [0.5] * 768
 
 
-class StubCollection:
-    """遗留引擎的假出口：被问到就记账（判据④要知道这一跑到底问没问它）。"""
-
-    name = "r525-teeth"
-
-    def __init__(self):
-        self.asks = []
-
-    def query(self, **kwargs):
-        self.asks.append(kwargs.get("n_results"))
-        return {"ids": [[]], "documents": [[]], "metadatas": [[]]}
-
-
 def pg_leg_reading(module, tmp_rows, priors):
     """在（可能是变异的）那一枚 retriever 模块上，把 ``search()`` 逼到 PGVector 那一支。
 
@@ -102,15 +80,13 @@ def pg_leg_reading(module, tmp_rows, priors):
     端口）——交回的行是真库 ANN 的那 40 行。接线、命中字典、先验、形状账全是被验的那份码。
     """
     from app.rag import indexing, pg_store
-    from app.rag import retriever as real_rt
 
-    instance = module.DocumentRetriever.__new__(module.DocumentRetriever)
-    instance.chroma_dir = ""
-    instance.collection = StubCollection()
+    instance = module.DocumentRetriever(
+        activity_prior=lambda: dict(priors),
+        engagement_prior=lambda: {},
+    )
+    assert isinstance(instance.collection, pg_store.PgVectorCollection)
     instance.embedding = StubEmbedding()
-    instance._activity_prior_loader = lambda: dict(priors)
-    instance._last_search_mode = real_rt.RETRIEVAL_MODE_SEMANTIC
-    instance._last_search_reason = ""
 
     rows = [dict(row) for row in tmp_rows]
 
@@ -129,7 +105,6 @@ def pg_leg_reading(module, tmp_rows, priors):
             "indexes": [hit["chunk_index"] for hit in hits],
             "moves": [int((hit.get("activity_prior") or {}).get("places_moved", 0))
                       for hit in hits],
-            "chroma_asks": list(instance.collection.asks),
             "backend_during_search": indexing.read_backend(),
             "answered_by": (module.search_shape_diagnostics()["last"] or {}).get("answered_by"),
         }
@@ -176,12 +151,8 @@ def reason_reading(module):
 
 # ==================== K1 摘掉 PGVector 那一支的接线 ====================
 
-def test_k1_stripping_the_pg_exit_blinds_the_registered_count_pin(tmp_path, monkeypatch):
-    """正控（未变异的副本）：PG 腿交回的名次里有一枚上位。刀下：次序与真库名次逐字相同。
-
-    顺手量在册覆盖的盲区：把 ``test_r46…routes_through_the_prior`` 那枚函数指向变异副本，
-    它照旧通过——它数的是接线次数，而次数从 5 掉到 4 仍在它的下界之上。
-    """
+def test_k1_stripping_the_pg_exit_blinds_the_registered_count_pin(tmp_path):
+    """摘掉 PGVector 先验调用后，语义检索仍成功，但指定候选不再上升。"""
     rows = REAL_WINDOWS[40]
     index = single_carrier_index(rows)
     priors = signal_on(rows, index)
@@ -190,7 +161,6 @@ def test_k1_stripping_the_pg_exit_blinds_the_registered_count_pin(tmp_path, monk
     control = pg_leg_reading(pristine, rows, priors)
     assert control["backend_during_search"] == "pgvector", control
     assert control["answered_by"] == "pgvector", control
-    assert control["chroma_asks"] == [], "影子端正控就去问了遗留引擎 ⇒ 下面那声红不算牙"
     assert 1 in control["moves"], "影子端正控就没有上位 ⇒ 下面那声红不算牙"
 
     anchor, replacement = knife("K1_pg_exit_stripped")
@@ -198,12 +168,9 @@ def test_k1_stripping_the_pg_exit_blinds_the_registered_count_pin(tmp_path, monk
     cut = pg_leg_reading(mutant, rows, priors)
     assert cut["answered_by"] == "pgvector", "刀下连腿都换了 ⇒ 这声红不是 K1 造成的"
     assert cut["moves"] == [0] * len(rows), cut
-    assert cut["order"] == [row["filename"] for row in rows], cut
-
-    import test_r46_activity_signals as r46
-
-    monkeypatch.setattr(r46, "rt", mutant)
-    r46.test_every_leg_of_search_routes_through_the_prior()  # 不抛 = 这枚在册覆盖全盲
+    assert list(zip(cut["order"], cut["indexes"])) == [
+        (row["filename"], row["chunk_index"]) for row in rows
+    ], cut
 
 
 # ==================== K2 短路先验读取方 ====================

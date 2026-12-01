@@ -82,9 +82,9 @@ def test_export_tool_requires_export_permission_before_generating(monkeypatch):
     monkeypatch.setattr(export, "generate_pdf_report", fake_export)
     config = {
         "configurable": {
-            "id": "finance-staff",
-            "username": "finance-staff",
-            "role": "staff",
+            "id": "finance-auditor",
+            "username": "finance-auditor",
+            "role": "auditor",
             "department": "finance",
         }
     }

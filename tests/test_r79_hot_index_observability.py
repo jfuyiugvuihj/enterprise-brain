@@ -24,7 +24,7 @@ import json
 import pytest
 
 from app.common import monitoring
-from app.rag import hot_index as hi
+from app.rag import hot_index as hi, pg_store
 from app.rag import retriever as retriever_module
 from app.rag.retriever import DocumentRetriever
 
@@ -144,17 +144,27 @@ def test_the_snapshot_carries_every_field_judgement_one_asks_for(off):
     assert isinstance(snapshot["roster_ttl_seconds"], float)
 
 
-def test_reading_the_snapshot_is_side_effect_free(off, tmp_path, monkeypatch):
-    """纯读：账不动、库不碰、而且必须能过 JSON —— 它是给 HTTP 面用的。"""
-    store = _Store(tmp_path, monkeypatch)
-    store.add("a.txt", "住宿费标准是每晚500元。")
-    store.search("住宿费标准是多少")
-    del store.calls[:]
-    ledger_before = hi.hot_index_diagnostics()
-    json.dumps(hi.hot_index_snapshot())
-    assert hi.hot_index_diagnostics() == ledger_before, "读一眼前后必须全等"
-    assert store.calls == [], store.calls
-    json.dumps(hi.hot_index_snapshot())
+def test_reading_the_snapshot_is_side_effect_free(off, monkeypatch):
+    """读有内容的进程内观测块，不能改变计数、尝试连接 PG 或破坏 JSON。"""
+    index = hi.HotSetIndex(clock=lambda: 100.0)
+    monkeypatch.setattr(hi, "_HOT_INDEX", index)
+    rows = [("a.txt_0", "住宿费标准", {"filename": "a.txt"}, [1.0, 0.0])]
+    assert index.populate(rows, scope_key=("pgvector", "r79", 2, "v1"))["resident"] == 1
+
+    connections = []
+
+    def forbidden(*args, **kwargs):
+        connections.append("PGVector")
+        raise AssertionError("读取热集快照时尝试连接数据库")
+
+    monkeypatch.setattr(pg_store, "open_connection", forbidden)
+    before = hi.hot_index_diagnostics(), index.state()
+    snapshot = hi.hot_index_snapshot()
+
+    assert snapshot["resident_chunks"] == 1
+    assert json.loads(json.dumps(snapshot)) == snapshot
+    assert (hi.hot_index_diagnostics(), index.state()) == before
+    assert connections == []
 
 
 def test_the_snapshot_reports_the_real_switch_states(monkeypatch):

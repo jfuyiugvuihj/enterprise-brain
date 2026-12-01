@@ -12,6 +12,7 @@ import json
 
 import pytest
 from fastapi import UploadFile
+from test_alert_scan_scope import alert_pg
 
 
 CHUNK_COLUMNS = (
@@ -663,6 +664,71 @@ def test_upload_answers_index_publish_failed_when_the_registry_refuses_to_publis
     assert database.chunk_rows() == []
     assert database.version_rows() == []
     assert publisher._current_id("document:policy.txt") is None
+
+
+def test_failed_reupload_keeps_the_published_document_in_postgres(monkeypatch, tmp_path, alert_pg):
+    from urllib.parse import quote
+
+    from app.agents import tools
+    from app.api.v1 import chat
+    from app.documents import catalog
+    from app.rag import retriever as retrieval
+    from app.rag.indexing import IndexPublisher, IndexRegistry, PostgresIndexStore
+
+    with alert_pg() as connection:
+        info = connection.info
+        monkeypatch.setenv("DATABASE_URL",
+            f"postgresql://{quote(info.user, safe='')}:{quote(info.password, safe='')}"
+            f"@{info.host}:{info.port}/{info.dbname}")
+    monkeypatch.setenv("EMBEDDING_MODEL", "isolated-alert-test")
+    monkeypatch.setenv("EMBEDDING_DIMENSION", "8")
+    monkeypatch.setattr(retrieval, "EMBEDDING_DIM", 8)
+    monkeypatch.setattr(retrieval.OllamaEmbeddings, "_call_api", lambda *args: [1.0, *([0.0] * 7)])
+    vector = retrieval.DocumentRetriever()
+    publisher = IndexPublisher(IndexRegistry(tmp_path / "index.json"), PostgresIndexStore(connection_factory=alert_pg))
+    monkeypatch.setattr(chat, "retriever", vector)
+    monkeypatch.setattr(chat, "index_publisher", lambda: publisher)
+    monkeypatch.setattr(chat, "DOCUMENTS_DIR", str(tmp_path))
+    monkeypatch.setattr(chat, "catalog_database_available", lambda: True)
+    monkeypatch.setattr(chat, "_sess_conn", alert_pg)
+    monkeypatch.setattr(catalog, "DOCUMENTS_DIR", str(tmp_path))
+    monkeypatch.setattr(catalog, "_database_available", lambda: True)
+    monkeypatch.setattr(catalog, "_conn", alert_pg)
+    monkeypatch.setattr(tools, "rebuild_bm25", lambda: None)
+
+    client = _client(chat, _principal())
+    assert _upload(client).status_code == 200
+    old_version = catalog.latest_document_version("policy.txt")
+    old_chunks = vector.document_chunks("policy.txt")
+    assert old_chunks and old_version["version"] == 1
+    existing_files = {file.name for file in tmp_path.glob("*.txt")}
+    real_publish = publisher.registry.publish
+
+    def refuse(version):
+        raise RuntimeError("cannot publish the replacement")
+
+    monkeypatch.setattr(publisher.registry, "publish", refuse)
+    response = _upload(client, b"changed content: a new allowance of 42 dollars")
+
+    assert response.status_code == 500
+    assert response.json()["detail"]["code"] == "index_publish_failed"
+    assert catalog.latest_document_version("policy.txt")["version"] == 1
+    assert vector.document_chunks("policy.txt") == old_chunks
+    assert {file.name for file in tmp_path.glob("*.txt")} == existing_files
+
+    monkeypatch.setattr(publisher.registry, "publish", real_publish)
+    with monkeypatch.context() as stale_catalog:
+        stale_catalog.setattr(chat, "latest_document_version", lambda filename: None)
+        concurrent = _upload(client, b"another document with the same name")
+    assert concurrent.status_code == 500
+    assert concurrent.json()["detail"]["details"]["stage"] == "catalog"
+    assert vector.document_chunks("policy.txt") == old_chunks
+
+    replacement = b"verified replacement content for the policy"
+    assert _upload(client, replacement).status_code == 200
+    assert catalog.latest_document_version("policy.txt")["version"] == 2
+    assert _upload(client, replacement).json()["status"] == "skipped"
+    assert catalog.latest_document_version("policy.txt")["version"] == 2
 
 
 # ------------------------------------------------------------------ retirement

@@ -68,6 +68,8 @@ class _FakeCluster:
 
     def run(self, command, **kwargs) -> subprocess.CompletedProcess:
         tool = command[0]
+        if tool == "pg_restore" and list(command[1:]) == ["--version"]:
+            return subprocess.CompletedProcess(list(command), 0, "pg_restore (PostgreSQL) 16.10\n", "")
         if tool == "pg_restore":
             self.events.append("pg_restore")
             # 这一句就是本单的病灶：对象与行都回来了，pg_db_role_setting 的行一枚都不在归档里。
@@ -87,6 +89,9 @@ class _FakeCluster:
                 self._apply(kwargs.get("input") or "", database)
             return subprocess.CompletedProcess(list(command), 0, "", "")
         statement = command[command.index("--command") + 1]
+        if statement.strip() == "SELECT current_setting('server_version_num')":
+            self.events.append("version_preflight")
+            return subprocess.CompletedProcess(list(command), 0, "160010\n", "")
         self.statements.append(statement)
         self.events.append("read")
         answer = self._answer(statement, database)
@@ -161,7 +166,7 @@ def test_the_cli_applies_the_pair_after_pg_restore_and_before_any_reconcile(
 
     assert rc == 0, captured.out + captured.err
     order = [event for event in cluster.events if event != "read"]
-    assert order == ["pg_restore", "globals_apply"], order
+    assert order == ["version_preflight", "pg_restore", "globals_apply"], order
     assert cluster.events.index("globals_apply") < cluster.events.index("read"), (
         "对账的第一枚读数赶在施加之前：那比的是没施加过的库")
     assert cluster.session[DIMENSION_GUC] == "768"

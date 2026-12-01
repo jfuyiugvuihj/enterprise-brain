@@ -375,27 +375,24 @@ def _drive_approve(principal, *, approved: bool = True) -> str:
 def _round(offline, *, ask_stream=None, approve_chunks=None, approved: bool = True) -> dict:
     """跑一整轮跨批准闸（或只跑批准腿），交回两条腿的字面、屏上此刻的字与本轮交付的正文。
 
-    会话历史按**行索引**取：``base`` 之前是上一题留下的行，``base`` 这一行由挂起轮写、
-    ``base + 1`` 这一行由批准轮写。这样同一枚夹具里连跑两轮（D 组的对照）也不会串账。
+    先记下挂起轮实际保存的正文。批准后从同一用户轮读回保存的内容。
     """
     rows = chat._MEM_SESSION_MESSAGES.setdefault(SESSION_ID, [])
     base = len(rows)
     offline["set_streams"](ask_stream or _parked_leg_without_body(),
                            _approve_leg(*(approve_chunks or [])))
     ask_body = ""
+    on_screen = ""
     if ask_stream is not None:
         ask_body = _drive_ask(offline["principal"])
+        on_screen = rows[-1]["content"]
         offline["flag"]["pending"] = None
     approve_body = _drive_approve(offline["principal"], approved=approved)
-    # 按**角色**取行而不是按索引：挂起轮那发 /ask 写两行（user 问 + assistant 答），批准轮
-    # 只补一行 assistant 答。屏上此刻的字＝本轮之前那一条 assistant 行，交付＝最后一条。
     written = [str(row.get("content") or "") for row in rows[base:]
                if str(row.get("role") or "") == "assistant"]
-    expected_rows = 2 if ask_stream is not None else 1
-    assert len(written) == expected_rows, (expected_rows, len(written))
+    assert len(written) == 1, written
     return {"ask": ask_body, "approve": approve_body,
-            "on_screen": written[0] if ask_stream is not None else "",
-            "delivered": written[-1],
+            "on_screen": on_screen, "delivered": written[0],
             "rows": [dict(row) for row in rows[base:]]}
 
 
@@ -677,7 +674,7 @@ def test_b6_the_run9_chart_01_body_is_a_marker_and_today_ends_in_a_named_failure
     assert "request.failed" in names and "error" not in names, names
     failed = [payload for name, payload in _wire(turn["approve"]) if name == "request.failed"]
     assert failed[0]["data"]["error_code"] == "no_answer_produced", failed[0]
-    assert cells["on_screen"] == PARK_TEXT and cells["delivered"] == "", cells
+    assert cells["on_screen"] == PARK_TEXT and cells["delivered"] == PARK_TEXT, cells
     assert cells["screen"]["content"] == PARK_TEXT, cells           # 屏上没被改写
     assert cells["arms"] == 0, cells                                # 也没有凭空武装
 

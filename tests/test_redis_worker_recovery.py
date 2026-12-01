@@ -16,20 +16,24 @@ import socket
 import subprocess
 import sys
 import time
+from contextlib import contextmanager
 from typing import Iterator
+from uuid import uuid4
 
 import pytest
 import redis
 
 from app.common.reliable_queue import connect_reliable_queue
+from app.agents.contracts import Principal
 
 ROOT = Path(__file__).resolve().parents[1]
 REDIS_BIN = os.getenv("EB_REDIS_ACCEPTANCE_BIN", "").strip()
+REDIS_DOCKER = os.getenv("EB_REDIS_ACCEPTANCE_DOCKER") == "1"
 DRIVER = Path(__file__).resolve().parent / "_redis_worker_driver.py"
 
 pytestmark = pytest.mark.skipif(
-    not REDIS_BIN,
-    reason="set EB_REDIS_ACCEPTANCE_BIN to run the authenticated Redis acceptance",
+    not (REDIS_BIN or REDIS_DOCKER),
+    reason="set EB_REDIS_ACCEPTANCE_BIN or EB_REDIS_ACCEPTANCE_DOCKER to test Redis recovery",
 )
 
 
@@ -43,17 +47,14 @@ def _members(client, key: str) -> list[str]:
     return [item.decode() if isinstance(item, bytes) else str(item) for item in client.lrange(key, 0, -1)]
 
 
-@pytest.fixture(scope="module")
-def redis_url(tmp_path_factory) -> Iterator[str]:
-    directory = tmp_path_factory.mktemp("redis-acceptance")
-    port = _free_port()
-    password = secrets.token_urlsafe(24)
-    config = directory / "acceptance.conf"
+@contextmanager
+def _redis_server(config: Path, password: str) -> Iterator[int]:
+    listen_port = 6379 if REDIS_DOCKER else _free_port()
     config.write_text(
         "\n".join(
             [
-                "port " + str(port),
-                "bind 127.0.0.1",
+                "port " + str(listen_port),
+                "bind " + ("0.0.0.0" if REDIS_DOCKER else "127.0.0.1"),
                 "requirepass " + password,
                 'save ""',
                 "appendonly no",
@@ -64,35 +65,55 @@ def redis_url(tmp_path_factory) -> Iterator[str]:
         + "\n",
         encoding="utf-8",
     )
-    process = subprocess.Popen([REDIS_BIN, str(config)], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-    url = "redis://:" + password + "@127.0.0.1:" + str(port) + "/0"
-    client = redis.Redis.from_url(url, socket_connect_timeout=1)
-    deadline = time.time() + 30
-    while True:
-        try:
-            client.ping()
-            break
-        except Exception:
-            if time.time() > deadline or process.poll() is not None:
-                process.kill()
-                raise RuntimeError("the acceptance Redis instance never became reachable")
-            time.sleep(0.2)
-
-    anonymous = redis.Redis(host="127.0.0.1", port=port, socket_connect_timeout=1)
-    with pytest.raises(redis.AuthenticationError):
-        anonymous.ping()
-
     try:
-        yield url
+        if REDIS_DOCKER:
+            name = "eb-redis-accept-" + uuid4().hex[:12]
+            subprocess.run(["docker", "run", "--detach", "--rm", "--pull=never", "--name", name,
+                            "--publish", "127.0.0.1::6379", "--mount",
+                            f"type=bind,source={config.resolve()},target=/acceptance.conf,readonly",
+                            "redis:7-alpine", "redis-server", "/acceptance.conf"],
+                           capture_output=True, timeout=40, check=True)
+            try:
+                binding = subprocess.check_output(["docker", "port", name, "6379/tcp"],
+                                                  text=True, timeout=10).strip()
+                yield int(binding.rsplit(":", 1)[1])
+            finally:
+                subprocess.run(["docker", "rm", "--force", name], capture_output=True,
+                               timeout=30, check=True)
+        else:
+            process = subprocess.Popen([REDIS_BIN, str(config)], stdout=subprocess.DEVNULL,
+                                       stderr=subprocess.DEVNULL)
+            try:
+                yield listen_port
+            finally:
+                if process.poll() is None:
+                    process.kill()
+                process.wait(timeout=10)
     finally:
-        try:
-            client.shutdown(now=True, save=False)
-        except Exception:
-            pass
-        if process.poll() is None:
-            process.kill()
-        process.wait(timeout=10)
         config.unlink(missing_ok=True)
+
+
+@pytest.fixture(scope="module")
+def redis_url(tmp_path_factory) -> Iterator[str]:
+    config = tmp_path_factory.mktemp("redis-acceptance") / "acceptance.conf"
+    password = secrets.token_urlsafe(24)
+    with _redis_server(config, password) as port:
+        url = f"redis://:{password}@127.0.0.1:{port}/0"
+        client = redis.Redis.from_url(url, socket_connect_timeout=1)
+        deadline = time.monotonic() + 30
+        while True:
+            try:
+                client.ping()
+                break
+            except redis.ConnectionError:
+                if time.monotonic() > deadline:
+                    raise RuntimeError("the acceptance Redis instance never became reachable")
+                time.sleep(0.2)
+
+        anonymous = redis.Redis(host="127.0.0.1", port=port, socket_connect_timeout=1)
+        with pytest.raises(redis.AuthenticationError):
+            anonymous.ping()
+        yield url
 
 
 class WorkerHarness:
@@ -106,6 +127,7 @@ class WorkerHarness:
         self.env.update(
             {
                 "REDIS_URL": redis_url,
+                "APP_ENV": "development",
                 "PERSISTENCE_BACKEND": "json",
                 "PERSISTENCE_FALLBACK_PATH": str(tmp_path / "persistence.json"),
                 "TRACE_STORE_PATH": str(tmp_path / "trace.jsonl"),
@@ -121,8 +143,8 @@ class WorkerHarness:
         return [sys.executable, str(DRIVER), "--mode", mode, *self.args]
 
     def launch(self, mode: str):
-        handle = self.log.open("w", encoding="utf-8")
-        return subprocess.Popen(self._command(mode), cwd=str(ROOT), env=self.env, stdout=handle, stderr=subprocess.STDOUT)
+        with self.log.open("w", encoding="utf-8") as handle:
+            return subprocess.Popen(self._command(mode), cwd=str(ROOT), env=self.env, stdout=handle, stderr=subprocess.STDOUT)
 
     def run(self, mode: str, timeout: float = 180.0) -> subprocess.CompletedProcess:
         result = subprocess.run(
@@ -159,7 +181,9 @@ def _harness(redis_url, tmp_path, name, *, lease_seconds=10, max_attempts=2) -> 
 def _task(harness: WorkerHarness, *, principal=True, **payload) -> str:
     body = {"message": "acceptance task " + harness.name}
     if principal:
-        body["principal"] = {"user_id": "owner-" + harness.name.split(":")[-1]}
+        owner = "owner-" + harness.name.split(":")[-1]
+        body["principal"] = Principal.from_user({"id": owner, "username": owner, "role": "staff",
+                                                "department": "finance"}).model_dump(mode="json")
     body.update(payload)
     return harness.queue.enqueue(body, idempotency_key="idem-" + harness.name).request_id
 
@@ -194,11 +218,13 @@ def test_repeated_failures_retry_then_land_in_the_dead_letter_list(redis_url, tm
 
     harness.run("fail")
     assert harness.queue.status(request_id) == "queued"
-    assert harness.queue.failure(request_id)["last_error"] == "acceptance: injected model boundary failure"
+    assert harness.queue.failure(request_id)["last_error"] == "internal_error"
+    assert "acceptance: injected model boundary failure" in harness._log_text()
     assert harness.queue.result(request_id) is None
 
     harness.run("fail")
     assert harness.queue.status(request_id) == "dead"
+    assert harness.queue.failure(request_id)["last_error"] == "internal_error"
     assert request_id in _members(harness.queue.redis, harness.queue.dead_key)
     assert harness.queue.result(request_id) is None
     assert _members(harness.queue.redis, harness.queue.pending_key) == []
@@ -230,7 +256,7 @@ def test_anonymous_task_is_refused_without_publishing_a_conclusion(redis_url, tm
 
     harness.run("succeed")
 
-    assert harness.queue.status(request_id) == "queued"
+    assert harness.queue.status(request_id) == "dead"
     assert harness.queue.result(request_id) is None
     assert harness.queue.failure(request_id) == {
         "attempts": 1,

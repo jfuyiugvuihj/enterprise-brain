@@ -22,12 +22,14 @@ from __future__ import annotations
 
 from pathlib import Path
 from typing import get_args
+from uuid import uuid4
 
 import pytest
 
 from app.agents import evidence, tools
-from app.agents.contracts import ErrorEnvelope
+from app.agents.contracts import ErrorEnvelope, Principal
 from app.common import rbac
+from tests.test_alert_scan_scope import alert_pg
 
 _REPOSITORY = Path(__file__).resolve().parents[1]
 
@@ -89,17 +91,27 @@ def _canonical(config: dict, answer: str):
 
 
 def _files(monkeypatch, tmp_path, *specs: tuple[str, str]) -> None:
+    from app.storage.datasets import dataset_registry
+
+    owner = Principal.from_user({"id": "7", "username": "tester", "role": "manager", "department": "sales"})
     resolved = []
     for filename, body in specs:
-        path = tmp_path / filename
+        path = tmp_path / f"{uuid4().hex}-{filename}"
         path.write_text(body, encoding="utf-8")
+        dataset_registry.register(path, filename=filename, principal=owner)
         resolved.append((filename, str(path)))
     monkeypatch.setattr(tools, "_authorized_dataset_files", lambda config: (resolved, None))
 
 
 @pytest.fixture(autouse=True)
-def _offline(monkeypatch):
+def _offline(monkeypatch, tmp_path, alert_pg):
     """宿主 shell 里残留的灰度开关不许参与本文件的判定；模型一律不许被叫。"""
+    from app.storage import calculations, datasets
+    from app.storage.persistence import PostgresPersistenceAdapter
+
+    registry = datasets.DatasetRegistry(tmp_path, store=datasets.PostgresDatasetTableStore(connection_factory=alert_pg))
+    monkeypatch.setattr(datasets, "dataset_registry", registry)
+    monkeypatch.setattr(calculations, "calculation_storage", calculations.CalculationStorage(PostgresPersistenceAdapter(alert_pg)))
     monkeypatch.delenv(rbac.ROW_DEPARTMENT_SCOPE_ENV, raising=False)
 
     def _never_call_the_model(df, query):
@@ -282,9 +294,14 @@ def test_a_frame_cleared_by_another_dimension_is_not_reported_as_a_block(monkeyp
 
 def test_a_file_that_cannot_be_read_gets_no_row_scope_code(monkeypatch, tmp_path):
     """读都读不出来的文件不是行级口径的账：本层不编码，也不许凭空造一个失败终态。"""
-    missing = tmp_path / "gone.csv"
+    _files(monkeypatch, tmp_path, ("gone.csv", HEADER))
+    from app.tools import excel
+
+    def unreadable(*args, **kwargs):
+        raise FileNotFoundError("file disappeared after resolving its registered version")
+
+    monkeypatch.setattr(excel, "load_excel", unreadable)
     config = _config()
-    monkeypatch.setattr(tools, "_authorized_dataset_files", lambda cfg: ([("gone.csv", str(missing))], None))
 
     answer = tools._query_data("金额合计", config)
 

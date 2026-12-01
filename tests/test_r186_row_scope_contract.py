@@ -178,7 +178,11 @@ def _restricted_shape(tree: ast.Module, restricted_tree: ast.Module) -> dict:
         与本腿那句模板常量原样递给 builder；
       · 句子按字节从 ``DATA_FILE_TEMPLATE`` 常量读出（改前从 f-string 的常量段复原）。
     """
-    fn = _function(tree, "list_data_files")
+    route = _function(tree, "list_data_files")
+    calls = [node for node in ast.walk(route) if isinstance(node, ast.Call)
+             and ast.unparse(node.func) == "asyncio.to_thread"]
+    assert len(calls) == 1 and isinstance(calls[0].args[0], ast.Name)
+    fn = _function(tree, calls[0].args[0].id)
     assigns = _subscript_targets(fn, "result")
     assert "restricted" in assigns, "目录里那枚 result[`restricted`] 构形处不见了"
     call = assigns["restricted"]

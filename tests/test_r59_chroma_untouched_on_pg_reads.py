@@ -24,6 +24,7 @@ ANN（`ef_search` 恒 100、近重复吃光候选预算、零 compaction）仍�
 
 import ast
 import pathlib
+import sys
 
 import pytest
 
@@ -37,7 +38,8 @@ DIM = 4
 QUERY = [0.5] * DIM
 WHERE_ADMIN = {"classification": {"$in": [1, 2, 3]}}
 
-ROWS = [("a.txt_0", "住宿费标准是每晚500元。", "a.txt", 0, 2, "研发中心", 1.25)]
+ROWS = [("a.txt_0", "住宿费标准是每晚500元。", "a.txt", 0, 2, "研发中心",
+         "private", "v1", "expense-policy-hash", 1.25)]
 
 #: 读函数里一个都不许出现的名字。构造句柄与"取/建集合"都在内——切读态的读路径拿到
 #: collection 的那一瞬间，就已经在问旧引擎了，不管后面问不问。
@@ -82,8 +84,10 @@ class _PgDouble:
             return _Result(scalar=self.scope_row)
         if "pg_attribute" in statement:
             return _Result(scalar=self.column_type)
-        if "FROM " + pg_store.DEFAULT_VECTOR_TABLE in statement:
-            return _Result(rows=self.rows)
+        if "ORDER BY embedding" in statement:
+            return _Result(rows=self.rows[:params[-1]])
+        if statement == pg_store._READ_CORPUS_SQL:
+            return _Result(rows=[row[:-1] for row in self.rows])
         raise AssertionError("假连接收到没准备好的语句：" + statement)
 
     def search_statements(self):
@@ -91,8 +95,7 @@ class _PgDouble:
 
     def corpus_statements(self):
         return [item for item in self.statements
-                if "ORDER BY embedding" not in item[0] and "vector_scope" not in item[0]
-                and "pg_attribute" not in item[0]]
+                if item[0] == pg_store._READ_CORPUS_SQL]
 
     def commit(self):
         pass
@@ -143,28 +146,27 @@ class _PoisonedChromadb:
         self._refuse("Client")
 
 
-def _switched_retriever(tmp_path, monkeypatch, rows=None):
+def _switched_retriever(monkeypatch, rows=None):
     double = _PgDouble(rows=rows)
     monkeypatch.setattr(pg_store, "_connect", lambda url, factory: double)
-    monkeypatch.setenv(pg_store.DUAL_WRITE_ENV, "on")
-    monkeypatch.setenv(rt.ACTIVITY_PRIOR_ENV, "off")
     monkeypatch.setattr(indexing, "INDEX_BACKEND", indexing.PGVECTOR_BACKEND)
     monkeypatch.delenv(indexing.INDEX_BACKEND_ENV, raising=False)
     pg_store.reset_vector_read_diagnostics()
     rt.reset_search_shape()
-    instance = DocumentRetriever(str(tmp_path / "chroma"))
+    instance = DocumentRetriever(activity_prior=lambda: {}, engagement_prior=lambda: {})
     monkeypatch.setattr(instance.embedding, "embed_query", lambda text: list(QUERY))
-    instance.collection = _Handle()
     return instance, double
 
 
 # --------------------------------------------------------------- 语义腿：不构造、不调用
 
 
-def test_switched_reads_construct_no_chroma_client(tmp_path, monkeypatch):
-    """判据①第一层：读这一问的全过程里，一次句柄构造都没有（构造=当场抛，不是计数）。"""
-    retriever, _double = _switched_retriever(tmp_path, monkeypatch)
-    monkeypatch.setattr(rt, "chromadb", _PoisonedChromadb())
+def test_switched_reads_construct_no_chroma_client(monkeypatch):
+    """构造检索器及读取正文期间都不得构造 Chroma 客户端。"""
+    retired = _PoisonedChromadb()
+    monkeypatch.setitem(sys.modules, "chromadb", retired)
+    monkeypatch.setattr(rt, "chromadb", retired, raising=False)
+    retriever, _double = _switched_retriever(monkeypatch)
 
     hits = retriever.search("住宿费", k=5, where=WHERE_ADMIN)
 
@@ -172,18 +174,17 @@ def test_switched_reads_construct_no_chroma_client(tmp_path, monkeypatch):
     assert hits[0]["retrieval_mode"] == DocumentRetriever.MODE_SEMANTIC
 
 
-def test_switched_reads_ask_the_legacy_handle_nothing(tmp_path, monkeypatch):
-    """判据①第二层：PG 答了行，旧引擎的句柄上 `query()` 与 `get()` 都是零次。
+def test_switched_reads_ask_the_legacy_handle_nothing(monkeypatch):
+    """语义检索已有结果时只读一次 PG 排名，不触发关键词回退。"""
+    retriever, double = _switched_retriever(monkeypatch)
+    assert isinstance(retriever.collection, pg_store.PgVectorCollection)
+    def unexpected_fallback(*args, **kwargs):
+        pytest.fail("PG 排名返回了正文，不应再扫描关键词")
 
-    `answered_by == pgvector` 只证明"有人自称答了"，证明不了没人被问过；所以这里两笔都要
-    现取：计数为零，且发出的 SQL 恰好一条。
-    """
-    retriever, double = _switched_retriever(tmp_path, monkeypatch)
+    monkeypatch.setattr(retriever.collection, "get", unexpected_fallback)
+    hits = retriever.search("住宿费", k=5, where=WHERE_ADMIN)
 
-    retriever.search("住宿费", k=5, where=WHERE_ADMIN)
-
-    assert retriever.collection.queries == []
-    assert retriever.collection.gets == []
+    assert [hit["source"] for hit in hits] == ["a.txt"]
     assert len(double.search_statements()) == 1
     assert rt.search_shape_diagnostics()["last"]["answered_by"] == (
         rt.RETRIEVAL_SERVER_PGVECTOR)
@@ -192,17 +193,19 @@ def test_switched_reads_ask_the_legacy_handle_nothing(tmp_path, monkeypatch):
 @pytest.mark.parametrize("where", [None, WHERE_ADMIN,
                                    {"$and": [WHERE_ADMIN,
                                              {"department": {"$in": ["研发中心"]}}]}])
-def test_every_legal_scope_shape_reaches_pg_without_the_legacy_handle(tmp_path, monkeypatch,
-                                                                     where):
+def test_every_legal_scope_shape_reaches_pg_without_the_legacy_handle(monkeypatch, where):
     """三份合法谓词形状：都真的下推到 SQL，且都没碰旧句柄（不是"没带谓词所以没读 PG"）。"""
-    retriever, double = _switched_retriever(tmp_path, monkeypatch)
+    retriever, double = _switched_retriever(monkeypatch)
 
     hits = retriever.search("住宿费", k=5, where=where)
 
-    assert hits
-    sql, params = double.search_statements()[-1]
+    assert [hit["source"] for hit in hits] == ["a.txt"]
+    [(sql, params)] = double.search_statements()
     assert ("WHERE" in sql) == bool(where), sql
-    assert retriever.collection.queries == []
+    if where:
+        assert [1, 2, 3] in params
+    if where and "$and" in where:
+        assert ["研发中心"] in params
 
 
 def test_no_read_function_asks_the_retiring_engine_for_a_handle():

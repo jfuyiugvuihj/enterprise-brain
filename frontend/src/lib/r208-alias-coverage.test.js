@@ -15,10 +15,9 @@
  *   丙 调用点 —— 队列那条腿的五枚拒绝出口逐枚从 app/api/v1/chat.py 抠出来，四枚别名的
  *       emitter 逐枚与后端登记册 tests/test_error_code_vocabulary.py 对平，policy.py 里
  *       那几行 _decision(False, ...) 的 raise 处逐枚数得出来。这才是「谁可能发出这个 code」。
- * 真源一律 git show HEAD:<path>，与本目录 errcodes.test.js:38-52 同一口径：工作树可以停在
- * 分支点，也可以被同机另一枚 Agent 弄脏，object DB 里那一份才是本件钉的那一份。
+ * 从同一份检出读取前后端，覆盖提交前的错误码和队列行为变更。
  */
-import { execFileSync } from 'node:child_process'
+import { readFileSync } from 'node:fs'
 import { describe, expect, it } from 'vitest'
 import {
   LEGACY_ALIASES,
@@ -29,13 +28,8 @@ import {
 } from './errcodes'
 
 function show(path) {
-  let text
-  try {
-    text = execFileSync('git', ['show', 'HEAD:' + path], { encoding: 'utf8', maxBuffer: 32 * 1024 * 1024 })
-  } catch (cause) {
-    throw new Error('读不到真源 HEAD:' + path + '（git show 失败：' + cause.message + '）')
-  }
-  if (typeof text !== 'string' || !text.trim()) throw new Error('git show HEAD:' + path + ' 返回空内容')
+  const text = readFileSync(new URL('../../../' + path, import.meta.url), 'utf8')
+  if (!text.trim()) throw new Error(path + ' 返回空内容')
   return text.replace(/\r\n/g, '\n')
 }
 
@@ -56,13 +50,19 @@ function stopperCodes(source) {
 const CELLS = stopperCodes(panel)
 const CELL_SET = new Set(CELLS)
 
-/** R208 立案时钉住的交叉集：四枚，一枚不多一枚不少。 */
-const FOLDED_INTO_CELLS = [
+const POLICY_ALIASES = [
   'clearance_insufficient',
   'department_scope_denied',
   'resource_scope_invalid',
   'resource_scope_missing',
 ]
+const FOLDED_INTO_CELLS = [
+  ...POLICY_ALIASES,
+  'classification_change_requires_admin',
+  'classification_change_requires_management',
+  'dataset_scope_requires_management',
+  'owner_mismatch',
+].sort()
 
 /** 别名表里有哪些码名折进了名单某一格。 */
 function foldedIntoCells(table, cells) {
@@ -111,7 +111,7 @@ function httpError(status, detail) {
 }
 
 describe('甲 · R208 判据① 覆盖面：别名表 × 停表名单的交叉集', () => {
-  it('交叉集逐枚在册：四枚，多一枚即红', () => {
+  it('交叉集所有别名均须显式登记', () => {
     expect(CELLS).toEqual([
       'resource_not_found',
       'permission_denied',
@@ -210,7 +210,8 @@ describe('丙 · 调用点：谁可能发出这一格的 code（全清单，不�
 
   it('policy.py 那两枚原因码的判定处逐枚数得出来（origin 不在注释里）', () => {
     expect([...policy.matchAll(/_decision\(False, "resource_scope_missing"\)/g)]).toHaveLength(4)
-    expect([...policy.matchAll(/_decision\(False, "resource_scope_invalid"\)/g)]).toHaveLength(1)
+    expect(policy).toMatch(/if classification is None:\s*return _decision\(False, "resource_scope_invalid"\)/)
+    expect(policy).toMatch(/if classification < 1:\s*return _decision\(False, "resource_scope_invalid"\)/)
     expect(policy).toMatch(/def authorization_decision\(/)
   })
 
@@ -220,9 +221,11 @@ describe('丙 · 调用点：谁可能发出这一格的 code（全清单，不�
     const fromBackend = Object.keys(register).filter((name) => CELL_SET.has(register[name].foldsInto)).sort()
     expect(fromBackend).toEqual(FOLDED_INTO_CELLS)
     expect(fromBackend).toEqual(foldedIntoCells(LEGACY_ALIASES, CELL_SET))
-    for (const name of FOLDED_INTO_CELLS) {
+    for (const name of POLICY_ALIASES) {
       expect(register[name].emitter, name).toBe('app/common/policy.py::authorization_decision')
-      expect(register[name].emitter, name + ' 必须是位锚不是裸行号').toMatch(/\.py::/)
+    }
+    for (const name of FOLDED_INTO_CELLS) {
+      expect(register[name].emitter, name).toMatch(/\.py::/)
     }
   })
 

@@ -30,6 +30,7 @@ from tests.test_approve_canonical_events import (
     drive_approve,
     drive_ask,
     events,
+    memory_ledger,
     payload_of,
 )
 

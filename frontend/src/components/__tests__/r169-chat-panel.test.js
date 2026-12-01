@@ -340,6 +340,28 @@ describe('R169 Q3 · 取消是两步，且四种结果四张脸（跑真 request
     expect(messages.value[0].content, '没停掉任何东西就不该改口说这一轮被中断').toBe('已经有半截正文。')
   })
 
+  it('同一会话上一轮迟到的取消回执不会中断新回答', async () => {
+    installDomStubs()
+    const b = await mountPanel()
+    activeId.value = 'r169-next-answer'
+    let reply
+    authedFetch.mockImplementationOnce(() => new Promise(resolve => { reply = resolve }))
+    beginStream()
+    const oldCancellation = b.confirmCancel()
+    endStream()
+    const next = beginStream()
+    messages.value = [{ role: 'assistant', content: '', mid: 'new-round' }]
+    try {
+      reply(jsonResponse({ cancelled: true }))
+      await oldCancellation
+      expect(next.aborted).toBe(false)
+      expect(loading.value).toBe(true)
+      expect(messages.value[0].content).toBe('')
+    } finally {
+      endStream()
+    }
+  })
+
   it('200 但响应里没有 cancelled 这一格：只能承认「无法确认」，不替后端宣布停没停', async () => {
     installDomStubs()
     const b = await mountPanel()

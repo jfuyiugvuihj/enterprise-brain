@@ -1007,7 +1007,7 @@ def test_the_lie_is_specific_to_the_missing_grant_and_does_not_follow_a_granted_
     Grant the same application one department and the same route answers 200 out of the same
     stub: what produced the 503 was the empty scope, not a broken seam.
     """
-    index = _install_index(monkeypatch, hits=STANDARD_CHUNKS)
+    index = _install_index(monkeypatch, hits=STANDARD_CHUNKS[:1])
     granted = _register(departments=[CALLER_DEPARTMENT])
 
     response = _preview(_body(), app_info=granted)

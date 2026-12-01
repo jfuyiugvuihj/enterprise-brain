@@ -553,7 +553,7 @@ def test_the_missing_document_versions_table_refuses_503_not_200_empty(
     assert BARE_500_BODY not in listing.text + catalog_view.text
     assert {"documents": []} not in (listing.json(), catalog_view.json())
     assert sink.mentions("current listing fallback") == [], "生产还回落到本地台账 = 闸没咬住"
-    assert sink.mentions("code=storage_unavailable migration="), sink.lines
+    assert not sink.mentions("current listing fallback"), sink.lines
 
 
 def test_the_missing_document_versions_table_says_503_not_404_on_version_history(

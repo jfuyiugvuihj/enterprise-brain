@@ -315,11 +315,18 @@ class SimplePiece:
         self.worker = worker
 
 
+def _leased_request(queue):
+    message = queue.enqueue({}, "r558-piece-test")
+    assert queue.reserve().request_id == message.request_id
+    assert queue.owns_execution(message.request_id)
+    return message.request_id
+
+
 def _direct_ledger(monkeypatch, name, **kwargs):
     """把账本直接接在真队列上：上限那一族要按可控的片数问，不能靠一篇报告碰运气。"""
     queue = ReliableQueue(FakeRedis(), name="r558-" + name, lease_seconds=30)
     monkeypatch.setattr(FakeRedis, "expire", _record_expire, raising=False)
-    request_id = "req-" + name
+    request_id = _leased_request(queue)
     ledger = queue_worker.ReportLanePieceLedger(
         request_id,
         publisher=lambda batch: queue.append_piece_batch(request_id, batch),
@@ -395,7 +402,7 @@ def test_a_retried_flush_never_shows_the_client_the_same_characters_twice(monkey
     """连接抖动让同一批重发：表里可以有两行同序号，读数必须按序号去重，字不许翻倍。"""
     queue = ReliableQueue(FakeRedis(), name="r558-retry", lease_seconds=30)
     monkeypatch.setattr(FakeRedis, "expire", _record_expire, raising=False)
-    request_id = "req-r558-retry"
+    request_id = _leased_request(queue)
     batch = {
         "schema": PIECE_BATCH_SCHEMA,
         "seq": 1,
@@ -414,7 +421,7 @@ def test_a_retried_flush_never_shows_the_client_the_same_characters_twice(monkey
 
     # 后半段另起一枚键：前半段已经往同一张表里放过两行，复用就会把「表里该有一批」读成三批。
     again = ReliableQueue(FakeRedis(), name="r558-retry-ledger", lease_seconds=30)
-    again_id = "req-r558-retry-ledger"
+    again_id = _leased_request(again)
     fails = {"left": 1}
 
     def _flaky(published):
@@ -476,7 +483,8 @@ def test_a_broken_cursor_is_tolerated_instead_of_becoming_a_new_error_code(monke
     ctx = _install_worker(monkeypatch, tmp_path, name="r558-cursor")
     _install_readouts(monkeypatch, ctx)
     request_id = _request_id(ctx)
-    ctx.queue.append_piece_batch(
+    assert ctx.queue.reserve().request_id == request_id
+    assert ctx.queue.append_piece_batch(
         request_id,
         {
             "schema": PIECE_BATCH_SCHEMA,
@@ -489,7 +497,6 @@ def test_a_broken_cursor_is_tolerated_instead_of_becoming_a_new_error_code(monke
             "truncated": 0,
         },
     )
-    ctx.queue.redis.set(ctx.queue._status_key(request_id), "processing")
     for junk in ("abc", "-3", "", "999999"):
         body = _ask(monkeypatch, ctx, since=junk)
         assert body["status"] == "processing", body
