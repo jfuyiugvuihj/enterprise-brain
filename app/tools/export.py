@@ -289,6 +289,9 @@ def generate_pdf_report(title: str, sections: list[dict], chart_paths: list[str]
         t = sec.get("type", "text")
 
         if t == "heading":
+            following = sections[index + 1] if index + 1 < len(sections) else {}
+            if following.get("type") == "chart_slot" and following.get("omit_if_empty"):
+                continue
             keep = int(sec.get('keep_with_next') or 0)
             if keep:
                 before_page, before_y = pdf.page_no(), pdf.get_y()
@@ -304,7 +307,6 @@ def generate_pdf_report(title: str, sections: list[dict], chart_paths: list[str]
                     block_height = probe.y - before_y + (probe.page - before_page) * probe.eph
                 if probe.page_break_triggered and block_height <= pdf.eph:
                     pdf.add_page()
-            following = sections[index + 1] if index + 1 < len(sections) else {}
             if following.get('type') == 'table' and len(following.get('rows') or []) <= 8:
                 before_page, before_y = pdf.page_no(), pdf.get_y()
                 with pdf.offset_rendering() as probe:
@@ -329,9 +331,8 @@ def generate_pdf_report(title: str, sections: list[dict], chart_paths: list[str]
         elif t == "chart":
             embed_chart(sec["path"], sec.get("caption", ""))
         elif t == "chart_slot":
-            # 没有可嵌入图表时也要交代原因，避免模板留下一个空章节；
-            # 有图表时 _export_report 会先用真实图件替换该占位项。
-            pdf.paragraph(sec.get("content", "本轮未生成图表。"), 10, 5.3)
+            if not sec.get("omit_if_empty"):
+                pdf.paragraph(sec.get("content", "本轮未生成图表。"), 10, 5.3)
         elif t == "summary":
             pdf.management_summary(sec)
         elif t == "callout":
@@ -339,10 +340,7 @@ def generate_pdf_report(title: str, sections: list[dict], chart_paths: list[str]
         elif t == "table":
             pdf.data_table(sec)
         elif t == "page_break":
-            # A no-chart report uses ``chart_slot`` as an explanatory paragraph.
-            # Do not preserve the chart template's hard page break in that case;
-            # letting the following detail heading flow naturally avoids a mostly
-            # empty first page. Real chart sections still keep the deliberate break.
+            # Let the details flow naturally when the preceding chart slot is empty.
             if last_section_type != "chart_slot":
                 pdf.add_page()
         last_section_type = t

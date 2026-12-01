@@ -74,7 +74,6 @@ onMounted(loadRelations)
     <header class="panel-head">
       <div>
         <h3>知识图谱</h3>
-        <p>把制度、指标、部门和责任关系串联起来。</p>
       </div>
     </header>
 

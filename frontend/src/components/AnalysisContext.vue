@@ -46,11 +46,11 @@ const calculationRows = computed(() => {
       <div v-else-if="recordedData" class="analysis-context__file"><span class="analysis-context__file-icon analysis-context__file-icon--data" aria-hidden="true">X</span><div><strong>{{ recordedData }}</strong><small>原分析正文记载的文件</small></div></div>
       <div v-if="selectedData && selectedData !== usedData" class="analysis-context__file"><span class="analysis-context__file-icon analysis-context__file-icon--data" aria-hidden="true">X</span><div><strong>{{ selectedData }}</strong><small>下一轮已选择的经营数据</small></div></div>
       <div v-if="referenceDocuments.length" data-testid="selected-document-scope">
-        <p>下一轮参考 {{ referenceDocuments.length }} 份文档；实际引用见下方依据。</p>
+        <p>下轮参考 {{ referenceDocuments.length }} 份文档。</p>
         <p v-if="selectedData" class="analysis-context__note">与所选经营数据联合核查；数据计算与文档依据分别记录。</p>
         <div v-for="filename in referenceDocuments" :key="filename" class="analysis-context__file">
           <span class="analysis-context__file-icon" aria-hidden="true">▤</span>
-          <div><strong>{{ filename }}</strong><small>提问时指定的参考文档</small>
+          <div><strong>{{ filename }}</strong>
             <UiButton variant="ghost" size="sm" @click="emit('preview', { filename })">打开核对</UiButton>
             <UiButton variant="ghost" size="sm" :disabled="loading" :aria-label="'移除参考文档 ' + filename" @click="emit('remove-reference', filename)">移除</UiButton>
           </div>

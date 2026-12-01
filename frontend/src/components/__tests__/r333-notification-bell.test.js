@@ -399,7 +399,7 @@ describe('R333 判据④ · 重复点同一枚不报错，changed=false 时未�
     await bindings.prepareDismissAll()
     expect(bindings.dismissCandidateCount.value).toBe(120)
     expect(http.post).not.toHaveBeenCalled()
-    expect(await renderState(bindings)).toContain('确认划掉 120 条')
+    expect(await renderState(bindings)).toContain('确认清除 120 条')
 
     const result = await bindings.confirmDismissAll()
     expect(result.requested).toBe(120)
@@ -417,8 +417,8 @@ describe('R333 判据④ · 重复点同一枚不报错，changed=false 时未�
 
     expect(await bindings.prepareDismissAll()).toBeNull()
     expect(bindings.dismissCandidateCount.value).toBe(0)
-    expect(bindings.writeFailure.value.title).toBe('无法准备批量划掉')
-    expect(bindings.writeFailure.value.description).toContain('只返回了部分条目')
+    expect(bindings.writeFailure.value.title).toBe('无法批量清除通知')
+    expect(bindings.writeFailure.value.description).toContain('通知列表不完整')
     expect(http.post).not.toHaveBeenCalled()
   })
 
@@ -702,7 +702,7 @@ describe('R333 庚 · 真壳层（App 自己那份 ssrRender）：顶栏有铃�
     const topbar = await renderTopbar(STAFF_SEED)
     expect(topbar).toContain('aria-label="退出登录（当前账号 baiye）"')
     expect(topbar).toContain('title="退出登录（当前账号 baiye）"')
-    expect(topbar).toContain('⌄')
+    expect(topbar).toMatch(/data-testid="mobile-profile-trigger"[^>]*>我的<\/button>/)
   })
 
   it('这一段里没有「搜索」，也没有第二处通知字样（判据⑧在真产物上再数一遍）', async () => {

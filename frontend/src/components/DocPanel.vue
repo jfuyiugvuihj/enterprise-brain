@@ -1236,7 +1236,7 @@ onDeactivated(stopUploadPoll)
       <!-- R313 · 格二：空脸那一句只在【真的一枚都没有】时才许说出口；原文不复述进这枚注释（SSR 会留着注释，复述就把 panel-states 那枚 toContain 喂成假绿）。
            后端在同一个成功体里另挂了 restricted（app/api/v1/chat.py:4235）=「有，但你看不见」，
            那是与「没有」正相反的一句话，两句不许同时站在这块屏上（与 DataPanel 判据 1④ 同一条）。 -->
-      <UiEmptyState v-if="listState === 'ready' && docs.length === 0 && !restrictedNotice" title="这里还没有文档" description="上传公司制度、手册或数据开始" />
+      <UiEmptyState v-if="listState === 'ready' && docs.length === 0 && !restrictedNotice" title="暂无文档" description="可上传制度、手册或其他企业文档。" />
       <UiEmptyState v-else-if="docs.length > 0 && filteredDocs.length === 0" :title="noMatchTitle" dense />
 
       <TransitionGroup name="list" tag="div">

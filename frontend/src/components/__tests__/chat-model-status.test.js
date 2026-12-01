@@ -116,6 +116,7 @@ describe('③ 源码形状：顶栏由状态驱动', () => {
     const notice = panel.split('data-testid="model-degraded-notice">')[1].split('</div>')[0]
     expect(notice).toContain('原文')
     expect(notice).toContain('模型')
+    expect(notice).toContain('请联系管理员')
   })
 
   it('挂载即拉一次健康度,不等用户动作', () => {

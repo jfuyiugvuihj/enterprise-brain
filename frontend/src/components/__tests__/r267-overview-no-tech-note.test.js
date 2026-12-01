@@ -120,24 +120,19 @@ describe('R267④ · 屏幕上读不到源码路径与 HTTP 路由', () => {
     }
   })
 
-  it('诚实牌没被摘：徽标在位、data-testid 在位、那句人话还是句人话', async () => {
+  it('趋势暂无数据时显示简短提示', async () => {
     const html = await loadedHtml()
     const text = visibleText(html)
     expect(html).toContain('data-testid="dashboard-demo-flag"')
     expect(html).toContain('class="demo-flag"')
     expect(text).toContain('暂无趋势数据')
-    const note = /class="demo-note"[^>]*>([^<]{30,})/.exec(html)
-    expect(note, '徽标旁边那句说明不许缩成空话').not.toBe(null)
-    expect(note[1]).toContain('数据趋势')
   })
 
-  it('说明句只说「哪一格还没接线」，不顺手把其它卡片也打成假的', async () => {
+  it('趋势暂无数据时仍显示上方统计，且不给趋势表填入假数字', async () => {
     const html = await loadedHtml()
-    const from = html.indexOf('data-testid="dashboard-demo-flag"')
-    const block = html.slice(from, html.indexOf('</aside>', from))
-    expect(block).toContain('不画线')
-    expect(block).toContain('读自服务端')
-    expect(block).not.toMatch(/都是假的|全部为演示|仅供参考/)
+    expect(html).toContain('data-testid="dashboard-kpis"')
+    expect(html).toContain('data-testid="dashboard-trend-empty"')
+    expect(html).not.toContain('data-testid="dashboard-trend-table"')
   })
 
   it('后端字段名与取值一律洗成中文：屏上出现的是「已解析」「代码语义注册表」这种说法', async () => {

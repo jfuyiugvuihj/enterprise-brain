@@ -1573,14 +1573,13 @@ class AskRequest(BaseModel):
 # 并发同事的写域，本单不 import 它的私有名，也不为了判别新增一次模型往返
 # （判据二）。后端只认调用方显式写进请求里的字符串，markers 由调用方自己判。
 LANE_REPORT = "report"
-REPORT_LANE_QUEUE_ENV = "REPORT_LANE_VIA_QUEUE"
-REPORT_LANE_ON_VALUES = {"1", "true", "yes", "on"}
+REPORT_LANE_QUEUE_ENV = reliable_queue.REPORT_LANE_QUEUE_ENV
 REPORT_LANE_REASON = "report_lane"
 
 
 def _report_lane_via_queue_enabled() -> bool:
     """默认关：没配环境变量的现网，不会因为本单多走一条道。"""
-    return os.getenv(REPORT_LANE_QUEUE_ENV, "").strip().lower() in REPORT_LANE_ON_VALUES
+    return reliable_queue.report_lane_via_queue_enabled()
 
 
 def _queue_lane(request) -> str:

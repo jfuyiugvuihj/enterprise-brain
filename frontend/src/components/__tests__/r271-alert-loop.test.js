@@ -419,7 +419,7 @@ describe('R271 判据① · 指派：只换「现在归谁」，不改处置状�
     const page = await html()
     const strip = visibleText(actionStrip(page, 'alert-action-failure'))
     expect(strip).toContain('转派没有成立')
-    expect(strip).toContain('查无此人、账号停用、没有这项权限、看不到这一条')
+    expect(strip).toContain('请核对用户名，并确认对方可以查看和处理这条告警')
     expect(bindings.alerts.value[0].ledger[2].who).toBe(UNRECORDED)
     expect(bindings.alerts.value[0].ledger[2].to).toBe(UNRECORDED)
   })
@@ -704,7 +704,7 @@ describe('R271 判据④ · G18：面板头的数字只能来自服务端', () =
     const text = source('InsightPanel.vue')
     expect(text).not.toMatch(/demo|示例|假/)
     expect(text).not.toMatch(/class="eyebrow"[^>]*>\s*Alerts\s*</)
-    expect(text).toMatch(/class="eyebrow">服务端告警账本</)
+    expect(text).toMatch(/<h3>异常提醒<\/h3>/)
   })
 
   it('无权限这一张脸上，处置三动作与巡检一起熄：读不到就不许写', async () => {

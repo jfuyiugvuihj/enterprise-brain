@@ -130,6 +130,31 @@ beforeEach(() => {
 // ==================== 判据② · 批准与驳回都按得动，成功与失败的话不同 ====================
 
 describe('R168 判据② · 这一屏上批准与驳回都是活的', () => {
+  it('切回待办时，正在生成的报告仍有状态并且不能重复批准', async () => {
+    http.get.mockResolvedValue({ data: pendingPage([pendingRow({
+      session_id: 'report-in-progress', parked_steps: ['export'], labels: ['导出报告'],
+    })]) })
+    let finish
+    authedFetch.mockImplementationOnce(() => new Promise(resolve => { finish = resolve }))
+    authedFetch.mockResolvedValueOnce(completedStream())
+    const first = await mountBindings(HitlPendingPanel)
+    await first.loadPending()
+    const pending = first.decide({ row: rowOf(first), approved: true })
+
+    try {
+      const returned = await mountBindings(HitlPendingPanel)
+      await returned.loadPending()
+      const html = await renderState(HitlPendingPanel, returned)
+      expect(codeText(html)).toContain('正在处理报告')
+      await returned.decide({ row: rowOf(returned), approved: true })
+      expect(authedFetch).toHaveBeenCalledTimes(1)
+    } finally {
+      finish(completedStream())
+      await pending
+      authedFetch.mockReset()
+    }
+  })
+
   it.each([[false, 'refused', '已驳回'], [true, 'resumed', '确认已记录'], [true, 'failed', '任务执行失败']])(
     '响应丢失后只读取实际决定，不重复发送操作 %s/%s', async (approved, status, title) => {
       http.get.mockImplementation(async path => ({ data: path.startsWith('/hitl/decision/')
@@ -243,7 +268,6 @@ describe('R168 判据② · 这一屏上批准与驳回都是活的', () => {
     expect(after).toContain('data-testid="hitl-decision-receipt"')
     expect(after).toMatch(/role="status"[^>]*data-testid="hitl-decision-receipt"/)
     expect(codeText(after)).toContain('已批准，这一步已放行')
-    expect(codeText(after)).toContain('这一轮')
     expect(after).not.toContain('sess-1')
   })
 
@@ -392,7 +416,7 @@ describe('R168 · 这一屏真的挂上了那一块（真产物 + 源码形状�
   it('ApprovalPanel 的 SSR 产物里就有「挂起待办」那块，且它自己不新增请求', async () => {
     const html = await renderToString(h({ render: () => h(ApprovalPanel) }))
     expect(html).toContain('data-testid="hitl-pending"')
-    expect(codeText(html)).toContain('挂起待办')
+    expect(codeText(html)).toContain('待确认操作')
     const code = source('ApprovalPanel.vue')
       .replace(/<!--[\s\S]*?-->/g, '')
       .replace(/\/\*[\s\S]*?\*\//g, '')

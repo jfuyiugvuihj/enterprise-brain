@@ -1,12 +1,47 @@
-def test_cross_encoder_missing_does_not_break_pipeline_preload(monkeypatch):
+import os
+import subprocess
+import sys
+from pathlib import Path
+from unittest.mock import Mock
+
+
+def test_report_import_does_not_load_document_indexing_or_reranking(tmp_path):
+    result = subprocess.run(
+        [sys.executable, "-c", """
+import sys
+from app.api.v1 import chat
+from app.rag import retrieval_pipeline
+
+assert 'langchain_text_splitters' not in sys.modules, 'document splitter loaded before indexing'
+assert 'sentence_transformers' not in sys.modules, 'reranker package loaded before reranking'
+reranker = retrieval_pipeline.CrossEncoderReranker(model_path='missing-local-model')
+docs = [{'content': '制度一'}, {'content': '制度二'}]
+assert reranker.rerank('制度', docs, top_k=1) == docs[:1]
+assert 'sentence_transformers' not in sys.modules, 'offline fallback loaded the reranker package'
+"""],
+        cwd=Path(__file__).resolve().parents[1],
+        env={**os.environ, "DOCUMENTS_DIR": str(tmp_path), "RERANKER_ALLOW_DOWNLOAD": "0",
+             "PYTHON_DOTENV_DISABLED": "1"},
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        timeout=45,
+    )
+    assert result.returncode == 0, result.stderr
+
+
+def test_cross_encoder_missing_does_not_break_pipeline_preload(monkeypatch, tmp_path):
     from app.rag import retrieval_pipeline
 
-    monkeypatch.setattr(retrieval_pipeline, "CrossEncoder", None)
+    monkeypatch.setattr(retrieval_pipeline, "_cross_encoder_class", lambda: None)
+    monkeypatch.setenv("RERANKER_MODEL_DIR", str(tmp_path))
 
-    reranker = retrieval_pipeline.CrossEncoderReranker(model_path="dummy-model")
+    reranker = retrieval_pipeline.CrossEncoderReranker()
     reranker._load_model()
 
     assert reranker._model is None
+    assert reranker.unavailable_reason == "sentence_transformers_not_installed"
     assert reranker.rerank("查询制度", [{"content": "制度一"}, {"content": "制度二"}], top_k=1) == [
         {"content": "制度一"},
     ]
@@ -20,7 +55,7 @@ def test_cross_encoder_missing_does_not_break_pipeline_preload(monkeypatch):
 def test_cross_encoder_fallback_keeps_top_k_behavior(monkeypatch):
     from app.rag import retrieval_pipeline
 
-    monkeypatch.setattr(retrieval_pipeline, "CrossEncoder", None)
+    monkeypatch.setattr(retrieval_pipeline, "_cross_encoder_class", lambda: None)
 
     reranker = retrieval_pipeline.CrossEncoderReranker(model_path="dummy-model")
     docs = [
@@ -52,7 +87,7 @@ def test_reranker_load_failure_degrades_instead_of_raising(monkeypatch):
     from app.rag import retrieval_pipeline
 
     _reset_calls()
-    monkeypatch.setattr(retrieval_pipeline, "CrossEncoder", _BoomEncoder)
+    monkeypatch.setattr(retrieval_pipeline, "_cross_encoder_class", lambda: _BoomEncoder)
     monkeypatch.setenv("RERANKER_ALLOW_DOWNLOAD", "1")
 
     reranker = retrieval_pipeline.CrossEncoderReranker(model_path="BAAI/bge-reranker-base")
@@ -72,14 +107,14 @@ def test_reranker_does_not_touch_the_network_by_default(monkeypatch):
     """私有化部署的默认必须是离线：没有本地模型就不构造 CrossEncoder。"""
     from app.rag import retrieval_pipeline
 
-    _reset_calls()
-    monkeypatch.setattr(retrieval_pipeline, "CrossEncoder", _BoomEncoder)
+    encoder_class = Mock(return_value=_BoomEncoder)
+    monkeypatch.setattr(retrieval_pipeline, "_cross_encoder_class", encoder_class)
     monkeypatch.delenv("RERANKER_ALLOW_DOWNLOAD", raising=False)
 
     reranker = retrieval_pipeline.CrossEncoderReranker(model_path="BAAI/bge-reranker-base")
     reranker._load_model()
 
-    assert _BoomEncoder.calls == []
+    encoder_class.assert_not_called()
     assert reranker.unavailable_reason == "reranker_model_not_local"
     assert reranker._model is None
 
@@ -99,7 +134,7 @@ def test_reranker_uses_a_mounted_model_dir(monkeypatch, tmp_path):
             seen.append((model_path, device))
             self.model_path = model_path
 
-    monkeypatch.setattr(retrieval_pipeline, "CrossEncoder", _OkEncoder)
+    monkeypatch.setattr(retrieval_pipeline, "_cross_encoder_class", lambda: _OkEncoder)
 
     reranker = retrieval_pipeline.CrossEncoderReranker()
 

@@ -55,6 +55,16 @@ def test_named_file_and_chinese_month_do_not_become_a_category_filter(expenses):
         filter_explicit_categories(expenses, f"仅计算 {filename} 中已撤销的金额", source_filename=filename)
 
 
+def test_date_inside_report_title_does_not_change_the_calculation_period(expenses):
+    expenses['发生日期'] = ['2026-06-03', '2026-06-10', '2026-06-21', '2026-07-01', '2026-05-18', '2026-07-02']
+    question = '2026-06 按部门汇总金额（元）；导出一份 PDF 简报，标题为「2025-11 年度费用复核」，不生成图表。'
+
+    result = filter_explicit_categories(expenses, question)
+
+    assert result['金额'].sum() == 1100
+    assert result.attrs['requested_period'] == '2026-06（发生日期）'
+
+
 def test_valid_status_absent_from_own_rows_is_still_a_valid_filter(expenses):
     own = expenses.loc[expenses["部门"] == "财务"]
     actual = filter_explicit_categories(own, "仅统计已批准或已支付，排除待审批和已驳回", category_frame=expenses)

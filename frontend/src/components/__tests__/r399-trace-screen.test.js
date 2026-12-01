@@ -70,7 +70,7 @@ describe('R399 甲 · /traces 是一屏，写法逐字照 /admin 先例', () => 
     expect(traceRoute.path).toBe('/traces')
     expect(traceRoute.component, '/traces 挂的不是那枚壳').toBe(TracePanel)
     expect(traceRoute.meta.screen).toBe(true)
-    expect(traceRoute.meta.title).toBe('运行留痕')
+    expect(traceRoute.meta.title).toBe('运行记录')
     expect(traceRoute.meta.icon).toMatch(/^M/)
     // 甲案的两枚声明：是一屏，但不派生一级入口，且只长进管理员那一份清单。
     expect(traceRoute.meta.primary, '这一屏被写成一级入口了').toBe(false)
@@ -99,7 +99,7 @@ describe('R399 甲 · /traces 是一屏，写法逐字照 /admin 先例', () => 
   })
 
   it('一级屏那六枚一枚未增未减：加这一屏没有把任何人的入口挤掉', () => {
-    expect(screenIds).toEqual(['overview', 'feed', 'insights', 'approval', 'chat', 'artifacts'])
+    expect(screenIds).toEqual(['overview', 'feed', 'chat', 'insights', 'approval', 'artifacts'])
   })
 })
 
@@ -196,9 +196,7 @@ describe('R399 戊 · 屏名不写第二遍', () => {
     expect(shellCode()).not.toMatch(/<h[123][\s>]/)
   })
 
-  it('眉标说的是内容不是屏名：panel-head 里那句 eyebrow 不等于 meta.title', () => {
-    const eyebrow = /<span class="eyebrow">([^<]*)<\/span>/.exec(shellCode())
-    expect(eyebrow, '屏壳顶栏结构变了，本枚钉该跟着改口而不是悄悄红').toBeTruthy()
-    expect(eyebrow[1]).not.toBe(traceRoute.meta.title)
+  it('页内引导说明如何查看一条运行记录', () => {
+    expect(shellCode()).toContain('选择一条记录查看步骤和耗时')
   })
 })

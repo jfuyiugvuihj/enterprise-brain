@@ -262,6 +262,9 @@ def filter_explicit_categories(
     source_filename: str = "",
 ) -> pd.DataFrame:
     """在计算、样本和图表之前执行用户明确引用的分类筛选。"""
+    from app.agents.task_review import REPORT_TITLE
+
+    query = REPORT_TITLE.sub('', query)
     if source_filename:
         # The selected filename is a data reference, even if it contains a date or a status.
         query = re.sub(rf'[《「“"]?{re.escape(source_filename)}[》」”"]?(?:\s*[中内])?', "", query)

@@ -4,13 +4,15 @@ import { useRoute, useRouter } from 'vue-router'
 import { DEFAULT_SCREEN, FEED_SCREEN, cachedScreens, navigationForRole, screenRouteIds } from './router'
 import { focusScreenMain, navItems, nextNavItem } from './router/nav-focus'
 import { resetSessions } from './lib/sessions'
-import { UiButton } from './components/ui'
+import { resetReportActivity } from './lib/reportActivity'
+import { UiButton, UiLoadingState } from './components/ui'
 import NotificationBell from './components/NotificationBell.vue'
 import InstallShortcut from './components/InstallShortcut.vue'
 import PasswordChangePanel from './components/PasswordChangePanel.vue'
 import BrandMark from './components/BrandMark.vue'
 import WorkspaceGuide from './components/WorkspaceGuide.vue'
 import WorkspaceNavigation from './components/WorkspaceNavigation.vue'
+import ReportActivityBanner from './components/hitl/ReportActivityBanner.vue'
 import loginIllustration from './assets/login-knowledge.png'
 import {
   clearSession,
@@ -33,6 +35,7 @@ const notificationBell = shallowRef(null)
 const mobileMenuOpen = shallowRef(false)
 const mobileProfileOpen = shallowRef(false)
 const isLoggedIn = shallowRef(false)
+const checkingSession = shallowRef(hasSession())
 const username = shallowRef('')
 const userRole = shallowRef('staff')
 const loginUser = shallowRef('')
@@ -62,14 +65,18 @@ const toast = shallowRef(null)
 import { fetchRuntimeHealth, modelState, modelStatusText, runtimeFaces } from './lib/health.js'
 
 const BANNER_NO_READING = '暂未获取服务状态'
-const BANNER_NO_READING_NEXT = '当前状态未确认；若持续出现，请管理员检查服务连接。'
+const BANNER_NO_READING_NEXT = '若持续出现，请联系管理员。'
 
 const healthRead = shallowRef({ tried: false, health: null })
 const bannerKind = computed(() => (healthRead.value.tried ? modelState(healthRead.value.health) : 'waiting'))
 const bannerShows = computed(() => bannerKind.value !== 'waiting' && bannerKind.value !== 'ready')
 const bannerUnknown = computed(() => bannerKind.value === 'unknown')
 const bannerFaces = computed(() => runtimeFaces(healthRead.value.health))
-const bannerTitle = computed(() => (bannerUnknown.value ? BANNER_NO_READING : modelStatusText(healthRead.value.health)))
+const bannerTitle = computed(() => {
+  if (bannerUnknown.value) return BANNER_NO_READING
+  if (bannerKind.value === 'degraded' && bannerFaces.value.length === 1) return '部分服务受限'
+  return modelStatusText(healthRead.value.health)
+})
 
 /** 一发读取：取到取不到都算「试过了」；取不到由横幅上那第三张脸说话，既不借用正常也不借用降级。 */
 async function readRuntimeHealth() {
@@ -156,7 +163,11 @@ async function checkAuth() {
     loginUser.value = rememberedUsername
     rememberMe.value = true
   }
-  if (!hasSession()) return
+  if (!token) {
+    checkingSession.value = false
+    return
+  }
+  checkingSession.value = true
   username.value = localStorage.getItem(USER_KEY) || ''
   userRole.value = localStorage.getItem(ROLE_KEY) || 'staff'
   try {
@@ -179,6 +190,8 @@ async function checkAuth() {
     if (!stillCurrent()) return
     loginError.value = accountReadCanRetry(reason) ? '暂时无法核对账号，请稍后重试。'
       : errorDetail(reason, '暂时无法核对账号，请稍后登录。')
+  } finally {
+    if (read === accountReadSequence) checkingSession.value = false
   }
 }
 
@@ -298,7 +311,9 @@ function closeForgotPassword() {
  */
 function goToLogin() {
   accountReadSequence += 1
+  checkingSession.value = false
   resetSessions()
+  resetReportActivity()
   // 兜底：任何一枚 eb_* 都不许留给下一位使用者，只有「记住我」的账号名例外。
   try {
     const keys = []
@@ -362,6 +377,10 @@ onUnmounted(() => {
 <template>
   <div class="app-root">
     <RouterView v-if="route.name === 'help'" />
+
+    <main v-else-if="checkingSession && !isLoggedIn" class="session-check" data-testid="session-check">
+      <UiLoadingState label="正在核对登录状态…" :rows="0" />
+    </main>
     <PasswordChangePanel v-else-if="isLoggedIn && passwordChangeRequired" :username="username"
       @changed="passwordChanged" @logout="doLogout" />
     <main v-else-if="!isLoggedIn" class="login-v2" data-testid="login-page">
@@ -384,30 +403,13 @@ onUnmounted(() => {
 
       <div class="login-stage">
         <section class="login-pitch" aria-labelledby="login-hero-title" data-testid="login-hero">
-          <p class="login-eyebrow">企业 AI 智能分析平台</p>
-          <h1 id="login-hero-title">让知识连接业务<br />让分析<em>有据可循</em></h1>
-          <p class="login-pitch__lead">在企业内部查询资料、分析数据，形成可追溯的工作成果。</p>
+          <h1 id="login-hero-title">查询企业资料<br />分析经营数据</h1>
           <img class="login-illustration" :src="loginIllustration" width="1536" height="1024" alt="" aria-hidden="true" fetchpriority="high" />
 
-          <div class="login-capabilities" aria-label="平台能力">
-            <div>
-              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 3h8l4 4v14H6zM14 3v5h4M9 12h6M9 16h6" /></svg>
-              <span>查询知识</span>
-            </div>
-            <div>
-              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 19V9M12 19V5M19 19v-7M3 21h18" /></svg>
-              <span>分析数据</span>
-            </div>
-            <div>
-              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 3h8l4 4v14H6zM14 3v5h4M9 13l2 2 4-4M9 18h6" /></svg>
-              <span>生成成果</span>
-            </div>
-          </div>
         </section>
 
         <section class="login-card" aria-labelledby="login-title" data-testid="login-panel">
-          <h2 id="login-title">欢迎回来</h2>
-          <p class="login-card__lead">使用企业账号，进入你的工作台。</p>
+          <h2 id="login-title">企业账号登录</h2>
 
           <div v-if="loginError" class="login-alert" data-testid="login-error" role="alert">
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true">
@@ -471,12 +473,12 @@ onUnmounted(() => {
               type="submit"
               data-testid="login-submit"
             >
-              登录并进入工作台
+              登录
               <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12h14" /><path d="m12 5 7 7-7 7" /></svg>
             </UiButton>
           </form>
 
-          <p class="login-card__foot">没有账号？<br />请联系企业管理员开通。</p>
+          <p class="login-card__foot">没有账号？请联系管理员开通。</p>
           <InstallShortcut />
         </section>
       </div>
@@ -544,7 +546,7 @@ onUnmounted(() => {
              data-testid="navigation" @keydown="onNavKeydown">
           <WorkspaceNavigation :items="navigationForRole(userRole)" :active-screen="String(route.name || '')" @navigate="openScreen" />
         </nav>
-        <p class="sidebar-note"><a href="/help">使用帮助</a><br />本地部署 · 数据留在企业内部</p>
+        <p class="sidebar-note">本地部署 · 数据留在企业内部</p>
       </aside>
 
       <main ref="workspaceEl" class="workspace" tabindex="-1" data-testid="workspace">
@@ -562,7 +564,9 @@ onUnmounted(() => {
      判据钉在 src/lib/notifications.js、src/components/NotificationBell.vue 与 r333 用例里。 -->
 <NotificationBell ref="notificationBell" />
             <span class="user-avatar">{{ username.slice(0, 1).toUpperCase() || 'A' }}</span>
-            <span class="identity"><strong>{{ username }}</strong><span>{{ roleLabel }}</span></span>
+            <RouterLink class="identity" :to="{ name: 'profile' }" aria-label="我的账号" title="我的账号">
+              <strong>{{ username }}</strong><span>{{ roleLabel }}</span>
+            </RouterLink>
             <UiButton
               class="logout-link"
               variant="ghost"
@@ -571,7 +575,7 @@ onUnmounted(() => {
               :aria-label="logoutLabel"
               :title="logoutLabel"
               @click="doLogout"
-            >⌄</UiButton>
+            >退出</UiButton>
             <button class="mobile-profile-trigger" type="button" data-testid="mobile-profile-trigger"
                     :aria-expanded="mobileProfileOpen" aria-controls="mobile-profile-menu"
                     @click="mobileProfileOpen = !mobileProfileOpen">我的</button>
@@ -584,18 +588,8 @@ onUnmounted(() => {
           </div>
         </header>
 
-        <!-- R452 · G07 残格：全站降级横幅（登录后整站常驻，切到哪一屏都在）。
-             病灶：逐族降级那张脸（lib/health.js 的 runtimeFaces）今天只有对话一屏在消费，员工切到
-             总览 / 喂料 / 告警 / 审批任何一屏，「这台机器没配检索模型」「推理没走加速设备」「某几格跑在
-             只读保护下」一个字都看不见——答案质量崩了却没有一句解释。
-             三态分开（判据①）：
-               · ready（一切如常）→ 这一段一枚字都不画，也不留占位高度，布局不因「也许有横幅」而顶来顶去；
-               · degraded / down → 逐族一句：族名、那一格的话、下一步各自都在，全部由 lib/health.js 那
-                 一把尺给；壳层不并格 —— 把几族并成一句泛话就是假话（判据⑥第三把刀钉的就是这个形状）。
-               · unknown（读数取不到）→ 第三句人话：既不画成正常，也不画成降级，界面只说自己不知道。
-             读取纪律（判据②）：读数只在进工作台那一刻取一次，走 lib/health.js 那份 60 秒缓存，七屏共用
-             同一份；这里不轮询、没有 timer，也不往屏上多长一枚控件，所以卸载无账要清。 -->
-        <div v-if="bannerShows" class="runtime-banner" :class="`runtime-banner--${bannerKind}`"
+        <!-- 智能助手显示自己的服务提示和刷新入口。其他页面在此显示同一份状态。 -->
+        <div v-if="route.name !== 'chat' && bannerShows" class="runtime-banner" :class="`runtime-banner--${bannerKind}`"
              role="status" data-testid="degradation-banner" :data-kind="bannerKind">
           <p class="runtime-banner__title" data-testid="degradation-banner-title">{{ bannerTitle }}</p>
           <p v-if="bannerUnknown" class="runtime-banner__note">{{ BANNER_NO_READING_NEXT }}</p>
@@ -603,13 +597,14 @@ onUnmounted(() => {
             <li v-for="face in bannerFaces" :key="face.kind + (face.id || '')"
                 class="runtime-banner__face" :data-kind="face.kind" data-testid="degradation-banner-face">
               <strong class="runtime-banner__face-label">{{ face.label }}</strong>
-              <span class="runtime-banner__face-text">{{ face.headline }}{{ face.detail }}</span>
+              <span class="runtime-banner__face-text">{{ face.detail }}</span>
             </li>
           </ul>
         </div>
 
         <section class="panel-slot" data-testid="panel-slot">
-          <WorkspaceGuide />
+          <ReportActivityBanner />
+          <WorkspaceGuide v-if="route.name === 'overview'" />
           <RouterView v-slot="{ Component }">
             <!-- 对话面板切走不卸载：进行中的回答流、输入草稿与滚动位置都得留着（改造前靠 v-show）。
                  其余六屏照旧每次进来重挂载重取数据，与改造前的 v-if 语义一致。 -->

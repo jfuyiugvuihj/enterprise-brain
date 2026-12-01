@@ -145,6 +145,8 @@ const replayBasis = computed(() => String((props.replay && props.replay.basis) |
       />
     </div>
 
+    <p v-if="busy && row.steps.includes('export')" role="status">正在处理报告，可以切换到其他页面。</p>
+
     <p v-if="!canOpen" class="hitl-row__noturn" data-testid="hitl-no-turn" :data-replay="replayBasis">
       {{ replayText }}
     </p>

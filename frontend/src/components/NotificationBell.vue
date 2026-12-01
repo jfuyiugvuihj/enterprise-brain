@@ -62,7 +62,7 @@ export default { name: 'NotificationBell' }
 export const PANEL_TITLE = '通知'
 /** 空态说的是「后端确实报了没有」，不是「我没读到」：两句话不许互相顶替。 */
 export const EMPTY_TITLE = '现在没有要看的通知'
-export const EMPTY_DESCRIPTION = '这一格是那三本既有账的投影：挂起待办、异常告警、已入库文档。'
+export const EMPTY_DESCRIPTION = '有待办、告警或文档入库时会收到通知。'
   + '这里为空只说明现在没有可读回来的条目，不等于公司一切正常，也不等于这一格坏了。'
 
 /* ==========================================================================
@@ -214,7 +214,7 @@ export function absenceLines(cells) {
 const STATE_LEG_NAME = '已读状态账本'
 
 /** 尾巴换一句：这一格不供数丢的不是某一类事项，是「谁读过什么」这本账。 */
-const STATE_LEG_TAIL = '。这一屏里的未读数数不清：读过、划掉过的都还可能在这里，不代表它们全都是新的。'
+const STATE_LEG_TAIL = '。暂时无法确认未读数，列表可能包含已读或已清除的通知。'
 
 /**
  * 响应里那一格 -> 本件内部的读数。三条口径与 ledgerCells 同一把尺：只遍历真有的那一格、
@@ -501,13 +501,13 @@ async function prepareDismissAll() {
     let expectedTotal = null
     for (let page = 0; page < MAX_COLLECTION_PAGES; page += 1) {
       const result = await readInbox({ state: ALL_FILTER, offset })
-      if (!result.isExact) throw dismissPreparationError('通知来源只返回了部分条目，不能当成全部划掉。')
+      if (!result.isExact) throw dismissPreparationError('通知列表不完整，请刷新后重试。')
       if (expectedTotal === null) expectedTotal = result.total
       if (result.total !== expectedTotal || (!result.rows.length && result.hasMore)) {
         throw dismissPreparationError('通知列表读取时发生变化，请刷新后重试。')
       }
       for (const row of result.rows) {
-        if (!row.id) throw dismissPreparationError('通知缺少标识，不能安全地批量划掉。')
+        if (!row.id) throw dismissPreparationError('部分通知无法识别，请刷新后重试。')
         if (!seen.has(row.id)) {
           seen.add(row.id)
           ids.push(row.id)
@@ -520,13 +520,13 @@ async function prepareDismissAll() {
       }
     }
     if (!complete || ids.length !== expectedTotal) {
-      throw dismissPreparationError('通知清单不完整，尚未划掉任何通知。')
+      throw dismissPreparationError('通知列表不完整，尚未清除任何通知。')
     }
     dismissCandidates.value = ids
     return ids
   } catch (err) {
     const view = writeFailureView(err)
-    writeFailure.value = { ...view, title: '无法准备批量划掉',
+    writeFailure.value = { ...view, title: '无法批量清除通知',
       description: err.safeNotice ? err.message : view.description }
     return null
   } finally {
@@ -547,7 +547,7 @@ async function confirmDismissAll() {
   try {
     const receipt = await dismissNotifications(ids)
     await afterWrite()
-    bulkResult.value = `已处理 ${receipt.requested - receipt.refused} 条，实际新划掉 ${receipt.changed} 条。`
+    bulkResult.value = `已处理 ${receipt.requested - receipt.refused} 条，其中新清除 ${receipt.changed} 条。`
       + (receipt.refused ? `另有 ${receipt.refused} 条已失效或当前无权处理。` : '')
       + (failure.value ? '列表未能重新读取，请稍后刷新核对。' : '')
     return receipt
@@ -726,10 +726,10 @@ defineExpose({
               variant="ghost"
               size="sm"
               type="button"
-              label="划掉"
+              label="清除"
               :loading="busy === row.id"
               :disabled="Boolean(busy) && busy !== row.id"
-              :aria-label="row.title + '：划掉这条通知'"
+              :aria-label="'清除通知：' + row.title"
               data-testid="notification-dismiss"
               @click="markOne(row, 'dismiss')"
             />
@@ -749,12 +749,12 @@ defineExpose({
           @click="markEverything"
         />
         <template v-if="dismissCandidateCount">
-          <p class="notif__bulk-note" role="status">当前账号可见的已读和未读通知共 {{ dismissCandidateCount }} 条，将在确认后划掉。</p>
+          <p class="notif__bulk-note" role="status">确认后将清除 {{ dismissCandidateCount }} 条通知（含未读）。</p>
           <UiButton
             variant="primary"
             size="sm"
             type="button"
-            :label="`确认划掉 ${dismissCandidateCount} 条`"
+            :label="`确认清除 ${dismissCandidateCount} 条`"
             :loading="busy === 'dismiss-all'"
             :disabled="Boolean(busy) && busy !== 'dismiss-all'"
             data-testid="notification-dismiss-all-confirm"
@@ -767,7 +767,7 @@ defineExpose({
           variant="ghost"
           size="sm"
           type="button"
-          label="全部划掉"
+          label="清除全部"
           :loading="busy === 'collect-dismiss'"
           :disabled="face !== 'list' || Boolean(busy)"
           data-testid="notification-dismiss-all"

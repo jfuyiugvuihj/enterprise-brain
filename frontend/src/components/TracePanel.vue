@@ -209,10 +209,7 @@ onUnmounted(() => {
   <div class="panel-shell" data-testid="trace-panel" :data-face="roster.face">
     <header class="panel-head">
       <div>
-        <span class="eyebrow">运行记录</span>
-        <p>
-          选择一次运行，查看处理步骤、事件记录和各阶段耗时。
-        </p>
+        <p>选择一条记录查看步骤和耗时。</p>
       </div>
       <div>
         <UiButton

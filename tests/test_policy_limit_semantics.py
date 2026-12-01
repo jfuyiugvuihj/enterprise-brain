@@ -2,6 +2,16 @@ from decimal import Decimal
 from app.approval.assistant import build_precheck, extract_standard, resolve_standard_from_knowledge_base
 
 
+def test_other_expense_limits_do_not_set_or_conflict_with_requested_standard():
+    hits = [
+        {"content": "住宿费须登记，摄影费报销上限 913 元。", "source": "通用制度.txt"},
+        {"content": "出差酒店报销上限 637 元/晚。", "source": "住宿制度.txt"},
+    ]
+    result = resolve_standard_from_knowledge_base("住宿费", None, search=lambda *args, **kwargs: hits)
+    assert result["standard"] == 637
+    assert result["evidence"] == ["住宿制度.txt"]
+
+
 def test_approval_tiers_are_not_reimbursement_limits():
     assert extract_standard(['金额不超过500元：部门经理审批。金额超过500元且不超过2000元：财务审批。']) is None
     assert extract_standard(['金额不超过500元，由部门经理审批。']) is None

@@ -67,6 +67,13 @@ def artifact_execution_guard(guard):
 
 #: Pending-task limit shared by API processes through Redis.
 QUEUE_CAPACITY_ENV = "QUEUE_MAX_PENDING"
+REPORT_LANE_QUEUE_ENV = "REPORT_LANE_VIA_QUEUE"
+
+
+def report_lane_via_queue_enabled() -> bool:
+    return os.getenv(REPORT_LANE_QUEUE_ENV, "").strip().lower() in {"1", "true", "yes", "on"}
+
+
 #: capacity_source 的四枚取值：报出这枚容量从哪来，以及「读不到」算谁的。
 CAPACITY_SOURCE_ENV = f"env:{QUEUE_CAPACITY_ENV}"
 CAPACITY_SOURCE_EXPLICIT = "constructor"

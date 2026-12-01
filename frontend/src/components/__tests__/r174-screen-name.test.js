@@ -82,7 +82,7 @@ describe('R174③ · 名实相符：这个名字撑得住屏上的内容', () =>
 
   it('改名没把自查那一格的诚实声明一起洗掉：它仍然自己说清不办理审批', () => {
     const code = source('ApprovalPanel.vue')
-    for (const phrase of ['自查工具，不是审批', '不办理正式业务审批', '不会生成工单', '演示数据']) {
+    for (const phrase of ['按知识库标准检查费用是否超标', '单据状态不变', '正式审批请走企业流程', '演示数据']) {
       expect(code, `改名时把「${phrase}」弄丢了`).toContain(phrase)
     }
   })

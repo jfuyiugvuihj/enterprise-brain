@@ -459,7 +459,7 @@ defineExpose({ loadArtifacts, reload })
 <template>
   <section class="artifact-section" data-testid="artifact-list">
     <div class="section-head">
-      <h4>🧾 分析产物</h4>
+      <h4>分析成果</h4>
       <div class="artifact-tools">
         <span v-if="total" class="chip">{{ total }} 项</span>
         <UiButton
@@ -489,7 +489,7 @@ defineExpose({ loadArtifacts, reload })
     <UiEmptyState
       v-else-if="face === 'empty'"
       title="暂无分析产物"
-      description="让 AI 生成一张图表或一份报告，成果会出现在这里。"
+      description="在智能助手中生成图表或报告。"
       dense
     />
 

@@ -121,15 +121,15 @@ export function faceOf({ loading = false, failed = false, code = '', rowCount = 
 }
 
 /** 403 之后必须指出下一步去哪：少了这一句，无权限卡就是一句死路。 */
-export const PERMISSION_WHERE = '查看告警、维护规则、手动巡检与处置告警（确认、关闭、指派）走的是同一项权限，员工账号默认没有这一项。'
+export const PERMISSION_WHERE = '查看告警、管理规则、巡检和处置都需要告警管理权限。'
   + '请让企业管理员在账号权限里放开告警管理，再回到这一页重新加载；重新登录本身不会让这项权限出现。'
 
 export const ALERTS_EMPTY_TITLE = '当前没有触发中的告警'
-export const ALERTS_EMPTY_DESCRIPTION = '这一屏读的是服务端告警表：规则命中时才会写入一条。'
+export const ALERTS_EMPTY_DESCRIPTION = '数据命中告警规则时会显示在这里。'
   + '所以这里为空只说明目前没有命中记录，不等于业务一切正常，也不等于你的账号没有权限。'
 
 export const RULES_EMPTY_TITLE = '还没有配置任何告警规则'
-export const RULES_EMPTY_DESCRIPTION = '没有规则时巡检没有任何判定点，也就永远不会产生告警。先在下面加一条。'
+export const RULES_EMPTY_DESCRIPTION = '新增告警规则后，可用它巡检数据。'
 
 export const SHAPE_FAILURE_DESCRIPTION = '服务端回来的数据结构不对，这一屏没能加载。'
 
@@ -621,13 +621,13 @@ export function disposalFailureView(err, action) {
     return { face: 'denied', title: DISPOSAL_FAILURE_TITLES.denied, description: errorDetail(err, errorText(code)) + PERMISSION_WHERE, codeLabel: label, retryable: false, reload: false }
   }
   if (code === 'resource_not_found') {
-    return { face: 'notFound', title: DISPOSAL_FAILURE_TITLES.notFound, description: '服务端说这一条读不到了：它可能已经不在这家企业的账上，也可能不在你这个账号的可见范围里——这两件事后端答得一模一样，这里不替它猜。列表已重新读取，处置没有发生。', codeLabel: label, retryable: false, reload: true }
+    return { face: 'notFound', title: DISPOSAL_FAILURE_TITLES.notFound, description: '告警已不存在或当前账号无法查看。操作未执行，列表已刷新。', codeLabel: label, retryable: false, reload: true }
   }
   if (code === 'conflict') {
     return { face: 'conflict', title: DISPOSAL_FAILURE_TITLES.conflict, description: errorDetail(err, errorText(code)) + '确认、关闭与指派各自只认固定的上一格状态，关闭是终态。先重新加载，看这一条现在到哪一格、归谁。', codeLabel: label, retryable: false, reload: true }
   }
   if (code === 'validation_error' && action === 'assign') {
-    return { face: 'rejected', title: DISPOSAL_FAILURE_TITLES.rejected, description: '对方得同时满足两件事：自己管得了告警，且这一条在他的可见范围里。查无此人、账号停用、没有这项权限、看不到这一条——后端回的是同一句话，不说是哪一格是刻意的，分开答就成了一条试用户名的口子。请核对登录用户名后再派。', codeLabel: label, retryable: false, reload: false }
+    return { face: 'rejected', title: DISPOSAL_FAILURE_TITLES.rejected, description: '请核对用户名，并确认对方可以查看和处理这条告警。', codeLabel: label, retryable: false, reload: false }
   }
   return { face: 'error', title: DISPOSAL_FAILURE_TITLES.error, description: errorDetail(err, DISPOSAL_FAILURE_TITLES.error), codeLabel: label, retryable: failureRetryable(err), reload: false }
 }

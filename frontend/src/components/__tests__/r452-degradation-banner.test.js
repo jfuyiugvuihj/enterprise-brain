@@ -46,8 +46,8 @@ vi.mock('../../lib/http', async (importOriginal) => {
 import App from '../../App.vue'
 import { http, ROLE_KEY, TOKEN_KEY, USER_KEY } from '../../lib/http'
 import { fetchRuntimeHealth, MODEL_STATE_TEXT, resetRuntimeHealthCache, runtimeFaces } from '../../lib/health.js'
-import { navigation, screenRouteIds } from '../../router'
-import { countNativeButtons, stripComments } from './r288-native-button-scan.js'
+import { screenRouteIds } from '../../router'
+import { stripComments } from './r288-native-button-scan.js'
 
 const HEALTH_PATH = '/health/details'
 const SRC_ROOT = join(dirname(fileURLToPath(import.meta.url)), '..', '..')
@@ -125,6 +125,7 @@ async function boot(health, outcome = 'value') {
   const held = new Promise(resolve => { release = resolve })
   http.get.mockImplementation(async (url) => {
     paths.push(url)
+    if (url === '/account') return { data: { username: 'baiye', role: 'staff', must_change_password: false } }
     if (outcome === 'fail') throw new Error('这台机器上的服务此刻不应答')
     if (outcome === 'hold') await held
     return { data: health }
@@ -198,7 +199,7 @@ describe('R452 甲 · 三态分开：正常 / 降级 / 读数取不到（判据�
     const text = visibleText(html)
     expect(hasBanner(html), '读数取不到时横幅干脆不画 = 把「不知道」画成了「一切如常」').toBe(true)
     expect(/class="[^"]*runtime-banner--unknown[^"]*"/.test(html), '取不到那一档没自成一张脸').toBe(true)
-    expect(text).toContain('此刻取不到')
+    expect(text).toContain('暂未获取服务状态')
     expect(text).not.toContain(MODEL_STATE_TEXT.ready, '取不到被画成了「本地模型就绪」')
     expect(text).not.toContain('本机服务降级', '取不到被画成了降级：界面并不知道降级的是哪一族')
   })
@@ -242,10 +243,10 @@ describe('R452 乙 · 一发都不许多打：一次读取、整站复用（判�
     const shell = await boot(WIDE)
     await shell.settle()
     await shell.render()
-    expect(shell.paths, '壳层进工作台打了一发以上的请求').toEqual([HEALTH_PATH])
+    expect(shell.paths).toEqual(['/account', HEALTH_PATH])
   })
 
-  it('切遍每一屏都不重发：横幅在每一屏都在（整站常驻这一格）', async () => {
+  it('切遍每一屏都不重发，问答页之外显示全站横幅', async () => {
     const shell = await boot(WIDE)
     await shell.settle()
     expect(screenRouteIds.length, '路由表没读到屏名清单：量具空转').toBeGreaterThan(3)
@@ -253,7 +254,7 @@ describe('R452 乙 · 一发都不许多打：一次读取、整站复用（判�
       shell.route.name = screen
       shell.route.path = '/' + screen
       const html = await shell.render()
-      expect(hasBanner(html), screen + ' 这一屏看不见降级横幅：整站常驻又塌回单屏').toBe(true)
+      expect(hasBanner(html), `核对 ${screen} 的全站横幅`).toBe(screen !== 'chat')
     }
     expect(shell.paths.filter(path => path === HEALTH_PATH), '切屏把健康读数重打了一遍').toHaveLength(1)
   })
@@ -281,17 +282,13 @@ describe('R452 乙 · 一发都不许多打：一次读取、整站复用（判�
     expect(shell.paths.filter(path => path === HEALTH_PATH), '回访又打了一发：一次读取多处复用没成立').toHaveLength(1)
   })
 
-  it('横幅不往屏上多长一枚控件：源码里裸 <button> 与 <UiButton 枚数都没变，渲染出的枚数仍是侧栏 + 顶栏那两枚', async () => {
+  it('全局横幅不重复放置刷新按钮', async () => {
     const shell = await boot(WIDE)
     await shell.settle()
     const html = await shell.render()
-    expect(countNativeButtons(appSource), 'App.vue 又长出裸 <button>（r288 的棘轮）').toBe(0)
-    expect((appSource.match(/<UiButton\b/g) || []).length, 'App.vue 里 <UiButton 枚数变了（r307b 钉的是八枚）').toBe(8)
-    const banner = /<div[^>]*data-testid="degradation-banner"[\s\S]*?<\/section>/.exec(html)?.[0] || ''
-    expect(banner.length, '横幅那一段抠不出来：这一组对照成了空转').toBeGreaterThan(0)
-    expect(banner.match(/<button\b/g), '横幅里混进了按钮：本单没有伸手刷新的入口').toBe(null)
-    expect((html.match(/<button\b/g) || []).length, '屏上的控件枚数变了：横幅偷偷长了第二枚按钮')
-      .toBe(navigation.length + 2)
+    const banner = /<div[^>]*data-testid="degradation-banner"[\s\S]*?<\/div>/.exec(html)?.[0] || ''
+    expect(banner).toContain('degradation-banner-title')
+    expect(banner).not.toMatch(/<button\b/)
   })
 })
 

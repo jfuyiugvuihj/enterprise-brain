@@ -49,7 +49,7 @@ const REFUSALS = {
     title: '部门那一格不归你写',
   },
   storage: { response: { status: 503, data: { detail: 'storage_unavailable' } }, title: '画像存储还没就绪' },
-  saveFailed: { response: { status: 500, data: { detail: '画像保存失败' } }, title: '这一发后端没写成' },
+  saveFailed: { response: { status: 500, data: { detail: '画像保存失败' } }, title: '个人设置未能保存' },
 }
 
 const FULL_ROW = {
@@ -124,13 +124,12 @@ describe('R494 判据② · 屏上那四格逐格真接后端', () => {
     expect(panelSource()).not.toMatch(/ROLE_LABELS|USER_ROLE_LABELS/)
   })
 
-  it('部门一格说人话：只读、找管理员、走 PUT 那一枚出口、需要 users:manage', async () => {
+  it('部门为只读，并引导员工联系管理员', async () => {
     const { html } = await renderWith(FULL_ROW)
 
     expect(html).toContain('部门（只读）')
-    expect(html).toContain('PUT /api/v1/users/department')
-    expect(html).toContain('users:manage')
-    expect(html).toContain('找管理员')
+    expect(html).toContain('请联系管理员')
+    expect(html).not.toMatch(/PUT \/api\/v1\/users\/department|users:manage/)
   })
 
   it('🔴 部门与档位都不许变成输入框：这一屏可改的只有职位与偏好两格', async () => {
@@ -204,7 +203,7 @@ describe('R494 判据③ · 三张失败脸在屏上分开画（判码全在 lib
   it('500 那张脸把后端那句原话说出去（R383 之后它只剩「存储自报就绪却没写成」这一种含义）', async () => {
     const { html } = await renderWriteFailure('saveFailed')
 
-    expect(html).toContain('这一发后端没写成')
+    expect(html).toContain('个人设置未能保存')
     expect(html).toContain('画像保存失败')
     expect(html).not.toMatch(/保存失败\s*$/)
   })
@@ -225,7 +224,7 @@ describe('R494 判据③ · 三张失败脸在屏上分开画（判码全在 lib
     })
 
     expect(html).toContain('账号信息没加载出来')
-    expect(html).not.toContain('这一发后端没写成')
+    expect(html).not.toContain('个人设置未能保存')
   })
 
   it('写腿那一发被 403 拒了之后：屏上说清是部门那一格，且没有再发第二次写', async () => {

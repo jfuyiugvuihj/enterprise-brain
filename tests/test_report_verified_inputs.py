@@ -161,7 +161,7 @@ def test_verified_report_has_analysis_body_instead_of_only_statistics():
         facts = tools._report_data_facts("费用.csv", pd.DataFrame({"部门": ["销售"], "金额": [480]}), "按部门汇总金额")
         sections = tools._verified_report_sections([facts], analysis)
     text = "\n".join(item.get("content", "") for item in sections)
-    assert "分析结论" in text and "建议与限制" in text
+    assert "管理摘要" in text and "建议与限制" in text
 
 
 def test_report_includes_business_findings_from_real_filtered_rows():
@@ -174,7 +174,7 @@ def test_report_includes_business_findings_from_real_filtered_rows():
     facts = _report_data_facts("费用.csv", frame, "按部门汇总金额", version_id="expenses:v1")
     sections = _verified_report_sections([facts], "实际筛选：已批准或已支付；合计: 金额=1310")
     text = "\n".join(item.get("content", "") for item in sections)
-    assert "分析结论" in text and "建议与限制" in text
+    assert "管理摘要" in text and "建议与限制" in text
     assert "1,310" in text and "187.14" in text
     assert "销售" in text and "36.64%" in text
     assert "expenses:v1" in text and "2026-10-01" in text and "2026-10-07" in text
@@ -205,7 +205,8 @@ def test_short_recommendation_table_keeps_all_its_rows_with_its_heading():
     facts['sha256'] = '7' * 64
     pages = [page.extract_text() for page in PdfReader(generate_pdf_report('经营分析简报', _verified_report_sections([facts], ''))).pages]
     recommendations = next(text for text in pages if '下一步行动' in text)
-    assert all(label in recommendations for label in ('指标复核', '单位口径', '预算与对比'))
+    assert all(label in recommendations for label in ('指标复核', '预算与对比'))
+    assert '单位口径' not in recommendations
 
 
 def test_report_empty_and_negative_rows_do_not_claim_positive_shares():
@@ -238,9 +239,11 @@ def test_report_instructions_do_not_turn_into_metric_column_names():
 
     frame = pd.DataFrame({"金额（元）": [200, 340, 770]})
     assert _require_requested_metric(frame, "按类别汇总金额（元），同时给出合计和纳入记录数。") == []
+    assert _require_requested_metric(frame, "报告包含合计、费用分类对比图及数据来源。") == []
+    assert _require_requested_metric(frame, "简报应包含金额合计。") == ["金额（元）"]
     assert _require_requested_metric(frame, "请同时给出金额合计。") == ["金额（元）"]
     with pytest.raises(ValueError, match="预算"):
-        _require_requested_metric(frame, "请同时给出预算合计。")
+        _require_requested_metric(frame, "报告包含预算合计。")
 
 
 def test_numeric_condition_filters_the_same_rows_used_in_answer_and_report():

@@ -152,7 +152,8 @@ describe('P3 · 每一轮画回的是读数，不是选择框（判据③ 的自
 
 describe('P4 · 发出去真的带这一格（源码级：SSR 不跑点击）', () => {
   it('请求体里带着 lane，值就是选择框', () => {
-    expect(panel).toMatch(/lane: selectedLane\.value,/)
+    expect(panel).toMatch(/const lane = selectedLane\.value/)
+    expect(panel).toMatch(/body: JSON\.stringify\(\{[\s\S]*?^\s+lane,$/m)
   })
 
   it('读数从响应头读，且在本轮消息对象上留一份（刷新后才复原得回来）', () => {

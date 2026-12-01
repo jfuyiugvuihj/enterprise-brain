@@ -218,7 +218,7 @@ describe('ApprovalPanel · 自动预审失败不许说成「等待分析」', ()
 
   it('onMounted 会自己发请求，所以失败必须能被区分出来', () => {
     const s = source('ApprovalPanel.vue')
-    expect(s).toContain('onMounted(submitCheck)')
+    expect(s).toMatch(/onMounted\(\(\) => \{ if \(showSelfcheck\.value\) submitCheck\(\) \}\)/)
     expect(s).toMatch(/<UiErrorState\s+v-if="failed"/)
     expect(s).toMatch(/<UiEmptyState v-else-if="!result" title="等待分析"/)
     expect(s).toContain('result.value = null')
@@ -322,7 +322,7 @@ describe('DocPanel · 一条提示条拆成「哪种事没成」+ 两处空态',
   it('SSR 首屏未读取列表时显示加载中，不能宣称知识库为空', async () => {
     const html = await render(DocPanel)
     expect(html).toContain('data-testid="ui-loading-state"')
-    expect(html).not.toContain('这里还没有文档')
+    expect(html).not.toContain('暂无文档')
     expect(html).not.toContain('data-testid="ui-empty-state"')
     expect(html).not.toContain('class="empty"')
     expect(html).not.toContain('📭')
@@ -363,11 +363,12 @@ describe('ChatPanel · 会话空态 + 一次性失败提示（本面板不适用
   // 所以「无权限 / 空列表」这个分叉在这里没有输入：没有 403 可判，也没有权限可缺。
   // SSE 三条腿（/ask、/ask/{id}/cancel、/approve）的鉴权失败由 sessions.js 流层负责，
   // 落到面板已是「这一次没成」的一次性结果，不是一条能重试的面板加载，故 retryable=false。
-  it('SSR 首屏：无会话时画原语空态，文案一字不变，手搓的 .session-empty 不再出现', async () => {
+  it('问答首屏可输入，并提供打开历史任务的入口', async () => {
     const html = await render(ChatPanel)
-    expect(html).toContain('data-testid="ui-empty-state"')
-    expect(html).toContain('暂无历史会话')
-    expect(html).not.toContain('session-empty')
+    expect(html).toContain('data-testid="chat-input"')
+    expect(html).toContain('data-testid="sidebar-toggle"')
+    expect(html).toContain('历史任务')
+    expect(html).not.toContain('暂无历史会话')
   })
 
   it('error 一条经 UiErrorState（role=alert 由原语给），warn/info 仍是原来的行内提示', () => {

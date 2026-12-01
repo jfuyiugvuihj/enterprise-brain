@@ -66,7 +66,7 @@ let trendToken = 0
 const RISK_ROW_LIMIT = 4
 const RISK_DENIED_TITLE = '这个账号看不到告警账本'
 const RISK_FAILED_TITLE = '异常与风险没加载出来'
-const RISK_ROWS_NOTE = '这里只摆账本里最近的 4 条，完整列表在「异常提醒」。'
+const RISK_ROWS_NOTE = '显示最近 4 条。更多记录见「异常提醒」。'
 const EVIDENCE_HINT_IDLE = '输入一个指标词，看它的口径由谁登记、有没有和制度文件核对过。'
 const EVIDENCE_HINT_NO_MATCH = '这个问题没有匹配到已登记的指标口径，所以这里没有出处可显示。'
 
@@ -332,9 +332,8 @@ onMounted(async () => {
       <!-- 诚实牌：这一屏还有哪一格不是真数据，就用这一句说给员工听；实现细节不上屏（G13）。 -->
       <!-- 诚实牌只在这一格还没有服务端数字时挂着：R332 已经把按期间汇总的序列交出来了，
            再写「服务端还没提供」就是替服务端说谎；数字一上屏，这块牌自己收掉。 -->
-      <aside v-if="!trendReal" class="demo-flag-row" data-testid="dashboard-demo-flag">
+      <aside v-if="!trendReal && !trendLoading && !trendFailure" class="demo-flag-row" data-testid="dashboard-demo-flag">
         <span class="demo-flag">暂无趋势数据</span>
-        <span class="demo-note">「数据趋势」当前没有可展示的期间序列，因此不画线。上方指标、异常和文档列表按当前权限读自服务端。</span>
       </aside>
 
       <section class="kpi-grid" data-testid="dashboard-kpis" aria-describedby="dashboard-scope-note">
@@ -451,7 +450,7 @@ onMounted(async () => {
 
         <article class="reference-card risk-card" data-testid="dashboard-risk-card">
           <header class="reference-card-head">
-            <div><h2>异常与风险</h2><p>最近的告警记录</p></div>
+            <div><h2>最近告警</h2></div>
             <UiButton
               type="button"
               size="sm"

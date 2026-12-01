@@ -19,11 +19,12 @@ describe('L1 · 取值闭集与后端逐字相同', () => {
     expect(LANE_UNDECLARED).toBe('')
   })
 
-  it('每枚选项都带着说给人看的名，且空串那枚不叫「问答档」', () => {
+  it('每枚选项说明要完成的任务', () => {
     const byValue = Object.fromEntries(LANE_CHOICES.map(c => [c.value, c.label]))
     expect(byValue['']).toBe('系统判断')
-    expect(byValue.qa).toBe('问答档')
-    expect(byValue.report).toBe('报告档')
+    expect(byValue.qa).toBe('知识问答')
+    expect(byValue.analysis).toBe('数据分析')
+    expect(byValue.report).toBe('生成报告')
   })
 })
 

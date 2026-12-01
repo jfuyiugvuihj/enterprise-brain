@@ -117,20 +117,26 @@ def test_expense_brief_keeps_chart_with_summary_and_details_in_two_pages(report_
     assert len(reader.pages) == 2
     assert b" Do" in reader.pages[0].get_contents().get_data()
     assert "管理摘要" in reader.pages[0].extract_text()
+    assert "分组图表" in reader.pages[0].extract_text()
     assert "SYN-007" in reader.pages[1].extract_text()
+    assert "未标注单位不能视为人民币" in reader.pages[1].extract_text()
 
 
 def test_expense_brief_without_chart_uses_first_page_for_details(report_output):
     import pandas as pd
     from app.agents.tools import _report_data_facts, _verified_report_sections
     frame = pd.DataFrame({"申请编号": ["SYN-001"], "发生日期": ["2026-10-01"],
-        "部门": ["财务"], "费用类别": ["办公"], "金额": [80],
+        "部门": ["财务"], "费用类别": ["办公"], "金额（元）": [80],
         "状态": ["已支付"], "资料类型": ["合成"]})
     facts = _report_data_facts("合成验收-费用明细.csv", frame, "按部门汇总金额",
         version_id="v1", sha256="8" * 64)
     reader = PdfReader(export.generate_pdf_report("费用分析简报", _verified_report_sections([facts], "")))
-    assert "03 指标汇总明细" in reader.pages[0].extract_text()
-    assert "本图" not in ''.join(page.extract_text() for page in reader.pages)
+    body = "".join(page.extract_text() for page in reader.pages)
+    assert "指标汇总明细" in reader.pages[0].extract_text()
+    assert "分组图表" not in body
+    assert "本轮未生成图表" not in body
+    assert "未标注单位不能视为人民币" not in body
+    assert "元" in body
 
 
 def test_monthly_brief_does_not_leave_one_appendix_row_on_a_third_page(report_output):

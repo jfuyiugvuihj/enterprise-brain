@@ -188,7 +188,9 @@ def test_the_queue_gate_is_lane_equals_report_and_the_switch():
                            "⇒ run10 相 2 的前提要复验，本件的接缝判定不再等价"
     literals = product_lane_literals()
     assert literals["LANE_REPORT"] == REPORT_LANE
-    assert literals["REPORT_LANE_QUEUE_ENV"] == "REPORT_LANE_VIA_QUEUE"
+    from app.common.reliable_queue import REPORT_LANE_QUEUE_ENV
+
+    assert REPORT_LANE_QUEUE_ENV == "REPORT_LANE_VIA_QUEUE"
 
 
 def test_the_gate_reads_the_constant_and_not_a_retyped_literal():

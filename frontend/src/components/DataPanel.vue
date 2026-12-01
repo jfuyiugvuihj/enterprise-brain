@@ -498,7 +498,7 @@ onUnmounted(() => {
 
 <template>
   <div class="data-panel" data-testid="data-panel">
-    <p v-if="requestedFileMissing" class="data-next-step" role="status">原分析关联的文件不存在或不在当前账号可见范围内，请从下方选择有权限访问的资料。</p>
+    <p v-if="requestedFileMissing" class="data-next-step" role="status">原文件已不存在或当前账号无法查看。请从列表选择文件。</p>
     <!-- 上传区 -->
     <div v-if="canUpload" class="upload-section">
       <label class="upload-btn" :class="{ loading: uploading }">
@@ -506,12 +506,12 @@ onUnmounted(() => {
         <input data-testid="data-upload-input" type="file" hidden accept=".xlsx,.csv"
                @change="uploadExcel" :disabled="uploading" />
       </label>
-      <p class="upload-hint">支持 Excel（.xlsx）和 CSV；旧版 .xls 请先另存为 .xlsx。</p>
+      <p class="upload-hint">支持 .xlsx 和 .csv。旧版 .xls 请先另存为 .xlsx。</p>
       <label for="data-upload-classification">上传数据密级</label>
       <select id="data-upload-classification" v-model="uploadClassification" data-testid="data-upload-classification" :disabled="uploading">
         <option v-for="level in allowedUploadLevels" :key="level" :value="String(level)">密级 {{ level }} 级{{ level === 1 ? '（默认）' : '' }}</option>
       </select>
-      <p class="upload-hint">仅设置下一次上传，不修改已有文件。默认1级；访问仍受部门、角色和密级控制。</p>
+      <p class="upload-hint">上传密级默认 1 级，仅用于下一次上传。</p>
       <UiErrorState
         v-if="uploadError"
         title="数据上传失败"
@@ -534,7 +534,7 @@ onUnmounted(() => {
         <option value="4">密级 4 级</option>
         <option value="unknown">未登记密级</option>
       </select>
-      <p class="upload-hint">显示筛选数 / 当前账号可见总数；筛选不改变文件权限。</p>
+      <p class="upload-hint">筛选结果数 / 当前账号可见总数</p>
 
       <UiLoadingState v-if="filesLoading" label="正在读取数据文件..." dense />
       <UiErrorState
@@ -691,7 +691,7 @@ onUnmounted(() => {
 
     <!-- 快捷提问 -->
     <div v-if="dataFile" class="data-next-step">
-      <p>已选择：<strong>{{ dataFile }}</strong>。将此文件带入智能助手，补充分析要求后发送。</p>
+      <p>将 <strong>{{ dataFile }}</strong> 带入智能助手。</p>
       <p v-if="selectingFile || !previewVersionId" class="analysis-template-note" role="status">
         {{ selectingFile ? '正在加载资料预览，请稍候。' : '请先成功加载资料预览，再开始分析。' }}
       </p>
@@ -702,7 +702,7 @@ onUnmounted(() => {
     </div>
     <div class="quick-actions" data-testid="data-quick-actions">
       <h4>选择分析模板</h4>
-      <p class="analysis-template-note">选择后会带入当前文件和可编辑的问题，补充期间或口径后再发送。</p>
+      <p class="analysis-template-note">选择模板后，可编辑问题再发送。</p>
       <label class="metric-label" for="data-metric-select">指标口径（可选）</label>
       <select
         id="data-metric-select"
@@ -722,14 +722,14 @@ onUnmounted(() => {
         <span>公式：{{ selectedMetric.formula || '未登记' }} · 版本：{{ selectedMetric.definition_version || '未标版本' }} · 单位：{{ selectedMetric.unit || '未登记' }}</span>
         <span>登记核对：{{ selectedMetric.provenance?.verified_document || '未登记文档' }} / {{ selectedMetric.provenance?.verified_section || '未登记章节' }}</span>
       </div>
-      <p v-else-if="metricDefinitionsLoading" class="analysis-template-note" role="status">正在读取适用于这份资料的已核对指标口径…</p>
+      <p v-else-if="metricDefinitionsLoading" class="analysis-template-note" role="status">正在读取指标口径…</p>
       <div v-else-if="metricDefinitionsError" class="metric-error" role="status">
         <span>{{ metricDefinitionsError }}；普通分析仍可继续。</span>
         <UiButton variant="ghost" size="sm" label="重试读取指标" data-testid="metric-retry" @click="loadMetricDefinitions" />
       </div>
-      <p v-else-if="previewVersionId && !applicableMetrics.length" class="analysis-template-note" data-testid="no-applicable-metrics">暂无适用于这份资料的已核对指标口径，可继续普通分析</p>
-      <p v-else-if="!previewVersionId" class="analysis-template-note">预览资料后可读取适用的指标口径；普通分析仍可继续。</p>
-      <p v-if="profile && !selectingFile && !hasDateColumn" class="analysis-template-note">未识别到日期或月份字段，暂不提供趋势分析；可先检查字段与数据质量。</p>
+      <p v-else-if="previewVersionId && !applicableMetrics.length" class="analysis-template-note" data-testid="no-applicable-metrics">暂无已核对的指标口径。可继续普通分析。</p>
+      <p v-else-if="!previewVersionId" class="analysis-template-note">预览文件后可查看适用的指标口径。</p>
+      <p v-if="profile && !selectingFile && !hasDateColumn" class="analysis-template-note">未识别到日期或月份，无法分析趋势。</p>
       <UiButton
         v-for="act in quickActions"
         :key="act.label"

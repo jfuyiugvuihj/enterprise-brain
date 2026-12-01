@@ -2833,8 +2833,9 @@ def _require_requested_metric(df, question: str) -> list[str]:
         phrase = re.split(r'统计|计算|汇总|查看|请|仅|只|的', phrase)[-1].strip()
         # Strip instructions about where to present the result, retaining any metric that follows.
         if not any(phrase in column for column in columns):
-            phrase = re.sub(r'^(?:并|再|同时)?(?:在|于)(?:报告|简报|PDF)(?:中|里|内)'
-                            r'(?:写出|列出|注明|附上|展示|标注|给出|写明)', '', phrase, flags=re.I)
+            phrase = re.sub(r'^(?:并|再|同时)?(?:(?:在|于)(?:报告|简报|PDF)(?:中|里|内)'
+                            r'(?:写出|列出|注明|附上|展示|标注|给出|写明)|'
+                            r'(?:报告|简报|PDF)(?:应|须|需)?(?:包含|包括|列出|展示))', '', phrase, flags=re.I)
         # A source reference can likewise precede the metric.
         if phrase and not any(phrase in column for column in columns):
             phrase = re.sub(r'^(?:这份|这张|该|当前|所选|本次)?(?:经营)?(?:数据表|数据|表格|表)(?:中|里|内)',
@@ -3334,6 +3335,7 @@ def _verified_report_sections(facts: list[dict], analysis: str) -> list[dict]:
         group_tables = []
         filter_text = re.sub(r"\s+", " ", source["filter"]).strip() or "未指定分类筛选"
         first = next(iter(source["metrics"]), {})
+        missing_unit = any(metric["unit"] == "单位未标注" for metric in source["metrics"])
         sections.append({"type": "summary", "period": source["period"], "cards": [
             {"label": "金额合计" if "金额" in first.get("column", "") else "指标合计",
              "value": f"{first['sum']:,.2f}" if first else "未提供", "hint":
@@ -3341,7 +3343,7 @@ def _verified_report_sections(facts: list[dict], analysis: str) -> list[dict]:
             {"label": "计算范围内的记录数", "value": str(source["rows"]), "hint": "已应用本次期间、筛选和权限"},
             {"label": "有数值记录的平均值", "value": f"{first['mean']:,.2f}" if first.get("mean") is not None else "未提供",
              "hint": f"参与平均：{source['rows'] - first.get('missing', 0)}条有数值记录" if first else '没有可用于平均的数值'}]})
-        sections.append({"type": "heading", "content": "01 管理摘要 · 分析结论"})
+        sections.append({"type": "heading", "content": "管理摘要"})
         if not source["rows"]:
             sections.append({"type": "callout", "content": "筛选后 0 行，合计 0.00；没有可用于部门比较或趋势判断的数据。"})
         for metric in source["metrics"]:
@@ -3372,13 +3374,10 @@ def _verified_report_sections(facts: list[dict], analysis: str) -> list[dict]:
                               for label, value in groups] + [["合计", f"{metric['sum']:,.2f}", "100.00%" if metric['sum'] > 0 and not metric['negative'] else "不适用"]]},
                 ])
         sections.extend([
-            {"type": "heading", "content": "02 分组构成 · 图表解读"},
-            {"type": "chart_slot", "content": "本轮未生成图表：筛选后没有记录，不构造分组或趋势图。" if not source["rows"] else
-             "本轮未生成图表：当前报告以授权范围内的分组表格为依据；如需可视化，请在同一数据版本和筛选口径下明确请求图表。"},
-        ])
-        sections.extend([
+            {"type": "heading", "content": "分组图表"},
+            {"type": "chart_slot", "omit_if_empty": True},
             {"type": "page_break"},
-            {"type": "heading", "content": "03 指标汇总明细", "level": 3},
+            {"type": "heading", "content": "指标汇总明细", "level": 3},
             *(group_tables or [{"type": "text", "font_size": 10, "line_height": 5.3,
                 "content": "筛选后没有符合条件的记录，没有可列示的分组明细。" if not source["rows"] else "当前数据没有可汇总的分组字段。"}]),
             {"type": "heading", "content": "下一步行动 · 建议与限制", "level": 3},
@@ -3386,13 +3385,13 @@ def _verified_report_sections(facts: list[dict], analysis: str) -> list[dict]:
              "col_widths": [24, 94, 60], "align": "LEFT", "rows": [
                 ["范围复核", "核对期间、筛选条件和授权数据是否完整", "确认0条为本次查询的真实结果"] if not source["rows"] else
                 ["指标复核", "核对指标较高分组的原始记录与业务范围", "明细与来源记录一致"],
-                ["单位口径", "由材料提供者确认数值单位", "来源表明确标注单位"],
+                *([["单位口径", "由材料提供者确认数值单位", "来源表明确标注单位"]] if missing_unit else []),
                 ["预算与对比", "明确预算与可比上期口径后进行差异计算", "同一范围、单位和时间口径"]]},
             {"type": "text", "font_size": 10, "line_height": 5.3, "content":
                 f"本报告仅反映《{source['filename']}》当前授权与筛选范围；"
                 "未核验其他经营指标、上期、预算和业务量，不能判断增长、超支或原因。"
-                "未标注单位不能视为人民币。"},
-            {"type": "heading", "content": "04 编制口径与数据来源", "level": 3},
+                + ("未标注单位不能视为人民币。" if missing_unit else "")},
+            {"type": "heading", "content": "编制口径与数据来源", "level": 3},
             {"type": "text", "font_size": 10, "line_height": 5.3, "content": f"数据来源：{source['filename']}；版本：{source['version_id'] or '未登记'}\n"
                 f"工作表：{source['sheet'] or '单表'}；当前授权范围内筛选后 {source['rows']} 行。\n"
                 f"日期范围：{source['period']}\n筛选口径：{filter_text}\n"
@@ -3480,7 +3479,8 @@ def _export_report(report_title: str, sections_json: str,
         filename = str(conf.get("data_filename") or "").strip()
         execution_question = str(conf.get("execution_question") or conf.get("data_question") or "")
         if not conf.get("report_part_key"):
-            explicit_title = re.search(r'标题\s*(?:为|是|[:：])?\s*[「《“"]([^」》”"\r\n]{1,80})[」》”"]', execution_question)
+            from app.agents.task_review import REPORT_TITLE
+            explicit_title = REPORT_TITLE.search(execution_question)
             if explicit_title:
                 report_title = explicit_title[1].strip() or report_title
         original_body = str(conf.get('report_body') or (conf.get('task_context') or conf.get('data_context') or {}).get('report_body') or '')

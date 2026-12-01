@@ -102,13 +102,9 @@ onUnmounted(() => { profileToken += 1 })
   <div class="panel-shell" data-testid="profile-panel">
     <header class="panel-head">
       <div>
-        <span class="eyebrow">账号信息</span>
         <h3>我的账号</h3>
-        <p>
-          查看账号、角色、部门和文档访问级别，并修改职位与个人偏好。
-        </p>
       </div>
-      <UiButton label="重新读取" variant="secondary" size="sm" :disabled="busy" @click="loadIntoView" />
+      <UiButton label="刷新" variant="secondary" size="sm" :disabled="busy" @click="loadIntoView" />
     </header>
 
     <UiLoadingState v-if="loading" :label="PROFILE_LOADING_TEXT" :rows="3" />

@@ -183,7 +183,8 @@ describe('乙 · 认得出的每一族（反证：句子并格或名字丢失 �
     expect(face.kind).toBe('readOnly')
     expect(face.headline).toContain('长期记忆')
     expect(face.headline).toContain('知识图谱')
-    expect(face.detail).toContain('重启就可能丢')
+    expect(face.headline).toContain('仅可查看')
+    expect(face.detail).toContain('配置持久存储')
     expect(readOnlyFace([]).label).toBe('只读保护')
   })
 
@@ -202,21 +203,21 @@ describe('乙 · 认得出的每一族（反证：句子并格或名字丢失 �
 })
 
 describe('丙 · 认不出来的那一格也要开口（反证：改成闭嘴 ⇒ 本组红）', () => {
-  it('后端新加一格时界面说「还不认识」，而不是继续报绿', () => {
+  it('未知故障显示服务状态异常和处理建议', () => {
     const read = health(['vector_index_rebuilding'])
     expect(modelState(read)).toBe('degraded')
     const faces = runtimeFaces(read)
     expect(faces).toHaveLength(1)
     expect(faces[0].kind).toBe('other')
-    expect(faces[0].headline).toContain('还不认识')
-    expect(faces[0].detail).toContain('报给运维')
+    expect(faces[0].headline).toContain('有一项服务状态异常')
+    expect(faces[0].detail).toContain('请联系管理员')
   })
 
   it('两枚陌生码并成一行，但那一句报得出枚数：把两格说成一格也是假话', () => {
     const read = health(['memories_read_only', 'users_read_only', 'brand_new_a', 'brand_new_b'])
     const faces = runtimeFaces(read)
     expect(faces.map(face => face.kind)).toEqual(['readOnly', 'other'])
-    expect(faces[1].headline).toContain('2 格')
+    expect(faces[1].headline).toContain('2 项服务状态异常')
     expect(new Set(voicesOf(read)).size, '留下的每一行都得是自己的那句话').toBe(2)
   })
 })

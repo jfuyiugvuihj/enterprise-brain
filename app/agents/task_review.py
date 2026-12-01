@@ -4,6 +4,9 @@ from __future__ import annotations
 import re
 
 
+REPORT_TITLE = re.compile(r'标题\s*(?:为|是|[:：])?\s*[「《“"]([^」》”"\r\n]{1,80})[」》”"]')
+
+
 def quoted_receipt_deadline(question: str, filename: str, documents: list[dict]) -> str:
     """Quote an unambiguous receipt deadline from the requested document."""
     intent = question.replace(f"《{filename}》", "").strip()
@@ -50,6 +53,21 @@ def output_constraints(question: str, *, empty_data: bool = False) -> tuple[str,
         return ''
 
     return re.sub(pattern, remove, question, flags=re.I), prohibited
+
+
+def is_plain_monthly_amount_report(question: str) -> bool:
+    """Recognize an explicit one-table group sum followed by one chart-free PDF."""
+    intent, prohibited = output_constraints(question)
+    if prohibited != {'chart'}:
+        return False
+    return bool(re.fullmatch(
+        r'\s*(?:请)?\s*20\d{2}[-年](?:0?[1-9]|1[0-2])月?\s*'
+        r'按(?:类别|部门|状态|项目)\s*(?:汇总|合计|统计)(?:费用)?金额\s*[（(]元[）)]\s*'
+        r'[，,；;。]\s*(?:并|再)?(?:请)?(?:导出|生成)\s*一份\s*PDF\s*(?:报告|简报)?'
+        r'(?:[，,]\s*标题\s*(?:为|是|[:：])?\s*[「《“"][^」》”"\r\n]{1,80}[」》”"])?'
+        r'[\s，,；;。]*',
+        intent, re.I,
+    ))
 
 
 def requires_query_calculation(question: str) -> bool:

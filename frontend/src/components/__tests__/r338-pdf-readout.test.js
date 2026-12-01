@@ -584,7 +584,7 @@ describe('R338 庚 · 这一格只活在刚回来的那次回执里', () => {
 
   it('这一格只长在上传那一条上：目录区里一个读数节点都没有', async () => {
     const run = await runUpload(CELL_PAGES_LOST)
-    const listAt = run.html.indexOf('document-list')
+    const listAt = run.html.indexOf('data-testid="document-list"')
     expect(listAt).toBeGreaterThan(-1)
     expect(run.html.slice(listAt)).not.toContain(READOUT)
     expect(run.html.slice(listAt)).not.toContain('扫描页')

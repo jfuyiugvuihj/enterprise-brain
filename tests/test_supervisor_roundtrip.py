@@ -18,6 +18,7 @@ Ollama、不跑真实 worker 子图、不做任何端到端计时。
 """
 from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
 from langgraph.graph.message import add_messages
+import pytest
 
 from app.agents import orchestrator
 from app.agents.orchestrator import main_agent_node, route_main
@@ -152,6 +153,49 @@ def test_first_trip_still_asks_the_model(monkeypatch):
     main_agent_node(_state(POLICY_QUESTION, ["doc"]))
 
     assert fake.roundtrips == 1
+
+
+@pytest.mark.parametrize('format_name', ['PDF 简报', 'PDF'])
+def test_selected_monthly_total_runs_data_then_report_without_a_model_dispatch(monkeypatch, format_name):
+    question = f'2026-11 按类别汇总金额（元）；请导出一份 {format_name}，标题为「11 月费用复核」，不生成图表。'
+    fake = _stub_model(monkeypatch, workers=('data', 'export'))
+    config = {'configurable': {'declared_lane': 'report'}}
+    entry = _state(question, [task['worker'] for task in build_task_plan(question)], data_filename='费用.csv')
+
+    dispatched = _advance(entry, main_agent_node(entry, config))
+    assert fake.roundtrips == 0
+    assert _dispatched(route_main(dispatched, config)) == ['data']
+
+    calculated = _back_to_supervisor(dispatched, 'data', '合计 2,200 元。')
+    export = _advance(calculated, main_agent_node(calculated, config))
+    assert fake.roundtrips == 0
+    assert _dispatched(route_main(export, config)) == ['export']
+
+
+def test_monthly_report_with_a_policy_check_still_uses_model_dispatch(monkeypatch):
+    question = '2026-11 按类别汇总金额（元）；请导出一份 PDF 简报，不生成图表，并核对《费用制度.txt》。'
+    fake = _stub_model(monkeypatch, workers=('data', 'doc', 'export'))
+    config = {'configurable': {'declared_lane': 'report', 'document_filenames': ['费用制度.txt']}}
+    entry = _state(question, [task['worker'] for task in build_task_plan(question)], data_filename='费用.csv')
+
+    main_agent_node(entry, config)
+
+    assert fake.roundtrips == 1
+
+
+def test_queued_monthly_report_keeps_its_selected_version_without_calling_the_model(monkeypatch):
+    question = '2026-11 按部门汇总金额（元）；导出一份 PDF 报告，不生成图表。'
+    filename = '费用.csv'
+    wrapped = f'请仅使用数据分析工具分析数据文件《{filename}》。用户问题：{question}'
+    fake = _stub_model(monkeypatch, workers=('data', 'export'))
+    entry = _state(wrapped, [task['worker'] for task in build_task_plan(wrapped)], data_filename=filename,
+                   data_context={'filename': filename, 'version_id': 'expenses:v2', 'query': question, 'metric_binding': None})
+
+    dispatched = _advance(entry, main_agent_node(entry))
+
+    assert fake.roundtrips == 0
+    assert _dispatched(route_main(dispatched)) == ['data']
+    assert dispatched['data_context']['version_id'] == 'expenses:v2'
 
 
 def test_deterministic_plan_hit_asks_the_supervisor_model_once(monkeypatch):

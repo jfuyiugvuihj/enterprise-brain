@@ -263,7 +263,7 @@ describe('W7 判据① · 401 / 403 / 200空 / 200有数据 渲染出四种不�
     }
     expect(buttons.find(item => item.includes('run-alert-check'))).toContain('disabled')
     expect(buttons.find(item => item.includes('create-rule'))).toContain('disabled')
-    expect(html).toContain('当前账号点不动它')
+    expect(html).toContain('当前账号没有巡检权限')
   })
 
   it('200 空数组 -> 「当前没有触发中的告警」，role=status，不是失败卡', async () => {
@@ -706,8 +706,8 @@ describe('W7 判据③ · 审批页区分待确认操作与费用制度自查', 
 
   it('费用制度自查屏说明用途、标准依据和状态边界', async () => {
     const text = visibleText(await render(ApprovalPanel, { mode: 'selfcheck' }))
-    for (const phrase of ['费用制度自查', '自查工具，不是审批', '不会生成工单', '不会记在任何人名下',
-      '不会改变任何单据的状态', '报销标准与依据由系统从知识库查询', '重新自查', '自查参数', '自查结论']) {
+    for (const phrase of ['费用制度自查', '按知识库标准检查费用是否超标', '结果仅供参考', '单据状态不变',
+      '正式审批请走企业流程', '报销标准与依据由系统从知识库查询', '重新自查', '自查参数', '自查结论']) {
       expect(text).toContain(phrase)
     }
   })
@@ -724,13 +724,12 @@ describe('W7 判据③ · 审批页区分待确认操作与费用制度自查', 
     expect(labels.join(' / ')).not.toMatch(/批准|驳回|同意|否决|拒绝|通过|不通过/)
   })
 
-  it('自查屏不摆待审批数字，并把真实待确认操作指向待办或对话', async () => {
+  it('自查屏不摆待审批数字，并把待确认操作指向待办事项', async () => {
     const text = visibleText(await render(ApprovalPanel, { mode: 'selfcheck' }))
     expect(text).not.toMatch(/待审批\s*\d+/)
     expect(text).not.toMatch(/审批\s*\d+\s*条/)
-    expect(text).toContain('真实待确认操作')
-    expect(text).toContain('待办事项')
-    expect(text).toContain('自查工具，不是审批')
+    expect(text).toContain('请在「待办事项」处理需要确认的操作')
+    expect(text).toContain('正式审批请走企业流程')
   })
 
   it('这一页只发一个请求：预审端点。没有任何工单/告警端点，也不复制洞察页那套判定', () => {
@@ -842,7 +841,7 @@ describe('W7 lib/alerts.js · 判脸与归码矩阵（R1 裁定 (c) 的逻辑全
     expect(ALERTS_EMPTY_DESCRIPTION).toContain('不等于业务一切正常')
     expect(ALERTS_EMPTY_DESCRIPTION).toContain('也不等于你的账号没有权限')
     expect(RULES_EMPTY_TITLE).toBe('还没有配置任何告警规则')
-    expect(RULES_EMPTY_DESCRIPTION).toContain('永远不会产生告警')
+    expect(RULES_EMPTY_DESCRIPTION).toContain('新增告警规则')
     expect(ALERTS_EMPTY_TITLE + ALERTS_EMPTY_DESCRIPTION).not.toMatch(ZERO_CLAIM)
     expect(SHAPE_FAILURE_DESCRIPTION).toContain('结构不对')
   })

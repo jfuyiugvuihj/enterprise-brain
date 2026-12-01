@@ -286,6 +286,31 @@ async function mountAwaiting(name, approval = APPROVAL_HANDLE) {
 // ==================== 甲 · 判据①：停表 ====================
 
 describe('甲 · 判据① awaiting_approval 必须停表（挂起对轮询是终态）', () => {
+  it('刚提交的报表可以确认时，用户无需等到常规的三秒查询', async () => {
+    await mountPanel([], [statusOk(), awaitingReply()])
+    const turn = queuedTurn('fresh-report')
+    messages.value = [turn]
+    mounted.state.watchQueueTurn(mounted.state.turnKey(turn, 0), REQUEST_ID, { freshReport: true })
+    await settle()
+    await vi.advanceTimersByTimeAsync(1000)
+    expect(faceOfTurn(turn).kind).toBe('parked-approval')
+    await vi.advanceTimersByTimeAsync(QUEUE_MS)
+    expect(statusCalls()).toBe(2)
+  })
+
+  it('刚提交的报表遇到网络中断，回到常规节奏并能继续查到待确认', async () => {
+    await mountPanel([], [networkError(), awaitingReply()])
+    const turn = queuedTurn('fresh-report-offline')
+    messages.value = [turn]
+    mounted.state.watchQueueTurn(mounted.state.turnKey(turn, 0), REQUEST_ID, { freshReport: true })
+    await settle()
+    await vi.advanceTimersByTimeAsync(1000)
+    expect(faceOfTurn(turn).kind).toBe('unreadable')
+    expect(statusCalls()).toBe(1)
+    await vi.advanceTimersByTimeAsync(2000)
+    expect(faceOfTurn(turn).kind).toBe('parked-approval')
+  })
+
   it('甲0 形状守门：名单仍是那一枚数组字面量，新终态写在里面', () => {
     const list = /const QUEUE_SETTLED = \[([^\]]*)\]/.exec(panel)
     expect(list, 'R221 甲0 同一条形状钉：改成函数或 Set 会让那枚钉看不见漏了什么').toBeTruthy()

@@ -25,7 +25,7 @@ from app.tools.visualize import gantt_chart, mindmap
 from app.tools.export import generate_pdf_report, export_to_excel
 from app.common.logger import logger
 from app.api.v1.restricted import DATA_FILE_TEMPLATE, restricted_summary
-from app.common.audit import record_audit
+from app.common.audit import record_audit, record_resource_denials
 from app.common.authorization import principal_from_request
 from app.common.permissions import (
     ACTION_ANALYZE,
@@ -347,13 +347,6 @@ def _list_data_files(request: Request | None):
                 # "there is no file", with no audit trail. Now it both speaks and lands
                 # on the audit path (subject / dataset id / verdict, zero body).
                 restricted_withheld.append((record.dataset_id, decision.reason_code))
-                record_audit(
-                    principal,
-                    ACTION_VIEW,
-                    "denied",
-                    record.dataset_id,
-                    decision.reason_code,
-                )
                 continue
         stat = path.stat()
         item = {
@@ -381,6 +374,7 @@ def _list_data_files(request: Request | None):
         item.pop("_modified_timestamp")
     result = {"files": files}
     if restricted_count:
+        record_resource_denials(principal, ACTION_VIEW, restricted_withheld)
         result["restricted"] = restricted_summary(restricted_withheld, DATA_FILE_TEMPLATE)
     return result
 

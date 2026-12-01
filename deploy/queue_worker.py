@@ -23,6 +23,7 @@ import sys
 import time
 import signal
 from contextlib import nullcontext
+from importlib import import_module
 from typing import get_args
 from uuid import uuid4
 
@@ -41,6 +42,7 @@ from app.common.reliable_queue import (
     QueueMessage,
     ReliableQueue,
     connect_reliable_queue,
+    report_lane_via_queue_enabled,
 )
 from app.common.logger import logger, setup_logging
 from app.trace.records import record_agent_result
@@ -1240,12 +1242,19 @@ def _process_reserved(queue: ReliableQueue, message: QueueMessage) -> bool:
 
 
 def main():
-    logger.info("[QueueWorker] 启动 — 等待队列请求...")
     try:
         queue = _get_queue()
     except QueueConnectionError as exc:
         logger.error(f"[QueueWorker] 可靠队列不可用: {exc}")
         return
+    if report_lane_via_queue_enabled():
+        start = time.monotonic()
+        try:
+            import_module("app.api.v1.chat")
+            logger.info(f"[QueueWorker] 报告模块就绪：预热 {time.monotonic() - start:.2f} 秒")
+        except Exception as exc:
+            logger.warning(f"[QueueWorker] 报告模块预热失败，将在接单时重新加载：{type(exc).__name__}")
+    logger.info("[QueueWorker] 启动 — 等待队列请求...")
     idle_count = 0
 
     while running:

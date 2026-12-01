@@ -27,10 +27,6 @@ except ModuleNotFoundError:  # pragma: no cover
                 [sum(token in query_tokens for token in document) for document in self.corpus],
                 dtype=float,
             )
-try:
-    from sentence_transformers import CrossEncoder
-except ModuleNotFoundError:  # pragma: no cover
-    CrossEncoder = None
 from app.common.model_budget import OUTPUT_TRUNCATED_CODE
 from app.common.model_handler import ModelHandler, ModelSource, RESPONSE_EMPTY_CODE
 from app.common.logger import logger
@@ -557,6 +553,14 @@ def rrf_fusion(ranked_lists: list[list[dict]], k: int = 60) -> list[dict]:
 
 # ==================== Cross-Encoder 重排序 ====================
 
+def _cross_encoder_class():
+    try:
+        from sentence_transformers import CrossEncoder
+    except ModuleNotFoundError:
+        return None
+    return CrossEncoder
+
+
 class CrossEncoderReranker:
     """BAAI/bge-reranker-base 本地重排序。
 
@@ -589,10 +593,6 @@ class CrossEncoderReranker:
         """加载失败只降级、不抛错：重排序是可选增强，不能让它决定服务能否启动。"""
         if self._model is not None or self.unavailable_reason:
             return
-        if CrossEncoder is None:
-            self.unavailable_reason = "sentence_transformers_not_installed"
-            logger.warning("CrossEncoder 不可用，跳过预加载并回退到 RRF")
-            return
         if not self.is_local_model and not self._download_allowed():
             self.unavailable_reason = "reranker_model_not_local"
             logger.warning(
@@ -601,8 +601,13 @@ class CrossEncoderReranker:
             )
             return
         try:
+            encoder_class = _cross_encoder_class()
+            if encoder_class is None:
+                self.unavailable_reason = "sentence_transformers_not_installed"
+                logger.warning("CrossEncoder 不可用，回退到 RRF 排序")
+                return
             logger.info(f"加载 Cross-Encoder: {self.model_path} ...")
-            self._model = CrossEncoder(self.model_path, device="cpu")
+            self._model = encoder_class(self.model_path, device="cpu")
             logger.info("Cross-Encoder 加载完成")
         except Exception as exc:  # noqa: BLE001 - 预加载与请求路径都必须降级而不是崩溃
             self._model = None

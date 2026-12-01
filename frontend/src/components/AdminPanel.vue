@@ -265,12 +265,6 @@ function confirmDelete() {
   <div class="panel-shell" data-testid="admin-panel" :data-face="view.face">
     <header class="panel-head">
       <div>
-        <span class="eyebrow">账号管理</span>
-        <p>
-          查看账号及状态，开通账号、重置密码、调整部门或停用/恢复账号。操作完成后，列表会自动更新。
-        </p>
-      </div>
-      <div>
         <UiButton
           size="sm"
           variant="ghost"
@@ -291,7 +285,7 @@ function confirmDelete() {
     <section v-if="canAct" class="panel-card" data-testid="admin-user-actions">
       <div class="section-head">
         <span class="eyebrow">账号操作</span>
-        <span class="demo-note">忘记密码时使用“重置密码”，无需知道原密码。状态未记录的账号不能停用或恢复。</span>
+        <span class="demo-note">忘记密码可直接重置。仅可停用或恢复状态已知的账号。</span>
       </div>
 
       <div class="section-head">
@@ -466,12 +460,11 @@ function confirmDelete() {
     <UiDialog
       v-model="dlgResetPassword"
       title="重置密码"
-      :description="`确认重置账号 ${targetName} 的密码。原登录会失效，员工需先更改临时密码。`"
+      description="重置后，原登录会失效。用户需重新登录并修改临时密码。"
       :busy="busyKind === USER_WRITE_RESET_PASSWORD"
     >
       <div class="panel-shell">
         <UiField :model-value="targetName" label="账号名" readonly data-testid="reset-password-username" />
-        <p>重置后，该账号的原登录会失效；员工需先更改临时密码。</p>
         <UiField
           v-model="form[USER_FORM_FIELDS.resetPassword]"
           type="password"
@@ -506,14 +499,12 @@ function confirmDelete() {
       v-model="dlgStatus"
       :title="chosenRow?.status === 'active' ? '停用账号' : '恢复账号'"
       :description="chosenRow?.status === 'active'
-        ? `确认停用账号 ${targetName}。停用会立即使原登录失效并阻止后续访问，已有资料、任务、成果和审计记录会保留。`
-        : `确认恢复账号 ${targetName}。恢复后按当前角色与部门生效；旧登录仍需重新登录，任务不会自动重启。`"
+        ? '停用后，原登录立即失效。已有资料、任务、成果和审计记录会保留。'
+        : '恢复后，用户需重新登录。权限按当前角色和部门生效，旧任务不会自动重启。'"
       :busy="busyKind === USER_WRITE_STATUS"
     >
       <div class="panel-shell">
         <UiField :model-value="targetName" label="操作账号" readonly data-testid="status-username" />
-        <p v-if="chosenRow?.status === 'active'">停用会立即使原登录失效，阻止后续访问；已有资料、任务、成果和审计记录会保留。</p>
-        <p v-else>恢复后按当前角色与部门生效；旧登录仍需重新登录，已有任务不会自动重启。</p>
       </div>
       <template #footer="{ close }">
         <UiButton variant="ghost" label="取消" data-testid="cancel-status" @click="close" />
@@ -607,7 +598,7 @@ function confirmDelete() {
     <UiDialog
       v-model="dlgRole"
       title="调整角色"
-      description="角色决定可读密级上限：员工 1 级、负责人 2 级、管理员与审计员 3 级。保存后下一次受保护请求立即按新角色判断。"
+      description="可读密级上限：员工 1 级，负责人 2 级，管理员和审计员 3 级。保存后即生效。"
       :busy="busyKind === USER_WRITE_ROLE"
     >
       <div class="panel-shell">

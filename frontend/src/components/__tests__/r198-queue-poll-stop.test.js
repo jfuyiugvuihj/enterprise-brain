@@ -266,7 +266,7 @@ describe('乙 · 判据② 另一半：瞬断、超时、5xx 一律不许停表�
     expect(statusCalls(), 'R198 判据②：瞬断不能杀死排队状态的显示，5 个周期应当仍有第 5 发').toBe(5)
     const face = faceOfTurn(turn)
     expect(face.kind, '瞬断那一轮仍是「读不到」，不是「停表」').toBe('unreadable')
-    expect(face.detail, '瞬断脸必须继续说「每 3 秒再读一次」——此刻这句是真话').toMatch(/每 3 秒再读一次/)
+    expect(face.detail, '瞬断时应说明每 3 秒自动重试').toMatch(/每 3 秒.*重试/)
   })
 
   it('乙2 axios 超时不许停表', async () => {

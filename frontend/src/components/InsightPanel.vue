@@ -503,9 +503,7 @@ onMounted(() => {
   <div class="panel-shell" data-testid="alerts-panel">
     <header class="panel-head">
       <div>
-        <div class="eyebrow">服务端告警账本</div>
         <h3>异常提醒</h3>
-        <p>规则命中才会写告警。这一页只列服务端真实记录下来的告警与规则。</p>
       </div>
       <div class="head-stats">
         <div v-for="item in summary" :key="item.label" class="mini-stat">
@@ -552,7 +550,7 @@ onMounted(() => {
             <div class="record-body">
               <strong>{{ item.message }}</strong>
               <p v-if="item.analysis" class="record-analysis">{{ item.analysis }}</p>
-              <p v-if="item.recoveredAt" data-testid="alert-recovered">检测已恢复：{{ item.recoveredAt }}；人工处置状态仍为{{ item.statusLabel }}。</p>
+              <p v-if="item.recoveredAt" data-testid="alert-recovered">{{ item.recoveredAt }} 恢复正常。处置状态：{{ item.statusLabel }}。</p>
               <details v-if="item.evidence" data-testid="alert-evidence">
                 <summary>计算依据与历次观察</summary>
                 <p>{{ item.evidence.filename }} · 版本 {{ item.evidence.version_id }}</p>
@@ -623,7 +621,7 @@ onMounted(() => {
                   @click="openAssign(item)"
                 />
               </div>
-              <p v-if="analysisBusy" class="alert-note">请先完成或处理当前分析中的待确认操作，再开始异常分析。</p>
+              <p v-if="analysisBusy" class="alert-note">请先处理当前分析的待确认操作。</p>
               <p v-if="rowActionNote(item)" class="alert-note">{{ rowActionNote(item) }}</p>
               <div v-if="assigningTo(item)" class="assign-form" data-testid="assign-form">
                 <UiField
@@ -683,7 +681,7 @@ onMounted(() => {
         <section class="panel-card" data-testid="alerts-check-card">
           <div class="section-head"><h4>手动巡检</h4></div>
           <p class="lead-note">
-            按已启用规则重算一遍可见范围内的经营数据，命中才写入告警。进这一页不会自动跑巡检。
+            按启用的规则检查可见数据，命中时记录告警。
           </p>
           <div class="actions">
             <UiButton
@@ -695,7 +693,7 @@ onMounted(() => {
               @click="runManualCheck"
             />
           </div>
-          <p v-if="denied" class="foot-note">巡检与查看告警走的是同一项权限，当前账号点不动它。</p>
+          <p v-if="denied" class="foot-note">当前账号没有巡检权限。</p>
           <UiErrorState
             v-if="checkFailure"
             :title="checkFailure.title"

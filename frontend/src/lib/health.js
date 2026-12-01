@@ -159,30 +159,30 @@ const FAMILY_FACES = {
   embedding: {
     label: '检索模型缺失',
     headline: '这台机器上的向量检索模型没就绪',
-    detail: '问答照旧能发，但「按语义找资料」这一环今天没有可用的模型，检索质量会退化。请让管理员在本机模型设置里把这枚检索模型拉下来。',
+    detail: '仍可提问，可能少找到相关资料。请联系管理员安装检索模型。',
   },
   queue: {
     label: '队列服务连不上',
     headline: '后台任务队列连不上',
-    detail: '这一刻排不进队列的提问会被当场回绝，界面拦不住它。请让管理员检查队列服务有没有起来——队列只在连得上的时候工作。',
+    detail: '部分任务暂时无法提交。请联系管理员检查队列。',
   },
   store: {
     label: '账号库不落盘',
     headline: '账号库没有落在持久存储上',
-    detail: '现在建出来的账号重启就会丢。上线之前请让管理员把账号库切到持久存储。',
+    detail: '重启可能丢失新账号。请联系管理员配置持久存储。',
   },
   dependency: {
     headline: '',
-    detail: '这一项服务此刻没应答，凡是走到它的功能都会失败或降级。请让管理员检查这一项服务有没有起来。',
+    detail: '相关功能可能受影响。请联系管理员检查服务。',
   },
   compute: {
     headline: '',
     detail: '',
   },
   other: {
-    label: '界面还不认识的降级',
-    headline: '健康接口报了一格界面还不认识的降级',
-    detail: '这一格的读法今天没接线，界面不猜它是什么。请把这一句原样报给运维，让它长出自己的那句话。',
+    label: '其他服务异常',
+    headline: '有一项服务状态异常',
+    detail: '请联系管理员检查服务。',
   },
 }
 
@@ -203,9 +203,8 @@ export function readOnlyFace(codesOrNames) {
   return {
     kind: 'readOnly',
     label: list.length ? `${what}只读` : '只读保护',
-    headline: list.length ? `${what}跑在只读保护下` : '有子系统跑在只读保护下',
-    detail: (list.length ? '受影响的格子：' + what + '。' : '')
-      + '这几格没有落在持久存储上，正处在只读保护里：写进去的内容不保证留得住，重启就可能丢。请让管理员给这几格配上持久存储。',
+    headline: list.length ? `${what}仅可查看` : '部分功能仅可查看',
+    detail: '如需保存更改，请联系管理员配置持久存储。',
   }
 }
 
@@ -235,7 +234,7 @@ export function dependencyFaces(problems) {
       label: `${name}${known ? known.label : '状态不认识'}`,
       headline: known
         ? `${name}${known.text}`
-        : `${name}这一刻不对劲，而后端给的状态名不在界面认识的那几格里，界面不猜它是什么`,
+        : `${name}状态未知`,
       detail: FAMILY_FACES.dependency.detail,
     })
   }
@@ -255,9 +254,9 @@ export function computeFace(health) {
   if (kind && kind !== 'cpu') {
     return {
       kind: 'compute',
-      label: '推理算力读数自相矛盾',
-      headline: '后端给推理算力记了一枚降级码，可算力档位读到的不是那一个（档位：' + kind + '）',
-      detail: '这两格是分开读的，界面不替它们圆场。请让管理员看一次本机模型探测那一段的日志。',
+      label: '推理设备状态不一致',
+      headline: '推理设备状态不一致',
+      detail: '请联系管理员核对模型服务日志。',
     }
   }
   const age = Number.isFinite(health.computeAgeSeconds) ? `（读数取自约 ${Math.round(health.computeAgeSeconds)} 秒前）` : ''
@@ -265,7 +264,7 @@ export function computeFace(health) {
     kind: 'compute',
     label: '没走加速设备',
     headline: '这台机器的推理没走加速设备，落在 CPU 上' + age,
-    detail: '回答会比较慢，长文档与出图更明显。这不是模型没装好，是这台机器没让推理用上加速卡：请让管理员核对显卡与驱动。',
+    detail: '回答可能较慢。请联系管理员检查显卡和驱动。',
   }
 }
 
@@ -300,7 +299,7 @@ export function runtimeFaces(health) {
     push({
       ...face,
       id: 'other',
-      headline: unknown.length === 1 ? face.headline : face.headline.replace('一格', `${unknown.length} 格`),
+      headline: unknown.length === 1 ? face.headline : `有 ${unknown.length} 项服务状态异常`,
     })
   }
   push(computeFace(health))

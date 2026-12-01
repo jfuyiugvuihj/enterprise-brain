@@ -110,10 +110,7 @@ function metricText(metrics) {
   <div class="panel-shell" data-testid="evaluations-panel" :data-face="view.face">
     <header class="panel-head">
       <div>
-        <span class="eyebrow">评测报告</span>
-        <p>
-          查看已保存的评测结果和题集信息。此页面仅展示报告；如需运行评测，请按下方说明在服务器上操作。
-        </p>
+        <p>运行评测请按本页说明在服务器上操作。</p>
       </div>
       <div class="eval-tools">
         <UiField

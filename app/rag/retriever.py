@@ -8,11 +8,11 @@ import json
 import time
 import threading
 import urllib.request
+from functools import cached_property
 from urllib.error import HTTPError, URLError
 from dotenv import load_dotenv
 
 load_dotenv()
-from langchain_text_splitters import RecursiveCharacterTextSplitter
 from app.common.logger import logger
 
 OLLAMA_BASE = os.getenv("OLLAMA_BASE_URL", "http://localhost:11434")
@@ -1019,8 +1019,12 @@ class DocumentRetriever:
         self._last_search_mode = self.MODE_SEMANTIC
         self._last_search_reason = ""
 
-        # 中文友好的分块策略
-        self.splitter = RecursiveCharacterTextSplitter(
+    @cached_property
+    def splitter(self):
+        """按需加载中文分块器，查询已有索引时无需分块。"""
+        from langchain_text_splitters import RecursiveCharacterTextSplitter
+
+        return RecursiveCharacterTextSplitter(
             chunk_size=500,
             chunk_overlap=50,
             separators=["\n\n", "\n", "。", "；", "　", " ", ""]

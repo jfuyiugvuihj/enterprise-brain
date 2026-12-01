@@ -71,7 +71,7 @@ export const READ_FAILED_TITLE = '挂起待办没能读出来'
 
 /** 空态说的是「确实没有挂着的事」，而且要和「没权限」分得开：两句话不许互相顶替。 */
 export const EMPTY_TITLE = '现在没有等你拍板的事'
-export const EMPTY_DESCRIPTION = '目前没有需要你确认的操作。任务需要确认时，会在这里显示。'
+export const EMPTY_DESCRIPTION = '需要确认的操作会显示在这里。'
 
 /** 三句失败话各说各的事：没权限 / 表没建 / 没登录。 */
 export const DENIED_TITLE = '这个账号没有读挂起账本的权限'
@@ -363,10 +363,11 @@ export const REPLAY_BASIS_LOCAL_NOTE = '后端那份会话名单这会儿没读�
 </script>
 
 <script setup>
-import { computed, onMounted, ref } from 'vue'
+import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import { authedFetch, http } from '../../lib/http'
 import { listRows } from '../../lib/alerts'
+import { beginReportApproval, reportApprovalInProgress } from '../../lib/reportActivity'
 import {
   adoptBackendSession,
   consumeSseStream,
@@ -394,6 +395,8 @@ const hasMore = ref(false)
 const moreError = ref('')
 const offset = ref(0)
 const busyId = ref('')
+let disposed = false
+let refreshAfterRead = false
 const outcomes = ref({})
 const latestDecision = ref(null)
 const localIds = ref([])
@@ -556,8 +559,19 @@ async function loadPending({ append = false } = {}) {
     if (append) loadingMore.value = false
     else loading.value = false
     inFlight.value = false
+    if (refreshAfterRead && !disposed) {
+      refreshAfterRead = false
+      void loadPending()
+    }
   }
 }
+
+watch(() => rows.value.filter(row => busyId.value !== row.sessionId && reportApprovalInProgress(row.sessionId)).map(row => row.sessionId),
+  (running, previous) => {
+    if (!previous.some(id => !running.includes(id) && rows.value.some(row => row.sessionId === id))) return
+    if (inFlight.value) refreshAfterRead = true
+    else void loadPending()
+  })
 
 /**
  * 批准 / 驳回都走这一条：POST /approve + 真读取器 consumeSseStream。
@@ -565,8 +579,12 @@ async function loadPending({ append = false } = {}) {
  * 不去动 sessions 里那条会话的消息 —— 这一屏只负责把「办没办成」说清楚。
  */
 async function decide({ row, approved } = {}) {
-  if (!row || !row.sessionId || busyId.value || outcomes.value[row.sessionId]?.face === 'unknown') return null
+  if (!row?.sessionId || busyId.value || reportApprovalInProgress(row.sessionId)
+      || outcomes.value[row.sessionId]?.face === 'unknown') return null
+  const activity = approved && row.steps?.includes('export') ? beginReportApproval(row.sessionId) : null
   busyId.value = row.sessionId
+  const scratch = { role: 'assistant', content: '', sources: [] }
+  let result
   let view = null
   try {
     const response = await authedFetch(APPROVE_PATH, {
@@ -574,8 +592,7 @@ async function decide({ row, approved } = {}) {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ session_id: row.sessionId, approved }),
     })
-    const scratch = { role: 'assistant', content: '', sources: [] }
-    const result = await consumeSseStream(response, scratch)
+    result = await consumeSseStream(response, scratch)
     const state = result.state || {}
     let ledgerStatus = ''
     if (!approved) {
@@ -616,12 +633,13 @@ async function decide({ row, approved } = {}) {
       }
     } catch (_) { /* 查询失败仍保留未知，不再次执行原操作。 */ }
   }
+  activity?.finish(result, scratch.content)
   outcomes.value = { ...outcomes.value, [row.sessionId]: view }
   latestDecision.value = view
   busyId.value = ''
   // 只有真办成才重读账本。失败时重读等于让一次刷新把这一笔洗掉：后端在跑崩那一支
   // 也可能已经把挂起行改成终态，届时屏上只剩下一句「没有待办」——那是把失败说成办完。
-  if (view.face === 'ok') {
+  if (view.face === 'ok' && !disposed) {
     localIds.value = readLocalIds()
     await loadPending()
     // 办成之后把【服务端落库的那一份正文】取回 store：这一屏不吃那一轮的流（见 decide 顶上
@@ -646,24 +664,25 @@ onMounted(() => {
   refreshReplayBasis()
   loadPending()
 })
+onUnmounted(() => { disposed = true })
 </script>
 
 <template>
   <section class="panel-card hitl-pending" data-testid="hitl-pending" :data-face="face">
     <div class="section-head">
-      <h4>挂起待办</h4>
+      <h4>待确认操作</h4>
       <UiButton
         v-if="face === 'list' || face === 'empty'"
         variant="ghost"
         size="sm"
-        label="重新读取"
+        label="刷新"
         data-testid="hitl-reload"
         @click="loadPending()"
       />
     </div>
 
     <p class="hitl-lead">
-      查看需要你确认的操作，可批准、驳回或返回对应对话查看详情。
+      可批准、驳回或打开原对话。业务审批请走企业流程。
     </p>
 
     <!-- R174 判据②：那份名单没读到时，这一格换成了按本机判 —— 必须自己说出口，
@@ -701,20 +720,20 @@ onMounted(() => {
 
     <aside v-if="latestDecision" class="hitl-receipt" role="status" data-testid="hitl-decision-receipt" :data-face="latestDecision.face">
       <div class="section-head">
-        <strong>这一轮最近操作：{{ latestDecision.title }}</strong>
+        <strong>{{ latestDecision.title }}</strong>
         <UiButton variant="ghost" size="sm" label="关闭回执" @click="latestDecision = null" />
       </div>
       <p class="hitl-note">{{ latestDecision.description }}</p>
     </aside>
 
-    <UiLoadingState v-if="face === 'loading'" label="正在读取挂起待办..." dense />
+    <UiLoadingState v-if="face === 'loading'" label="正在加载待办…" dense />
     <UiErrorState
       v-else-if="failure"
       :title="failure.title"
       :description="failure.description"
       :code-label="failure.codeLabel"
       :retryable="failure.retryable"
-      retry-text="重新读取"
+      retry-text="重试"
       :busy="loading"
       dense
       @retry="loadPending()"
@@ -732,7 +751,7 @@ onMounted(() => {
         :row="row"
         :replay="replayOf(row)"
         :can-open="canOpen(row)"
-        :busy="busyId === row.sessionId"
+        :busy="busyId === row.sessionId || reportApprovalInProgress(row.sessionId)"
         :outcome="outcomeOf(row)"
         @decide="decide"
         @open="openTurn"
@@ -740,13 +759,13 @@ onMounted(() => {
       <p v-if="moreError" class="hitl-note" data-testid="hitl-more-error">{{ moreError }}</p>
       <template v-if="hasMore">
         <p class="hitl-note" data-testid="hitl-has-more">
-          这一页只取了最近 {{ pageSize }} 笔，账本里还有更早的挂起。
+          已显示最近 {{ pageSize }} 条待办。
         </p>
         <UiButton
           variant="ghost"
           size="sm"
           :loading="loadingMore"
-          label="看更早的"
+          label="加载更多"
           data-testid="hitl-more"
           @click="loadMore"
         />

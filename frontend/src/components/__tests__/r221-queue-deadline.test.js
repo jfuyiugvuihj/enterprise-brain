@@ -275,8 +275,8 @@ describe('乙 · 判据② 看门狗带显式 deadline：到点只收表，绝�
   it('乙1 没有 deadline 的轮询不存在：收表判定必须写在同一枚时钟的那一发之前', () => {
     const watch = panel.slice(panel.indexOf('function watchQueueTurn'), panel.indexOf('function stopQueueWatches'))
     expect(watch.length, '取到的是真实代码块').toBeGreaterThan(100)
-    expect(watch, 'R221 判据②：看门狗必须带显式 deadline').toContain('QUEUE_WAIT_MAX_POLLS')
-    expect(watch).toMatch(/entry\.polls > QUEUE_WAIT_MAX_POLLS/)
+    expect(watch, 'R221 判据②：看门狗必须带显式 deadline').toContain('QUEUE_WAIT_DEADLINE_MS')
+    expect(watch).toMatch(/entry\.elapsedMs >= QUEUE_WAIT_DEADLINE_MS/)
     expect(watch, '不许为 deadline 另起第二套计时器（r198 丁4 同一条规矩）').not.toMatch(/setTimeout/)
   })
 
@@ -317,7 +317,7 @@ describe('乙 · 判据② 看门狗带显式 deadline：到点只收表，绝�
     expect(statusCalls(), `反向半条：瞬断连打 ${MAX_POLLS - 1} 发也不许提前停表`).toBe(MAX_POLLS - 1)
     const face = faceOfTurn(turn)
     expect(face.kind, '没到点之前仍是「读不到」').toBe('unreadable')
-    expect(face.detail).toMatch(/每 3 秒再读一次/)
+    expect(face.detail).toMatch(/每 3 秒.*重试/)
   })
 
   it('乙5 瞬断打到上限：收的是前台这张表，收完仍然一个字不判失败', async () => {

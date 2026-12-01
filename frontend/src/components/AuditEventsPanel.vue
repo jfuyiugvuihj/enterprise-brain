@@ -107,14 +107,8 @@ function textOrUnrecorded(value) {
 <template>
   <div class="panel-shell" data-testid="audit-panel" :data-face="view.face">
     <header class="panel-head">
-      <div>
-        <span class="eyebrow">审计记录</span>
-        <p>
-          查看账号操作及处理结果，按时间从新到旧排列。支持按条件筛选，记录仅供查看。
-        </p>
-      </div>
       <UiButton
-        label="重新读取"
+        label="刷新"
         variant="secondary"
         size="sm"
         :disabled="busy"

@@ -190,11 +190,13 @@ def parse_expense_request(question: str) -> dict:
     return {"amount": amount, "expense_type": expense_type}
 
 
-def _standard_amounts(excerpt: str) -> set[Decimal]:
+def _standard_amounts(excerpt: str, expense_terms: tuple[str, ...] = ()) -> set[Decimal]:
     candidates = set()
     for sentence in re.split(r'[。；;\n]', str(excerpt or '')):
         has_approval = re.search(r'审批|批准|审核|签字', sentence)
         for clause in re.split(r'，|(?<!\d),|,(?!\d)', sentence):
+            if expense_terms and not any(term in clause.casefold() for term in expense_terms):
+                continue
             if has_approval and (
                 re.search(r'审批|批准|审核|签字', clause)
                 or not re.search(r'上限|标准|限额|最高', clause)
@@ -246,8 +248,12 @@ def retrieve_expense_hits(query: str, principal, top_k: int) -> list[dict]:
     unverifiable conclusion.
     """
     from app.agents import tools as agent_tools
+    from app.rag.retrieval_pipeline import TIER_FAST
 
-    found, _rewritten = agent_tools._get_pipeline().search_for_principal(query, principal, top_k=top_k)
+    # The form supplies one expense type and this lookup supplies the policy terms.
+    found, _rewritten = agent_tools._get_pipeline().search_for_principal(
+        query, principal, top_k=top_k, tier=TIER_FAST
+    )
     return list(found)
 
 
@@ -266,15 +272,22 @@ def resolve_standard_from_knowledge_base(
     missing standard instead of substituting a number, a default, or a value from the
     request. ``search`` is the retrieval seam a test injects.
     """
+    expense = str(expense_type or "").strip()
+    if not expense:
+        return {"standard": None, "evidence": [], "matched_expense_type": ""}
+    terms = next(
+        (aliases for category, aliases in _EXPENSE_TYPES.items() if expense in (category, *aliases)),
+        (expense.casefold(),),
+    )
     reader = search or retrieve_expense_hits
-    query = f"{str(expense_type or '').strip() or '费用'} {_STANDARD_QUERY_SUFFIX}"
+    query = f"{expense} {_STANDARD_QUERY_SUFFIX}"
     hits = reader(query, principal, top_k=top_k) or []
 
     candidates: set[Decimal] = set()
     evidence: list[str] = []
     for hit in hits:
         row = hit if isinstance(hit, dict) else {"content": str(hit)}
-        amounts = _standard_amounts(str(row.get("content") or ""))
+        amounts = _standard_amounts(str(row.get("content") or ""), terms)
         if not amounts:
             continue
         candidates.update(amounts)

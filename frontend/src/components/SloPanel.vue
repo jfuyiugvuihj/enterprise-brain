@@ -118,12 +118,8 @@ function unitKindText(unit) {
   <div class="panel-shell" data-testid="slo-panel" :data-face="view.face">
     <header class="panel-head">
       <div>
-        <span class="eyebrow">服务目标与运行表现</span>
-        <p>
-          查看问答、分析和报告的响应时间目标与实测结果。样本不足或尚未采集的指标会显示原因。
-        </p>
         <p class="demo-note">
-          [目标] 为内部优化目标；未经目标机器实测不能对外承诺。报告按 60–120 秒规划，后台执行后可查回。
+          用实际部署机器的测量结果评估服务表现。报告目标为 60–120 秒，完成后可在成果中心查看。
         </p>
       </div>
       <UiButton

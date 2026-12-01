@@ -553,12 +553,17 @@ class PostgresPersistenceAdapter:
         )
         return sql, params
 
-    def _execute(self, collection: str, sql: str, params: tuple[Any, ...]) -> Any:
-        """Run one statement on one connection and hand back the driver cursor."""
+    def _execute(self, collection: str, sql: str, params: tuple[Any, ...] | list[tuple[Any, ...]],
+                 *, batch: bool = False) -> Any:
+        """Run a write on one connection and commit only after it succeeds."""
         connection = None
         try:
             connection = self.connection_factory()
-            cursor = connection.execute(sql, params)
+            if batch:
+                with connection.cursor() as cursor:
+                    cursor.executemany(sql, params)
+            else:
+                cursor = connection.execute(sql, params)
             if hasattr(connection, "commit"):
                 connection.commit()
             return cursor
@@ -578,6 +583,13 @@ class PostgresPersistenceAdapter:
         sql, params = self._statement(definition, values, overwrite=True)
         self._execute(collection, sql, params)
         return dict(record)
+
+    def upsert_many(self, collection: str, records: list[tuple[str, dict[str, Any]]]) -> None:
+        if not records:
+            return
+        statements = [self._statement(*self._prepare(collection, key, record), overwrite=True)
+                      for key, record in records]
+        self._execute(collection, statements[0][0], [params for _, params in statements], batch=True)
 
     def insert_if_absent(self, collection: str, record_id: str, record: dict[str, Any]) -> bool:
         """Write one row, and answer whether *this call* is what put it there.
@@ -630,16 +642,18 @@ class PostgresPersistenceAdapter:
             if connection is not None and hasattr(connection, "close"):
                 connection.close()
 
-    def list(self, collection: str) -> list[dict[str, Any]]:
+    def list(self, collection: str, *, limit: int | None = None) -> list[dict[str, Any]]:
         definition = _TABLES.get(collection)
         if definition is None:
             raise ValueError(f"unsupported PostgreSQL collection: {collection}")
         connection = None
         try:
             connection = self.connection_factory()
-            rows = connection.execute(
-                f"SELECT {', '.join(definition.columns)} FROM {definition.table} ORDER BY {definition.order_column} DESC"
-            ).fetchall()
+            query = f"SELECT {', '.join(definition.columns)} FROM {definition.table} ORDER BY {definition.order_column} DESC"
+            if limit is None:
+                rows = connection.execute(query).fetchall()
+            else:
+                rows = connection.execute(f"{query}, {definition.id_column} DESC LIMIT %s", (limit,)).fetchall()
             return [self._as_record(definition, row) for row in rows]
         except Exception as exc:
             raise PersistenceWriteError(f"{collection} list failed: {exc}") from exc

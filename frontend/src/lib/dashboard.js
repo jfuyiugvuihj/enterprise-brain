@@ -411,7 +411,7 @@ const TREND_FAILED_MESSAGE = '这一格暂时读不到按期间汇总的计数�
 
 /** never 与 loading 两张脸的正文：都在说「还没有数」，但都不许被读成「没有新增」。 */
 export const TREND_NEVER_TEXT = '这一格还没有取过按期间汇总的计数：没取到就不画线，也不放一个像真的刻度。上面的按月、按周与窗口就是这一格的取数参数。'
-export const TREND_LOADING_TEXT = '正在向服务端取按期间汇总的计数。'
+export const TREND_LOADING_TEXT = '正在加载趋势数据…'
 
 /** 单位口径（R332 裁定①）：这一格只表条目数，不表钱。 */
 export const TREND_UNIT_NOTE = '表里每一格都是「这一期新增了几条」：文档按条、数据集按个、告警按条，不是金额，这里也没有任何金额刻度。'

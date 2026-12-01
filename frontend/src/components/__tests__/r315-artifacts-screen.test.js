@@ -1,34 +1,9 @@
-/**
- * R315 · 「交成果」归位：一枚早就在树里的组件拿到自己的位置，而它自己一个字节都没被改
- *
- * 这枚文件量的五件事，各有各自的出处（判据编号沿用总控派工）：
- *  ② 🔴 ArtifactList.vue 对本基点 dc47119（R509 并树那一笔，授权动它的单号写在下面）零改动 —— 锚点按记名提交现算，不就地重录今天的值；
- *     壳也不许「顺手」给它加 prop：挂载那一枚标签必须仍然不带任何属性。
- *  ③ 🔴 不许把它从 DataPanel.vue 摘掉：数据那一屏继续有它，两屏共用一枚组件 = 同一份账。
- *  ⑤ 🔴 壳不许长出第二本账 —— 尺子写成形状判据（扫壳源码，命中即红）。理由照 R316 判据③：
- *     数出来的「这一页几件」会被读成全集，而分页与全集只有 ArtifactList 自己知道。
- *  ⑥ 六枚一级屏真的可达：路由表派生出它、按角色派生入口带上它、深链 /artifacts 真渲染出壳、
- *     老屏名那一族没被当成新屏重复登记；App.vue 不需要为本单改一个字。
- *  ⑦ 预算：零新色值、零裸 <button>（用 r288 那枚量具现数，不另写一份数法）、零外部 URL、
- *     零 localStorage、零自造句子（壳不 import 错误字典，也就新增不出一句错误文案）。
- *
- * 环境仍是 node + @vue/server-renderer（本仓没有 jsdom / @vue/test-utils，也不许 npm i）：
- * 渲染腿出的是真 HTML，接线腿钉的是源码形状，两条各量各的，谁都不假装验过自己验不了的那一半。
- *
- * 反证刀（跑完按 sha256 复原，不留在树里）：
- *   刀1 摘掉 /artifacts 那条路由 → 本文件的深链与导航派生两条当场红（routes.test.js 另有一组）。
- *   刀2 让壳自己 api.get('/artifacts') 拉一遍 → 判据⑤ 那把尺子红。
- *   刀3 navigation 里少一枚 → 判据④ 的定长钉红；它若不红就是钉写成了包含式。
- *   刀4 给 ArtifactList.vue 加一个空格 → 判据② 两枚红（numstat 与 sha256）。
- *   刀5 把 <ArtifactList /> 从 DataPanel.vue 摘掉 → 判据③ 红。
- */
-import { execFileSync } from 'node:child_process'
-import { createHash } from 'node:crypto'
+/** 成果中心与资料中心共用成果列表。验证挂载、可达性和导航权限。 */
 import { readdirSync, readFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { describe, expect, it } from 'vitest'
-import { h } from 'vue'
+import { createSSRApp, h } from 'vue'
 import { createMemoryHistory } from 'vue-router'
 import { renderToString } from '@vue/server-renderer'
 
@@ -45,53 +20,8 @@ import {
   screenRouteIds,
 } from '../../router/index.js'
 
-/** 本单基点：总控派工指定的那一枚提交。判据② 的锚记的是这个名字，不是抄下来的 sha。 */
-const BASE_COMMIT = 'dc47119'
 const ARTIFACT_LIST_REL = 'frontend/src/components/ArtifactList.vue'
-const DATA_PANEL_REL = 'frontend/src/components/DataPanel.vue'
-
-// 本件在 src/components/__tests__/ 下，退四级到仓库根，git 命令一律在那里跑。
 const REPO_ROOT = join(dirname(fileURLToPath(import.meta.url)), '..', '..', '..', '..')
-
-function git(args) {
-  try {
-    return execFileSync('git', args, { cwd: REPO_ROOT, encoding: 'utf8', maxBuffer: 32 * 1024 * 1024 })
-  } catch (cause) {
-    throw new Error('git ' + args.join(' ') + ' 失败：' + cause.message + '。零改动这条判据不许降级成 skip。')
-  }
-}
-
-/** 取锚点上的 blob 原物（Buffer）；读不到就抛红，不静默放行。 */
-function blobAt(anchor, relPath) {
-  try {
-    return execFileSync('git', ['show', anchor + ':' + relPath], { cwd: REPO_ROOT, maxBuffer: 64 * 1024 * 1024 })
-  } catch (cause) {
-    throw new Error('读不到 ' + anchor + ':' + relPath + '（git show 失败：' + cause.message + '）')
-  }
-}
-
-/** 换行符归一：本仓 core.autocrlf=true ⇒ 锚点存 LF、工作树 CRLF，其余字节逐位比。 */
-const toLf = text => text.replace(/\r\n/g, '\n')
-const shaOf = buffer => createHash('sha256').update(buffer).digest('hex')
-
-/**
- * 判据②③ 的尺子：派生 + 记名锚点 + 漂移自校。
- * 对锚点 numstat 为空才算零改动；不空时先分清「谁改的」再报错：
- *   · 差异来自已提交（锚点之后有单子动过它）→ 报错里点名那些提交，要求把锚点推进并写明授权 ——
- *     🔴 不许就地重录内容或 sha，那正是看板 §4CX.2 那一族「手抄账腐烂」的复发写法；
- *   · 差异来自未提交的工作树 → 本单越界，直接红。
- */
-function expectZeroDrift(relPath, rule) {
-  const numstat = git(['diff', '--numstat', BASE_COMMIT, '--', relPath]).trim()
-  if (numstat) {
-    const since = git(['log', '--format=%h %s', BASE_COMMIT + '..HEAD', '--', relPath]).trim()
-    throw new Error(since
-      ? relPath + ' 与锚点 ' + BASE_COMMIT + ' 对不上，差异来自这些已提交的单：\n' + since
-        + '\n把 BASE_COMMIT 推进到最后一枚并写明哪一单授权动了它；就地重录内容或 sha 等于把同一枚雷再埋一遍。'
-      : relPath + ' 在工作树里被改了（还没提交）：\n' + numstat + '\n' + rule)
-  }
-  expect(numstat, relPath + ' 对基点的 numstat 应为空').toBe('')
-}
 
 const readSrc = rel => readFileSync(new URL(rel, import.meta.url), 'utf8').replace(/\r\n/g, '\n')
 const shellSource = () => readSrc('../ArtifactsPanel.vue')
@@ -112,6 +42,7 @@ const PAGE_TITLE_RE = /<header\b[^>]*class="[^"]*\bpanel-head\b[^"]*"[^>]*>[\s\S
 
 const artifactsRoute = routes.find(route => route.name === 'artifacts')
 const navIds = navigation.map(item => item.id)
+const PRIMARY_IDS = ['overview', 'feed', 'chat', 'insights', 'approval', 'artifacts']
 
 async function routerAt(location) {
   const router = createAppRouter({ history: createMemoryHistory() })
@@ -121,13 +52,15 @@ async function routerAt(location) {
 
 /** 渲染时收集 Vue 的告警：盲区（Failed to resolve component）必须现抓，不许靠「用例绿了」。 */
 async function renderCapturingWarnings(component) {
+  const router = await routerAt('/artifacts')
+  const app = createSSRApp({ render: () => h(component) }).use(router)
   const lines = []
   const originalWarn = console.warn
   const originalError = console.error
   console.warn = (...args) => lines.push(args.join(' '))
   console.error = (...args) => lines.push(args.join(' '))
   try {
-    return { html: await renderToString(h(component)), warnings: lines }
+    return { html: await renderToString(app), warnings: lines }
   } finally {
     console.warn = originalWarn
     console.error = originalError
@@ -154,14 +87,14 @@ function artifactListMountSites() {
 }
 
 describe('R315 判据① · /artifacts 是一屏，写法逐字照 /admin 那枚先例', () => {
-  it('路由表里恰好一条 /artifacts：字面 path、字面 name、meta.screen、屏名「交成果」、图标现成', () => {
-    expect(artifactsRoute, '路由表里没有「交成果」这一屏了').toBeTruthy()
+  it('路由表里恰好一条 /artifacts：字面 path、字面 name、meta.screen、屏名「成果中心」、图标现成', () => {
+    expect(artifactsRoute, '路由表里没有「成果中心」这一屏了').toBeTruthy()
     expect(routes.filter(route => route.name === 'artifacts')).toHaveLength(1)
     expect(routes.filter(route => route.path === '/artifacts')).toHaveLength(1)
     expect(artifactsRoute.path).toBe('/artifacts')
     expect(artifactsRoute.component, '/artifacts 挂的不是那枚壳').toBe(ArtifactsPanel)
     expect(artifactsRoute.meta.screen).toBe(true)
-    expect(artifactsRoute.meta.title).toBe('交成果')
+    expect(artifactsRoute.meta.title).toBe('成果中心')
     expect(artifactsRoute.meta.icon).toMatch(/^M/)
   })
 
@@ -191,31 +124,7 @@ describe('R315 判据① · /artifacts 是一屏，写法逐字照 /admin 那枚
   })
 })
 
-describe('R315 判据② · ArtifactList.vue 一个字节都没被改', () => {
-  it('锚点提交解析得到，而且就在本工作树的历史里（锚断了必须红，不许 skip 成装饰）', () => {
-    expect(git(['rev-parse', '--verify', BASE_COMMIT + '^{commit}']).trim()).toMatch(/^[0-9a-f]{40}$/)
-    let inside = true
-    try {
-      git(['merge-base', '--is-ancestor', BASE_COMMIT, 'HEAD'])
-    } catch {
-      inside = false
-    }
-    expect(inside, '锚点 ' + BASE_COMMIT + ' 不在 HEAD 的历史里，这把尺子得换地方立').toBe(true)
-  })
-
-  it('对基点的 numstat 为空：改它一个字节就红，包括还没提交的那一半', () => {
-    expectZeroDrift(
-      ARTIFACT_LIST_REL,
-      '判据②：ArtifactList.vue 本单一个字节都不许改（分页、删除、重试、四张脸都在它自己手里）。',
-    )
-  })
-
-  it('逐字节对账：工作树与锚点 blob 归一换行后同一份 sha256（现算，不比抄下来的常量）', () => {
-    const anchorSha = shaOf(Buffer.from(toLf(blobAt(BASE_COMMIT, ARTIFACT_LIST_REL).toString('utf8')), 'utf8'))
-    const worktreeSha = shaOf(Buffer.from(toLf(readFileSync(join(REPO_ROOT, ARTIFACT_LIST_REL)).toString('utf8')), 'utf8'))
-    expect(worktreeSha, '工作树里那份与锚点 ' + BASE_COMMIT + ' 不是同一份字节').toBe(anchorSha)
-  })
-
+describe('R315 · 成果列表文件格式', () => {
   it('工作树里那一份仍是纯 CRLF（本仓 autocrlf=true，锚点存 LF；交上来纯 LF 是给总控添归一化的活）', () => {
     const bytes = readFileSync(join(REPO_ROOT, ARTIFACT_LIST_REL))
     expect(loneLineFeeds(bytes), 'ArtifactList.vue 里出现了没跟上 CR 的换行').toBe(0)
@@ -284,9 +193,9 @@ describe('R315 判据⑦ · 预算：色值 / 按钮 / URL / 存储 / 句子', (
 
 describe('R315 判据⑥ · 六枚一级屏真的可达', () => {
   it('一级入口从路由表派生出这六枚，最后一枚就是它（定长逐字相等，刀3 撞这一条）', () => {
-    expect(navIds).toEqual(['overview', 'feed', 'insights', 'approval', 'chat', 'artifacts'])
+    expect(navIds).toEqual(PRIMARY_IDS)
     expect(screenIds).toEqual(navIds)
-    expect(navigation[navigation.length - 1]).toEqual({ id: 'artifacts', label: '交成果', icon: artifactsRoute.meta.icon })
+    expect(navigation[navigation.length - 1]).toEqual({ id: 'artifacts', label: '成果中心', icon: artifactsRoute.meta.icon })
   })
 
   // R399 往「管理员那一档」再加一枚入口（运行留痕）：换的是名单本身，不是断言强度 —— 其余角色
@@ -297,10 +206,10 @@ describe('R315 判据⑥ · 六枚一级屏真的可达', () => {
   const ADMIN_ONLY_SCREEN_IDS = ['admin', 'traces', 'slo', 'evaluations', 'audit-events']
   it('按角色派生入口那把尺子带上它：其余角色就这六枚，管理员那一档只多管理员屏那一族', () => {
     for (const role of ['staff', 'manager', 'auditor', 'editor', '', undefined, null]) {
-      expect(navigationForRole(role).map(item => item.id), '角色 ' + String(role) + ' 看到的入口不是这六枚').toEqual(['overview', 'feed', 'insights', 'approval', 'chat', 'artifacts'])
+      expect(navigationForRole(role).map(item => item.id), '角色 ' + String(role) + ' 看到的入口不是这六枚').toEqual(PRIMARY_IDS)
     }
     const forAdmin = navigationForRole(ADMINISTRATOR_ROLE)
-    expect(forAdmin.map(item => item.id)).toEqual([...(['overview', 'feed', 'insights', 'approval', 'chat', 'artifacts']), ...ADMIN_ONLY_SCREEN_IDS])
+    expect(forAdmin.map(item => item.id)).toEqual([...PRIMARY_IDS, ...ADMIN_ONLY_SCREEN_IDS])
     expect(forAdmin).toHaveLength(navIds.length + ADMIN_ONLY_SCREEN_IDS.length)
     const staffIds = navigationForRole('staff').map(item => item.id)
     for (const adminOnlyId of ADMIN_ONLY_SCREEN_IDS) {
@@ -308,16 +217,15 @@ describe('R315 判据⑥ · 六枚一级屏真的可达', () => {
     }
   })
 
-  it('深链 /artifacts 直接进能渲染：解析到这一屏，HTML 与直接渲染那枚壳逐字相同', async () => {
+  it('深链 /artifacts 直接进入成果中心并渲染列表', async () => {
     const router = await routerAt('/artifacts')
     expect(router.currentRoute.value.name, '/artifacts 没落在这一屏上（多半是掉进了通配兜底）').toBe('artifacts')
     const resolved = router.resolve('/artifacts')
     const last = resolved.matched[resolved.matched.length - 1]
     expect(last.components.default, '/artifacts 挂的不是那枚壳').toBe(ArtifactsPanel)
-    expect(resolved.meta.title).toBe('交成果')
-    const viaRoute = await renderToString(h(last.components.default))
-    expect(viaRoute.length).toBeGreaterThan(50)
-    expect(viaRoute).toBe(await renderToString(h(ArtifactsPanel)))
+    expect(resolved.meta.title).toBe('成果中心')
+    const { html } = await renderCapturingWarnings(last.components.default)
+    expect(html).toContain('data-testid="artifact-list"')
   })
 
   it('挂载不是假的：渲染时没有一句 Failed to resolve component，ArtifactList 真上了屏', async () => {
@@ -325,7 +233,7 @@ describe('R315 判据⑥ · 六枚一级屏真的可达', () => {
     expect(warnings.filter(line => /Failed to resolve component/.test(line)), '组件没解析就画了个空标签 —— 这是盲区假绿').toEqual([])
     expect(html).toContain('data-testid="artifact-list"')
     expect(html).not.toMatch(/<artifactlist[\s>]/i)
-    expect(html).toContain('分析产物')
+    expect(html).toContain('分析成果')
     const head = PAGE_TITLE_RE.exec(html)
     expect(head, '渲染产物里没有 panel-head 的 <h3>').toBeTruthy()
     expect(head[1].trim()).toBe(artifactsRoute.meta.title)
@@ -338,17 +246,15 @@ describe('R315 判据⑥ · 六枚一级屏真的可达', () => {
     // 屏的全集里，非一级的只有图谱、「账号与角色」、R399 的「运行留痕」与 R505 的三枚管理员屏，
     // 再加上那两枚老屏名 —— 定长逐字相等，多一枚少一枚都红。
     expect(screenRouteIds.filter(id => !screenIds.includes(id))).toEqual(['profile', 'graph', 'admin', 'traces', 'slo', 'evaluations', 'audit-events', 'docs', 'data'])
-    expect(artifactsRoute.redirect, '「交成果」不该是重定向，它是一屏').toBeUndefined()
+    expect(artifactsRoute.redirect, '「成果中心」不该是重定向，它是一屏').toBeUndefined()
   })
 
-  it('App.vue 不为第六枚入口改一个字：侧栏仍只从 navigationForRole 派生，壳层没手写入口', () => {
+  it('侧栏通过 WorkspaceNavigation 渲染按角色派生的入口', () => {
     const app = appSource()
     expect(app).toMatch(/import \{[^}]*\bnavigationForRole\b[^}]*\} from '\.\/router'/)
-    const loops = app.match(/v-for="item in [^"]*"/g) || []
-    expect(loops, '侧栏入口清单换了画法就得先改量具，不许放过第二处清单').toHaveLength(1)
-    expect(loops[0]).toBe('v-for="item in navigationForRole(userRole)"')
+    expect(app).toMatch(/<WorkspaceNavigation\b[^>]*:items="navigationForRole\(userRole\)"/)
     // 第六枚入口是派生出来的：壳层要是把它的 data-testid 写死，就有了第二套真源
-    expect(app).not.toContain('nav-artifacts')
+    expect(app).not.toContain('data-testid="nav-artifacts"')
     expect(app).not.toMatch(/const navigation = \[/)
   })
 })

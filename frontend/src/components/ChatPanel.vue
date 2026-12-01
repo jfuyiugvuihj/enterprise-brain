@@ -242,6 +242,7 @@ import { useRoute, useRouter } from 'vue-router'
 import { useChatArtifactDownload } from '../composables/useChatArtifactDownload'
 import { useCalculationContext } from '../composables/useCalculationContext'
 import { analysisReuseDraft } from '../lib/analysis-reuse'
+import { beginReportApproval, reportApprovalInProgress } from '../lib/reportActivity'
 import AnswerHeadlineCard from './AnswerHeadlineCard.vue'
 import CacheFace from './CacheFace.vue'
 import ChartViewer from './ChartViewer.vue'
@@ -1153,7 +1154,8 @@ function streamTick() {
 async function send(dataFilename = activeDataFilename.value) {
   const draft = input.value.trim()
   if (!draft || loading.value) return
-  const text = selectedLane.value === 'report' || dataFilename
+  const lane = selectedLane.value
+  const text = lane === 'report' || dataFilename
     ? documentQuestion(draft, []) : documentQuestion(draft, referenceDocuments.value)
   if (hitl.value) {
     note('请先处理待确认动作，再发起新一轮提问。', 'warn')
@@ -1181,6 +1183,7 @@ async function send(dataFilename = activeDataFilename.value) {
   repaint()
   const aiMsg = messages.value[messages.value.length - 1]
   const turn = turnKey(aiMsg, messages.value.length - 1)
+  turnStatus.value = storeBag(turnStatus, turn, lane === 'report' ? '正在提交报表请求…' : '正在提交问题…')
   note('')
   cancelPhase.value = 'idle'
   syncActive()
@@ -1210,7 +1213,7 @@ async function send(dataFilename = activeDataFilename.value) {
         } : {}),
         // R141：这一格就是「发出去真的带着档位」。空串是合法取值（不声明），
         // 与后端 AskRequest.lane 的默认值同一含义，不是漏传。
-        lane: selectedLane.value,
+        lane,
       }),
     })
 
@@ -1261,7 +1264,7 @@ async function send(dataFilename = activeDataFilename.value) {
       },
       onQueued: (queue) => {
         // 回执里只有 request_id：位次与结果必须另读 GET /queue/status/{id}（判据④）。
-        watchQueueTurn(turn, queue?.requestId)
+        watchQueueTurn(turn, queue?.requestId, { freshReport: lane === 'report' })
       },
       onUnknownEvent: (event) => {
         // 界面没认领的后端事件：告警在 lib/sessions.js 打一次，这里再画上屏一次，不静默吞。
@@ -1321,6 +1324,7 @@ async function send(dataFilename = activeDataFilename.value) {
     }
     syncActive()
   } finally {
+    turnStatus.value = storeBag(turnStatus, turn, null)
     endStream(signal)
     persist()
   }
@@ -1442,7 +1446,8 @@ async function refreshPendingDecision() {
 
 async function approve(approved) {
   const pending = hitl.value
-  if (!pending || deciding.value || pending.decisionUnknown) return
+  const sessionId = activeId.value
+  if (!pending || deciding.value || pending.decisionUnknown || reportApprovalInProgress(sessionId)) return
   note('')
 
   const aiMsg = messages.value[messages.value.length - 1]
@@ -1454,6 +1459,10 @@ async function approve(approved) {
 
   deciding.value = true
   loading.value = true
+  const isReport = Array.isArray(pending.pending) ? pending.pending.includes('export') : pending.pending?.action === 'export_report'
+  const activity = approved && isReport ? beginReportApproval(sessionId) : null
+  const beforeApproval = String(aiMsg.content || '')
+  let result
   const turn = turnKey(aiMsg, messages.value.length - 1)
   const signal = beginStream()
   try {
@@ -1461,12 +1470,12 @@ async function approve(approved) {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       signal,
-      body: JSON.stringify({ session_id: activeId.value, approved }),
+      body: JSON.stringify({ session_id: sessionId, approved }),
     })
 
     // 批准后这一轮的读数是第四态（resumed）：确认门把原始声明落在了门外面，界面照着说。
     readLaneHeaders(turn, aiMsg, response)
-    const result = await consumeSseStream(response, aiMsg, {
+    result = await consumeSseStream(response, aiMsg, {
       signal,
       onStatus: (status) => {
         turnStatus.value = { ...turnStatus.value, [turn]: status }
@@ -1535,6 +1544,8 @@ async function approve(approved) {
   } finally {
     // 无论走到哪条分支都必须复位，否则界面会永远停在「处理中」。
     endStream(signal)
+    const answer = String(aiMsg.content || '')
+    activity?.finish(result, answer.startsWith(beforeApproval) ? answer.slice(beforeApproval.length) : answer)
     deciding.value = false
     cancelPhase.value = 'idle'
     persist()
@@ -1567,6 +1578,11 @@ const terminalReads = ref({}) // R510 · 终态帧那四枚键的读数：只装
 const unseenReads = ref({})   // 本轮发出、界面尚未认领的事件名
 const queueReads = ref({})    // GET /queue/status/{id} 的最近一次读数
 const turnStatus = ref({})    // 当前流的排队或运行提示，按轮显示且不写入历史
+const activeTurnStatus = computed(() => {
+  const last = messages.value.at(-1)
+  if (!loading.value || last?.role !== 'assistant' || last.content) return ''
+  return turnStatus.value[turnKey(last, messages.value.length - 1)] || ''
+})
 const queuePieces = ref({})   // R558 · 队列道增量片段：上一发的游标 + 已经画上屏的那一截字
 const queueFaults = ref({})   // 排队状态这一次没读回来时的原始错误
 const queueStops = ref({})    // 这一轮的轮询被终止性判定叫停：停表之后读数不会自己回来
@@ -1592,6 +1608,8 @@ const preview = reactive({
 })
 
 const QUEUE_POLL_MS = 3000
+const REPORT_FIRST_POLL_MS = 1000
+const REPORT_FAST_WINDOW_MS = 12000
 // R221 · 停表名单此前漏了后端真会交出来的第五枚终态：dead（死信）。
 // 出处三条，逐条对过源码：
 //   app/common/reliable_queue.py:248-251 —— 重试名额用完，或契约判定「重试也不会变」的
@@ -1620,9 +1638,7 @@ const QUEUE_SETTLED = ['done', 'cancelled', 'failed', 'expired', 'dead', 'awaiti
 // 300 秒不是拍的：后端一枚任务的最长租约 lease_seconds=300（reliable_queue.py:67），
 // 回执保留 result_ttl=1800（同文件 app/common/reliable_queue.py:70）——停表之后「稍后仍然查得回」还是真话。
 const QUEUE_WAIT_DEADLINE_MS = 300000
-// 到点用同一枚 3 秒时钟数出来：既不多起一枚计时器（r198 丁4 钉的就是只准一枚时钟），
-// 也不读系统时间——改系统时钟、页签被浏览器节流，都不该把这一轮的前台等待提前判死。
-const QUEUE_WAIT_MAX_POLLS = QUEUE_WAIT_DEADLINE_MS / QUEUE_POLL_MS
+// 由轮询时钟累计等待。浏览器节流或更改系统时间不会让前台提前停止查询。
 
 // 轮询还有另一种停法：后端明确说「这一轮你再也读不回来了」。
 // 名单只收终止性判定，出处 app/api/v1/chat.py::_authorize_queue_task 的五枚拒绝出口：
@@ -2084,11 +2100,11 @@ function adoptQueueDataRead(key, readout) {
   syncActive()
 }
 
-function watchQueueTurn(key, requestId) {
+function watchQueueTurn(key, requestId, { freshReport = false } = {}) {
   if (!requestId) return
   const watching = queueWatches.find(item => item.key === key)
-  if (watching) { void watching.tick?.(); return }
-  const entry = { key, timer: 0, polls: 0 }
+  if (watching) { void watching.tick({ elapsedMs: 0 }); return }
+  const entry = { key, timer: 0, elapsedMs: 0, inFlight: false, fast: freshReport }
   // 重新盯上 = 又一轮前台等待：上一轮到点的痕要清掉，否则那张脸会盖住新读数。
   queueWaits.value = storeBag(queueWaits, key, null)
   const stop = () => {
@@ -2100,12 +2116,14 @@ function watchQueueTurn(key, requestId) {
     queueWaits.value = storeBag(queueWaits, key, true)
     stop()
   }
-  const tick = async () => {
-    entry.polls += 1
-    if (entry.polls > QUEUE_WAIT_MAX_POLLS) {
+  const tick = async ({ elapsedMs = QUEUE_POLL_MS, readStats = true } = {}) => {
+    entry.elapsedMs += elapsedMs
+    if (entry.elapsedMs >= QUEUE_WAIT_DEADLINE_MS) {
       stopAtDeadline()
       return
     }
+    if (entry.inFlight) return
+    entry.inFlight = true
     try {
       // R558 · 甲案投递面：轮询带上上一发交回的游标，读回的 text 就是新长出来的那一截字。
       const pieceSeen = queuePieces.value[key] || null
@@ -2115,6 +2133,7 @@ function watchQueueTurn(key, requestId) {
       const status = await http.get(
         `/queue/status/${encodeURIComponent(requestId)}?since=${pieceCursor}`
       )
+      if (!queueWatches.includes(entry)) return
       const piece = status.data?.stream_pieces || null
       const attempt = Number(status.data?.failure?.attempts || 0)
       if (pieceSeen && pieceSeen.attempt !== attempt) {
@@ -2161,14 +2180,20 @@ function watchQueueTurn(key, requestId) {
       adoptQueueDataRead(key, status.data)
       if (QUEUE_SETTLED.includes(read.status)) stop()
     } catch (err) {
+      if (!queueWatches.includes(entry)) return
       queueFaults.value = storeBag(queueFaults, key, err)
       if (queuePollStopper(err)) {
         // 终止性判定：继续打只会把同一句拒绝反复写进后端台账（一枚失效页签约 1200 笔/小时），
         // 屏上也不会因此多出一个字。收表，并把原因画成人话（见 queuePollStoppedFace）。
         queueStops.value = storeBag(queueStops, key, err)
         stop()
+      } else if (entry.fast) {
+        startRegularPolling()
       }
+    } finally {
+      entry.inFlight = false
     }
+    if (!readStats) return
     try {
       const stats = await http.get('/queue/stats')
       queueStats.value = stats.data || null
@@ -2177,10 +2202,23 @@ function watchQueueTurn(key, requestId) {
       queueStats.value = null
     }
   }
+  const startRegularPolling = () => {
+    clearInterval(entry.timer)
+    entry.fast = false
+    entry.timer = setInterval(tick, QUEUE_POLL_MS)
+  }
   entry.tick = tick
-  tick()
-  entry.timer = setInterval(tick, QUEUE_POLL_MS)
   queueWatches.push(entry)
+  if (freshReport) {
+    entry.timer = setInterval(() => {
+      const elapsed = entry.elapsedMs + REPORT_FIRST_POLL_MS
+      if (elapsed >= REPORT_FAST_WINDOW_MS) startRegularPolling()
+      void tick({ elapsedMs: REPORT_FIRST_POLL_MS, readStats: elapsed % QUEUE_POLL_MS === 0 })
+    }, REPORT_FIRST_POLL_MS)
+  } else {
+    startRegularPolling()
+  }
+  void tick({ elapsedMs: 0 })
 }
 
 /**
@@ -2611,10 +2649,8 @@ function renderMd(raw) {
         </span>
       </div>
 
-      <!-- 模型没就绪时，答案只是检索原文：这句话必须由系统说，不能等老板自己发现。 -->
       <div v-if="modelStateValue === 'down'" class="model-degraded-notice" role="status" data-testid="model-degraded-notice">
-        本机还没有可用的模型权重，下面的回答只是**检索到的原文片段**，不是模型给出的结论。
-        先在服务器上拉取模型（或在本机模型设置里选一个已存在的），再回来提问。
+        本地聊天模型暂不可用。问答可能只显示原文片段。请联系管理员检查模型服务。
       </div>
 
       <!-- R268 · G07：权重之外那几格不对劲，一格一句，逐格画在这里。
@@ -2624,7 +2660,7 @@ function renderMd(raw) {
       <div v-if="runtimeFaceList.length" class="model-degraded-notice" role="status" data-testid="runtime-faces">
         <p v-for="face in runtimeFaceList" :key="face.kind + (face.id || '')"
            class="runtime-face" data-testid="runtime-face" :data-kind="face.kind">
-          {{ face.headline }}{{ face.detail }}
+          {{ face.headline }}。{{ face.detail }}
         </p>
       </div>
 
@@ -2657,7 +2693,7 @@ function renderMd(raw) {
              其中 blocking 那几张干脆把会话区盖住：宁可不画，也不许把另一条会话当成链接的落点。 -->
         <p v-if="deepLink && deepLink.state === 'reading'" class="deep-link-note" data-tone="info"
            data-state="reading" data-testid="deep-link-note">
-          正在读取原分析记录，请稍候……
+          正在打开原分析…
         </p>
         <div v-else-if="deepFace" class="deep-link-note" :data-tone="deepFace.tone"
              :role="deepFace.tone === 'error' ? 'alert' : 'status'" :data-face="deepLink.face"
@@ -2665,32 +2701,30 @@ function renderMd(raw) {
              data-testid="deep-link-note">
           <span class="deep-link-text">{{ deepFace.text }}</span>
           <UiButton v-if="deepFace.retry" class="deep-link-retry" size="sm"
-                    data-testid="deep-link-retry" @click="applyDeepLink()">再问一次后端</UiButton>
+                    data-testid="deep-link-retry" @click="applyDeepLink()">重试</UiButton>
         </div>
         <div v-if="messages.length === 0 && !deepBlocked && !input.trim()" class="welcome-screen">
           <div class="welcome-glow"></div>
           <div class="welcome-card">
-            <h1>开始一项分析</h1>
-            <p class="wc-sub">先准备资料，再选择问题。完成分析后可以核对依据并生成报告。</p>
+            <h1>想查什么？</h1>
+            <p class="wc-sub">直接提问，或先选资料和分析模板。</p>
             <div class="analysis-start-links">
-              <UiButton variant="secondary" @click="router?.push({ name: 'feed', query: { tab: 'docs' } })">准备知识库资料 →</UiButton>
-              <UiButton variant="secondary" @click="router?.push({ name: 'feed', query: { tab: 'data' } })">选择经营数据 →</UiButton>
+              <UiButton variant="secondary" @click="router?.push({ name: 'feed', query: { tab: 'docs' } })">选择文档</UiButton>
+              <UiButton variant="secondary" @click="router?.push({ name: 'feed', query: { tab: 'data' } })">选择数据</UiButton>
             </div>
-            <p class="wc-hint">在资料中心准备文件，或选择下方模板并补充分析要求。</p>
             <div class="analysis-template-grid" aria-label="常用分析模板">
               <UiButton v-for="template in ANALYSIS_TEMPLATES" :key="template.id" variant="secondary"
                 :data-testid="`assistant-template-${template.id}`" @click="prepareAnalysisTemplate(template)">
                 <strong>{{ template.label }}</strong><span>{{ template.description }}</span>
               </UiButton>
             </div>
-            <p class="wc-hint">场景工具</p>
             <UiButton variant="secondary" data-testid="expense-selfcheck-entry"
-              @click="router?.push({ name: 'expense-selfcheck' })">费用制度自查 →</UiButton>
+              @click="router?.push({ name: 'expense-selfcheck' })">费用制度自查</UiButton>
           </div>
         </div>
         <section v-else-if="messages.length === 0 && !deepBlocked" class="analysis-draft-card">
-          <h3>确认本次分析要求</h3>
-          <p>资料与任务来源显示在右侧。请核对下方问题，补充期间、筛选条件或业务口径后发送。</p>
+          <h3>核对分析条件</h3>
+          <p>补充期间、筛选条件或指标口径后发送。</p>
         </section>
 
         <!-- 链接落不到可看的东西之前，这一条会话整段先不画：拿另一条补位就是「静默落到最新一轮」。 -->
@@ -2746,8 +2780,6 @@ function renderMd(raw) {
                 </div>
                 <div v-else-if="msg.role === 'assistant'"
                      class="msg-content" @click="downloadReport($event, turnKey(msg, i))" v-html="renderMd(stripChartMarkers(msg.content))" />
-                <p v-if="msg.role === 'assistant' && loading && i === messages.length - 1 && !msg.content && turnStatus[turnKey(msg, i)]"
-                   class="turn-status" role="status" data-testid="ask-turn-status">{{ turnStatus[turnKey(msg, i)] }}</p>
                 <template v-if="msg.role === 'user'">
                   <div class="msg-content mobile-question-full" :class="{ 'mobile-question-full--collapsible': contextHasAnswer && i === latestQuestionIndex }">{{ questionText(msg) }}</div>
                   <details v-if="contextHasAnswer && i === latestQuestionIndex" class="mobile-question-details" data-testid="mobile-question-details">
@@ -2832,8 +2864,8 @@ function renderMd(raw) {
                   <span v-for="(lbl, li) in hitl.labels" :key="li">{{ lbl }}</span>
                 </div>
                 <div class="hitl-actions">
-                  <UiButton class="hitl-btn approve" variant="primary" :disabled="deciding || hitl.decisionUnknown" data-testid="hitl-approve-chat" @click="approve(true)">✅ 确认执行</UiButton>
-                  <UiButton class="hitl-btn cancel" variant="danger" :disabled="deciding || hitl.decisionUnknown" data-testid="hitl-reject" @click="approve(false)">✕ 拒绝这个动作</UiButton>
+                  <UiButton class="hitl-btn approve" variant="primary" :disabled="deciding || hitl.decisionUnknown || reportApprovalInProgress(activeId)" data-testid="hitl-approve-chat" @click="approve(true)">✅ 确认执行</UiButton>
+                  <UiButton class="hitl-btn cancel" variant="danger" :disabled="deciding || hitl.decisionUnknown || reportApprovalInProgress(activeId)" data-testid="hitl-reject" @click="approve(false)">✕ 拒绝这个动作</UiButton>
                   <UiButton v-if="hitl.decisionUnknown" variant="ghost" :disabled="deciding" @click="refreshPendingDecision">重新读取决定</UiButton>
                 </div>
               </div>
@@ -2952,7 +2984,8 @@ function renderMd(raw) {
             </template>
           </UiButton>
         </div>
-        <p class="input-footer">
+        <p v-if="activeTurnStatus" class="input-footer turn-status" role="status" data-testid="ask-turn-status">{{ activeTurnStatus }}</p>
+        <p v-else class="input-footer">
           本地模型推理 · 数据完全不出机器
         </p>
       </div>
@@ -3281,7 +3314,6 @@ function renderMd(raw) {
   font-size: 14px; color: #303133;
 }
 .wc-feat-icon { font-size: 18px; }
-.wc-hint { font-size: 13px; color: #c0c4cc; }
 
 /* ===== 消息行 ===== */
 .msg-row {
@@ -3631,8 +3663,7 @@ function renderMd(raw) {
     transparent;
 }
 
-.wc-sub,
-.wc-hint {
+.wc-sub {
   color: var(--muted);
 }
 

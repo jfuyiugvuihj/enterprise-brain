@@ -570,6 +570,19 @@ def _inserted_row(connection: FakePostgresConnection, index: int = -1) -> dict:
     return dict(zip(columns, params))
 
 
+def test_postgres_hydrates_only_the_recent_audit_view(journal, monkeypatch):
+    from app.common import audit
+    from app.storage.persistence import PostgresPersistenceAdapter
+
+    connection = FakePostgresConnection()
+    monkeypatch.setattr(audit, 'MAX_VIEW_EVENTS', 5)
+    configure_audit_storage(persistence=PostgresPersistenceAdapter(lambda: connection))
+    hydrate_audit_events()
+    loads = [(sql, params) for sql, params in connection.statements if 'FROM audit_events ORDER BY' in sql]
+    assert loads and all(sql.endswith('ORDER BY created_at DESC, event_id DESC LIMIT %s') and params == (5,)
+                         for sql, params in loads)
+
+
 def test_postgres_backend_writes_the_declared_columns_offline(journal):
     from app.storage.persistence import PostgresPersistenceAdapter
 

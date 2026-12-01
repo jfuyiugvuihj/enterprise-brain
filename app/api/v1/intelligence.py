@@ -8,6 +8,7 @@ pre-check reports the caller's own department rather than a claimed one.
 from decimal import Decimal
 
 from fastapi import APIRouter, HTTPException, Request
+from fastapi.concurrency import run_in_threadpool
 from pydantic import BaseModel, Field
 
 from app.agents.contracts import AgentResult
@@ -155,7 +156,9 @@ async def approval_precheck(data: ApprovalRequest, request: Request):
         # limit leaves an unverifiable conclusion rather than the number that happened to
         # be in the request.
         try:
-            resolved = resolve_standard_from_knowledge_base(data.expense_type, principal)
+            resolved = await run_in_threadpool(
+                resolve_standard_from_knowledge_base, data.expense_type, principal
+            )
         except Exception as exc:
             logger.warning(f"[Intelligence] approval standard retrieval failed: {type(exc).__name__}: {exc}")
             raise HTTPException(

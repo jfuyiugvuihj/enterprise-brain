@@ -36,7 +36,7 @@ from uuid import uuid4
 
 from app.common.logger import logger
 from app.common.tracing import sanitize_trace_event
-from app.storage.persistence import build_persistence_adapter
+from app.storage.persistence import PostgresPersistenceAdapter, build_persistence_adapter
 
 AUDIT_COLLECTION = "audit_events"
 AUDIT_MIGRATION = "0005_audit_events"
@@ -456,7 +456,10 @@ def _hydrate_view_locked(force: bool) -> int:
         _storage["view_complete"] = True
         return 0
     try:
-        records = list(_persistence.list(AUDIT_COLLECTION) or [])
+        if isinstance(_persistence, PostgresPersistenceAdapter):
+            records = _persistence.list(AUDIT_COLLECTION, limit=MAX_VIEW_EVENTS)
+        else:
+            records = _persistence.list(AUDIT_COLLECTION) or []
     except Exception as exc:
         _storage["read_failures"] += 1
         _storage["view_complete"] = False
@@ -509,7 +512,7 @@ def _persist_event(event: dict[str, Any]) -> None:
     event["persisted"] = True
 
 
-def record_audit(
+def _new_event(
     principal,
     action: str,
     outcome: str,
@@ -522,13 +525,7 @@ def record_audit(
     before_summary: Any = None,
     after_summary: Any = None,
     retention_days: int | None = None,
-    raise_on_write_failure: bool = False,
 ) -> dict:
-    """Record one authorization decision and return its (possibly degraded) event.
-
-    The five positional parameters keep the historical signature so every existing
-    call site remains valid. The keyword parameters are optional additions.
-    """
     resolved_retention = _resolve_retention_days(retention_days)
     scope_projection, scope_source = _project_scope(resource_scope, resource)
     version, version_source = _resolve_policy_version(policy_version)
@@ -560,25 +557,70 @@ def record_audit(
         "persisted": False,
         "storage_mode": MEMORY_ONLY,
     }
-    event = sanitize_trace_event(event)
+    return sanitize_trace_event(event)
+
+
+def _record_events(events: list[dict]) -> None:
     with _lock:
         _ensure_storage()
         if not _view_ready:
             _hydrate_view()
-        # The stamp is taken in the same critical section that appends the event, so the order
-        # the journal replays cannot disagree with the order the events were issued in.
-        issued_at = _allocate_timestamp_locked()
-        event["timestamp"] = _iso(issued_at)
-        event["created_at"] = _iso(issued_at)
-        event["expires_at"] = _iso(issued_at + timedelta(days=resolved_retention))
-        _events.append(event)
+        for event in events:
+            # Allocate timestamps and append under the same lock to preserve replay order.
+            issued_at = _allocate_timestamp_locked()
+            event["timestamp"] = event["created_at"] = _iso(issued_at)
+            event["expires_at"] = _iso(issued_at + timedelta(days=event["retention_days"]))
+        _events.extend(events)
         if len(_events) > MAX_VIEW_EVENTS:
             del _events[: len(_events) - MAX_VIEW_EVENTS]
-        _persist_event(event)
-        failure = str(event.get("persistence_error") or "")
+        batch = getattr(_persistence, "upsert_many", None)
+        if len(events) > 1 and callable(batch):
+            for event in events:
+                event["storage_mode"] = str(_storage.get("backend"))
+            try:
+                batch(AUDIT_COLLECTION, [(event["event_id"], _durable_record(event)) for event in events])
+            except Exception:
+                # Keep individual results and the existing failure reporting if a batch fails.
+                pass
+            else:
+                _storage["persisted_events"] += len(events)
+                for event in events:
+                    event["persisted"] = True
+                return
+        for event in events:
+            _persist_event(event)
+
+
+def record_audit(
+    principal,
+    action: str,
+    outcome: str,
+    resource: str = "",
+    reason: str = "",
+    *,
+    request_id: str | None = None,
+    resource_scope: Any = None,
+    policy_version: str | None = None,
+    before_summary: Any = None,
+    after_summary: Any = None,
+    retention_days: int | None = None,
+    raise_on_write_failure: bool = False,
+) -> dict:
+    """Record one authorization decision and return its persistence status."""
+    event = _new_event(principal, action, outcome, resource, reason, request_id=request_id,
+                       resource_scope=resource_scope, policy_version=policy_version, before_summary=before_summary,
+                       after_summary=after_summary, retention_days=retention_days)
+    _record_events([event])
+    failure = str(event.get("persistence_error") or "")
     if failure and raise_on_write_failure:
         raise AuditPersistenceError(failure)
     return dict(event)
+
+
+def record_resource_denials(principal, action: str, denials: list[tuple[str, str]]) -> None:
+    """Persist catalogue denials together while retaining one event per resource."""
+    if denials:
+        _record_events([_new_event(principal, action, "denied", resource, reason) for resource, reason in denials])
 
 
 def get_audit_events(

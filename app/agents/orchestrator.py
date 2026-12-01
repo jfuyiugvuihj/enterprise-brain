@@ -52,6 +52,7 @@ from app.agents.nodes import (
     DECLARED_LANE_KEY,
     KB_CALIBER_MARKERS,
     LANE_QA,
+    LANE_REPORT,
     STREAM_PIECE_SINK_KEY,
     _AnswerPieceTap, _config_with_tap,
     _make_model, classify_intent, classify_route, decide_workers, declared_lane_from_config,
@@ -429,6 +430,27 @@ def _deterministic_plan_hit(state: AgentState, question: str) -> bool:
     return planned == expected
 
 
+def _plain_selected_report(state: AgentState, config, question: str) -> bool:
+    from app.agents.task_review import is_plain_monthly_amount_report
+
+    filename = state.get("data_filename")
+    configurable = (config or {}).get("configurable") or {}
+    if (not filename or declared_lane_from_config(config) not in ("", LANE_REPORT)
+            or state.get("task_context") or state.get("document_selection") or configurable.get("document_filenames")):
+        return False
+    context = state.get("data_context") or {}
+    if (context.get("filename", filename) != filename
+            or any(context.get(key) for key in ("alert_id", "metric_binding", "report_body", "report_source_documents"))):
+        return False
+
+    # Chat may wrap the exact question with its selected file. A version pin alone
+    # can take this route; a resolved follow-up or a bound metric must keep its plan.
+    prefix = f"请仅使用数据分析工具分析数据文件《{filename}》。用户问题："
+    requested = question.removeprefix(prefix).strip()
+    resolved = (context.get("analysis_question") or context.get("query") or question).removeprefix(prefix).strip()
+    return requested == resolved and is_plain_monthly_amount_report(requested)
+
+
 def _prior_dispatch_decision(turn_messages: list):
     """本轮 supervisor 已经做出的那次 dispatch 决策，没有则 None。"""
     for msg in reversed(turn_messages):
@@ -571,6 +593,13 @@ def main_agent_node(state: AgentState, config=None) -> dict:
             replay = prior.model_copy(update={"id": f"supervisor-replay-{uuid4().hex}"})
             logger.info("[Supervisor] 确定性计划命中 → 复读第 1 发 dispatch，跳过第二发模型往返")
             return {"messages": [replay]}
+        if (not turn_messages and not state.get("worker_results")
+                and _plain_selected_report(state, config, turn_question)
+                and _deterministic_plan_hit(state, turn_question)):
+            logger.info("[Supervisor] 明确的单表月度汇总报告，直接派发计算和导出")
+            return {"messages": [AIMessage(content="", tool_calls=[{
+                "name": "dispatch", "args": {"workers": ["data", "export"]}, "id": f"monthly-report-{uuid4().hex}",
+            }])]}
 
     tap, answer_leg_config = _supervisor_answer_tap(state, config)
     resp = main_model.invoke(
@@ -818,7 +847,8 @@ def route_main(state: AgentState, config=None):
     # extra document/approval leg cannot supply a unit, policy, or business decision
     # that the user did not request and no selected document supports.
     selected_docs = ((config or {}).get("configurable") or {}).get("document_filenames") or []
-    if (state.get("data_filename") and re.search(r"报告|简报", intent_text)
+    if (state.get("data_filename") and (re.search(r"报告|简报", intent_text)
+            or _plain_selected_report(state, config, user_msg))
             and not selected_docs
             and not re.search(r"制度|规定|依据|合规|核验|文档|材料", intent_text)
             and not preserving_report):
@@ -1144,7 +1174,9 @@ def _make_worker_wrapper(graph, name: str):
         child_conf["data_question"] = str(child_conf.get("task_context", {}).get("analysis_question")
             or child_conf.get('data_context', {}).get('query') or user_msg.content or "")
         child_conf["execution_question"] = str((child_conf.get('task_context') or child_conf.get('data_context') or {}).get("execution_question") or user_msg.content or "")
-        from app.agents.task_review import scoped_question_items
+        from app.agents.task_review import REPORT_TITLE, scoped_question_items
+        if not child_conf.get('task_context'):
+            child_conf['data_question'] = REPORT_TITLE.sub('', child_conf['data_question'])
         subtasks = scoped_question_items(child_conf['data_question'])
         mixed = subtasks and len({kind for _, _, kind in subtasks}) > 1
         doc_questions = []

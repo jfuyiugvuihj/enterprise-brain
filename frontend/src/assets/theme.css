@@ -1338,17 +1338,6 @@ textarea:focus-visible {
   line-height: 1.16;
   text-wrap: balance;
 }
-.login-pitch__lead { margin: 0; color: var(--text-2); font-size: var(--t-lg); letter-spacing: .01em; }
-
-.login-capabilities {
-  display: flex;
-  flex-wrap: wrap;
-  gap: var(--s-5);
-  margin-top: var(--s-6);
-}
-.login-capabilities > div { display: flex; align-items: center; gap: var(--s-2); color: var(--text-2); font-size: var(--t-sm); }
-.login-capabilities svg { width: 17px; height: 17px; color: var(--accent); }
-
 .login-card {
   width: var(--login-card-w);
   padding: var(--s-7) var(--s-6);
@@ -1360,7 +1349,7 @@ textarea:focus-visible {
   -webkit-backdrop-filter: blur(20px) saturate(120%);
 }
 .login-card h2 { margin: 0; color: var(--text-1); font-size: var(--t-xl); font-weight: 700; letter-spacing: -.01em; }
-.login-card__lead { margin: var(--s-2) 0 var(--s-6); color: var(--text-3); font-size: var(--t-sm); }
+.login-card form { margin-top: var(--s-5); }
 
 .login-field { display: block; margin-bottom: var(--s-4); }
 .login-field__label { display: block; margin-bottom: var(--s-2); color: var(--text-2); font-size: var(--t-sm); font-weight: 500; }
