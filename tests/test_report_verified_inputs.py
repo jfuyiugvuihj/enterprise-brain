@@ -232,6 +232,20 @@ def test_equivalent_filter_wording_keeps_report_input_total():
     assert set(result["状态"]) == {"已支付", "已批准"}
 
 
+def test_sales_report_explains_negative_values_using_its_own_metric():
+    import pandas as pd
+    from app.agents.tools import _report_data_facts, _verified_report_sections
+
+    frame = pd.DataFrame({"区域": ["华东", "华东", "华西"], "净销售额（元）": [1200, -200, 1000]})
+    facts = _report_data_facts("每周销售.csv", frame, "按区域汇总净销售额（元）")
+    sections = _verified_report_sections([facts], "")
+    text = "\n".join(item.get("content", "") for item in sections)
+    assert "2,000.00" in text
+    assert "未计算分组占比" in text
+    assert "费用" not in text
+    assert "未标注单位不能视为人民币" not in text
+
+
 def test_report_instructions_do_not_turn_into_metric_column_names():
     import pandas as pd
     import pytest

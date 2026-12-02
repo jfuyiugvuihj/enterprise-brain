@@ -207,6 +207,17 @@ def one_search(session, **kwargs):
                                    distance_function="l2", query_vector=list(QUERY), **kwargs)
 
 
+def test_scope_is_applied_before_nearest_neighbor_ranking():
+    session = _PgSession()
+    one_search(session, where={"department": {"$in": ["Finance"]}})
+    sql, binds, _ = session.ranking_statements()[0]
+    assert "FROM (SELECT * FROM chunk_vectors WHERE department = ANY(%s::text[]) OFFSET 0) AS permitted" in sql
+    assert binds[1] == ["Finance"]
+    unscoped = _PgSession()
+    one_search(unscoped)
+    assert "FROM chunk_vectors ORDER BY embedding" in unscoped.ranking_statements()[0][0]
+
+
 # --------------------------------------------------------------------- ①／②：接线与作用域
 def test_the_default_is_the_width_the_retiring_engine_answers_with():
     """刀 (b)：把缺省改回出厂那一档，这一枚当场红——它比的是 0010 里那枚实测数。

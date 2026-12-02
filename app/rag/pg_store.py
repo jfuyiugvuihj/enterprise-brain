@@ -836,9 +836,12 @@ def search_vectors(*, connection, vector_table: str, distance_function: str,
     clause, params = sql_scope_filter(where)
     literal = _vector_literal(query_vector)
     limit = int(k) if int(k) > 0 else 0
+    # Prevent a global ANN scan from truncating candidates before scope is applied.
+    # OFFSET 0 keeps PostgreSQL from flattening the permission-filtered subquery.
+    relation = (f"(SELECT * FROM {vector_table} WHERE {clause} OFFSET 0) AS permitted"
+                if clause else vector_table)
     sql = ("SELECT " + ", ".join(_READ_COLUMNS) + ", embedding " + operator
-           + " %s::vector AS distance FROM " + vector_table
-           + (" WHERE " + clause if clause else "")
+           + " %s::vector AS distance FROM " + relation
            + " ORDER BY embedding " + operator + " %s::vector LIMIT %s")
     _apply_hnsw_ef_search(connection)
     rows = connection.execute(sql, (literal, *params, literal, limit)).fetchall()

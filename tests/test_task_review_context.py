@@ -486,6 +486,7 @@ def test_policy_review_quotes_original_and_never_calls_approval_tiers_a_limit():
     text = policy_review_text(documents, period='2026-10-02 至 2026-10-05', unit_known=False)
     assert '10个工作日' in text and 'doc:2' in text and '现行制度.pdf' in text
     assert '原始凭证' in text and '提交日期' in text and '单位' in text
+    assert '补齐单位' not in text
     assert '全面合规' in text and '无法判断' in text
     assert '符合标准' not in text and '报销上限500' not in text
     assert '已核验：本次授权数据' not in text

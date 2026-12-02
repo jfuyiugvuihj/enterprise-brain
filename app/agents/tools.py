@@ -3345,7 +3345,7 @@ def _verified_report_sections(facts: list[dict], analysis: str) -> list[dict]:
              "hint": f"参与平均：{source['rows'] - first.get('missing', 0)}条有数值记录" if first else '没有可用于平均的数值'}]})
         sections.append({"type": "heading", "content": "管理摘要"})
         if not source["rows"]:
-            sections.append({"type": "callout", "content": "筛选后 0 行，合计 0.00；没有可用于部门比较或趋势判断的数据。"})
+            sections.append({"type": "callout", "content": "筛选后 0 行，合计 0.00；没有可用于分组比较或趋势判断的数据。"})
         for metric in source["metrics"]:
             unit = metric["unit"]
             text = f"{metric['column']}合计 {metric['sum']:,.2f}（{unit}）。"
@@ -3360,9 +3360,9 @@ def _verified_report_sections(facts: list[dict], analysis: str) -> list[dict]:
                 if len(groups) > 1 and metric["sum"] > 0 and not metric["negative"]:
                     text += f"\n{top}指标值最高，占当前筛选合计的 {value / metric['sum']:.2%}。"
                 elif metric["negative"]:
-                    text += "\n包含负值，净额占比可能误导，不作正向费用占比判断。"
+                    text += "\n存在负数，本报告列出各组净额，未计算分组占比。"
                 if len(groups) == 1:
-                    text += "\n只有一个可见分组，不能用于部门之间的比较。"
+                    text += "\n当前只有一个可见分组，无法比较各组。"
                 elif len(groups) >= 2 and metric["sum"] > 0 and not metric["negative"]:
                     combined = sum(group_value for _, group_value in ranked[:2])
                     text += f"\n前两位合计 {combined:,.2f}，占比 {combined / metric['sum']:.2%}；可优先核对对应业务明细。"
@@ -3433,12 +3433,15 @@ def _verified_data_sections(filename: str, analysis: str) -> list[dict]:
     ]
 
 
+_SYNTHETIC_REPORT_NOTICE = '本次使用合成验收材料，仅验证平台能力，不代表真人业务验收。'
+
+
 def _policy_review_sections(review: str, filename: str) -> list[dict]:
     sections = [{"type": "heading", "content": "制度核查与待补材料"}]
     sections.extend({"type": "text", "font_size": 10, "line_height": 5.3, "content": line.lstrip("> ")}
                     for line in review.split("\n\n") if not line.startswith("###"))
     sections.append({"type": "text", "font_size": 10, "line_height": 5.3,
-        "content": "本次使用合成验收材料，仅验证平台能力，不代表真人业务验收。"
+        "content": _SYNTHETIC_REPORT_NOTICE
         if "合成验收" in filename else "本简报用于辅助核查；真实材料与业务决定仍需责任人核实。"})
     return sections
 
@@ -3559,9 +3562,9 @@ def _export_report(report_title: str, sections_json: str,
             if not sections:
                 return _denial_text(config, tool="export_report", code="validation_error",
                                     head="未取得可核验的报告正文，未生成报告。")
-            if '合成验收' in filename:
+            if '合成验收' in filename and not any(item.get('content') == _SYNTHETIC_REPORT_NOTICE for item in sections):
                 sections.append({'type': 'text', 'font_size': 9, 'line_height': 4.5,
-                    'content': '本次使用合成验收材料，仅验证平台能力，不代表真人业务验收。'})
+                    'content': _SYNTHETIC_REPORT_NOTICE})
             bag = bag_from_config(config)
             if bag is not None:
                 bag.setdefault("datasets", []).extend(verified_bag["datasets"])

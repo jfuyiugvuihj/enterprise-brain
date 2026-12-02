@@ -457,5 +457,5 @@ def policy_review_text(documents: list[dict], *, period: str, unit_known: bool =
                   "无法判断：缺提交日期，不能判断是否按期提交；缺业务材料，不能据此认定全面合规。"])
     if not unit_known:
         lines.append("如金额单位未注明，不能与制度中的元金额比较或据此确定审批人。")
-    lines.append("风险建议：补齐单位、提交日期和对应材料后再核查；本结果是辅助核查意见，不是正式业务审批。")
+    lines.append("风险建议\n补齐提交日期和缺失材料后再核查。正式审批由业务负责人处理。")
     return "\n\n".join(lines)
