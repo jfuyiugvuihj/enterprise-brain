@@ -431,7 +431,7 @@ def _deterministic_plan_hit(state: AgentState, question: str) -> bool:
 
 
 def _plain_selected_report(state: AgentState, config, question: str) -> bool:
-    from app.agents.task_review import is_plain_monthly_amount_report
+    from app.agents.task_review import is_plain_monthly_amount_report, is_plain_weekly_sales_report
 
     filename = state.get("data_filename")
     configurable = (config or {}).get("configurable") or {}
@@ -448,7 +448,9 @@ def _plain_selected_report(state: AgentState, config, question: str) -> bool:
     prefix = f"请仅使用数据分析工具分析数据文件《{filename}》。用户问题："
     requested = question.removeprefix(prefix).strip()
     resolved = (context.get("analysis_question") or context.get("query") or question).removeprefix(prefix).strip()
-    return requested == resolved and is_plain_monthly_amount_report(requested)
+    return requested == resolved and (
+        is_plain_monthly_amount_report(requested) or is_plain_weekly_sales_report(requested)
+    )
 
 
 def _prior_dispatch_decision(turn_messages: list):
@@ -596,9 +598,9 @@ def main_agent_node(state: AgentState, config=None) -> dict:
         if (not turn_messages and not state.get("worker_results")
                 and _plain_selected_report(state, config, turn_question)
                 and _deterministic_plan_hit(state, turn_question)):
-            logger.info("[Supervisor] 明确的单表月度汇总报告，直接派发计算和导出")
+            logger.info("[Supervisor] 明确的单表汇总报告，直接派发计算和导出")
             return {"messages": [AIMessage(content="", tool_calls=[{
-                "name": "dispatch", "args": {"workers": ["data", "export"]}, "id": f"monthly-report-{uuid4().hex}",
+                "name": "dispatch", "args": {"workers": ["data", "export"]}, "id": f"summary-report-{uuid4().hex}",
             }])]}
 
     tap, answer_leg_config = _supervisor_answer_tap(state, config)

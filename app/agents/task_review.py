@@ -70,6 +70,19 @@ def is_plain_monthly_amount_report(question: str) -> bool:
     ))
 
 
+def is_plain_weekly_sales_report(question: str) -> bool:
+    intent, prohibited = output_constraints(question)
+    if prohibited != {'chart'}:
+        return False
+    return bool(re.fullmatch(
+        r'\s*20\d{2}-\d{2}-\d{2}\s*至\s*20\d{2}-\d{2}-\d{2}\s*[，,]\s*'
+        r'按(?:区域|部门)\s*(?:汇总|合计|统计)\s*净销售额\s*[（(]元[）)]\s*'
+        r'(?:[，,]\s*同时给出合计和记录数)?[。；;，,]\s*'
+        r'(?:导出|生成)\s*一份\s*PDF\s*[，,]\s*标题是「经营周报 20\d{2}-\d{2}-\d{2}」[\s，,。]*',
+        intent, re.I,
+    ))
+
+
 def requires_query_calculation(question: str) -> bool:
     intent, _ = output_constraints(question)
     return bool(re.search(r'同比|环比|预算|预测|SQL|相关性|中位|标准差|方差|分位|去重|唯一|排序|降序|升序|排名|排行|前\s*[\d一二三四五六七八九十]+', intent, re.I))

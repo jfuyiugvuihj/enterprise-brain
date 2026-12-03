@@ -2,6 +2,19 @@ import pandas as pd
 import pytest
 
 
+def test_weekly_no_chart_sales_report_has_a_narrow_deterministic_path():
+    from app.agents.orchestrator import _plain_selected_report
+
+    question = ("2026-11-09至2026-11-15，按区域汇总净销售额（元），同时给出合计和记录数。\n"
+                "导出一份 PDF，标题是「经营周报 2026-11-09」，不生成图表。")
+    filename = "销售.csv"
+    state = {"data_filename": filename, "data_context": {"filename": filename, "query": question, "version_id": "sales:v2"}}
+    config = {"configurable": {"declared_lane": "report"}}
+    assert _plain_selected_report(state, config, question)
+    assert not _plain_selected_report(state, config, question.replace("不生成图表", "生成图表"))
+    assert not _plain_selected_report(state, config, question + "同时核对销售制度。")
+
+
 @pytest.mark.parametrize("excerpt, expected", [
     ("合成验收部应在费用发生后7个工作日内提交原始凭证。", "7个工作日"),
     ("审批通过后7个工作日内提交原始凭证。", None),
