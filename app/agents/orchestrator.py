@@ -51,6 +51,7 @@ from app.agents.planner import build_task_plan
 from app.agents.nodes import (
     DECLARED_LANE_KEY,
     KB_CALIBER_MARKERS,
+    LANE_ANALYSIS,
     LANE_QA,
     LANE_REPORT,
     STREAM_PIECE_SINK_KEY,
@@ -528,7 +529,7 @@ def _answer_leg_publishes_tail(resp) -> bool:
 
 def main_agent_node(state: AgentState, config=None) -> dict:
     from app.agents.policy_deadlines import expense_date_question
-    from app.agents.task_review import turn_clarification
+    from app.agents.task_review import is_scoped_period_review, turn_clarification
     clarification = turn_clarification(state)
     if clarification:
         return {'messages': [AIMessage(content=clarification)], 'final_answer': clarification}
@@ -543,6 +544,12 @@ def main_agent_node(state: AgentState, config=None) -> dict:
             ['doc', 'data'] if state.get('task_context') else ['data'])
         return {"messages": [AIMessage(content="", tool_calls=[{
             "name": "dispatch", "args": {"workers": workers}, "id": f"weekly-draft-{uuid4().hex}",
+        }])]}
+    if (not state.get('redo') and declared_lane_from_config(config) in ('', LANE_ANALYSIS)
+            and is_scoped_period_review(state, question)):
+        logger.info("[Supervisor] 已明确分题期间及资料范围，直接交给统计和制度核验")
+        return {"messages": [AIMessage(content="", tool_calls=[{
+            "name": "dispatch", "args": {"workers": ["data", "doc"]}, "id": f"period-review-{uuid4().hex}",
         }])]}
     all_msgs = state.get("messages", [])
 

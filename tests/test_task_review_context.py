@@ -418,6 +418,58 @@ def test_finished_calculation_is_not_retried_for_refused_outputs():
     assert result['redo'] is False
 
 
+def test_numbered_policy_followup_dispatches_without_model_and_keeps_its_limit(monkeypatch):
+    from types import SimpleNamespace
+
+    from langchain_core.messages import AIMessage, HumanMessage
+    from app.agents import orchestrator
+    from app.agents.nodes import reflect_node
+    from app.agents.task_review import review_context
+
+    question = ('1. 2026-11-02至2026-11-08 已支付的金额合计多少元？\n'
+                '2. 2026-11-09至2026-11-15 已支付的金额合计多少元？\n'
+                '3. 这两个区间的差旅分别适用哪一版提交时限？')
+    followup = '只修改第2问，改为只统计销售类别的已支付记录，第1问和第3问条件都保持原样。'
+    dataset = {'version_id': 'sheet:v1', 'sha256': 'sheet-original'}
+    prior = review_context(question, '费用.csv', {}, dataset,
+                           documents=[{'filename': '差旅制度.txt', 'version_id': '2'}])
+    context = review_context(followup, '费用.csv', prior, dataset)
+    state = {'data_filename': '费用.csv', 'task_context': context,
+             'messages': [HumanMessage(content=followup)]}
+    config = {'configurable': {'declared_lane': 'analysis'}}
+    model_calls = []
+
+    def invoke(*args, **kwargs):
+        model_calls.append(args)
+        return AIMessage(content='调用了自由回答模型。')
+
+    monkeypatch.setattr(orchestrator, 'main_model', SimpleNamespace(invoke=invoke))
+    state['messages'] += orchestrator.main_agent_node(state, config)['messages']
+    assert not model_calls
+    assert {step.node for step in orchestrator.route_main(state, config) if hasattr(step, 'node')} == {'data', 'doc'}
+    state['agent_results'] = {
+        'data': {'status': 'success', 'evidence': [{'source_type': 'calculation'}]},
+        'doc': {'status': 'success', 'evidence': [{'source_type': 'document'}]},
+    }
+    state['worker_results'] = {
+        'doc': '3. 两期分别适用 7 天和 10 天。台账无法证明提交时间。',
+        'data': '1. 合计 2,000 元。\n\n2. 销售类别合计 1,450 元。',
+    }
+    state['messages'] += orchestrator.main_agent_node(state, config)['messages']
+    assert not model_calls
+    assert orchestrator.route_main(state, config) == 'reflect'
+    assert reflect_node(state, config)['redo'] is False
+    state['agent_results']['doc']['evidence'] = []
+    assert reflect_node(state, config)['redo'] is True
+    state['agent_results'].pop('doc')
+    assert reflect_node(state, config)['redo'] is True
+
+    state['task_context'] = {**context, 'execution_question': followup + '并导出PDF。'}
+    clarification = orchestrator.main_agent_node(state, config)
+    assert '合成一份PDF' in clarification['final_answer']
+    assert not clarification['messages'][0].tool_calls
+
+
 def test_chart_refusal_keeps_requested_pdf_export():
     from langchain_core.messages import AIMessage
     from app.agents.orchestrator import _initial_execution_state, route_main

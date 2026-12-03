@@ -225,6 +225,28 @@ def mixed_deadline_periods(question: str, items: list[tuple[str, str, str]]) -> 
     return periods if len(periods) == 2 else []
 
 
+def is_scoped_period_review(state: dict, question: str) -> bool:
+    """Identify numbered reads the calculation and deadline tools can answer directly."""
+    context = state.get('task_context') or state.get('data_context') or {}
+    if not state.get('data_filename') or not context.get('version_id'):
+        return False
+    if not (context.get('requested_documents') or
+            (state.get('document_selection') or {}).get('requested_documents')):
+        return False
+    if any(context.get(key) for key in ('clarification', 'report_body', 'alert_id', 'metric_binding')):
+        return False
+    analysis = context.get('analysis_question') or question
+    for text in (context.get('execution_question') or question, analysis):
+        intent, _ = output_constraints(text)
+        if re.search(r'画|图|导出|下载|报告|简报|PDF|预审|自查|发起审批|提交审批|不要(?:检索|查询)', intent, re.I):
+            return False
+    items = scoped_question_items(analysis)
+    if {kind for _, _, kind in items} != {'data', 'doc'}:
+        return False
+    return all(re.search(DATE_RANGE, item) if kind == 'data' else mixed_deadline_periods(item, items)
+               for _, item, kind in items)
+
+
 def independent_period_questions(question: str) -> list[tuple[str, str]]:
     """Split numbered, independently scoped statistics before any calculation."""
     def output_tail(text: str) -> bool:

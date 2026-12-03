@@ -3255,7 +3255,13 @@ async def ask(request: AskRequest, http_request: FastAPIRequest = None):
         }
     })
     try:
-        rewritten_msg = _rewrite_followup(thread_id, orchestration_msg)
+        from app.agents.task_review import TARGETED_EDIT
+
+        # The graph applies a numbered edit to the same user's saved task.
+        # Preserve the original wording for routing and for the selected inputs.
+        targeted_edit = (request.data_filename and request.document_filenames
+                         and _declared_lane(request) == 'analysis' and TARGETED_EDIT.search(request.message))
+        rewritten_msg = orchestration_msg if targeted_edit else _rewrite_followup(thread_id, orchestration_msg)
     finally:
         reset_turn_identity(turn_identity_token)
     user_message_id = _save_message(thread_id, "user", request.message)

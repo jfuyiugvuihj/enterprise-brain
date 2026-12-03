@@ -2173,26 +2173,25 @@ def reflect_node(state, config=None) -> dict:
     """检查最终回答质量，决定重派(redo)或放行"""
     # R688（判据①·生产发点）：复审是纯规则过：五段里 reflect 今天全线不产账（真窗 105/105 缺这一段），因为这条腿根本没有插桩点。写入口见 app/trace/spans.py::record_stage_event。
     with _stage_account(config, stage="reflect", summary={"node": "reflect_node"}):
-        from app.agents.task_review import output_constraints
+        from app.agents.task_review import is_scoped_period_review, output_constraints
         q, _ = output_constraints(_last_user(state))
         review_result = None
         retry_count = state.get("retry_count", 0)
         raw_results = state.get("agent_results") or {}
-        if raw_results:
-            structured_results = []
-            for worker, raw in raw_results.items():
-                try:
-                    if isinstance(raw, AgentResult):
-                        structured_results.append(raw)
-                    else:
-                        payload = dict(raw)
-                        payload.setdefault("worker", worker)
-                        structured_results.append(AgentResult.model_validate(payload))
-                except Exception as exc:
-                    logger.warning(f"[Reflect] 忽略无效 Agent 结果 {worker}: {exc}")
-            if structured_results:
-                review = review_agent_results(structured_results)
-                review_result = review.model_dump()
+        structured_results = []
+        for worker, raw in raw_results.items():
+            try:
+                if isinstance(raw, AgentResult):
+                    structured_results.append(raw)
+                else:
+                    payload = dict(raw)
+                    payload.setdefault("worker", worker)
+                    structured_results.append(AgentResult.model_validate(payload))
+            except Exception as exc:
+                logger.warning(f"[Reflect] 忽略无效 Agent 结果 {worker}: {exc}")
+        if structured_results:
+            review = review_agent_results(structured_results)
+            review_result = review.model_dump()
         final = str(state.get("final_answer") or "").strip()
         if not final:
             delivered = [
@@ -2218,7 +2217,17 @@ def reflect_node(state, config=None) -> dict:
         if review_result and not review_result["passed"] and retry_count < 1:
             redo = True
             retry_count += 1
-        if not final or len(final) < 5:
+        scoped_review = (
+            declared_lane_from_config(config) in ('', LANE_ANALYSIS)
+            and is_scoped_period_review(state, q)
+            and _ordered_mixed_answer(state, q, state.get('worker_results') or {})
+            and review_result is not None and review_result['passed']
+            and {result.worker: result.status for result in structured_results}
+                == {'data': 'success', 'doc': 'success'}
+        )
+        if scoped_review:
+            redo = False
+        elif not final or len(final) < 5:
             redo = True
         elif any(bad in final for bad in ["失败", "错误", "无法", "抱歉"]):
             redo = True
