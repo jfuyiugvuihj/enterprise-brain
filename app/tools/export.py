@@ -23,12 +23,14 @@ os.makedirs(EXPORT_DIR, exist_ok=True)
 class PDFReport(FPDF):
     """中文 PDF 报告：封面、可自动分页的正文与图表。"""
 
-    def __init__(self, title: str = "企业分析报告"):
+    def __init__(self, title: str = "企业分析报告", *, compact: bool = False):
         super().__init__()
         self.set_auto_page_break(auto=True, margin=22)
         self.set_margins(16, 25, 16)
         self.alias_nb_pages()
         self.report_title = title
+        self._paragraph_line_height = 6 if compact else 7
+        self._paragraph_gap = 1 if compact else 2
         # 中文字体（运行时检测）
         self._font_name = self._detect_font()
         if self._font_name:
@@ -195,24 +197,25 @@ class PDFReport(FPDF):
         self.set_text_color(20, 62, 94)
         # Keep a heading with at least the first body line, rather than stranding it.
         line_height = 7 if level == 3 else 10
-        needed = 3 + self._text_height(text, line_height) + 2 + 7
+        needed = 3 + self._text_height(text, line_height) + self._paragraph_gap + 7
         if self.get_y() + needed > self.page_break_trigger:
             self.add_page()
         self.ln(2 if level == 3 else 3)
         self.multi_cell(0, line_height, text, align="L", new_x="LMARGIN", new_y="NEXT")
-        self.ln(2)
+        self.ln(self._paragraph_gap)
         self._font()
         self.set_font_size(11)
         self.set_text_color(35, 45, 57)
 
-    def paragraph(self, text: str, size: float = 11, line_height: float = 7):
+    def paragraph(self, text: str, size: float = 11, line_height: float | None = None):
         """正文段落"""
         text = re.sub(r"(?<!\*)\*\*([^*\n]+)\*\*(?!\*)", r"\1", text)
         self._font()
         self.set_font_size(size)
         self.set_x(self.l_margin)
-        self.multi_cell(0, line_height, text, align="L", new_x="LMARGIN", new_y="NEXT")
-        self.ln(2)
+        height = self._paragraph_line_height if line_height is None else line_height
+        self.multi_cell(0, height, text, align="L", new_x="LMARGIN", new_y="NEXT")
+        self.ln(self._paragraph_gap)
 
     def chart_image(self, path: str, caption: str = "", w: int = 160):
         """插入图表"""
@@ -258,23 +261,18 @@ class PDFReport(FPDF):
         self.cell(0, 10, label, align="C")
 
 
-def generate_pdf_report(title: str, sections: list[dict], chart_paths: list[str] = None) -> str:
-    """
-    生成 PDF 报告
+def _render_pdf_report(title: str, sections: list[dict], chart_paths: list[str] | None,
+                       *, compact: bool = False) -> PDFReport:
+    pdf = PDFReport(title, compact=compact)
 
-    sections: [{"type":"heading","content":"标题","level":1},
-               {"type":"text","content":"段落内容"},
-               {"type":"chart","path":"...","caption":"图表说明"}]
-    """
-    pdf = PDFReport(title)
-
-    if any(section.get("type") == "summary" for section in sections):
+    has_summary = any(section.get("type") == "summary" for section in sections)
+    if has_summary:
         pdf.add_page()
     else:
         pdf.cover(date=datetime.now().strftime("%Y年%m月%d日"))
         pdf.add_page()
     embedded = set()
-    chart_width = 140 if any(section.get('type') == 'summary' for section in sections) else 160
+    chart_width = 140 if has_summary else 160
 
     def embed_chart(path: str, caption: str = ""):
         key = os.path.normcase(os.path.realpath(path))
@@ -301,7 +299,7 @@ def generate_pdf_report(title: str, sections: list[dict], chart_paths: list[str]
                         if kind == 'heading':
                             probe.heading(item['content'], item.get('level', 2))
                         elif kind == 'text':
-                            probe.paragraph(item['content'], item.get('font_size', 11), item.get('line_height', 7))
+                            probe.paragraph(item['content'], item.get('font_size', 11), item.get('line_height'))
                         elif kind == 'table':
                             probe.data_table(item)
                     block_height = probe.y - before_y + (probe.page - before_page) * probe.eph
@@ -327,7 +325,7 @@ def generate_pdf_report(title: str, sections: list[dict], chart_paths: list[str]
                     pdf.add_page()
             pdf.heading(sec["content"], sec.get("level", 2))
         elif t == "text":
-            pdf.paragraph(sec["content"], sec.get("font_size", 11), sec.get("line_height", 7))
+            pdf.paragraph(sec["content"], sec.get("font_size", 11), sec.get("line_height"))
         elif t == "chart":
             embed_chart(sec["path"], sec.get("caption", ""))
         elif t == "chart_slot":
@@ -354,6 +352,28 @@ def generate_pdf_report(title: str, sections: list[dict], chart_paths: list[str]
         pdf.heading("本轮生成的图表", level=2)
         for item in remaining:
             embed_chart(item)
+
+    return pdf
+
+
+def generate_pdf_report(title: str, sections: list[dict], chart_paths: list[str] = None) -> str:
+    """
+    生成 PDF 报告
+
+    sections: [{"type":"heading","content":"标题","level":1},
+               {"type":"text","content":"段落内容"},
+               {"type":"chart","path":"...","caption":"图表说明"}]
+    """
+    pdf = _render_pdf_report(title, sections, chart_paths)
+    section_types = [section.get("type", "text") for section in sections]
+    # Recover small spillovers in briefs while keeping the regular layout for
+    # longer reports, charts, covers, and explicit page breaks.
+    if (pdf.page_no() == 2 and pdf.get_y() - pdf.t_margin <= pdf.eph / 4
+            and not chart_paths and "summary" in section_types
+            and all(kind in ("summary", "heading", "text", "table") for kind in section_types)):
+        compact = _render_pdf_report(title, sections, chart_paths, compact=True)
+        if compact.page_no() == 1:
+            pdf = compact
 
     business_name = re.sub(r'[<>:"/\\|?*\x00-\x1f]', "_", str(title)).strip(" .")[:60] or "企业分析报告"
     filename = f"{business_name}-{datetime.now():%Y%m%d}-{uuid.uuid4().hex[:6]}.pdf"

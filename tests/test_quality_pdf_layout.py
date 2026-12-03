@@ -274,3 +274,60 @@ def test_wide_table_keeps_readable_column_groups_and_unambiguous_row_order(repor
     assert compact.count('表内行序') == 6 and compact.count('同名业务支持中心') == 9
     assert all(f'R{row}-C{col:02}' in compact for row in range(1,4) for col in range(1,12))
     assert section == original
+
+def test_weekly_report_keeps_source_and_filtered_rows_on_one_page(report_output):
+    from app.agents.tools import _report_sections
+
+    body = """### 制度依据与核查边界
+
+依据：《合成上线-6b87de72f0-差旅提交制度.txt》；制度版本：原文未标注；知识库版本：2；定位：片段 0。
+
+一、差旅报销材料须在费用发生后10个自然日内提交。
+
+二、退款发生后10个工作日内核对凭证。
+
+以上为制度原文；审批人金额分档不等于报销额度上限，批准状态不证明已经付款。
+
+### 已核验与尚待核实
+
+数据事项请以本轮实际计算结果为准；本节仅列制度依据，不证明数据计算已经成功。
+
+缺失材料：原始凭证、业务用途说明、真实批准记录；未核验其真实性和完整性。
+
+无法判断：缺提交日期，不能判断是否按期提交；缺业务材料，不能据此认定全面合规。
+
+如金额单位未注明，不能与制度中的元金额比较或据此确定审批人。
+
+风险建议
+补齐提交日期和缺失材料后再核查。正式审批由业务负责人处理。
+
+当前授权范围内纳入 2 条记录。
+
+净销售额（元）合计：300.00（元）；非空记录均值：150.00。
+
+| 区域 | 净销售额（元）合计 |
+| --- | ---: |
+| 华东 | 100.00 |
+| 华西 | 200.00 |
+
+纳入计算的明细：
+
+| 发生日期 | 区域 | 净销售额（元） |
+| --- | --- | ---: |
+| 2026-11-11 | 华西 | 200 |
+| 2026-11-12 | 华东 | 100 |
+
+展示 2 / 2 条纳入记录；合计仅由上述筛选范围产生。
+
+筛选：实际筛选：2026-11-09 至 2026-11-15（发生日期）；筛选前 3 行，筛选后 2 行。
+
+期间：2026-11-09 至 2026-11-15（发生日期）
+
+来源：合成上线-6b87de72f0-销售台账.csv；工作表：单表；版本：3142a430c5444d2dbfeac27c53995ae5:v1。"""
+    sections = _report_sections([{'period': '2026-11-09 至 2026-11-15（发生日期）'}], '', body)
+    reader = PdfReader(export.generate_pdf_report('经营周报 2026-11-09', sections))
+    assert len(reader.pages) == 1
+    text = reader.pages[0].extract_text().replace('\n', '')
+    for value in ('知识库版本：2', '10个自然日', '300.00', '2026-11-11 华西 200', '2026-11-12 华东 100',
+                  '筛选前 3 行，筛选后 2 行', '3142a430c5444d2dbfeac27c53995ae5:v1', '1 / 1'):
+        assert value in text
