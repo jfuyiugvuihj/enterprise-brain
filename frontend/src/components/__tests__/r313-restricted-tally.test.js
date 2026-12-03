@@ -181,6 +181,31 @@ beforeEach(() => {
   live = null
 })
 
+it.each([
+  ['staff', true],
+  ['auditor', false],
+])('空目录给 %s 可执行的下一步', async (userRole, mayUpload) => {
+  mountPanel({ userRole })
+  await settle()
+  const html = await screenHtml()
+  expect(plainText(html)).toContain(EMPTY_FACE)
+  expect(blockByTestId(html, 'ui-empty-action').map(button => button.text)).toEqual(mayUpload ? ['上传文档'] : [])
+  expect(plainText(html).includes('请联系部门资料负责人')).toBe(!mayUpload)
+})
+
+it('清除无匹配筛选会重置文件名和密级，并且不重新加载目录', async () => {
+  const state = await openedWith({ documents: [ROW] })
+  state.searchQuery = '未匹配'
+  state.listClassification = '3'
+  expect(blockByTestId(await screenHtml(), 'ui-empty-action').map(button => button.text)).toEqual(['清除筛选'])
+  const reads = catalogReads
+  state.resetDocumentFilters()
+  expect(state.searchQuery).toBe('')
+  expect(state.listClassification).toBe('')
+  expect(catalogReads).toBe(reads)
+  expect(await screen()).toContain(ROW.filename)
+})
+
 it('筛选计数等到本次列表读取成功，实际无匹配时才显示零', async () => {
   const state = await openedWith({ documents: [ROW] })
   state.searchQuery = '未匹配'
@@ -188,6 +213,7 @@ it('筛选计数等到本次列表读取成功，实际无匹配时才显示零'
   server.fail = true
   const reload = state.loadDocs()
   expect(blockByTestId(await screenHtml(), 'document-search-count')).toHaveLength(0)
+  expect(blockByTestId(await screenHtml(), 'ui-empty-action')).toHaveLength(0)
   await reload
   expect(blockByTestId(await screenHtml(), 'document-search-count')).toHaveLength(0)
   server = { body: { documents: [] }, fail: false }

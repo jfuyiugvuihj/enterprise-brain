@@ -396,6 +396,8 @@ const UPLOAD_LEVELS_BY_ROLE = Object.freeze({
 const allowedUploadLevels = computed(() => UPLOAD_LEVELS_BY_ROLE[props.userRole] || UPLOAD_LEVELS_BY_ROLE.staff)
 const canUpload = computed(() => allowedUploadLevels.value.length > 0)
 const searchQuery = ref('')
+const documentResults = ref(null)
+const uploadInput = ref(null)
 // R313 格一 · 这一发上传按几级走。默认值与后端 chat.py 的 Form(1) 同值：不碰选择框 ⇒ 发出去的
 // 仍是 1 级，与今天（压根不发这一枚字段）等价。改它只影响改后拼出去的那几份表单：
 // 每一发读这一枚值的时刻在「建 FormData 那一刻」（见 uploadSingleFile），表单拼完之后再改下拉追不上它。
@@ -545,10 +547,13 @@ function indexReasonText(row) {
 const excludedDocs = computed(() => filteredDocs.value.filter(row => isExcluded(row)))
 
 // 过滤后的文档列表
-// 搜索无结果的那句话里带双引号，放进模板属性字面量会撞 Vue 的无引号属性限制，
-// 所以在 script 里拼；文案与接线前逐字相同。
 const listClassification = ref('')
-const noMatchTitle = computed(() => '没有符合当前名称和密级筛选的文档')
+
+function resetDocumentFilters() {
+  searchQuery.value = ''
+  listClassification.value = ''
+  documentResults.value?.focus({ preventScroll: true })
+}
 
 const filteredDocs = computed(() => {
   const scoped = filterFileClassification(docs.value, listClassification.value)
@@ -1073,7 +1078,7 @@ onDeactivated(stopUploadPoll)
       <label class="upload-label">
         <span class="upload-icon">☁️</span>
         <span>拖拽或点击上传 · 支持 PDF、DOCX、TXT、Markdown、Excel 和 CSV，可多选</span>
-        <input data-testid="document-upload-input" type="file" hidden multiple accept=".pdf,.docx,.txt,.md,.xlsx,.csv" @change="onFileInput" />
+        <input ref="uploadInput" data-testid="document-upload-input" type="file" hidden multiple accept=".pdf,.docx,.txt,.md,.xlsx,.csv" @change="onFileInput" />
       </label>
     </div>
 
@@ -1231,13 +1236,26 @@ onDeactivated(stopUploadPoll)
     </div>
 
     <!-- 文档列表 -->
-    <div class="doc-list" data-testid="document-list">
+    <div ref="documentResults" class="doc-list" data-testid="document-list" role="region" aria-label="文档列表" tabindex="-1">
       <UiLoadingState v-if="listState === 'loading'" title="正在加载文档列表" dense />
       <!-- R313 · 格二：空脸那一句只在【真的一枚都没有】时才许说出口；原文不复述进这枚注释（SSR 会留着注释，复述就把 panel-states 那枚 toContain 喂成假绿）。
            后端在同一个成功体里另挂了 restricted（app/api/v1/chat.py:4235）=「有，但你看不见」，
            那是与「没有」正相反的一句话，两句不许同时站在这块屏上（与 DataPanel 判据 1④ 同一条）。 -->
-      <UiEmptyState v-if="listState === 'ready' && docs.length === 0 && !restrictedNotice" title="暂无文档" description="可上传制度、手册或其他企业文档。" />
-      <UiEmptyState v-else-if="docs.length > 0 && filteredDocs.length === 0" :title="noMatchTitle" dense />
+      <UiEmptyState
+        v-if="listState === 'ready' && docs.length === 0 && !restrictedNotice"
+        title="暂无文档"
+        :description="canUpload ? '上传制度、手册或其他企业文档后，即可在这里查看。' : '需要查阅制度时，请联系部门资料负责人提供文件，或请管理员核对访问权限。'"
+        :action-label="canUpload ? '上传文档' : ''"
+        @action="uploadInput?.click()"
+      />
+      <UiEmptyState
+        v-else-if="listState === 'ready' && docs.length > 0 && filteredDocs.length === 0"
+        title="没有符合当前名称和密级筛选的文档"
+        action-label="清除筛选"
+        action-variant="secondary"
+        dense
+        @action="resetDocumentFilters"
+      />
 
       <TransitionGroup name="list" tag="div">
         <div v-for="row in filteredDocs" :key="row.filename" data-testid="doc-row"
