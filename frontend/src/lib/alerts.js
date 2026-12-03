@@ -383,7 +383,7 @@ export function mapAlertRow(row) {
     id: idText(source.id),
     ruleId: idText(source.rule_id),
     message: message || '这条告警没有留下说明文字。',
-    analysis: String(source.ai_analysis || '').trim(),
+    analysis: String(source.ai_analysis || '').trim().replace(/。{2,}/g, '。'),
     createdAt: formatStamp(source.created_at),
     departmentText: String(source.department || '').trim() || UNATTRIBUTED_DEPARTMENT,
     status,

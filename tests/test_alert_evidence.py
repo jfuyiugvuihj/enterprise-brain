@@ -53,7 +53,9 @@ def test_previous_period_reuses_filters_and_shows_largest_department_change():
     assert prior['status'] == 'available' and prior['delta'] == 600 and prior['percent_change'] == 30
     assert prior['contributions'][0] == {'label': '销售部', 'current': 1450, 'previous': 1000, 'delta': 450}
     assert [row['金额（元）'] for row in prior['records']] == [1000, 1000]
-    assert '销售部 +450' in explain_finding(evidence)
+    explanation = explain_finding(evidence)
+    assert '销售部 +450' in explanation
+    assert explanation.splitlines()[1].endswith('筛选后 2 行。')
 
 
 @pytest.mark.parametrize(('previous_dates', 'previous_amounts', 'status', 'delta'), [

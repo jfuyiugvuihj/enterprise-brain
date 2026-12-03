@@ -921,6 +921,7 @@ function cancelMetricBinding() {
 const reuseBusy = ref(false)
 const reuseStatus = ref('')
 const reuseDraft = ref(null)
+const weeklyDraftCard = ref(null)
 const activeWeeklyDraft = computed(() => reuseDraft.value?.session_id === activeId.value
   && reuseDraft.value.filename === activeDataFilename.value ? reuseDraft.value.week : null)
 
@@ -959,9 +960,23 @@ async function reuseAnalysis(record, weekly = false) {
       if (!period) throw new Error('原任务未记录一段可复用的完整周。')
       const update = weeklyQuestion(draft.question, period, period.start)
       if (!update) throw new Error('无法准备下一周，请用普通复用核对期间。')
+      const documentNames = normalizeDocumentNames([
+        ...(contextAnalysisTurn.value?.msg.documentFilenames || []),
+        ...referenceDocuments.value,
+        ...contextSources.value.map(row => row.filename),
+      ])
+      const documents = await Promise.all(documentNames.map(async filename => {
+        try {
+          const history = await http.get(`/documents/${encodeURIComponent(filename)}/versions`)
+          const newer = revisionsAfter(record.completed_at || record.created_at, history.data?.versions)
+          return { filename, status: newer?.length ? '已有新版' : newer ? '可查阅' : '版本待核对' }
+        } catch (error) {
+          const status = error?.response?.status
+          return { filename, status: status === 403 || status === 404 ? '当前不可查阅' : '版本暂时无法核对' }
+        }
+      }))
       draft.week = { ...update, period, originalQuestion: draft.question,
-        oldVersion: record.dataset_version_id,
-        documents: normalizeDocumentNames([...referenceDocuments.value, ...contextSources.value.map(row => row.filename)]) }
+        oldVersion: record.dataset_version_id, documents }
       draft.question = update.question
     }
     if (loading.value || hitl.value || input.value.trim() || activeId.value !== originalSession
@@ -993,7 +1008,12 @@ async function reuseAnalysis(record, weekly = false) {
       : `已准备新任务，当前资料版本 ${draft.version_id}。原计算为普通分析，本次仍按普通分析准备；原期间和条件保持不变。请检查问题后发送。文档依据请重新选择。`
     syncActive()
     await nextTick()
-    focusQuestion()
+    if (draft.week) {
+      weeklyDraftCard.value?.scrollIntoView({ block: 'nearest' })
+      weeklyDraftCard.value?.focus({ preventScroll: true })
+    } else {
+      focusQuestion()
+    }
   } catch (error) {
     reuseStatus.value = error?.response ? errorDetail(error, '当前资料无法核对，未准备新分析。') : error.message || '当前资料无法核对，未准备新分析。'
   } finally { reuseBusy.value = false }
@@ -2924,7 +2944,8 @@ function renderMd(raw) {
 
       <!-- 输入区 -->
       <div class="chat-input-bar">
-        <section v-if="activeWeeklyDraft" class="analysis-input-settings" aria-label="周报设置" data-testid="weekly-draft">
+        <section v-if="activeWeeklyDraft" ref="weeklyDraftCard" class="analysis-input-settings"
+          aria-label="周报设置" tabindex="-1" data-testid="weekly-draft">
           <label for="weekly-start">周开始日期</label>
           <input id="weekly-start" type="date" :value="activeWeeklyDraft.start" required
             :disabled="loading" @change="selectReportWeek" />
@@ -2933,7 +2954,14 @@ function renderMd(raw) {
             <span v-if="activeWeeklyDraft.oldVersion !== reuseDraft.version_id">（原周报版本 {{ activeWeeklyDraft.oldVersion }}）</span>
           </p>
           <p>指标口径 {{ metricBinding?.label || '沿用原问题中的计算口径' }}</p>
-          <p v-if="activeWeeklyDraft.documents.length">待重新选择和核对的制度 {{ activeWeeklyDraft.documents.join('、') }}</p>
+          <div v-if="activeWeeklyDraft.documents.length">
+            <p>制度需要重新核对。周报草稿未选用原来的制度。</p>
+            <ul>
+              <li v-for="document in activeWeeklyDraft.documents" :key="document.filename">
+                {{ document.filename }} · {{ document.status }}
+              </li>
+            </ul>
+          </div>
         </section>
         <details class="analysis-input-settings" :open="!messages.length">
           <summary>任务设置 <span>{{ activeDataFilename || '未指定经营数据' }}</span></summary>

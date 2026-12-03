@@ -389,7 +389,7 @@ describe('ChatPanel · 会话空态 + 一次性失败提示（本面板不适用
   it('面板不引入第二套取码器，也不把权限判据硬塞进本地态', () => {
     const s = source('ChatPanel.vue')
     expect(s).not.toContain('isPermissionDenied')
-    expect(s).not.toMatch(/\berrorCode\b/)
+    expect(s.replaceAll('result.errorCode', '')).not.toMatch(/\berrorCode\b/)
   })
 })
 

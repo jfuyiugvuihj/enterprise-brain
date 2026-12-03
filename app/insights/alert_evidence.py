@@ -117,9 +117,10 @@ def calculate_finding(frame, rule, *, filename, dataset_id, version_id, sha256, 
 
 def explain_finding(evidence):
     compare = {'gt': '大于', 'gte': '大于等于', 'lt': '小于', 'lte': '小于等于'}[evidence['op']]
+    filter_summary = evidence['filter'].rstrip().rstrip('。.')
     result = [f"阈值提醒：{evidence['metric']}={evidence['current']:g}（{evidence['unit']}），"
               f"规则为{compare}{evidence['threshold']:g}；纳入{evidence['rows']}条记录。",
-              f"期间：{evidence['period']}；筛选：{evidence['filter']}。"]
+              f"期间：{evidence['period']}；筛选：{filter_summary}。"]
     if evidence['contributions']:
         result.append('主要构成：' + '；'.join(f"{item['label']} {item['value']:g}" for item in evidence['contributions'][:5]) + '。构成不代表确定原因。')
     previous = evidence.get('comparison')
