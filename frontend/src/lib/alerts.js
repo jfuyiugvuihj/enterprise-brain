@@ -276,9 +276,9 @@ export const ALERT_ACTION_RULES = {
 
 /** 按钮必须写明后果：这三句是本单「说人话」的判据，不许改成「操作成功」式的空话。 */
 export const ALERT_ACTION_NOTES = {
-  ack: '确认后这一条仍在账上，只是记下谁看过并认领了它；已确认的不能再确认一次。',
-  close: '关闭是终态：关掉之后它不再能被确认、关闭或转派，这一屏也没有重开它的入口。关闭不等于问题已被修好，只表示有人把这笔账销了。',
-  assign: '指派只换「现在归谁」，不改处置状态：接手的本人仍要自己确认一次。',
+  ack: '确认后会记录处理人和时间。',
+  close: '关闭后结束处理。问题是否恢复仍以监测结果为准。',
+  assign: '指派后更新负责人，当前处理状态保持原样。',
 }
 
 /**
@@ -587,7 +587,7 @@ export const DISPOSAL_FAILURE_TITLES = {
   conflict: '这一条刚被别人动过',
   rejected: '转派没有成立',
   error: '这一件没有做完',
-  invalidId: '这条告警没有可用的编号，动作没有发出',
+  invalidId: '暂时无法处理这条提醒',
 }
 
 /**
@@ -597,7 +597,7 @@ export const DISPOSAL_FAILURE_TITLES = {
 export const INVALID_ID_FAILURE = {
   face: 'invalidId',
   title: DISPOSAL_FAILURE_TITLES.invalidId,
-  description: '后端认的是数字编号，这一行交回的编号读不出来，所以确认、关闭与指派一个都没发出去。列表已重新读取。',
+  description: '请重新加载后再查看。若仍无法处理，请联系管理员。',
   codeLabel: '',
   retryable: false,
   reload: true,
@@ -628,7 +628,7 @@ export function disposalFailureView(err, action) {
     return { face: 'notFound', title: DISPOSAL_FAILURE_TITLES.notFound, description: '告警已不存在或当前账号无法查看。操作未执行，列表已刷新。', codeLabel: label, retryable: false, reload: true }
   }
   if (code === 'conflict') {
-    return { face: 'conflict', title: DISPOSAL_FAILURE_TITLES.conflict, description: errorDetail(err, errorText(code)) + '确认、关闭与指派各自只认固定的上一格状态，关闭是终态。先重新加载，看这一条现在到哪一格、归谁。', codeLabel: label, retryable: false, reload: true }
+    return { face: 'conflict', title: DISPOSAL_FAILURE_TITLES.conflict, description: errorDetail(err, errorText(code)) + '请重新加载后查看当前状态和负责人。', codeLabel: label, retryable: false, reload: true }
   }
   if (code === 'validation_error' && action === 'assign') {
     return { face: 'rejected', title: DISPOSAL_FAILURE_TITLES.rejected, description: '请核对用户名，并确认对方可以查看和处理这条告警。', codeLabel: label, retryable: false, reload: false }
@@ -668,6 +668,9 @@ export function disposalOutcomeView(action, row) {
       title: label + '没有被记上：这一格处理人与处理时间都还是空的',
       detail: '这一发请求成功了，可重读回来的账上，' + line.label + '这一行既没有人也没有时间。这里不替它补，也不说已经记上；先确认服务端这一条到底写成什么样，再决定要不要点第二次。',
     }
+  }
+  if (action === 'close') {
+    return { kind: 'done', title: '提醒已关闭', detail: '关闭人 ' + line.who + ' · 关闭时间 ' + line.at }
   }
   const who = line.to ? line.who + ' 派给 ' + line.to : line.who
   return {

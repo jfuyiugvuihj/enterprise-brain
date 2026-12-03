@@ -227,6 +227,21 @@ beforeEach(() => {
   vi.clearAllMocks()
   http.delete.mockResolvedValue({ data: { status: 'ok' } })
 })
+it('首屏显示两期变化、负责人和下一步，技术依据默认收起', async () => {
+  const { html } = await openPanel([rawRow({ assignee: 'xiaoyu', evidence: {
+    current: 2600, threshold: 2500, unit: '元', version_id: 'internal-v2',
+    comparison: { current: 2000, delta: 600 },
+  } })])
+  const page = await html()
+  const summary = page.match(/data-testid="alert-summary"[\s\S]*?<\/div>/)?.[0] || ''
+  expect(visibleText(summary)).toContain('本期 2,600 元 · 上期 2,000 元 · 变化 +600 元')
+  expect(visibleText(summary)).toContain('负责人 xiaoyu')
+  expect(visibleText(summary)).toContain('请负责人确认并核对明细。')
+  expect(summary).not.toContain('internal-v2')
+  expect(page).toMatch(/<details[^>]*data-testid="alert-evidence"[^>]*>/)
+  expect(page).not.toMatch(/<details[^>]*data-testid="alert-evidence"[^>]*open/)
+})
+
 describe('R271 判据① · 确认：就地做完，处理人与处理时间留在屏上', () => {
   it('确认发出 POST /alerts/{id}/ack 且不带请求体，写完必须再按 GET /alerts 重读一次', async () => {
     const { server, bindings } = await openPanel()
@@ -329,7 +344,8 @@ describe('R271 判据① · 关闭：两下才发，发完这一条到此为止'
     const page = await html()
     const text = visibleText(page)
     expect(text).toContain('已关闭')
-    expect(text).toContain('已关闭是终态')
+    expect(text).toContain('关闭人 ' + ACTOR + ' · 关闭时间 ' + STAMP)
+    expect(text).toContain('提醒已关闭')
     expect(ledgerLines(page)[1]).toContain(ACTOR)
     expect(ledgerLines(page)[1]).toContain(STAMP)
     for (const testId of ['alert-ack', 'alert-close', 'alert-assign']) {
@@ -350,13 +366,12 @@ describe('R271 判据① · 关闭：两下才发，发完这一条到此为止'
     expect(bindings.closeLabel(b)).toBe('确认关闭？')
   })
 
-  it('三枚按钮的 :title 写明后果，关闭那句必须说「不等于问题已被修好」', async () => {
+  it('三枚按钮的 :title 写明后果，关闭说明区分处理状态和监测结果', async () => {
     const { bindings, html } = await openPanel()
     const page = await html()
     expect(buttonTag(page, 'alert-ack')).toContain(ALERT_ACTION_NOTES.ack)
-    expect(buttonTag(page, 'alert-close')).toContain('关闭是终态')
-    expect(buttonTag(page, 'alert-close')).toContain('关闭不等于问题已被修好')
-    expect(buttonTag(page, 'alert-assign')).toContain('指派只换「现在归谁」，不改处置状态')
+    expect(buttonTag(page, 'alert-close')).toContain('问题是否恢复仍以监测结果为准')
+    expect(buttonTag(page, 'alert-assign')).toContain(ALERT_ACTION_NOTES.assign)
     expect(bindings.rowActionNote(bindings.alerts.value[0])).toBe('')
   })
 })
@@ -551,7 +566,8 @@ describe('R271 判据③ · 处置的六张脸互不顶替，且一张都不许�
       const item = await failureFace(spec)
       const strip = visibleText(actionStrip(item.page, 'alert-action-failure'))
       expect(strip).not.toMatch(SNAKE)
-      expect(strip).toContain('说的是这一条（编号 7）：' + rawRow().message)
+      expect(strip).toContain(rawRow().message)
+      expect(strip).not.toContain('编号 7')
     }
   })
 })
@@ -621,7 +637,7 @@ describe('R271 判据①② · 写成却读不回来、回成功却没记账：�
   })
 })
 describe('R271 判据② · 取不到的列走「未记录」，认不下的值不猜', () => {
-  it('词表外的处置状态：三枚动作全不点亮，屏上说「认不下就不猜」，原词不上屏', async () => {
+  it('词表外的处置状态：三枚动作全不点亮，屏上提示重新加载，原词不上屏', async () => {
     const { server, bindings, html } = await openPanel([rawRow({ status: 'snoozed' })])
     const row = bindings.alerts.value[0]
     expect(row.statusKnown).toBe(false)
@@ -629,7 +645,7 @@ describe('R271 判据② · 取不到的列走「未记录」，认不下的值�
     expect(row.actions).toEqual([])
     const page = await html()
     expect(visibleText(page)).toContain(ALERT_STATUS_UNKNOWN)
-    expect(visibleText(page)).toContain('认不下就不猜')
+    expect(visibleText(page)).toContain('暂时无法确认处理状态，请重新加载后查看')
     expect(page).not.toContain('snoozed')
     for (const testId of ['alert-ack', 'alert-close', 'alert-assign']) {
       expect(buttonTag(page, testId)).toMatch(/\bdisabled\b/)
@@ -643,7 +659,7 @@ describe('R271 判据② · 取不到的列走「未记录」，认不下的值�
     const row = bindings.alerts.value[0]
     expect(row.addressable).toBe(false)
     const page = await html()
-    expect(visibleText(page)).toContain('这一行没有可用的编号')
+    expect(visibleText(page)).toContain('若仍无法处理，请联系管理员')
     expect(visibleText(page)).not.toContain('没有权限')
     for (const testId of ['alert-ack', 'alert-close', 'alert-assign']) {
       expect(buttonTag(page, testId)).toMatch(/\bdisabled\b/)
@@ -652,7 +668,7 @@ describe('R271 判据② · 取不到的列走「未记录」，认不下的值�
     expect(server.posts).toHaveLength(0)
   })
 
-  it('编号非数字：真按一次按钮也不发请求，回执说的是「没有可用的编号」', async () => {
+  it('编号非数字：真按一次按钮也不发请求，回执提示恢复操作', async () => {
     const { server, bindings } = await openPanel([rawRow({ id: 'not-a-number' })])
     const row = bindings.alerts.value[0]
     await bindings.runDisposal(row, 'ack')

@@ -471,8 +471,7 @@ async function runDisposal(item, action) {
 function actionTargetText(record) {
   if (!record) return ''
 
-  const which = record.id ? '（编号 ' + record.id + '）' : '（这一行没有可用的编号）'
-  return '说的是这一条' + which + '：' + record.message
+  return record.message
 }
 
 /** 失败卡上的「再试一次」：只对还点得动的那一行、那一枚动作重发一次，不拿旧引用盲投。 */
@@ -485,13 +484,44 @@ function retryDisposal() {
   runDisposal(item, record.action)
 }
 
-/** 动作点不动，屏上得说清为什么：终态、状态词认不下、编号读不出，是三句不同的话。 */
+const alertAmount = new Intl.NumberFormat('zh-CN', { maximumFractionDigits: 10 })
+const alertDelta = new Intl.NumberFormat('zh-CN', { maximumFractionDigits: 10, signDisplay: 'exceptZero' })
+
+function alertChangeText(evidence) {
+  if (!Number.isFinite(evidence?.current)) return ''
+  const unit = evidence.unit && evidence.unit !== '单位未标注' ? ' ' + evidence.unit : ''
+  const current = alertAmount.format(evidence.current) + unit
+  const comparison = evidence.comparison
+  if (Number.isFinite(comparison?.delta) && Number.isFinite(comparison?.current)) {
+    return `本期 ${current} · 上期 ${alertAmount.format(comparison.current)}${unit} · 变化 ${alertDelta.format(comparison.delta)}${unit}`
+  }
+  if (comparison) return `本期 ${current} · 上期暂无可比数据`
+  if (Number.isFinite(evidence.threshold)) return `当前值 ${current} · 阈值 ${alertAmount.format(evidence.threshold)}${unit}`
+  return `当前值 ${current}`
+}
+
+function alertOwner(item) {
+  const assignee = item.ledger.find(line => line.key === 'assign')?.to
+  return assignee && assignee !== '未记录' ? assignee : ''
+}
+
 function rowActionNote(item) {
-  if (!item) return ''
-  if (!item.addressable) return '这一行没有可用的编号，确认、关闭与指派都发不出去。'
-  if (!item.statusKnown) return '后端回来的处置状态词前端认不下，动作先不给点：认不下就不猜。'
-  if (item.status === 'closed') return '已关闭是终态：这一条到此为止，确认、关闭与指派都不再发出。'
+  if (!item.addressable) return '暂时无法处理这条提醒，请重新加载。若仍无法处理，请联系管理员。'
+  if (!item.statusKnown) return '暂时无法确认处理状态，请重新加载后查看。'
   return ''
+}
+
+function alertNextStep(item) {
+  const unavailable = rowActionNote(item)
+  if (unavailable) return unavailable
+  if (item.status === 'closed') {
+    const closure = item.ledger.find(line => line.key === 'close')
+    const who = closure?.who !== '未记录' ? closure?.who : ''
+    const at = closure?.at !== '未记录' ? closure?.at : ''
+    return [who && `关闭人 ${who}`, at && `关闭时间 ${at}`].filter(Boolean).join(' · ') || '处理已结束。'
+  }
+  if (item.status === 'acknowledged') return '核对相关明细后即可关闭。'
+  return alertOwner(item) ? '请负责人确认并核对明细。' : '请确认提醒，或指派负责人核对明细。'
 }
 
 onMounted(() => {
@@ -517,7 +547,7 @@ onMounted(() => {
     <div class="panel-grid">
       <section class="panel-card" data-testid="alerts-card" :data-face="alertsFace">
         <div class="section-head">
-          <h4>触发中的告警</h4>
+          <h4>异常记录</h4>
           <UiButton
             size="sm"
             variant="ghost"
@@ -550,37 +580,43 @@ onMounted(() => {
           <article v-for="item in alerts" :key="item.id" class="record-item" :class="{ 'record-item--selected': String(route?.query?.alert || '') === item.id }" :data-alert-id="item.id">
             <div class="record-body">
               <strong>{{ item.message }}</strong>
-              <p v-if="item.analysis" class="record-analysis">{{ item.analysis }}</p>
-              <p v-if="item.recoveredAt" data-testid="alert-recovered">{{ item.recoveredAt }} 恢复正常。处置状态：{{ item.statusLabel }}。</p>
-              <details v-if="item.evidence" data-testid="alert-evidence">
+              <div class="alert-summary" data-testid="alert-summary">
+                <p v-if="item.evidence">{{ alertChangeText(item.evidence) }}</p>
+                <p class="ledger-line" data-testid="alert-status-line">
+                  <span class="chip" :data-status="item.statusKnown ? item.status : 'unknown'">{{ item.statusLabel }}</span>
+                  <span v-if="item.status !== 'closed' || alertOwner(item)">负责人 {{ alertOwner(item) || '待指派' }}</span>
+                  <span class="ledger-dept">{{ item.departmentText }}</span>
+                </p>
+                <p v-if="alertNextStep(item)" class="alert-note">{{ alertNextStep(item) }}</p>
+                <p v-if="item.recoveredAt" data-testid="alert-recovered">{{ item.recoveredAt }} 恢复正常。</p>
+              </div>
+              <details v-if="item.evidence || item.analysis" data-testid="alert-evidence">
                 <summary>计算依据与历次观察</summary>
-                <p>{{ item.evidence.filename }} · 版本 {{ item.evidence.version_id }}</p>
-                <p>版本策略：{{ item.evidence.versionPolicyText }}</p>
-                <p>{{ item.evidence.period }}；{{ item.evidence.filter }}；{{ item.evidence.unit }}</p>
-                <p>纳入 {{ item.evidence.rows }} 条，指标 {{ item.evidence.current }}，阈值 {{ item.evidence.threshold }}。</p>
-                <p v-for="part in item.evidence.contributions" :key="part.label">{{ part.label }}：{{ part.value }}（构成不等于原因）</p>
-                <AlertPeriodComparison v-if="item.evidence.comparison" :evidence="item.evidence" />
-                <template v-for="(observation, index) in item.observations" :key="index">
-                  <p>{{ observation.observed_at }} · {{ observation.version_id }} · {{ observation.current }} · {{ observation.breached ? '触发' : '恢复' }}</p>
-                  <details v-if="observation.comparison && index < item.observations.length - 1">
-                    <summary>查看这次观察的两期明细</summary>
-                    <AlertPeriodComparison :evidence="observation" />
-                  </details>
+                <p v-if="item.analysis" class="record-analysis">{{ item.analysis }}</p>
+                <template v-if="item.evidence">
+                  <p>{{ item.evidence.filename }} · 版本 {{ item.evidence.version_id }}</p>
+                  <p>版本策略：{{ item.evidence.versionPolicyText }}</p>
+                  <p>{{ item.evidence.period }}；{{ item.evidence.filter }}；{{ item.evidence.unit }}</p>
+                  <p>纳入 {{ item.evidence.rows }} 条，指标 {{ item.evidence.current }}，阈值 {{ item.evidence.threshold }}。</p>
+                  <p v-for="part in item.evidence.contributions" :key="part.label">{{ part.label }}：{{ part.value }}（构成不等于原因）</p>
+                  <AlertPeriodComparison v-if="item.evidence.comparison" :evidence="item.evidence" />
+                  <template v-for="(observation, index) in item.observations" :key="index">
+                    <p>{{ observation.observed_at }} · {{ observation.version_id }} · {{ observation.current }} · {{ observation.breached ? '触发' : '恢复' }}</p>
+                    <details v-if="observation.comparison && index < item.observations.length - 1">
+                      <summary>查看这次观察的两期明细</summary>
+                      <AlertPeriodComparison :evidence="observation" />
+                    </details>
+                  </template>
+                  <p v-if="item.evidence.calculation_run_id">计算记录 {{ item.evidence.calculation_run_id }}</p>
                 </template>
-                <p v-if="item.evidence.calculation_run_id">计算记录：{{ item.evidence.calculation_run_id }}</p>
               </details>
               <div v-if="item.artifacts.length" @click="alertDownloads.onClick($event, item.id)">
                 <p v-for="artifact in item.artifacts" :key="artifact.artifact_id"><a :href="artifact.download_url">关联成果：{{ artifact.filename }}</a></p>
               </div>
               <p v-if="alertDownloads.error.value?.turn === item.id">成果暂时无法下载，请刷新或核对当前权限。</p>
-              <div class="alert-ledger" data-testid="alert-ledger">
-                <p class="ledger-line" data-testid="alert-status-line">
-                  <span
-                    class="chip"
-                    :data-status="item.statusKnown ? item.status : 'unknown'"
-                  >{{ item.statusLabel }}</span>
-                  <span class="ledger-dept">{{ item.departmentText }}</span>
-                </p>
+              <details class="alert-ledger" data-testid="alert-ledger">
+                <summary>处理记录</summary>
+                <p v-if="item.ruleId" class="ledger-line">规则 #{{ item.ruleId }}</p>
                 <p
                   v-for="line in item.ledger"
                   :key="line.key"
@@ -593,7 +629,7 @@ onMounted(() => {
                   <span v-if="line.to" class="ledger-to">派给 {{ line.to }}</span>
                   <span class="ledger-at">{{ line.at }}</span>
                 </p>
-              </div>
+              </details>
               <div class="alert-actions" data-testid="alert-actions">
                 <UiButton size="sm" variant="primary" label="继续分析这条异常" data-testid="alert-analyze"
                   :disabled="analysisBusy" @click="analyzeAlert(item)" />
@@ -628,12 +664,13 @@ onMounted(() => {
                 />
               </div>
               <p v-if="analysisBusy" class="alert-note">请先处理当前分析的待确认操作。</p>
-              <p v-if="rowActionNote(item)" class="alert-note">{{ rowActionNote(item) }}</p>
+              <UiButton v-if="rowActionNote(item)" size="sm" variant="ghost" label="重新加载"
+                :loading="alertsLoading" @click="loadAlerts" />
               <div v-if="assigningTo(item)" class="assign-form" data-testid="assign-form">
                 <UiField
                   :model-value="assignDrafts[item.id] || ''"
                   label="派给谁"
-                  hint="填对方登录用的用户名。他得管得了告警，且这一条在他的可见范围里，否则后端不认这次转派。"
+                  hint="填写对方的登录用户名。对方须能查看和处理这条提醒。"
                   :error="assignErrors[item.id] || ''"
                   :disabled="disposing !== ''"
                   @update:model-value="value => setAssignDraft(item, value)"
@@ -651,7 +688,6 @@ onMounted(() => {
             </div>
             <div class="record-meta">
               <span v-if="item.createdAt" class="chip">{{ item.createdAt }}</span>
-              <span v-if="item.ruleId" class="chip">规则 #{{ item.ruleId }}</span>
             </div>
           </article>
         </div>
@@ -1044,11 +1080,24 @@ onMounted(() => {
   gap: var(--s-2);
 }
 
-/* 处置台账三行：谁、什么时候。缺的那一格写「未记录」，不摆空白，也不涂成 0。 */
-.alert-ledger {
+.alert-summary {
   display: grid;
   gap: var(--s-1);
+  margin-block: var(--s-2);
+  font-size: var(--t-sm);
+  overflow-wrap: anywhere;
+}
+
+.alert-summary p {
+  margin: 0;
+}
+
+.alert-ledger {
   margin-top: var(--s-2);
+}
+
+.alert-ledger > .ledger-line {
+  margin-top: var(--s-1);
 }
 
 .ledger-line {
