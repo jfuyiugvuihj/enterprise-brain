@@ -379,56 +379,35 @@ def _two_document_shelf(monkeypatch, chat, tmp_path) -> None:
     )
 
 
-def test_the_flat_list_says_documents_exist_but_are_not_visible(client, monkeypatch, tmp_path):
-    """两张脸拆开：数组一字不动，另外补「被挡了几份」的诚实字段，且不点名是哪一份。"""
+def test_the_flat_list_excludes_cross_department_names_and_counts(client, monkeypatch, tmp_path):
     import app.api.v1.chat as chat
 
     _two_document_shelf(monkeypatch, chat, tmp_path)
     _as(client, "xdept")
 
-    body = client.get("/api/v1/documents").json()
-
-    assert body["documents"] == [FOREIGN_NAME], (
-        "反证：老调用方读的数组变了——scripts/check_corpus_parity.py 就靠这一枚"
-    )
-    restricted = body.get("restricted")
-    assert restricted, "反证②：平铺出口把「有但你不能看」退回了空数组假话"
-    assert restricted["count"] == 1
-    assert restricted["reason_codes"], "只报数量不报因由 = 第二张假话"
-    assert set(restricted["reason_codes"]) <= STABLE_CODES, "因由必须是稳定码"
-    assert HONEST_MARKER in restricted["message"]
-    assert set(body) == {"documents", "restricted"}
-    leak = _blob(restricted)
-    for secret in (BODY_TOKEN, OWN_NAME, OWN_STEM):
-        assert secret not in leak, f"反证：成功体点名了被挡的文档（{secret}）"
+    for endpoint in ("/api/v1/documents", "/api/v1/documents/catalog"):
+        body = client.get(endpoint).json()
+        assert "restricted" not in body
+        assert OWN_NAME not in _blob(body)
+        assert FOREIGN_NAME in _blob(body)
 
 
-def test_the_absent_shelf_and_the_locked_shelf_are_not_the_same_answer(
-    client, monkeypatch, tmp_path
-):
-    """反证②常驻：把假脸改回「只给空数组」，这两次响应会逐字相同，本枚当场红。"""
+def test_local_clearance_denial_can_be_distinguished_from_an_empty_visible_scope(client, monkeypatch, tmp_path):
     import app.api.v1.chat as chat
 
-    _shelf(
-        monkeypatch,
-        chat,
-        tmp_path,
-        [_doc_row(OWN_NAME, DEPT_OWN, tmp_path, "u-r194-keeper")],
-        indexed=[OWN_NAME],
-    )
+    local = {**_doc_row(OWN_NAME, DEPT_OWN, tmp_path, "u-r194-keeper"), "classification": 3}
+    foreign = {**_doc_row(FOREIGN_NAME, DEPT_FOREIGN, tmp_path, "u-r194-xdept"), "classification": 3}
+    _shelf(monkeypatch, chat, tmp_path, [local, foreign], indexed=[OWN_NAME, FOREIGN_NAME])
+    _as(client, "keeper")
+    for endpoint in ("/api/v1/documents", "/api/v1/documents/catalog"):
+        body = client.get(endpoint).json()
+        assert body["documents"] == []
+        assert body["restricted"]["count"] == 1
+        assert body["restricted"]["reason_codes"] == ["clearance_insufficient"]
+        assert HONEST_MARKER in body["restricted"]["message"]
+        assert OWN_NAME not in _blob(body) and FOREIGN_NAME not in _blob(body)
     _as(client, "nodept")
-    locked = client.get("/api/v1/documents").json()
-
-    assert locked["documents"] == []
-    assert locked.get("restricted"), "「有但你不能看」必须说出来"
-
-    monkeypatch.setattr(chat, "current_documents", lambda *a, **k: [])
-    monkeypatch.setattr(chat.retriever, "list_documents", lambda: [])
-    absent = client.get("/api/v1/documents").json()
-
-    assert absent["documents"] == []
-    assert "restricted" not in absent, "盘上真的一份都没有时，不许凭空造一笔拒绝"
-    assert locked != absent, "「这里没有文档」与「有文档，只是你没权看」又长成同一张脸了"
+    assert client.get("/api/v1/documents").json() == {"documents": []}
 
 
 def test_the_flat_list_invents_no_refusal_for_someone_who_sees_everything(
@@ -474,8 +453,8 @@ def test_the_flat_list_counts_with_that_one_verdict_and_not_a_second_pass(
 ):
     """判据②：判定与计数一律复用 _classify_document_rows 那一份，不许自己再数一遍。
 
-    把分类器换成「多造两笔假拒绝」的哨兵：出口照单全收才算复用；出口若自己重算，
-    这里就会数回 1 而不是 3。同时只许过一遍（第二遍就是第二套判序）。
+    把分类器换成「给出口两笔允许汇总的拒绝」的哨兵：出口照单全收才算复用；出口若自己重算，
+    这里就会漏掉分类器交回的两笔。同时只许过一遍（第二遍就是第二套判序）。
     """
     import app.api.v1.chat as chat
 
@@ -495,7 +474,7 @@ def test_the_flat_list_counts_with_that_one_verdict_and_not_a_second_pass(
     body = client.get("/api/v1/documents").json()
 
     assert seen == [2], f"平铺出口必须只过一遍那份判定，实际每遍的行数是 {seen}"
-    assert body["restricted"]["count"] == 3, "计数照分类器的结论，不许就地重算"
+    assert body["restricted"]["count"] == 2, "计数照分类器的结论，不许就地重算"
 
 
 def test_the_flat_list_denials_still_reach_the_audit_journal(
@@ -522,12 +501,12 @@ def test_the_flat_list_denials_still_reach_the_audit_journal(
 def test_falsification_flat_list_accounting_shares_the_one_pathway(
     client, monkeypatch, tmp_path, audit_rows
 ):
-    """反证①常驻（平铺出口侧）：摘掉通路，拒绝一行也长不出来，而诚实字段必须在。"""
+    """反证①常驻（平铺出口侧）：摘掉通路，拒绝一行也长不出来，调用方仍看不到跨部门拒绝的数量。"""
     import app.api.v1.chat as chat
 
     _two_document_shelf(monkeypatch, chat, tmp_path)
     _as(client, "xdept")
-    assert client.get("/api/v1/documents").json()["restricted"]
+    assert "restricted" not in client.get("/api/v1/documents").json()
     assert [row for row in audit_rows if row["outcome"] == "denied"]
 
     monkeypatch.setattr(chat, "record_audit", lambda *a, **k: {})
@@ -535,4 +514,4 @@ def test_falsification_flat_list_accounting_shares_the_one_pathway(
     body = client.get("/api/v1/documents").json()
 
     assert len(audit_rows) == rows_before, "摘掉通路还在长账 = 存在第二套审计形状"
-    assert body["restricted"], "说话那半条与留账那半条是两层，摘账不许把话也摘掉"
+    assert "restricted" not in body, "审计状态不改变其他部门资料的可见范围"

@@ -408,51 +408,22 @@ def _readings(client, create_token, username) -> dict:
     }
 
 
-def test_the_three_exits_answer_one_refusal_with_one_projection(three_exits) -> None:
+def test_document_exits_omit_cross_department_counts(three_exits) -> None:
     client, token = three_exits
     readings = _readings(client, token, "xdept")
 
-    tallies = {}
     for name, response in readings.items():
-        assert response.status_code == 200, (name, response.text)
+        assert response.status_code == 200
         body = response.json()
-        assert "restricted" in body, "%s 把「有但你不能看」退回了空列表假话" % name
-        tallies[name] = body["restricted"]
-        blob = json.dumps(body, ensure_ascii=False, default=str)
-        for secret in [DOC_BODY] + DOC_NAMES + CSV_NAMES:
-            assert secret not in blob, "%s 开始点名被挡的资源：%s" % (name, secret)
-
-    assert {tuple(item) for item in tallies.values()} == {tuple(TALLY_KEYS)}, (
-        "三处出口的键清单或键序不再同一串：%s" % {name: list(item) for name, item in tallies.items()}
-    )
-    dumped = {name: json.dumps(item, ensure_ascii=False) for name, item in tallies.items()}
-    assert dumped["documents"] == dumped["catalog"], (
-        "文档那两张脸又长歪了：%s != %s" % (dumped["documents"], dumped["catalog"])
-    )
-    for key in ("count", "reason_codes"):
-        assert tallies["data_files"][key] == tallies["documents"][key], (
-            "%s 这一格两条腿不再是同一个口径：%s vs %s"
-            % (key, tallies["data_files"][key], tallies["documents"][key])
-        )
-    assert tallies["data_files"]["count"] == len(CSV_NAMES)
-    assert tallies["documents"]["count"] == len(DOC_NAMES)
-    assert tallies["data_files"]["reason_codes"] == ["department_scope_denied"], (
-        "两笔同因拒绝被数成两串码：一次有序去重漏了这一腿"
-    )
-
-    def rendered(count: int) -> set[str]:
-        return {text.replace("{count}", str(count)) for text in _sentence_literals()}
-
-    assert tallies["data_files"]["message"] in rendered(tallies["data_files"]["count"])
-    assert tallies["documents"]["message"] in rendered(tallies["documents"]["count"])
-    assert tallies["data_files"]["message"] != tallies["documents"]["message"], (
-        "两句同人话 = 合并时把数据文件那一句换成了文档那一句，判据④当场破"
-    )
-
-    target = os.environ.get("R200_DUMP")
-    if target:
-        raw = {name: response.content.decode("utf-8") for name, response in readings.items()}
-        Path(target).write_text(json.dumps(raw, ensure_ascii=False, indent=2), encoding="utf-8", newline="\n")
+        blob = json.dumps(body, ensure_ascii=False)
+        assert all(secret not in blob for secret in [DOC_BODY] + DOC_NAMES + CSV_NAMES)
+        if name != "data_files":
+            assert body == {"documents": []}
+            continue
+        tally = body["restricted"]
+        assert tuple(tally) == tuple(TALLY_KEYS)
+        assert tally["count"] == len(CSV_NAMES)
+        assert tally["reason_codes"] == ["department_scope_denied"]
 
 
 def test_a_viewer_who_sees_everything_gets_no_tally(three_exits) -> None:
