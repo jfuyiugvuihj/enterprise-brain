@@ -828,7 +828,7 @@ onMounted(() => {
               </p>
             </div>
             <UiField v-model="ruleForm.query" label="期间与筛选" hint="例如：2026-10-01至2026-10-31，仅统计已支付。使用真实列名和值" :error="ruleErrors.query" :disabled="!canManage || savingRule" />
-            <label>
+            <label class="rule-comparison-toggle">
               <input v-model="ruleForm.comparePrevious" type="checkbox" :disabled="!canManage || savingRule" data-testid="rule-compare-previous" />
               同时显示上期比较
             </label>
@@ -1017,6 +1017,19 @@ onMounted(() => {
   overflow-wrap: anywhere;
 }
 
+.rule-comparison-toggle {
+  display: flex;
+  gap: .5rem;
+  align-items: center;
+}
+
+.rule-comparison-toggle input {
+  flex: none;
+  width: 1rem;
+  height: 1rem;
+  min-height: 0;
+}
+
 .record-analysis {
   display: -webkit-box;
   overflow: hidden;
@@ -1139,7 +1152,16 @@ onMounted(() => {
 
 @media (max-width: 760px) {
   .panel-grid {
-    grid-template-columns: 1fr;
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .panel-card,
+  .side-stack {
+    min-width: 0;
+  }
+
+  .record-item {
+    flex-direction: column;
   }
 
   .rule-item {
@@ -1149,6 +1171,7 @@ onMounted(() => {
 
   .record-body {
     width: 100%;
+    overflow-wrap: anywhere;
   }
 
   .record-meta {

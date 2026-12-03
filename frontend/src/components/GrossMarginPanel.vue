@@ -124,15 +124,15 @@ function displayMoney(value) {
         <p v-if="result.gross_profit !== null">毛利合计 <strong>{{ displayMoney(result.gross_profit) }}</strong> 元</p>
         <p v-else>{{ result.products.length ? '部分商品仍需核对，明细仅显示可以确认的毛利。' : '所选期间没有可用于核算的商品记录。' }}</p>
         <div v-if="result.products.length" class="margin-detail">
-          <table>
+          <table role="table">
             <thead><tr><th>商品编码</th><th>净销售额</th><th>成本</th><th>毛利</th><th>核对事项</th></tr></thead>
             <tbody>
               <tr v-for="row in result.products" :key="row.product">
-                <td>{{ row.product }}</td>
-                <td>{{ displayMoney(row.sales) }}</td>
-                <td>{{ displayMoney(row.cost) }}</td>
-                <td>{{ displayMoney(row.gross_profit) }}</td>
-                <td>{{ row.issues.map(issue => issueLabels[issue]).join('、') || '已核算' }}</td>
+                <td data-label="商品编码">{{ row.product }}</td>
+                <td data-label="净销售额">{{ displayMoney(row.sales) }}</td>
+                <td data-label="成本">{{ displayMoney(row.cost) }}</td>
+                <td data-label="毛利">{{ displayMoney(row.gross_profit) }}</td>
+                <td data-label="核对事项">{{ row.issues.map(issue => issueLabels[issue]).join('、') || '已核算' }}</td>
               </tr>
             </tbody>
           </table>
@@ -204,5 +204,34 @@ function displayMoney(value) {
   text-align: start;
   padding: .375rem;
   border-bottom: 1px solid var(--border, #bcc7d6);
+}
+@media (max-width: 620px) {
+  .margin-detail table {
+    display: block;
+    min-width: 0;
+  }
+  .margin-detail thead {
+    position: absolute;
+    clip-path: inset(50%);
+  }
+  .margin-detail tbody {
+    display: grid;
+    gap: .75rem;
+  }
+  .margin-detail tr {
+    display: block;
+    border: 1px solid var(--line);
+    border-radius: var(--radius-sm);
+  }
+  .margin-detail td {
+    display: grid;
+    grid-template-columns: 5em minmax(0, 1fr);
+    gap: .5rem;
+  }
+  .margin-detail td:last-child { border: 0; }
+  .margin-detail td::before {
+    content: attr(data-label);
+    font-weight: 600;
+  }
 }
 </style>
