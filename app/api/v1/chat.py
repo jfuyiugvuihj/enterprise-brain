@@ -982,6 +982,26 @@ def _authorize_document_request(
     return version, decision
 
 
+def _document_version_for_read(request, filename, action, expected_version, version_number):
+    current, _ = _authorize_document_request(request, filename, action)
+    if expected_version and expected_version != str(current.get('version') or ''):
+        raise HTTPException(status_code=409, detail='document_version_changed')
+    if version_number is None or version_number == current.get('version'):
+        return current
+    version = next((row for row in list_document_versions(filename)
+                    if row.get('version') == version_number), None)
+    if version is None:
+        raise HTTPException(status_code=404, detail='resource_not_found')
+    principal = _document_principal_or_error(request)
+    decision = _document_authorization_decision(principal, filename, version, action)
+    record_audit(principal, action, "allowed" if decision.allowed else "denied", filename,
+                 decision.reason_code, request_id=principal.request_id or None,
+                 resource_scope=_document_resource_scope(filename, version), policy_version=decision.policy_version)
+    if not decision.allowed:
+        raise HTTPException(status_code=404, detail='resource_not_found')
+    return version
+
+
 def _resolve_document_path(filename: str) -> str | None:
     """Resolve the latest stored file path for a logical document name."""
     version = _latest_document_version(filename)
@@ -6035,10 +6055,9 @@ async def get_document_file(
     request: FastAPIRequest,
     inline: bool = False,
     expected_version: str = "",
+    version_number: int | None = None,
 ):
-    version, _decision = _authorize_document_request(request, filename, ACTION_DOWNLOAD)
-    if expected_version and expected_version != str(version.get('version') or ''):
-        raise HTTPException(status_code=409, detail='document_version_changed')
+    version = _document_version_for_read(request, filename, ACTION_DOWNLOAD, expected_version, version_number)
     file_path = _document_storage_path(version)
     # A spreadsheet also registered as a document must not bypass the data route's
     # row scope by downloading its complete bytes through this alternate URL.
@@ -6065,10 +6084,9 @@ async def get_document_preview(
     request: FastAPIRequest,
     response: FastAPIResponse,
     expected_version: str = "",
+    version_number: int | None = None,
 ):
-    version, _decision = _authorize_document_request(request, filename, ACTION_VIEW)
-    if expected_version and expected_version != str(version.get('version') or ''):
-        raise HTTPException(status_code=409, detail='document_version_changed')
+    version = _document_version_for_read(request, filename, ACTION_VIEW, expected_version, version_number)
     file_path = _document_storage_path(version)
     try:
         payload = await asyncio.to_thread(build_document_preview, file_path, filename,

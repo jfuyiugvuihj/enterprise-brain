@@ -2532,7 +2532,7 @@ async function openSourcePreview(row) {
   }
   preview.open = true
   preview.filename = filename
-  preview.version = ''
+  preview.version = /^\d+$/.test(row?.versionId || '') ? String(row.versionId) : ''
   preview.weeklySession = row.weeklySession || ''
   preview.kind = 'text'
   preview.text = ''
@@ -2548,7 +2548,9 @@ async function openSourcePreview(row) {
       if (request !== sourcePreviewRequest || activeId.value !== row.weeklySession) return
       preview.version = String(latest)
     }
-    const res = await http.get(`${endpoint}/preview`, { params: { expected_version: preview.version || undefined } })
+    const version = preview.weeklySession ? { expected_version: preview.version || undefined }
+      : { version_number: preview.version || undefined }
+    const res = await http.get(`${endpoint}/preview`, { params: version })
     if (request !== sourcePreviewRequest) return
     preview.kind = res.data?.kind || 'text'
     preview.text = res.data?.text || ''
@@ -2556,7 +2558,7 @@ async function openSourcePreview(row) {
     if (preview.kind === 'pdf') {
       const file = await http.get(`/documents/${encodeURIComponent(filename)}/file`, {
         responseType: 'blob',
-        params: { inline: true, expected_version: preview.version || undefined },
+        params: { inline: true, ...version },
       })
       if (request !== sourcePreviewRequest) return
       preview.blobUrl = URL.createObjectURL(file.data)
@@ -2583,7 +2585,8 @@ async function downloadSourcedFile() {
   try {
     const file = await http.get(`/documents/${encodeURIComponent(filename)}/file`, {
       responseType: 'blob',
-      params: { inline: false, expected_version: preview.version || undefined },
+      params: { inline: false, ...(preview.weeklySession ? { expected_version: preview.version || undefined }
+        : { version_number: preview.version || undefined }) },
     })
     const url = URL.createObjectURL(file.data)
     const link = document.createElement('a')

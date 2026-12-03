@@ -1,6 +1,7 @@
 from datetime import date
 
 from langchain_core.messages import HumanMessage
+import pytest
 
 from app.agents.policy_deadlines import expense_date_question, expense_date_reply, expense_deadline_answer
 from app.agents.task_review import turn_clarification
@@ -56,3 +57,31 @@ def test_ambiguous_clause_or_working_day_calendar_does_not_supply_a_date():
     assert "2026年11月13日" not in expense_deadline_answer(date(2026, 11, 6), [working_days])
     conflict = {**working_days, "version_id": "2"}
     assert "无法确认" in expense_deadline_answer(date(2026, 11, 6), [working_days, conflict])
+
+
+@pytest.mark.parametrize("allowed", [True, False])
+def test_opening_a_cited_version_rechecks_access_to_the_exact_version(monkeypatch, allowed):
+    from types import SimpleNamespace
+
+    from fastapi import HTTPException
+    from app.api.v1 import chat
+
+    current = {"version": 3}
+    cited = {"version": 1}
+    monkeypatch.setattr(chat, "_authorize_document_request", lambda *args: (current, None))
+    monkeypatch.setattr(chat, "list_document_versions", lambda filename: [current, cited])
+    monkeypatch.setattr(chat, "_document_principal_or_error", lambda request: SimpleNamespace(request_id=""))
+    monkeypatch.setattr(chat, "_document_resource_scope", lambda filename, version: {})
+    monkeypatch.setattr(chat, "record_audit", lambda *args, **kwargs: None)
+    monkeypatch.setattr(chat, "_document_authorization_decision",
+                        lambda principal, name, version, action: SimpleNamespace(
+                            allowed=allowed and version == cited, reason_code="scope", policy_version="1"))
+    if allowed:
+        assert chat._document_version_for_read(None, "制度.txt", "resource:view", "", 1) == cited
+    else:
+        with pytest.raises(HTTPException) as denied:
+            chat._document_version_for_read(None, "制度.txt", "resource:view", "", 1)
+        assert denied.value.status_code == 404
+    with pytest.raises(HTTPException) as stale:
+        chat._document_version_for_read(None, "制度.txt", "resource:view", "1", None)
+    assert stale.value.status_code == 409
