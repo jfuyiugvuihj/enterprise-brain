@@ -527,10 +527,16 @@ def _answer_leg_publishes_tail(resp) -> bool:
 
 
 def main_agent_node(state: AgentState, config=None) -> dict:
+    from app.agents.policy_deadlines import expense_date_question
     from app.agents.task_review import turn_clarification
     clarification = turn_clarification(state)
     if clarification:
         return {'messages': [AIMessage(content=clarification)], 'final_answer': clarification}
+    question, _ = _current_turn(state)
+    if not state.get('data_filename') and expense_date_question(question)[0]:
+        return {"messages": [AIMessage(content="", tool_calls=[{
+            "name": "dispatch", "args": {"workers": ["doc"]}, "id": f"policy-deadline-{uuid4().hex}",
+        }])]}
     if ((config or {}).get('configurable') or {}).get('weekly_selection'):
         task = state.get('task_context') or state.get('data_context') or {}
         workers = ['export'] if task.get('report_body') else (
@@ -1118,9 +1124,10 @@ def _selected_policy_versions(question, child_conf) -> list[dict]:
     return documents
 
 
-def _answer_policy_periods(question, periods, child_conf) -> str:
+def _answer_policy_periods(question, periods, child_conf, *, occurrence=None) -> str:
     from app.agents.evidence import record_document_hits
-    from app.agents.task_review import policy_deadline_documents
+    from app.agents.policy_deadlines import expense_deadline_answer
+    from app.agents.task_review import document_selection_context, policy_deadline_documents
     from app.rag.filters import RetrievalScopeError
 
     bag = child_conf['evidence_bag']
@@ -1135,6 +1142,17 @@ def _answer_policy_periods(question, periods, child_conf) -> str:
             search_docs.invoke({'query': f'{question}。发生期间：{period}'}, config=retrieval_config)
         bag['tool_statuses'].extend(retrieval_bag['tool_statuses'])
         documents = retrieval_bag['documents']
+        if occurrence and not child_conf.get('document_selection'):
+            names = list(dict.fromkeys(
+                doc['source_name'] for doc in documents if doc.get('source_name')
+            ))[:3]
+            selection = document_selection_context(names, {})
+            try:
+                history = _selected_policy_versions(question, {**child_conf, 'document_selection': selection})
+            except (PermissionError, RetrievalScopeError):
+                history = []
+            expanded_names = {doc['source_name'] for doc in history}
+            documents = history + [doc for doc in documents if doc['source_name'] not in expanded_names]
 
     answers = []
     matched = False
@@ -1142,6 +1160,8 @@ def _answer_policy_periods(question, periods, child_conf) -> str:
         applicable = policy_deadline_documents(documents, period)
         matches = {(doc['source_name'], doc['version_id'], doc['clause']): doc for doc in applicable}
         if len(matches) != 1:
+            if occurrence:
+                break
             answers.append(f'{period}：当前可核验材料无法确定唯一适用的提交时限。')
             continue
         (name, version, clause), doc = next(iter(matches.items()))
@@ -1156,9 +1176,13 @@ def _answer_policy_periods(question, periods, child_conf) -> str:
                 'visibility': doc['visibility'],
             }])
             bag['documents'][-1]['source_id'] = f'{name}#version={version}'
+        if occurrence:
+            return expense_deadline_answer(occurrence, [{**doc, 'excerpt': clause}])
         answers.append(f'{period}：依据《{name}》版本 {version}，原文“{clause}”。')
     if not matched:
         record_tool_status(bag, tool='search_docs', status='partial')
+    if occurrence:
+        return expense_deadline_answer(occurrence, [])
     if re.search(r'台账|按时|按期|及时提交', question):
         answers.append('核验是否按时提交，需要可核实的提交日期或提交记录。已支付状态本身无法证明提交时间。')
     return '\n\n'.join(answers)
@@ -1490,7 +1514,12 @@ def _make_worker_wrapper(graph, name: str):
                         table_answer = generate_chart.invoke({'chart_type': 'line'}, config=child_cfg)
             if name == "export" and child_conf.get("data_filename"):
                 table_answer = export_report.invoke({"report_title": "制度核查简报" if child_conf.get("task_context") else "经营分析简报", "sections_json": "[]"}, config=child_cfg)
-            if doc_questions:
+            from app.agents.policy_deadlines import expense_date_question
+            _, occurrence = expense_date_question(child_conf["data_question"]) if name == "doc" and not child_conf.get("data_filename") else (False, None)
+            if occurrence:
+                table_answer = _answer_policy_periods(child_conf["data_question"], [occurrence.isoformat()],
+                                                     child_conf, occurrence=occurrence)
+            elif doc_questions:
                 from app.agents.task_review import DATE_RANGE
                 data_periods = list(dict.fromkeys(period for _, item, kind in subtasks if kind == 'data'
                                                    for period in re.findall(DATE_RANGE, item)))

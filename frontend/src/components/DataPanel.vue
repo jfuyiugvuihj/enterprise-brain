@@ -337,16 +337,17 @@ const previewScope = computed(() => {
       face: 'denied',
       rowsIn,
       rowsVisible,
-      message: String(scope.message || '') || ROW_SCOPE_DENIED_FALLBACK,
+      message: scope.reason_code === 'authorization_unavailable'
+        ? '当前账号没有部门归属，请联系管理员核对。'
+        : ROW_SCOPE_DENIED_FALLBACK,
     }
   }
-  if (code === NO_VISIBLE_ROWS && rowsIn > 0) {
-    // 只把后端已经报过的事实（rows_in 是它的计数）复述一遍，不补一个字的因由。
+  if (code === NO_VISIBLE_ROWS) {
     return {
       face: 'no-visible',
       rowsIn,
       rowsVisible,
-      message: `这份数据文件里共有 ${rowsIn} 行，界面上一行都没有显示出来。显示为空不代表文件里没有数据行。`,
+      message: '当前没有可显示的数据行。',
     }
   }
   if (rowScopeNote.value) {
