@@ -1167,6 +1167,8 @@ def _steps_with_history_sources(steps, sources):
         reference = {"type": _HISTORY_SOURCE_STEP, "filename": filename,
                      "document_version_id": source.get("document_version_id"),
                      "index_version_id": source.get("index_version_id")}
+        if "#version=" in str(source.get("source_id") or ""):
+            reference["historical"] = True
         if reference not in stored:
             stored.append(reference)
     return stored
@@ -2450,6 +2452,16 @@ def _select_final_answer(
         for body in (_answer_body(value) for value in worker_results.values())
         if body
     ]
+    body = _answer_body(final_answer)
+    if body and set(worker_results) == {"data", "doc"} and all(
+        re.match(r"(?:\d{1,2}[.、)）]|[①-⑩])[ \t]+", answer) for answer in worker_answers
+    ):
+        # The graph orders numbered sections. Use that order when the paragraphs
+        # are the same worker output, without accepting unrelated supervisor text.
+        def paragraphs(text):
+            return sorted(part.strip() for part in text.split("\n\n") if part.strip())
+        if paragraphs(body) == paragraphs("\n\n".join(worker_answers)):
+            return body
     if worker_answers:
         paragraphs = []
         earlier_workers = set()
@@ -2461,7 +2473,6 @@ def _select_final_answer(
                 current_worker.append(paragraph)
             earlier_workers.update(current_worker)
         return "\n\n".join(paragraphs)
-    body = _answer_body(final_answer)
     if body:
         return body
     for candidate in reversed(candidates or []):
@@ -4964,6 +4975,24 @@ def _legacy_hidden_row_totals(content, principal) -> bool:
     ))
 
 
+def _history_version_sources(steps, scope):
+    sources = []
+    for step in steps:
+        if not isinstance(step, dict) or step.get("type") != _HISTORY_SOURCE_STEP or not step.get("historical"):
+            continue
+        name, number = step.get("filename"), step.get("document_version_id")
+        if not name or not number or scope is None:
+            return None
+        try:
+            item = next((row for row in list_document_versions(name) if str(row.get("version")) == str(number)), None)
+        except Exception:
+            return None
+        if item is None or not scope.allows(item):
+            return None
+        sources.append({"source": name, "source_id": f"{name}#version={number}", "document_version_id": number})
+    return sources
+
+
 def _history_scope_face(messages, principal, session_id: str) -> tuple[list[dict], int]:
     """回读时把每一轮重新过一遍检索闸门（app/rag/filters.py 的 ``scope.allows``）。
 
@@ -5018,8 +5047,13 @@ def _history_scope_face(messages, principal, session_id: str) -> tuple[list[dict
             data_denied or _legacy_hidden_row_totals(row.get("content"), principal)
         )
         if not blocked and not missing_source and not protected_data:
-            readout.append(row)
-            continue
+            historical = _history_version_sources(steps, scope) if row.get("role") == "assistant" else []
+            if historical is not None:
+                if historical:
+                    row["sources"] = historical
+                readout.append(row)
+                continue
+            protected_data = True
         reason = "source_scope_denied" if protected_data or missing_source else scope_code or str(scope.refusal_code(blocked[0]) or "permission_denied")
         withheld += 1
         record_audit(principal, ACTION_VIEW, "denied", session_id, reason)

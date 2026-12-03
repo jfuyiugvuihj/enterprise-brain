@@ -714,12 +714,14 @@ def test_selected_policy_does_not_dispatch_for_a_calculation_only_question():
     assert [step.node for step in route_main(state) if hasattr(step, 'node')] == ['data']
 def test_mixed_answer_keeps_question_order_when_policy_returns_first():
     from app.agents.nodes import synthesize
+    from app.api.v1.chat import select_final_answer
     from langchain_core.messages import HumanMessage
 
     question = "1. 第一期金额合计多少元？\n2. 第二期金额合计多少元？\n3. 适用哪一版制度？"
+    workers = {"doc": "3. 适用哪一版制度\n\n引用制度第2版。",
+               "data": "1. 第一期金额\n\n2,000元。\n\n2. 第二期金额\n\n1,450元。"}
     result = synthesize({"messages": [HumanMessage(content="只调整第2问")],
-                         "data_context": {"analysis_question": question},
-                         "worker_results": {"doc": "3. 适用哪一版制度\n\n引用制度第2版。",
-                                            "data": "1. 第一期金额\n\n2,000元。\n\n2. 第二期金额\n\n1,450元。"}})
+                         "data_context": {"analysis_question": question}, "worker_results": workers})
     answer = result["final_answer"]
     assert answer.index("1. 第一期") < answer.index("2. 第二期") < answer.index("3. 适用")
+    assert select_final_answer(final_answer=answer, worker_results=workers) == answer

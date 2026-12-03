@@ -853,6 +853,8 @@ export function backendSessionMessages(payload) {
       role: textOf(item.role),
       content: textOf(item.content),
       steps: Array.isArray(item.steps) ? item.steps : [],
+      ...(Array.isArray(item.sources) && item.answer_withheld !== true
+        ? { sources: sourcesFromEnvelope({ sources: item.sources }) } : {}),
       created_at: item.created_at == null ? '' : String(item.created_at),
       answer_withheld: item.answer_withheld === true,
       withheld_reason: textOf(item.withheld_reason),

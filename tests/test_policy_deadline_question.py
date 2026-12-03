@@ -85,3 +85,18 @@ def test_opening_a_cited_version_rechecks_access_to_the_exact_version(monkeypatc
     with pytest.raises(HTTPException) as stale:
         chat._document_version_for_read(None, "制度.txt", "resource:view", "1", None)
     assert stale.value.status_code == 409
+
+
+def test_history_only_restores_historical_sources_if_the_cited_version_is_visible(monkeypatch):
+    from types import SimpleNamespace
+
+    from app.api.v1 import chat
+
+    steps = chat._steps_with_history_sources([], [{
+        "source": "制度.txt", "source_id": "制度.txt#version=1", "document_version_id": 1,
+    }])
+    monkeypatch.setattr(chat, "list_document_versions", lambda name: [{"version": 1}, {"version": 3}])
+    assert chat._history_version_sources(steps, SimpleNamespace(allows=lambda row: True)) == [{
+        "source": "制度.txt", "source_id": "制度.txt#version=1", "document_version_id": 1,
+    }]
+    assert chat._history_version_sources(steps, SimpleNamespace(allows=lambda row: row["version"] == 3)) is None
