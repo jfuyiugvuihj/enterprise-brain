@@ -1479,7 +1479,8 @@ def _rewrite_followup(session_id: str, user_msg: str, config: Any = None) -> str
     """
     from app.agents.policy_deadlines import expense_date_question, expense_date_reply
 
-    occurrence = expense_date_reply(user_msg)
+    date_reply = re.sub(r"^仅依据以下文件(?:《[^》\r\n]+》)+回答[：:]\s*", "", user_msg)
+    occurrence = expense_date_reply(date_reply)
     if occurrence is None and not _is_followup(user_msg):
         return user_msg
 

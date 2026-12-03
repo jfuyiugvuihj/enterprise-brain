@@ -35,6 +35,17 @@ def test_natural_day_deadline_cites_the_selected_clause_and_version():
     assert "差旅报销材料须在费用发生后7个自然日内提交" in answer
 
 
+def test_reimbursement_follow_up_uses_a_date_without_model_rewriting(monkeypatch):
+    from app.api.v1 import chat
+
+    monkeypatch.setattr(chat, "_get_session_messages", lambda _: [{
+        "role": "user", "content": "我上周出差，最晚哪天交报销材料？",
+    }])
+    reply = "仅依据以下文件《差旅制度.txt》回答：\n2026年11月6日"
+    question = chat._rewrite_followup("test", reply)
+    assert expense_date_question(question) == (True, date(2026, 11, 6))
+
+
 def test_ambiguous_clause_or_working_day_calendar_does_not_supply_a_date():
     working_days = {
         "source_name": "差旅制度.txt",
