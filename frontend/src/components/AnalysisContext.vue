@@ -1,6 +1,7 @@
 <script setup>
 import { computed } from 'vue'
 import { UiButton } from './ui'
+import { nextWeekPeriod } from '../lib/analysis-reuse'
 
 const props = defineProps({
   selectedData: { type: String, default: '' },
@@ -19,7 +20,7 @@ const props = defineProps({
   reuseDisabled: { type: Boolean, default: false },
   reuseStatus: { type: String, default: '' },
 })
-const emit = defineEmits(['preview', 'goto', 'focus', 'report', 'remove-reference', 'clear-references', 'reuse'])
+const emit = defineEmits(['preview', 'goto', 'focus', 'report', 'remove-reference', 'clear-references', 'reuse', 'weekly-reuse'])
 const isQueryInput = row => row.parameters?.operation === 'query_data'
   || row.result?.analysis_scope?.kind === 'query_input'
 const calculationRows = computed(() => {
@@ -86,6 +87,8 @@ const calculationRows = computed(() => {
           <small>计算记录：{{ row.calculation_run_id }}</small>
           <UiButton v-if="row.status === 'completed'" variant="secondary" size="sm" data-testid="analysis-reuse"
             :disabled="loading || reuseDisabled" @click="emit('reuse', row)">按这次条件再分析</UiButton>
+          <UiButton v-if="!isQueryInput(row) && nextWeekPeriod(row)" variant="secondary" size="sm" data-testid="weekly-reuse"
+            :disabled="loading || reuseDisabled" @click="emit('weekly-reuse', row)">做下一周周报</UiButton>
         </details>
       </template>
       <template v-else-if="calculationStatus !== 'unavailable' && calculationStatus !== 'loading'">

@@ -181,6 +181,20 @@ beforeEach(() => {
   live = null
 })
 
+it('筛选计数等到本次列表读取成功，实际无匹配时才显示零', async () => {
+  const state = await openedWith({ documents: [ROW] })
+  state.searchQuery = '未匹配'
+  expect(blockByTestId(await screenHtml(), 'document-search-count')[0]?.text.trim()).toBe('0/1')
+  server.fail = true
+  const reload = state.loadDocs()
+  expect(blockByTestId(await screenHtml(), 'document-search-count')).toHaveLength(0)
+  await reload
+  expect(blockByTestId(await screenHtml(), 'document-search-count')).toHaveLength(0)
+  server = { body: { documents: [] }, fail: false }
+  await state.loadDocs()
+  expect(blockByTestId(await screenHtml(), 'document-search-count')[0]?.text.trim()).toBe('0/0')
+})
+
 // ==================== 甲 · 那句假话被换掉 ====================
 
 describe('R313 格二 甲 · 「有 N 份存在但你看不见」必须给正脸', () => {

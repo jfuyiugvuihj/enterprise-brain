@@ -264,6 +264,7 @@ class RuleCreate(BaseModel):
     data_filename: str = ''
     query: str = ''
     group_by: str = ''
+    compare_previous: bool = False
     version_policy: str | None = None
     expected_version_id: str | None = None
 
@@ -1003,6 +1004,7 @@ def _rule_visible(rule, principal):
 
 
 def _with_linked_artifacts(rows, principal):
+    from app.insights.alert_evidence import visible_observations
     from app.storage.artifacts import artifact_registry, artifact_sources_allowed
     from app.common.permissions import ACTION_VIEW
     linked = {}
@@ -1011,7 +1013,9 @@ def _with_linked_artifacts(rows, principal):
         if (source_id and authorization_decision(principal, artifact.resource_scope, action=ACTION_VIEW, require_resource_scope=True).allowed
                 and artifact_sources_allowed(artifact, principal)):
             linked.setdefault(int(source_id), []).append({**artifact.public_payload(), 'filename': artifact.filename})
-    return [{**row, 'artifacts': linked.get(row['id'], [])} for row in rows]
+    return [{**row, 'artifacts': linked.get(row['id'], []),
+             **({'observations': visible_observations(principal, row)} if row.get('observations') else {})}
+            for row in rows]
 
 
 def _record_finding(rule, evidence, department):
@@ -1278,6 +1282,8 @@ async def create_rule(data: RuleCreate, request: Request = None):
     import math
     if not data.name.strip() or not data.metric.strip() or not math.isfinite(data.threshold):
         raise HTTPException(status_code=400, detail='validation_error')
+    if data.compare_previous and not data.query.strip():
+        raise HTTPException(status_code=400, detail='开启上期比较时，请填写统计起止日期或月份。')
     policy = data.version_policy or ('fixed' if data.data_filename else 'follow_latest')
     if policy not in {'fixed', 'follow_latest'} or policy == 'fixed' and not data.data_filename:
         raise HTTPException(status_code=400, detail='validation_error')
@@ -1293,6 +1299,8 @@ async def create_rule(data: RuleCreate, request: Request = None):
     options = {'owner_id': principal.user_id, 'data_filename': data.data_filename,
                'owner_username': principal.username, 'query': data.query, 'group_by': data.group_by,
                'version_policy': policy} if principal else {}
+    if data.compare_previous:
+        options['compare_previous'] = True
     if policy == 'fixed':
         options.update(version_id=dataset.version_id, sha256=dataset.content_sha256)
     _require_ready_store("create_rule")

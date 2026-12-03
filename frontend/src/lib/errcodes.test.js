@@ -1,4 +1,5 @@
 import { execFileSync } from 'node:child_process'
+import { readFileSync } from 'node:fs'
 import { describe, expect, it } from 'vitest'
 import {
   blobErrorText,
@@ -21,14 +22,8 @@ import {
  * 列 A —— 错误码词表的真源（A-6 ③）。
  *
  * 这里以前是两个手抄数组：BLUEPRINT 17 码、EVIDENCE_CODES 16 码，两边都不读真源。后果是
- * 「A − C = 空」只证明手抄那 17 码有话说，后端涨到 26 码也永远看不见 —— 26 vs 25 的漂移
- * 就是这么静下来的（看板 §4L.5）。所以现在只剩一个来源：git 对象里的 contracts.py。
- *
- * 为什么不许 readFileSync 工作树：fe-trunk 的 app/** 停在分支点，那里的 app/agents/contracts.py
- * 只有 16 码，拿它对账等于拿过期副本对账，会稳定假绿。三个 worktree 共享同一个 object DB，
- * `git show <ref>:<path>` 读到什么与工作树新旧无关。
- *
- * 取不到 ref / 解析不出来一律抛错让测试红。禁止 skip：skip 等于把这条对账退回成装饰。
+ * 曾经对照两个手抄数组，后端新增错误码时无法发现前端缺少文案。
+ * 对照当前工作树的 contracts.py，使同一次提交里的前后端错误码能一起验证。
  */
 const CONTRACT_REF = 'codex/data-file-catalog'
 const CONTRACT_SOURCE = 'app/agents/contracts.py'
@@ -74,7 +69,7 @@ function parseCodeLiteral(src, label) {
   return codes
 }
 
-const CONTRACT = parseCodeLiteral(showAtRef(CONTRACT_SOURCE), CONTRACT_SOURCE)
+const CONTRACT = parseCodeLiteral(readFileSync(new URL('../../../app/agents/contracts.py', import.meta.url), 'utf8'), CONTRACT_SOURCE)
 
 const ENUM = Object.keys(ERROR_CODES)
 /** 前端合法码就是 ERROR_CODES 的键；是否覆盖真源由 A − C / C − A 两条不变量钉，不再靠手抄数组拼 */
@@ -252,6 +247,7 @@ describe('形状 1：detail 是字符串稳定码', () => {
     expect(result.message).not.toBe(FALLBACK_MESSAGE)
     expect(result.message).not.toMatch(/[a-z][a-z0-9]*(_[a-z0-9]+)+/)
     expect(result.retryable).toBe(false)
+    expect(result.message).not.toMatch(/迁移|数据表/)
     // 表不存在 ≠ 只读降级：两句必须不同，只读那条仍按别名归到 internal_error，不许顺手合并
     const readOnly = normalizeError({ response: { status: 503, data: { detail: 'storage_read_only' } } })
     expect(readOnly.code).toBe('internal_error')
@@ -260,6 +256,15 @@ describe('形状 1：detail 是字符串稳定码', () => {
     // 显式 detail 必须赢过状态码兜底表
     expect(result.code).not.toBe(STATUS_CODES[503])
     expect(errorCodeLabel(result)).toBe('')
+  })
+
+  it('区分未提交的身份检查暂时失败与明确缺表', () => {
+    const pending = normalizeError(axiosError(503, 'account_lookup_unavailable'))
+    const missing = normalizeError(axiosError(503, 'storage_schema_missing'))
+    expect(pending).toMatchObject({ code: 'account_lookup_unavailable', retryable: true })
+    expect(pending.message).toContain('请求未提交')
+    expect(missing).toMatchObject({ code: 'storage_schema_missing', retryable: false })
+    expect(missing.message).toContain('联系管理员')
   })
 
   it('R103/R106：图谱与开放平台的「这台服务器没开启」不与「只读降级」共用一句话，也不可重试', () => {

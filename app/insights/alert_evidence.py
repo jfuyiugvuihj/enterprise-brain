@@ -5,6 +5,8 @@ import math
 import re
 from datetime import datetime, timezone
 
+import pandas as pd
+
 from app.common.rbac import filter_dataframe_rows_with_scope
 from app.tools.excel import filter_explicit_categories
 
@@ -22,19 +24,57 @@ def metric_unit(name):
     return '单位未标注'
 
 
+def _comparison_contributions(selected, previous, metric, group):
+    if group not in selected:
+        return []
+    current_groups = selected.groupby(group, dropna=False, sort=False)[metric].sum(min_count=1)
+    previous_groups = previous.groupby(group, dropna=False, sort=False)[metric].sum(min_count=1)
+    labels = current_groups.index.union(previous_groups.index, sort=False)
+    values = pd.DataFrame({'current': current_groups.reindex(labels, fill_value=0),
+                           'previous': previous_groups.reindex(labels, fill_value=0)}).dropna().astype(float)
+    values['delta'] = values['current'] - values['previous']
+    values = values.loc[values['delta'].map(math.isfinite)]
+    return [{'label': '未填写' if pd.isna(label) else str(label), **totals}
+            for label, totals in values.sort_values('delta', ascending=False, kind='stable').head(20).to_dict('index').items()]
+
+
+def _comparison(visible, selected, query, filename, metric, group, current):
+    try:
+        previous = filter_explicit_categories(visible, query, source_filename=filename, previous_period=True)
+    except ValueError as exc:
+        return {'status': 'unavailable', 'reason': str(exc)}
+    previous_values = previous[metric].dropna()
+    result = {
+        'period': previous.attrs['requested_period'],
+        'rows': len(previous), 'missing': len(previous) - len(previous_values),
+        'records': json.loads(previous.head(20).to_json(orient='records', date_format='iso')),
+    }
+    if previous_values.empty:
+        return {**result, 'status': 'no_prior_data' if previous.empty else 'no_prior_value'}
+    baseline = float(previous_values.sum())
+    difference = current - baseline
+    if not math.isfinite(baseline) or not math.isfinite(difference):
+        return {**result, 'status': 'unavailable', 'reason': '上期金额合计超出可计算范围。'}
+    status = 'zero_baseline' if baseline == 0 else 'negative_baseline' if baseline < 0 else 'available'
+    rate = difference / baseline * 100 if baseline > 0 else None
+    return {**result, 'status': status, 'current': baseline, 'delta': difference,
+            'percent_change': rate if rate is not None and math.isfinite(rate) else None,
+            'contributions': _comparison_contributions(selected, previous, metric, group)}
+
+
 def calculate_finding(frame, rule, *, filename, dataset_id, version_id, sha256, principal, system_department=''):
     options = rule.get('options') or {}
     query = str(options.get('query') or '')
     role = principal.role if principal else 'admin'
     department = principal.department or '' if principal else ''
     visible, _scope = filter_dataframe_rows_with_scope(frame, role=role, department=department)
-    selected = filter_explicit_categories(visible, query)
+    selected = filter_explicit_categories(visible, query, source_filename=filename)
     if selected.empty:
         raise ValueError('筛选后无记录，无法作阈值判断或确认异常恢复。')
     metric = rule['metric']
     if not additive_metric(metric):
         raise ValueError('该指标不可直接求和，请改选可加指标或先准备正确聚合后的数据。')
-    if metric not in selected or not __import__('pandas').api.types.is_numeric_dtype(selected[metric]):
+    if metric not in selected or not pd.api.types.is_numeric_dtype(selected[metric]):
         raise ValueError('指标列不存在或不是数值列，未生成阈值结论。')
     values = selected[metric].dropna()
     if not values.map(math.isfinite).all():
@@ -43,6 +83,8 @@ def calculate_finding(frame, rule, *, filename, dataset_id, version_id, sha256, 
         raise ValueError('指标全部缺失，不能按零判断。')
     current = float(values.sum())
     threshold = float(rule['threshold'])
+    if not math.isfinite(current):
+        raise ValueError('指标合计超出可计算范围。')
     if not math.isfinite(threshold):
         raise ValueError('阈值必须是有限数值。')
     op = rule.get('op', 'gt')
@@ -54,7 +96,6 @@ def calculate_finding(frame, rule, *, filename, dataset_id, version_id, sha256, 
     if group and group in selected:
         contributions = [{'label': str(label), 'value': float(value)} for label, value in
             selected.groupby(group, dropna=False)[metric].sum().sort_values(ascending=False).head(20).items()]
-    unit = re.search(r'[（(]([^()（）]+)[）)]', metric)
     period = selected.attrs.get('requested_period') or '全部授权可见记录（未限定期间）'
     scope = {'role': role, 'department': department or system_department,
              'department_ids': sorted(principal.department_ids) if principal else []}
@@ -69,6 +110,8 @@ def calculate_finding(frame, rule, *, filename, dataset_id, version_id, sha256, 
         'query': query, 'filter': selected.attrs.get('filter_note') or '未指定分类筛选',
         'dimension': group, 'contributions': contributions,
         'records': json.loads(selected.head(20).to_json(orient='records', date_format='iso')),
+        **({'comparison': _comparison(visible, selected, query, filename, metric, group, current)}
+           if options.get('compare_previous') else {}),
         'observed_at': datetime.now(timezone.utc).isoformat()}
 
 
@@ -79,14 +122,24 @@ def explain_finding(evidence):
               f"期间：{evidence['period']}；筛选：{evidence['filter']}。"]
     if evidence['contributions']:
         result.append('主要构成：' + '；'.join(f"{item['label']} {item['value']:g}" for item in evidence['contributions'][:5]) + '。构成不代表确定原因。')
-    result.append('未提供可比上期、预算及业务原因证据，不判断异常增长或确定原因；请核对明细及业务材料。')
+    previous = evidence.get('comparison')
+    if not previous:
+        result.append('未提供可比上期、预算及业务原因证据，不判断异常增长或确定原因；请核对明细及业务材料。')
+    elif 'delta' in previous:
+        result.append(f"上期 {previous['period']}合计 {previous['current']:g}，本期比上期 {previous['delta']:+g} {evidence['unit']}。")
+        leading = previous['contributions'][:1]
+        if leading and leading[0]['delta'] > 0:
+            result.append(f"增量最多：{leading[0]['label']} {leading[0]['delta']:+g} {evidence['unit']}。请结合明细核查变动原因。")
+    else:
+        result.append(previous.get('reason') or ('上期无符合筛选条件的记录，无法比较。' if previous['status'] == 'no_prior_data'
+                                                  else '上期记录没有可用的指标值，无法比较。'))
     return '\n'.join(result)
 
 
 def observation_update(prior, evidence, now):
     history = list(prior.get('observations') or [prior.get('evidence') or {}])
     previous = history[-1] if history else {}
-    identity = ('version_id', 'sha256', 'current', 'threshold', 'rows', 'breached')
+    identity = ('version_id', 'sha256', 'current', 'threshold', 'rows', 'breached', 'comparison')
     if any(previous.get(key) != evidence.get(key) for key in identity):
         history.append(evidence)
     recovered = now if not evidence['breached'] and not prior.get('recovered_at') else prior.get('recovered_at', '')
@@ -110,3 +163,22 @@ def source_allowed(principal, row):
             return False
     scope = dataset_registry.scope_for_version(evidence.get('version_id') or '')
     return bool(scope and authorization_decision(principal, scope, action=ACTION_VIEW, require_resource_scope=True).allowed)
+
+
+def visible_observations(principal, row):
+    """Recheck version permissions before exposing archived rows in an alert."""
+    latest = row.get('evidence') or {}
+    evaluations = {}
+    result = []
+    for observation in row.get('observations') or []:
+        version = observation.get('version_id')
+        observed_scope = observation.get('scope')
+        if version == latest.get('version_id') and observed_scope == latest.get('scope'):
+            result.append(observation)
+            continue
+        key = (version, json.dumps(observed_scope, sort_keys=True))
+        if key not in evaluations:
+            evaluations[key] = source_allowed(principal, {'evidence': observation})
+        if evaluations[key]:
+            result.append(observation)
+    return result

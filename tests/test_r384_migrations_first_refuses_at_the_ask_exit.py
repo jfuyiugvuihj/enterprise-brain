@@ -57,6 +57,7 @@ PROBE = "_require_migrated_tables"
 FAMILY = "ChatSchemaNotMigratedError"
 SENTENCE = "run migrations first"
 STORAGE_CODE = "storage_unavailable"
+SCHEMA_CODE = "storage_schema_missing"
 BARE_500_BODY = "Internal Server Error"
 
 #: 只在测试里出现的哨兵：证明请求**越过了**那道现查闸，而不是被闸拒答。产品侧一个字节都不认识它
@@ -221,7 +222,7 @@ def test_production_with_a_missing_sessions_table_refuses_with_503(monkeypatch):
         monkeypatch, env="production", pg_up=True, tables=set())
 
     assert response.status_code == 503, response.text
-    assert response.json() == {"detail": STORAGE_CODE}
+    assert response.json() == {"detail": SCHEMA_CODE}
     assert ledger.probed_tables == ["sessions"], "现查闸没走到就没资格谈折 503"
     assert recorder.mentions(SENTENCE), "原句折进 503 之后必须还在日志里"
 
@@ -241,7 +242,7 @@ def test_the_log_line_names_the_missing_table_and_the_code(monkeypatch):
     _response, _ledger, recorder = _ask_client(
         monkeypatch, env="production", pg_up=True, tables=set())
 
-    lines = recorder.mentions("code=" + STORAGE_CODE)
+    lines = recorder.mentions("code=" + SCHEMA_CODE)
     assert len(lines) == 1, lines
     assert "sessions table" in lines[0], lines[0]
 
@@ -412,9 +413,9 @@ def _detail_of(node: ast.Raise):
 #: （尺子自己瞎了不是免检理由，K2 形状，R396 刚为这个挨过退单）。
 STORAGE_EXIT_REASONS: dict[str, tuple[str, str]] = {
     "_enqueue_ask_turn": ("dict:code+message", "存量：Redis 挂了交 queue_unavailable 的 dict 信封，与存储拒答分家"),
-    "ask": (STORAGE_CODE, "R384：写腿缺该由迁移建的表，裸 500 折成已有的那一码"),
+    "ask": (SCHEMA_CODE, "已确认会话表缺失"),
     "cancel_queued_request": ("dict:code+message", "存量：队列腿"),
-    "hitl_pending": (STORAGE_CODE, "存量：R384 之前本模块唯一那枚 storage_unavailable 出口"),
+    "hitl_pending": (SCHEMA_CODE, "已确认待办表缺失"),
     "queue_stats": ("dict:code+message", "存量：队列腿"),
     "queue_status": ("dict:code+message", "存量：队列腿"),
     # R397：两枚会话读腿。这里加的是条目与理由，不是某一行的数。
@@ -486,7 +487,7 @@ def test_the_new_exit_reuses_the_existing_code_verbatim():
     pending_503 = [node for name, node in _status_sites(tree, 503) if name == "hitl_pending"]
 
     assert len(ask_503) == 1 and len(pending_503) == 1
-    assert _detail_of(ask_503[0]) == _detail_of(pending_503[0]) == STORAGE_CODE
+    assert _detail_of(ask_503[0]) == _detail_of(pending_503[0]) == SCHEMA_CODE
 
 
 def test_no_status_tier_was_invented_in_this_ticket():
@@ -510,7 +511,7 @@ def test_the_ask_conversion_catches_exactly_one_type():
     assert len(matching) == 1, [ast.unparse(node.type) for node in handlers]
     bodies = [ast.unparse(stmt) for stmt in matching[0].body]
     assert sum("raise HTTPException" in text for text in bodies) == 1, bodies
-    assert sum(STORAGE_CODE in text and "raise HTTPException" in text for text in bodies) == 1, bodies
+    assert sum(SCHEMA_CODE in text and "raise HTTPException" in text for text in bodies) == 1, bodies
     assert sum("logger.warning" in text for text in bodies) == 1, bodies
 
 
@@ -669,5 +670,5 @@ def test_the_conversion_is_narrow_at_the_module_level_too():
         assert ast.unparse(node.type) == FAMILY, (owner, ast.unparse(node.type))
         body = " ".join(ast.unparse(stmt) for stmt in node.body)
         assert body.count("raise HTTPException") == 1, (owner, body)
-        assert STORAGE_CODE in body, (owner, body)
+        assert (SCHEMA_CODE if owner == "ask" else STORAGE_CODE) in body, (owner, body)
         assert body.count("logger.warning") == 1, (owner, body)

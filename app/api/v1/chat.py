@@ -3116,14 +3116,8 @@ async def ask(request: AskRequest, http_request: FastAPIRequest = None):
     try:
         _ensure_sessions_table()
     except ChatSchemaNotMigratedError as exc:
-        # 生产库没跑 migrations 时这一格今天交出去的是裸 500 纯文本（实测：app/** 零 exception_handler），
-        # 屏上没有可重试的码，日志里也没有「缺哪枚表」。折成本模块已有的那一码拒答，原句写进日志；
-        # 其余 RuntimeError（驱动缺失、缺 user_id）一律不接，不许把它们洗成 503。
-        logger.warning(
-            "[Ask] 生产库缺该由迁移建的会话表，出口按存储拒答而不是裸 500: "
-            f"route=ask code=storage_unavailable reason={exc}"
-        )
-        raise HTTPException(status_code=503, detail="storage_unavailable") from exc
+        logger.warning(f"[Ask] route=ask code=storage_schema_missing reason={exc}")
+        raise HTTPException(status_code=503, detail="storage_schema_missing") from exc
     try:
         session_registry.bind(thread_id, request_principal)
     except PermissionError as exc:
@@ -4136,9 +4130,7 @@ async def hitl_pending(
             offset=0,
         )
     except pending_approvals.PendingApprovalStoreMissing as exc:
-        # 只接这一种错。吞成 200 空列表是造假（R13 整单就是为了消灭它），翻成
-        # internal_error 又等于把"跑迁移"这条运维可执行的诊断洗成通用故障。
-        raise HTTPException(status_code=503, detail="storage_unavailable") from exc
+        raise HTTPException(status_code=503, detail="storage_schema_missing") from exc
     has_more = len(rows) > applied_limit
     page = rows[:applied_limit]
     failed_has_more = len(failed_rows) > applied_limit

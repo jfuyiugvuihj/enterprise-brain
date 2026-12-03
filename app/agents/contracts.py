@@ -608,6 +608,8 @@ class ErrorEnvelope(BaseModel):
         "context_limit_exceeded",
         "retrieval_unavailable",
         "storage_unavailable",
+        "account_lookup_unavailable",
+        "storage_schema_missing",
         "task_timeout",
         "task_cancelled",
         "unsupported_file",

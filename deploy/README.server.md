@@ -160,6 +160,10 @@ scripts/r575_vector_restore_drill.py，恢复判据里包含 chunk_vectors 的�
   `python deploy/scheduler.py` 作为唯一的调度进程（生产 APP_ENV 下 API 不再内嵌调度器）。
 
 
+## 经营数据共享目录
+
+需要从共享目录导入台账时，按[共享目录同步手册](../docs/deployment/dataset-directory.md)预览和执行。
+
 ## 离线交付（客户现场通常不放外网）
 
 这台开发机实测：`registry-1.docker.io`、`auth.docker.io`、`production.cloudflare.docker.com`

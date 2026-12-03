@@ -102,18 +102,17 @@ export const ERROR_CODES = {
     retryable: false,
   },
   retrieval_unavailable: { message: '知识库检索暂不可用，回答可能缺少资料依据。', retryable: true },
-  // 唯一出处 app/api/v1/chat.py:1303：/hitl/pending 取待确认列表时抛 PendingApprovalStoreMissing，
-  // 也就是那张表还不存在（迁移没跑），503 的 detail 原样就是这个码。刻意不与下面 LEGACY_ALIASES 里
-  // storage_read_only → internal_error 那句共用：「表不存在」要有人去跑迁移，「存储被切成只读」是
-  // 另一回事，运维修的不是同一个故障，合并成一句就会把两条排查路都指错。
-  // retryable 判 false，三条理由：
-  //   ① 它是部署缺陷，前端重试同一个请求必然同样失败，直到有人把迁移跑完；
-  //   ② 后端自己也没把它当可重试错 —— app/agents/evidence.py:18 的 _RETRIABLE_CODES 收了
-  //      model_unavailable / retrieval_unavailable / task_timeout / rate_limited / queue_unavailable
-  //      五档，刻意没有这一档；
-  //   ③ isRetryable 决定界面挂不挂「重试」按钮，给一个必须运维介入的故障挂重试只会让人反复点。
+  // 通用存储错误也用于结果可能尚未确认的写操作。只有已知请求未进入业务入口才直接允许重发。
   storage_unavailable: {
-    message: '服务需要的数据表还没有就绪，这项内容暂时取不到，请联系管理员确认数据库迁移是否已经执行。',
+    message: '暂时无法读取或保存内容。若刚提交过操作，请先查看任务或成果状态。',
+    retryable: false,
+  },
+  account_lookup_unavailable: {
+    message: '暂时无法验证账号，原请求未提交。请稍后重试。',
+    retryable: true,
+  },
+  storage_schema_missing: {
+    message: '服务需要的数据表未就绪。请联系管理员检查数据库迁移。',
     retryable: false,
   },
   task_timeout: { message: '这次分析耗时过长已中断，请缩小范围后重试。', retryable: true },

@@ -163,11 +163,12 @@ def _detect_encoding(file_path: str) -> str:
     return "latin-1"  # 兜底
 
 
-def read_csv(file_path: str) -> pd.DataFrame:
+def read_csv(file_path: str, *, text_columns: tuple[str, ...] = ()) -> pd.DataFrame:
     """读 CSV，自动检测编码"""
     enc = _detect_encoding(file_path)
     logger.info(f"CSV 编码检测: {enc} ({file_path})")
-    return pd.read_csv(file_path, encoding=enc)
+    options = {"converters": dict.fromkeys(text_columns, str)} if text_columns else {}
+    return pd.read_csv(file_path, encoding=enc, **options)
 
 # ==================== 合并单元格填充 (#6) ====================
 
@@ -259,7 +260,7 @@ def _filter_numeric_conditions(df: pd.DataFrame, query: str):
 
 def filter_explicit_categories(
     df: pd.DataFrame, query: str, *, category_frame: pd.DataFrame | None = None,
-    source_filename: str = "",
+    source_filename: str = "", previous_period: bool = False,
 ) -> pd.DataFrame:
     """在计算、样本和图表之前执行用户明确引用的分类筛选。"""
     from app.agents.task_review import REPORT_TITLE
@@ -281,6 +282,8 @@ def filter_explicit_categories(
     months = re.findall(r"(?<!\d)(\d{4}[-/]\d{1,2})(?![\d/-])", query)
     if (periods and months) or len(set(months)) > 1:
         raise ValueError("包含多段统计期间，请逐项明确口径。")
+    if previous_period and not (periods or months):
+        raise ValueError("请为规则填写完整的统计起止日期或一个月份。")
     if periods or months:
         if len(set(periods)) != 1:
             if periods:
@@ -296,6 +299,13 @@ def filter_explicit_categories(
         chosen_dates = named_dates or date_columns
         if len(chosen_dates) != 1 or pd.isna(start) or pd.isna(end) or start > end:
             raise ValueError("日期字段或日期范围无法确定，请明确字段和有效起止日期。")
+        if previous_period:
+            if start.day == 1 and end.is_month_end:
+                month_count = (end.year - start.year) * 12 + end.month - start.month + 1
+                start, end = start - pd.DateOffset(months=month_count), start - pd.Timedelta(days=1)
+            else:
+                length = end - start + pd.Timedelta(days=1)
+                start, end = start - length, end - length
         column = chosen_dates[0]
         raw_dates = df[column].astype(str)
         compact_month = raw_dates.str.fullmatch(r"\d{6}")
@@ -392,7 +402,7 @@ def filter_explicit_categories(
     return selected
 
 
-def load_excel(file_path: str, *, query: str = "") -> pd.DataFrame:
+def load_excel(file_path: str, *, query: str = "", text_columns: tuple[str, ...] = ()) -> pd.DataFrame:
     """统一入口：自动识别收口名单里的格式，处理合并单元格。
 
     R336：进门先问「这一枚后缀在本机真有读引擎吗」，拒绝发生在任何一次磁盘读之前。
@@ -407,7 +417,7 @@ def load_excel(file_path: str, *, query: str = "") -> pd.DataFrame:
     # 引擎写着 None = pandas 内置通道（今天只有 .csv），其余一律 engine_for(ext) 交给 pandas。
     # 上一版这里写的是 `if ext == ".csv"` 加一句 `else "xlrd"`，两处手抄各错一半。
     if engine_for(ext) is None:
-        return read_csv(file_path)
+        return read_csv(file_path, text_columns=text_columns) if text_columns else read_csv(file_path)
 
     # 收口名单里剩下的表格格式（今天只有 .xlsx），引擎名从 DATA_READ_ENGINES 现取
     book = openpyxl.load_workbook(file_path, read_only=True, data_only=True)
@@ -428,7 +438,15 @@ def load_excel(file_path: str, *, query: str = "") -> pd.DataFrame:
     sheet_name = matches[0] if matches else sheet_names[0]
     df = _fill_merged_cells(file_path, sheet_name)
     if df is None:
-        df = pd.read_excel(file_path, engine=engine_for(ext), sheet_name=sheet_name)
+        # Protect literal codes such as "NA" before pandas applies its missing-value rules.
+        # Numeric Excel cells stay numeric, so callers can reject ambiguous product IDs.
+        def preserve_text(value):
+            return '\x01' + value if isinstance(value, str) else value
+
+        options = {"converters": dict.fromkeys(text_columns, preserve_text)} if text_columns else {}
+        df = pd.read_excel(file_path, engine=engine_for(ext), sheet_name=sheet_name, **options)
+        for column in df.columns.intersection(text_columns):
+            df[column] = df[column].map(lambda value: value[1:] if isinstance(value, str) else value)
 
     # 清理：删全空行/列
     df.dropna(how="all", inplace=True)

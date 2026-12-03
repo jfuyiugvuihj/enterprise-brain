@@ -142,10 +142,17 @@ class CalculationStorage:
         if not authorization_decision(principal, resource, action=ACTION_VIEW, require_resource_scope=True).allowed:
             return False
         # Historical results survive retirement, but never bypass a tightened input scope.
-        source_scope = dataset_registry.scope_for_version(record["dataset_version_id"])
-        return authorization_decision(
-            principal, source_scope, action=ACTION_VIEW, require_resource_scope=True,
-        ).allowed
+        version_ids = [record["dataset_version_id"]]
+        if parameters.get("operation") == "gross_margin":
+            version_ids = parameters.get("source_version_ids")
+            if (not isinstance(version_ids, list) or len(version_ids) != 2
+                    or not all(isinstance(value, str) and value for value in version_ids)
+                    or version_ids[0] != record["dataset_version_id"] or version_ids[0] == version_ids[1]):
+                return False
+        return all(authorization_decision(
+            principal, dataset_registry.scope_for_version(version_id),
+            action=ACTION_VIEW, require_resource_scope=True,
+        ).allowed for version_id in version_ids)
 
     def with_artifacts(self, record: dict, principal: Principal, *, candidates=None) -> dict:
         from app.storage.artifacts import artifact_sources_allowed

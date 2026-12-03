@@ -241,7 +241,7 @@ import { computed, nextTick, onActivated, onMounted, onUnmounted, reactive, ref,
 import { useRoute, useRouter } from 'vue-router'
 import { useChatArtifactDownload } from '../composables/useChatArtifactDownload'
 import { useCalculationContext } from '../composables/useCalculationContext'
-import { analysisReuseDraft } from '../lib/analysis-reuse'
+import { analysisReuseDraft, nextWeekPeriod, weeklyQuestion } from '../lib/analysis-reuse'
 import { beginReportApproval, reportApprovalInProgress } from '../lib/reportActivity'
 import AnswerHeadlineCard from './AnswerHeadlineCard.vue'
 import CacheFace from './CacheFace.vue'
@@ -921,7 +921,26 @@ function cancelMetricBinding() {
 const reuseBusy = ref(false)
 const reuseStatus = ref('')
 const reuseDraft = ref(null)
-async function reuseAnalysis(record) {
+const activeWeeklyDraft = computed(() => reuseDraft.value?.session_id === activeId.value
+  && reuseDraft.value.filename === activeDataFilename.value ? reuseDraft.value.week : null)
+
+function selectReportWeek(event) {
+  const week = activeWeeklyDraft.value
+  if (!week) return
+  const updated = weeklyQuestion(week.originalQuestion, week.period, event.target.value)
+  if (!updated) {
+    event.target.value = week.start
+    return
+  }
+  reuseDraft.value = { ...reuseDraft.value, week: { ...week, ...updated } }
+  input.value = updated.question
+}
+
+function editReportQuestion() {
+  if (activeWeeklyDraft.value) reuseDraft.value = { ...reuseDraft.value, week: null }
+}
+
+async function reuseAnalysis(record, weekly = false) {
   if (loading.value || hitl.value || reuseBusy.value || input.value.trim()) {
     reuseStatus.value = '请先处理待确认操作或当前输入，再准备另一份分析。'
     return
@@ -935,6 +954,16 @@ async function reuseAnalysis(record) {
     if (!calculationRunId) throw new Error('原计算缺少编号，无法复用')
     const response = await http.get(`/calculations/${encodeURIComponent(calculationRunId)}/reuse`)
     const draft = analysisReuseDraft(record, response.data)
+    if (weekly) {
+      const period = nextWeekPeriod(record)
+      if (!period) throw new Error('原任务未记录一段可复用的完整周。')
+      const update = weeklyQuestion(draft.question, period, period.start)
+      if (!update) throw new Error('无法准备下一周，请用普通复用核对期间。')
+      draft.week = { ...update, period, originalQuestion: draft.question,
+        oldVersion: record.dataset_version_id,
+        documents: normalizeDocumentNames([...referenceDocuments.value, ...contextSources.value.map(row => row.filename)]) }
+      draft.question = update.question
+    }
     if (loading.value || hitl.value || input.value.trim() || activeId.value !== originalSession
         || (activeDataFilename.value && activeDataFilename.value !== filename)) {
       reuseStatus.value = '资料或输入已经变化，未覆盖当前内容，请重新选择。'
@@ -958,8 +987,8 @@ async function reuseAnalysis(record) {
     }
     taskOrigin.value = null
     referenceDocuments.value = []
-    chooseLane('')
-    reuseStatus.value = draft.metric_binding
+    chooseLane(draft.week ? 'analysis' : '')
+    reuseStatus.value = draft.week ? '已准备周报草稿。核对期间和资料后发送，计算完成后可生成报告。' : draft.metric_binding
       ? `已准备新任务，当前资料版本 ${draft.version_id}。原指标口径已保留：${metricBinding.value.label}。原期间和条件保持不变；请检查问题后发送。文档依据请重新选择。`
       : `已准备新任务，当前资料版本 ${draft.version_id}。原计算为普通分析，本次仍按普通分析准备；原期间和条件保持不变。请检查问题后发送。文档依据请重新选择。`
     syncActive()
@@ -1154,6 +1183,7 @@ function streamTick() {
 async function send(dataFilename = activeDataFilename.value) {
   const draft = input.value.trim()
   if (!draft || loading.value) return
+  const sessionId = activeId.value
   const lane = selectedLane.value
   const text = lane === 'report' || dataFilename
     ? documentQuestion(draft, []) : documentQuestion(draft, referenceDocuments.value)
@@ -1179,6 +1209,7 @@ async function send(dataFilename = activeDataFilename.value) {
   messages.value.push({
     role: 'assistant', content: '', steps: [], sources: null, mid: genId(), dataFilename: dataFilename || '',
     documentFilenames: [...referenceDocuments.value],
+    ...(reusePin?.week ? { weeklyReport: { start: reusePin.week.start, version_id: reusePin.version_id, metric: bindingForSend } } : {}),
   })
   repaint()
   const aiMsg = messages.value[messages.value.length - 1]
@@ -1284,11 +1315,14 @@ async function send(dataFilename = activeDataFilename.value) {
     aiMsg.terminalState = !result.ok || result.state?.terminal === 'failed' ? 'failed' : result.state?.terminal || ''
 
     if (!result.ok) {
-      aiMsg.content = `[请求错误] ${result.error}`
-      note(`本轮请求未成功（HTTP ${result.status}）。`, 'error')
-      // 入队这一步就失败（503 那一格）说的是「排没排上队」，与气泡里的错误行不是同一句话，
-      // 两枚各画各的：错误行进气泡，排队脸进下面那张表。
-      if (result.stopped === 'http_error' && result.normalized) {
+      aiMsg.content = result.error
+      if (result.errorCode === 'account_lookup_unavailable') {
+        if (activeId.value === sessionId && !input.value) {
+          input.value = draft
+          reuseDraft.value = reusePin
+        }
+      } else if (result.stopped === 'http_error' && result.normalized) {
+        note('本轮请求未能完成，请查看下方提示。', 'error')
         rejectedReads.value = { ...rejectedReads.value, [turn]: result.normalized }
       }
     } else if (result.state.terminal === 'failed') {
@@ -1833,14 +1867,21 @@ async function requestContextReport() {
   const draft = input.value
   const lane = selectedLane.value
   const selectedData = activeDataFilename.value
+  const selectedMetric = metricBinding.value
   const selectedDocuments = [...referenceDocuments.value]
   referenceDocuments.value = [...(turn.msg.documentFilenames || referenceDocuments.value)]
-  input.value = [
+  const week = turn.msg.weeklyReport
+  const weeklyData = week && filename && !referenceDocuments.value.length
+  input.value = weeklyData ? `${question}\n导出一份 PDF，标题是「经营周报 ${week.start}」，不生成图表。` : [
     '请将以下已完成的分析原文排版导出为 PDF 报告。仅使用提供的分析内容，保留原有计算结果、范围、引用和限制；不要重新分析数据、查询其他文档或添加未提供的业务结论。',
     `分析问题：${question}`,
     filename ? `实际使用的数据文件：${filename}` : '数据文件：以分析原文记载为准；未记载的资料不要补写。',
     '分析原文开始：', turn.msg.content, '分析原文结束。',
   ].join('\n\n')
+  if (weeklyData) {
+    reuseDraft.value = { filename, session_id: activeId.value, version_id: week.version_id }
+    metricBinding.value = week.metric ? { ...week.metric, explicit: true } : null
+  }
   chooseLane('report')
   try {
     await nextTick()
@@ -1849,6 +1890,7 @@ async function requestContextReport() {
     input.value = draft
     chooseLane(lane)
     activeDataFilename.value = selectedData
+    if (weeklyData) metricBinding.value = selectedMetric
     referenceDocuments.value = selectedDocuments
     syncActive()
   }
@@ -2882,6 +2924,17 @@ function renderMd(raw) {
 
       <!-- 输入区 -->
       <div class="chat-input-bar">
+        <section v-if="activeWeeklyDraft" class="analysis-input-settings" aria-label="周报设置" data-testid="weekly-draft">
+          <label for="weekly-start">周开始日期</label>
+          <input id="weekly-start" type="date" :value="activeWeeklyDraft.start" required
+            :disabled="loading" @change="selectReportWeek" />
+          <p>统计 {{ activeWeeklyDraft.start }} 至 {{ activeWeeklyDraft.end }}。沿用原筛选和分组。</p>
+          <p>使用 {{ activeDataFilename }} · {{ reuseDraft.version_id }}
+            <span v-if="activeWeeklyDraft.oldVersion !== reuseDraft.version_id">（原周报版本 {{ activeWeeklyDraft.oldVersion }}）</span>
+          </p>
+          <p>指标口径 {{ metricBinding?.label || '沿用原问题中的计算口径' }}</p>
+          <p v-if="activeWeeklyDraft.documents.length">待重新选择和核对的制度 {{ activeWeeklyDraft.documents.join('、') }}</p>
+        </section>
         <details class="analysis-input-settings" :open="!messages.length">
           <summary>任务设置 <span>{{ activeDataFilename || '未指定经营数据' }}</span></summary>
         <!-- R141 · 档位选择器。三件事在这一屏上闭环，缺一件就不许上屏：
@@ -2949,6 +3002,7 @@ function renderMd(raw) {
         <textarea
             data-testid="chat-input"
             v-model="input"
+            @input="editReportQuestion"
             placeholder="输入您的问题… (Enter 发送, Shift+Enter 换行)"
             @keydown="handleKeydown"
             :disabled="loading || !!hitl"
@@ -3008,7 +3062,7 @@ function renderMd(raw) {
     :calculations="contextCalculations" :calculation-status="contextCalculationStatus"
     :has-recorded-request="Boolean(turnIdOf(contextAnalysisTurn?.msg))"
     :reuse-disabled="Boolean(hitl) || reuseBusy || Boolean(input.trim())" :reuse-status="reuseStatus"
-    @reuse="reuseAnalysis"
+    @reuse="reuseAnalysis" @weekly-reuse="row => reuseAnalysis(row, true)"
     @remove-reference="removeReferenceDocument" @clear-references="clearReferenceDocuments"
     :origin="contextOrigin"
     :used-data="contextUsedData" :recorded-data="contextRecordedData" :sources="contextSources" :source-face="contextSourceFace" :scope="contextScope" :loading="loading" :has-answer="contextHasAnswer"

@@ -38,7 +38,6 @@ import HitlPendingPanel, {
   PENDING_PAGE_SIZE,
   PENDING_PATH,
   READ_FAILED_TITLE,
-  STORAGE_DESCRIPTION,
   STORAGE_TITLE,
   mapPendingRow,
   pendingFace,
@@ -187,7 +186,7 @@ describe('R168 判据① · 四种响应画出四张不复制的脸（真 loadPe
 
   it('401 未登录 / 503 账本没就绪 / 500 真坏了：三张失败脸两两不同', async () => {
     const unauthorized = pendingFailureView(httpError(401, undefined))
-    const storage = pendingFailureView({ response: { status: 503, data: { detail: 'storage_unavailable' } }, message: 'Request failed' })
+    const storage = pendingFailureView(httpError(503, 'storage_schema_missing'))
     const broken = pendingFailureView(httpError(500, 'internal_error'))
     expect([unauthorized.face, storage.face, broken.face]).toEqual(['unauthorized', 'storage', 'error'])
     expect(new Set([unauthorized.title, storage.title, broken.title]).size).toBe(3)
@@ -195,9 +194,12 @@ describe('R168 判据① · 四种响应画出四张不复制的脸（真 loadPe
     expect(storage.retryable).toBe(false)
     expect(broken.retryable).toBe(false)
     // 「表没建」要说得让人能去修：句子指迁移，不给一个空转的重试按钮。
-    expect(STORAGE_DESCRIPTION).toMatch('迁移')
+    expect(storage.description).toContain('迁移')
+    const transient = pendingFailureView(httpError(503, 'account_lookup_unavailable'))
+    expect(transient.description).not.toContain('迁移')
+    expect(transient.retryable).toBe(true)
 
-    http.get.mockRejectedValue({ response: { status: 503, data: { detail: 'storage_unavailable' } }, message: 'Request failed' })
+    http.get.mockRejectedValue(httpError(503, 'storage_schema_missing'))
     const bindings = await mountBindings(HitlPendingPanel)
     await bindings.loadPending()
     expect(bindings.face.value).toBe('storage')
@@ -370,7 +372,7 @@ describe('R168 判据③ · 行只可能来自响应（反证甲的靶子）', (
     expect(text).not.toMatch(/待审批\s*\d+/)
     expect(text).not.toMatch(/审批\s*\d+\s*条/)
     expect(text).not.toMatch(/待办\s*\d+\s*(条|笔)/)
-    // has_more 说的是「账本还有行」，这一屏如实这么说。
-    expect(text).toContain('账本里还有更早的挂起')
+    expect(text).toContain('已显示最近 50 条待办')
+    expect(text).toContain('加载更多')
   })
 })

@@ -2,17 +2,19 @@
 Day 11: Data API — Excel 画像 / 图表生成 / 报表导出
 """
 import asyncio
+import hashlib
 import mimetypes
 import os
-from datetime import datetime
+from datetime import date, datetime
 from pathlib import Path
 from typing import Annotated
+from zipfile import BadZipFile
 
 import pandas as pd
 from fastapi import APIRouter, UploadFile, File, Form, HTTPException, Request, Response
 from fastapi.responses import FileResponse
 from app.common.no_store import NO_STORE_HEADERS
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 from app.tools.excel import (
     UnsupportedDataFile,
     accepted_data_file_extensions,
@@ -46,7 +48,19 @@ from app.documents.file_security import (
 )
 from app.documents.knowledge_ingest import index_dataset_copy
 from app.storage import artifacts as artifact_storage
+from app.storage.calculations import calculation_storage
 from app.storage.datasets import DatasetOwnerScopeMissing, DatasetRowConflict, dataset_registry
+from app.storage.persistence import PersistenceWriteError
+from app.tools.gross_margin import (
+    COST_COLUMN,
+    DATE_COLUMN,
+    FORMULA,
+    PRODUCT_COLUMN,
+    REFUND_DATE_COLUMN,
+    SALES_COLUMN,
+    GrossMarginInputError,
+    calculate_gross_margin,
+)
 
 router = APIRouter()
 DATA_DIR = os.getenv("DATA_DIR", "./data")
@@ -244,6 +258,92 @@ def _authorized_dataset(request: Request, filename: str, action: str):
     if not decision.allowed:
         raise HTTPException(status_code=403, detail=decision.reason_code)
     return record
+
+
+class GrossMarginSource(BaseModel):
+    filename: str = Field(min_length=1)
+    version_id: str = Field(min_length=1)
+
+
+class GrossMarginRequest(BaseModel):
+    sales: GrossMarginSource
+    cost: GrossMarginSource
+    start_date: date
+    end_date: date
+    cost_basis_confirmed: bool = False
+
+
+def _authorized_margin_source(request, selected, principal):
+    message = '所选销售表或成本表暂不可用，请核对两份资料并重新选择。'
+    try:
+        current = _authorized_dataset(request, selected.filename, ACTION_ANALYZE)
+    except HTTPException as exc:
+        if exc.status_code not in (403, 404):
+            raise
+        raise HTTPException(status_code=404, detail=message) from exc
+    if current.version_id != selected.version_id:
+        raise HTTPException(status_code=409, detail='dataset_version_changed')
+    version = dataset_registry.resolve_version(current.filename, current.version_id)
+    scope = version.resource_scope if version else None
+    if not authorization_decision(principal, scope, action=ACTION_ANALYZE, require_resource_scope=True).allowed:
+        raise HTTPException(status_code=404, detail=message)
+    return version
+
+
+def _margin_frame(record, principal, amount_column):
+    path = Path(record.storage_path)
+    with path.open('rb') as data:
+        if hashlib.file_digest(data, 'sha256').hexdigest() != record.content_sha256:
+            raise GrossMarginInputError('资料内容与登记版本不一致，请重新上传或更新版本。')
+    frame = load_excel(str(path), text_columns=(DATE_COLUMN, PRODUCT_COLUMN, amount_column, REFUND_DATE_COLUMN))
+    visible, _ = filter_dataframe_rows_with_scope(frame, role=principal.role, department=principal.department)
+    return visible
+
+
+@router.post('/data-files/gross-margin')
+def gross_margin(data: GrossMarginRequest, request: Request, response: Response):
+    """Use the regular dataset and calculation permissions for both inputs."""
+    from app.common.auth import principal_current_reason
+
+    response.headers.update(NO_STORE_HEADERS)
+    principal = _authorized_principal(request, ACTION_ANALYZE)
+    if not data.cost_basis_confirmed:
+        raise HTTPException(status_code=400, detail='请确认成本表是同期间已结转的商品销售成本，且已处理退款冲回。')
+    sales = _authorized_margin_source(request, data.sales, principal)
+    cost = _authorized_margin_source(request, data.cost, principal)
+    if sales.dataset_id == cost.dataset_id:
+        raise HTTPException(status_code=400, detail='请选择不同的销售表和成本表。')
+    try:
+        result = calculate_gross_margin(_margin_frame(sales, principal, SALES_COLUMN),
+                                        _margin_frame(cost, principal, COST_COLUMN), data.start_date, data.end_date)
+    except GrossMarginInputError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except (ValueError, OSError, BadZipFile) as exc:
+        raise HTTPException(status_code=400, detail='无法读取所选资料，请重新选择并核对版次。') from exc
+
+    reason = principal_current_reason(principal)
+    if reason:
+        raise HTTPException(status_code=503 if reason == 'storage_unavailable' else 403, detail=reason)
+    _authorized_margin_source(request, data.sales, principal)
+    _authorized_margin_source(request, data.cost, principal)
+    sources = [{'kind': kind, 'filename': record.filename, 'version_id': record.version_id,
+                'sha256': record.content_sha256} for kind, record in (('sales', sales), ('cost', cost))]
+    result['sources'] = sources
+    try:
+        run = calculation_storage.start_run(principal.user_id, sales.version_id, principal.request_id, {
+            'operation': 'gross_margin', 'filename': sales.filename, 'source_version_ids': [sales.version_id, cost.version_id],
+            'period': result['period'], 'currency': result['currency'], 'cost_basis_confirmed': True,
+            'role': principal.role, 'department': principal.department, 'clearance': principal.clearance,
+            'authorization_department_ids': sorted(principal.department_ids),
+            'scope': {'department_ids': artifact_storage.owner_department_scope(principal) or list(sales.department_ids),
+                      'classification': max((sales.classification, cost.classification), key=_classification_level)},
+        }, formula=FORMULA)
+        calculation_storage.complete_run(run['calculation_run_id'], result)
+    except PersistenceWriteError as exc:
+        raise HTTPException(status_code=503, detail='calculation_history_unavailable') from exc
+    record_audit(principal, ACTION_ANALYZE, 'succeeded', run['calculation_run_id'], 'gross_margin_calculated',
+                 after_summary={'source_version_ids': [sales.version_id, cost.version_id], 'period': result['period']})
+    return {**result, 'calculation_run_id': run['calculation_run_id']}
 
 
 def _json_value(value):

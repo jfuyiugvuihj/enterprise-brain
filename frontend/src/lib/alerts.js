@@ -84,6 +84,9 @@ export function validateRuleForm(form) {
   if (source.versionPolicy === 'fixed' && !String(source.dataFilename || '').trim()) {
     errors.dataFilename = '固定当前版本时必须选择数据文件'
   }
+  if (source.comparePrevious && !String(source.query || '').trim()) {
+    errors.query = '开启上期比较时，请填写统计起止日期或月份'
+  }
   return { ok: Object.keys(errors).length === 0, errors }
 }
 
@@ -102,6 +105,7 @@ export function ruleRequestBody(form) {
       : {}),
     ...(source.query ? { query: String(source.query).trim() } : {}),
     ...(source.groupBy ? { group_by: String(source.groupBy).trim() } : {}),
+    ...(source.comparePrevious ? { compare_previous: true } : {}),
   }
 }
 

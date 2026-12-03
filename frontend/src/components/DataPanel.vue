@@ -12,6 +12,7 @@ import { rowScopeVisibleNote } from './DocumentPreviewModal.vue'
 // 产物列表（W2-2 挂载）与两步删除状态机共用一份实现：两处删除入口的确认行为不许各写一遍
 import ArtifactList, { advanceDelete, deleteButtonLabel, deleteErrorView, isPendingDelete } from './ArtifactList.vue'
 import DatasetVersionPanel from './DatasetVersionPanel.vue'
+import GrossMarginPanel from './GrossMarginPanel.vue'
 
 /**
  * R186 · 行级判定的三张脸。后端（R180）已经把结论写进两枚成功体字段 ——
@@ -741,6 +742,8 @@ onUnmounted(() => {
         @click="askQuestion(act.query)"
       />
     </div>
+
+    <GrossMarginPanel v-if="dataFiles.length && !filesError" :files="dataFiles" />
 
     <DocumentPreviewModal
       :open="previewOpen"

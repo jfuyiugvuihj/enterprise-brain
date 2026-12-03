@@ -71,6 +71,7 @@ import {
   validateRuleForm,
 } from '../lib/alerts'
 import { UiButton, UiEmptyState, UiErrorState, UiField, UiLoadingState, UiSelect } from './ui'
+import AlertPeriodComparison from './AlertPeriodComparison.vue'
 
 const emit = defineEmits(['ask'])
 const route = useRoute()
@@ -558,9 +559,14 @@ onMounted(() => {
                 <p>{{ item.evidence.period }}；{{ item.evidence.filter }}；{{ item.evidence.unit }}</p>
                 <p>纳入 {{ item.evidence.rows }} 条，指标 {{ item.evidence.current }}，阈值 {{ item.evidence.threshold }}。</p>
                 <p v-for="part in item.evidence.contributions" :key="part.label">{{ part.label }}：{{ part.value }}（构成不等于原因）</p>
-                <p v-for="(observation, index) in item.observations" :key="index">
-                  {{ observation.observed_at }} · {{ observation.version_id }} · {{ observation.current }} · {{ observation.breached ? '触发' : '恢复' }}
-                </p>
+                <AlertPeriodComparison v-if="item.evidence.comparison" :evidence="item.evidence" />
+                <template v-for="(observation, index) in item.observations" :key="index">
+                  <p>{{ observation.observed_at }} · {{ observation.version_id }} · {{ observation.current }} · {{ observation.breached ? '触发' : '恢复' }}</p>
+                  <details v-if="observation.comparison && index < item.observations.length - 1">
+                    <summary>查看这次观察的两期明细</summary>
+                    <AlertPeriodComparison :evidence="observation" />
+                  </details>
+                </template>
                 <p v-if="item.evidence.calculation_run_id">计算记录：{{ item.evidence.calculation_run_id }}</p>
               </details>
               <div v-if="item.artifacts.length" @click="alertDownloads.onClick($event, item.id)">
@@ -748,6 +754,7 @@ onMounted(() => {
                 <strong>{{ item.name }}</strong>
                 <p class="rule-rule">{{ item.metricText }} {{ item.opLabel }} {{ item.thresholdText }}</p>
                 <p class="rule-version" data-testid="rule-version-policy">{{ item.versionPolicyText }}</p>
+                <p v-if="item.options.compare_previous" class="rule-version">已开启上期比较</p>
               </div>
               <div class="record-meta">
                 <span v-if="!item.enabled" class="chip">已停用</span>
@@ -820,7 +827,12 @@ onMounted(() => {
                 当前绑定版本：{{ selectedDataFile.version_id || '未记录版本号' }}
               </p>
             </div>
-            <UiField v-model="ruleForm.query" label="期间与筛选（可选）" hint="例如：2026-10-01至2026-10-31，仅统计已支付。使用真实列名和值" :disabled="!canManage || savingRule" />
+            <UiField v-model="ruleForm.query" label="期间与筛选" hint="例如：2026-10-01至2026-10-31，仅统计已支付。使用真实列名和值" :error="ruleErrors.query" :disabled="!canManage || savingRule" />
+            <label>
+              <input v-model="ruleForm.comparePrevious" type="checkbox" :disabled="!canManage || savingRule" data-testid="rule-compare-previous" />
+              同时显示上期比较
+            </label>
+            <p v-if="ruleForm.comparePrevious" class="rule-data-source__hint">按相同筛选条件计算紧邻的上期。完整月份按月比较，其他范围按相同天数比较。</p>
             <UiField v-model="ruleForm.groupBy" label="构成维度（可选）" hint="例如：部门、产品；用于查看贡献构成，不作为确定原因" :disabled="!canManage || savingRule" />
             <UiField
               v-model="ruleForm.name"

@@ -277,6 +277,7 @@ class AuthMiddleware(BaseHTTPMiddleware):
         from app.agents.contracts import Principal
         from app.common.auth import get_token_from_request, get_user, verify_token, token_matches_user, UserStoreUnavailable
         from psycopg import Error as DatabaseError
+        from psycopg.errors import UndefinedColumn, UndefinedTable
         token = get_token_from_request(request)
         payload = verify_token(token) if token else None
         if not token or not payload:
@@ -290,7 +291,9 @@ class AuthMiddleware(BaseHTTPMiddleware):
         except (DatabaseError, UserStoreUnavailable) as exc:
             from fastapi.responses import JSONResponse
             logger.warning("[Auth] account lookup unavailable: %s", type(exc).__name__)
-            return JSONResponse(status_code=503, content={"detail": "storage_unavailable"})
+            code = ("storage_schema_missing" if isinstance(exc, (UndefinedColumn, UndefinedTable))
+                    else "account_lookup_unavailable")
+            return JSONResponse(status_code=503, content={"detail": code})
         if not user or not token_matches_user(payload, user):
             from fastapi.responses import JSONResponse
             # 凭证在、人不在：仍然算匿名探测，主体走 record_audit 的退化投影。

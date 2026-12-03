@@ -33,3 +33,55 @@ def test_non_additive_alert_metric_is_refused():
     with pytest.raises(ValueError, match='不可直接求和'):
         calculate_finding(pd.DataFrame({'毛利率': [.2, .3]}), {'id': 1, 'metric': '毛利率', 'threshold': .4},
             filename='test.csv', dataset_id='d', version_id='v', sha256='h', principal=None)
+
+
+def test_previous_period_reuses_filters_and_shows_largest_department_change():
+    from app.insights.alert_evidence import calculate_finding, explain_finding
+    frame = pd.DataFrame({
+        '部门': ['销售部', '运营部', '销售部', '运营部', '销售部'],
+        '金额（元）': [1000, 1000, 1450, 1150, 9999],
+        '状态': ['已支付'] * 4 + ['待支付'],
+        '发生日期': ['2026-11-04', '2026-11-04', '2026-11-11', '2026-11-11', '2026-11-11'],
+    })
+    rule = {'id': 1, 'metric': '金额（元）', 'threshold': 2500, 'op': 'gt', 'options': {
+        'query': '2026-11-09至2026-11-15，仅统计状态为「已支付」', 'group_by': '部门', 'compare_previous': True,
+    }}
+    evidence = calculate_finding(frame, rule, filename='测试.csv', dataset_id='d', version_id='v1', sha256='h', principal=None)
+    prior = evidence['comparison']
+    assert evidence['current'] == 2600 and prior['current'] == 2000
+    assert prior['period'] == '2026-11-02 至 2026-11-08（发生日期）'
+    assert prior['status'] == 'available' and prior['delta'] == 600 and prior['percent_change'] == 30
+    assert prior['contributions'][0] == {'label': '销售部', 'current': 1450, 'previous': 1000, 'delta': 450}
+    assert [row['金额（元）'] for row in prior['records']] == [1000, 1000]
+    assert '销售部 +450' in explain_finding(evidence)
+
+
+@pytest.mark.parametrize(('previous_dates', 'previous_amounts', 'status', 'delta'), [
+    ([], [], 'no_prior_data', None),
+    (['2026-01'], [0], 'zero_baseline', 10),
+    (['2026-01'], [None], 'no_prior_value', None),
+])
+def test_previous_period_distinguishes_no_data_zero_and_missing_values(previous_dates, previous_amounts, status, delta):
+    from app.insights.alert_evidence import calculate_finding
+    frame = pd.DataFrame({'月份': ['2026-02', *previous_dates], '金额（元）': [10, *previous_amounts]})
+    evidence = calculate_finding(frame, {'id': 1, 'metric': '金额（元）', 'threshold': 1, 'op': 'gt',
+        'options': {'query': '2026-02', 'compare_previous': True}}, filename='test.csv',
+        dataset_id='d', version_id='v', sha256='h', principal=None)
+    previous = evidence['comparison']
+    assert previous['period'] == '2026-01（月份）'
+    assert previous['status'] == status and previous.get('delta') == delta
+    assert previous.get('percent_change') is None
+
+
+def test_history_filters_old_versions_before_returning_archived_details(monkeypatch):
+    from app.api.v1.alerts import _with_linked_artifacts
+    from app.insights import alert_evidence
+    from app.storage.artifacts import artifact_registry
+
+    monkeypatch.setattr(artifact_registry, 'list_active', lambda: [])
+    monkeypatch.setattr(alert_evidence, 'source_allowed',
+                        lambda _principal, row: row['evidence']['version_id'] != 'restricted')
+    old = {'version_id': 'restricted', 'comparison': {'records': [{'金额': 999}]}}
+    current = {'version_id': 'current', 'comparison': {'records': [{'金额': 10}]}}
+    rows = _with_linked_artifacts([{'id': 1, 'evidence': current, 'observations': [old, current]}], object())
+    assert rows[0]['observations'] == [current]

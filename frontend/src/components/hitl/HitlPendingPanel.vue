@@ -78,8 +78,7 @@ export const DENIED_TITLE = '这个账号没有读挂起账本的权限'
 /** 权限卡要指得出下一步才算活路（与 lib/alerts.js 的 PERMISSION_WHERE 同一条规矩）：读不到不等于没有。 */
 export const DENIED_WHERE = '这一屏读不到不一定是「没有」：挂起待办按归属过滤，也可能只是这项权限没放开。'
   + '请让企业管理员核对账号权限后重新读取；重新登录本身不会让这项权限出现。'
-export const STORAGE_TITLE = '挂起账本还没就绪'
-export const STORAGE_DESCRIPTION = '这张表要数据库迁移跑过才有内容，现在一笔都读不出来。'
+export const STORAGE_TITLE = '待办暂不可用'
   + '请让管理员确认迁移是否执行 —— 这不是「没有待办」，也不是重试能解决的事。'
 
 /** 账本一行 -> 视图模型。后端字段名只在这一个函数里出现，模板与判定全用驼峰的视图字段。 */
@@ -155,8 +154,8 @@ function failureCard({ face, title, description, codeLabel = '', retryable = tru
  */
 export function pendingFailureView(err) {
   const code = errorCodeOf(err)
-  if (code === 'storage_unavailable') {
-    return failureCard({ face: 'storage', title: STORAGE_TITLE, description: errorDetail(err, STORAGE_DESCRIPTION), retryable: false })
+  if (code === 'storage_schema_missing') {
+    return failureCard({ face: 'storage', title: STORAGE_TITLE, description: normalizeError(err).message, retryable: false })
   }
   if (code === 'permission_denied') {
     return failureCard({

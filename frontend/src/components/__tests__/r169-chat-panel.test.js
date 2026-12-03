@@ -213,6 +213,26 @@ describe('R169 Q1 · 发问的守门（跑真 send()）', () => {
 })
 
 describe('R169 Q2 · 发问真的上屏、真的带四格（跑真 send() + 真流层）', () => {
+  it('身份检查失败后保留原问题，恢复后可用同一份资料重发', async () => {
+    installDomStubs()
+    const b = await mountPanel()
+    messages.value = []
+    activeId.value = 'r169-account-retry'
+    const question = '这份表的合计是多少？'
+    b.input.value = question
+    b.selectedLane.value = 'analysis'
+    b.reuseDraft.value = { filename: '台账.csv', session_id: activeId.value, version_id: 'test:v2' }
+    authedFetch.mockReset()
+    authedFetch
+      .mockResolvedValueOnce(jsonResponse({ detail: 'account_lookup_unavailable' }, { status: 503 }))
+      .mockResolvedValueOnce(sseResponse([sseText('合计 2,200 元。')]))
+    await b.send('台账.csv')
+    expect(b.input.value).toBe(question)
+    expect(messages.value.at(-1).content).toContain('请求未提交')
+    await b.send('台账.csv')
+    expect(bodyOf(1)).toMatchObject({ message: question, data_filename: '台账.csv', expected_data_version_id: 'test:v2' })
+    expect(messages.value.at(-1).content).toContain('合计 2,200 元')
+  })
   it('一问一答：用户气泡立刻上屏、助手气泡先空着挂本轮 id', async () => {
     installDomStubs()
     const b = await mountPanel()

@@ -733,7 +733,7 @@ def test_a_missing_ledger_table_answers_503_with_a_stable_code(monkeypatch):
         _hitl_pending(http_request)
 
     assert caught.value.status_code == 503
-    assert caught.value.detail == "storage_unavailable"
+    assert caught.value.detail == "storage_schema_missing"
     assert caught.value.detail != "internal_error", "把缺表说成通用内部错就是本次要修的东西"
     assert "items" not in str(caught.value.detail), "不许吞成 200 + 空列表"
 
@@ -746,4 +746,4 @@ def test_the_missing_table_code_is_a_ratified_enum_member():
 
     codes = set(get_args(ErrorEnvelope.model_fields["code"].annotation))
 
-    assert "storage_unavailable" in codes
+    assert "storage_schema_missing" in codes

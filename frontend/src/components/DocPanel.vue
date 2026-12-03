@@ -1028,7 +1028,7 @@ onDeactivated(stopUploadPoll)
         <span class="badge" data-testid="document-list-count">{{ listState === 'ready' ? filteredDocs.length : '—' }}</span>
       </div>
 
-      <!-- 管理员开关 -->
+      <UiButton variant="ghost" size="sm" label="刷新" :disabled="listState === 'loading'" @click="loadDocs" />
     </div>
 
     <!-- 面板级失败提示：可重试，不用原生弹窗 -->
@@ -1049,7 +1049,7 @@ onDeactivated(stopUploadPoll)
     <div class="search-bar">
       <span class="search-icon">🔍</span>
       <input v-model="searchQuery" placeholder="搜索文档..." class="search-input" />
-      <span v-if="searchQuery || listClassification" class="search-result">
+      <span v-if="listState === 'ready' && (searchQuery || listClassification)" class="search-result" data-testid="document-search-count">
         {{ filteredDocs.length }}/{{ docs.length }}
       </span>
     </div>
@@ -1373,7 +1373,7 @@ onDeactivated(stopUploadPoll)
     </div>
 
     <!-- 底栏统计 -->
-    <div v-if="docs.length > 0" class="panel-footer">
+    <div v-if="listState === 'ready' && docs.length > 0" class="panel-footer">
       <span data-testid="document-filter-summary">显示 {{ filteredDocs.length }} / 当前账号可见 {{ docs.length }} 个文档</span>
       <span v-if="excludedDocs.length" class="footer-excluded" data-testid="document-excluded-count">{{ excludedDocs.length }} 个未入索引</span>
       <span v-if="isAdmin" class="footer-hint">点击选择 · 批量删除</span>
