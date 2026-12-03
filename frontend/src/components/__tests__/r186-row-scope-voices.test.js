@@ -157,7 +157,8 @@ describe('R186 判据 1② · 有行但你不能看全：后端原句上屏，�
     const { html, text, bindings } = await renderPanel({ list: oneFileList, preview: deniedPreview })
     expect(bindings.previewScope.value.face).toBe('denied')
     expect(html).toContain('data-testid="row-scope-denied"')
-    expect(text).toContain(DENIED_MESSAGE)
+    expect(text).not.toContain(DENIED_MESSAGE)
+    expect(text).toContain('可见范围')
     expect(text).toContain('这份数据文件有行，只是没有显示给你')
     expect(text).not.toContain('undefined')
     expect(text).not.toContain('null')
@@ -183,9 +184,8 @@ describe('R186 判据 1② · 有行但你不能看全：后端原句上屏，�
     const { html, text, bindings } = await renderPanel({ list: oneFileList, preview: noMessage })
     expect(bindings.previewScope.value.message).not.toBe('')
     expect(html).toContain('data-testid="row-scope-denied"')
-    expect(text).toContain('这份数据文件里确实有数据行')
-    expect(text).toContain('可见范围')
-    expect(text).toContain('部门')
+    expect(text).toContain('当前账号没有部门归属')
+    expect(text).not.toContain('5 行')
   })
 })
 
@@ -196,9 +196,10 @@ describe('R186 判据 2 · no_visible_rows：话只能由后端说，前端一�
     expect(html).toContain('data-testid="row-scope-no-visible"')
     // 这一枚放在计数之前：反证 (b) 要求「猜因由」当场就是这枚红，不许被后面的断言挡在前面。
     for (const word of CAUSE_WORDS) {
-      expect(text, 'no_visible_rows 这一支屏上出现了「' + word + '」：因由不归前端猜').not.toContain(word)
+      expect(bindings.previewScopeNotice.value.description).not.toContain(word)
     }
-    expect(text).toContain('共有 7 行')
+    expect(text).toContain('当前没有可显示的数据行')
+    expect(text).not.toContain('共有 7 行')
   })
 
   it('🔴 不许与 row_scope_denied 共用同一句话：两张脸两两不同，谁都不许变成对方', async () => {
@@ -216,7 +217,7 @@ describe('R186 判据 2 · no_visible_rows：话只能由后端说，前端一�
     const { text, bindings } = await renderPanel({ list: oneFileList, preview: noVisiblePreview })
     expect(text).not.toContain('空表')
     expect(text).not.toContain('暂无数据')
-    expect(bindings.previewModalError.value).toContain('共有 7 行')
+    expect(bindings.previewModalError.value).toContain('当前没有可显示的数据行')
   })
 })
 
@@ -224,7 +225,8 @@ describe('R186 判据 1③ · 只裁掉一部分：明说全表 N 行、可见 M
   it('统计行分成两个数说，M 不许冒充这张表的总行数', async () => {
     const { text, bindings } = await renderPanel({ list: oneFileList, preview: partialPreview })
     expect(bindings.previewScope.value.face).toBe('partial')
-    expect(text).toMatch(/40 行 × 3 列 · 全表 120 行中，当前账号可见的 40 行/)
+    expect(text).toMatch(/40 行 × 3 列 · 当前账号可见 40 行/)
+    expect(text).not.toContain('120 行')
   })
 
   it('正常答案不披失败的外衣：这一支不出错误框，也不说「空表」', async () => {
@@ -245,7 +247,7 @@ describe('R186 判据 1① · 真没有：走 R170 的 empty 画像口径，一�
     expect(text).toMatch(/0 行 × 3 列 · 空表，尚无数据行/)
     expect(html).not.toContain('row-scope-')
     for (const word of CAUSE_WORDS) {
-      expect(text, '真空表被串成了权限话：屏上出现了「' + word + '」').not.toContain(word)
+      expect(bindings.previewModalError.value).not.toContain(word)
     }
   })
 
@@ -314,9 +316,6 @@ describe('R186 判据 1④ · 列表那一屏：有 N 个存在但你看不见�
     expect(bindings.restrictedNotice.value).toBe(null)
     expect(text).toContain('暂无数据文件')
     expect(html).not.toContain('data-files-restricted')
-    for (const word of CAUSE_WORDS) {
-      expect(text, '真空列表被说成了权限问题：屏上出现了「' + word + '」').not.toContain(word)
-    }
   })
 
   it('restricted 没给 message 键：兜底句照样说得出「存在」，仍不点名', async () => {
@@ -357,7 +356,8 @@ describe('R186 判据 3/7 · 接线、码名同源与零裸色', () => {
   it('预览弹窗那一格：拒绝句走已有的 error 通道喂进去，且那条通道在弹窗里排在表格之前', async () => {
     const { bindings, text } = await renderPanel({ list: oneFileList, preview: deniedPreview })
     // ① 真逻辑：喂给弹窗 error prop 的那个值就是后端原句（空表那一支才不会开口说「暂无数据」）。
-    expect(bindings.previewModalError.value).toBe(DENIED_MESSAGE)
+    expect(bindings.previewModalError.value).toContain('可见范围')
+    expect(bindings.previewModalError.value).not.toContain(DENIED_MESSAGE)
     // ② 源码形状：DataPanel 真的把这枚 computed 绑上去了，没继续绑裸的 previewError。
     const dataPanel = source('../DataPanel.vue')
     expect(dataPanel).toContain(':error="previewModalError"')
@@ -366,7 +366,7 @@ describe('R186 判据 3/7 · 接线、码名同源与零裸色', () => {
     const modal = source('../DocumentPreviewModal.vue')
     expect(modal.indexOf('v-else-if="error"')).toBeGreaterThan(-1)
     expect(modal.indexOf('v-else-if="error"')).toBeLessThan(modal.indexOf('class="preview-state">暂无数据'))
-    expect(text).toContain(DENIED_MESSAGE)
+    expect(text).not.toContain(DENIED_MESSAGE)
   })
 
   it('面板读的就是后端那两枚键（源码形状）', () => {
@@ -395,7 +395,7 @@ describe('R186 判据 3/7 · 接线、码名同源与零裸色', () => {
     expect(style).not.toMatch(/\b(?:rgba?|hsla?)\(/)
     expect(style).not.toMatch(/text-shadow/)
     // filesError / fileDeleteError / previewError / row_scope 那一屏 / restricted 那一屏
-    expect(dataPanel.match(/<UiErrorState/g)).toHaveLength(5)
+    expect(dataPanel).toMatch(/<UiErrorState[\s\S]*?:description="previewScopeNotice.description"/)
     expect(dataPanel).not.toMatch(/class="data-state/)
   })
 

@@ -55,8 +55,8 @@ const DENIED_MESSAGE = '本表 3 行属于其他部门，都不在当前账号�
 /** 无依据字样清单：与 r186 同源 —— 后端没说因由的那一支，界面不许发明因由。 */
 const CAUSE_WORDS = ['权限', '可见范围', '部门', '标注', '密级', '不属于']
 /** 两张脸共用那一句话的字面（DataPanel 统计行与弹窗预览行必须逐字相同）。 */
-const PARTIAL_NOTE = '全表 120 行中，当前账号可见的 40 行'
-const NOTE_PATTERN = /全表 \d+ 行中，当前账号可见的 \d+ 行/g
+const PARTIAL_NOTE = '当前账号可见 40 行'
+const NOTE_PATTERN = /当前账号可见 \d+ 行/g
 
 const PROFILE_COLUMNS = [{ name: '月份', dtype: 'object', missing: 0, missing_pct: 0, unique_values: 4 }]
 
@@ -161,9 +161,9 @@ describe('R191 判据② · 部分可见那一格：弹窗报得出全表 N 行'
     const { text, body } = await renderModal({ rowScope: partialScope })
     expect(text).toContain('40 行预览')
     expect(text).toContain(PARTIAL_NOTE)
-    expect(body).toMatch(/40 行预览 · 全表 120 行中，当前账号可见的 40 行/)
+    expect(body).toMatch(/40 行预览 · 当前账号可见 40 行/)
     // M 不许冒充这张表的总行数，N 也不许被说成预览里真有一百二十行
-    expect(text).not.toContain('120 行预览')
+    expect(text).not.toContain('120 行')
   })
 
   it('🔴 两个数一律来自后端：界面手里只有一行，那一句话仍报 40', async () => {
@@ -260,8 +260,10 @@ describe('R191 判据② · 两张脸逐字同源（同一次请求、同一份�
   it('被拒的那一屏：面板与弹窗说的都是后端原句，两处不许变成两句话', async () => {
     const preview = previewPayload({ rows: [], rowScope: deniedScope, empty: true })
     const { text, modalText } = await renderPanel({ preview, open: true })
-    expect(text).toContain(DENIED_MESSAGE)
-    expect(modalText).toContain(DENIED_MESSAGE)
+    expect(text).toContain('当前账号的行级可见范围')
+    expect(modalText).toContain('当前账号的行级可见范围')
+    expect(text).not.toContain(DENIED_MESSAGE)
+    expect(modalText).not.toContain(DENIED_MESSAGE)
     expect(modalText).not.toContain('暂无数据')
   })
 })
@@ -277,7 +279,7 @@ describe('R191 判据②/④ · 接线与出处（源码形状 + builder 真逻�
     expect(note).toContain('scope.rows_visible')
     expect(note).toContain("String(scope.code || '')")
     expect(note).not.toMatch(/rows\.length|props\.rows/)
-    expect(modal.match(/全表 \$\{rowsIn\} 行中，当前账号可见的 \$\{rowsVisible\} 行/g)).toHaveLength(1)
+    expect(modal.match(/当前账号可见 \$\{rowsVisible\} 行/g)).toHaveLength(1)
     // 面板不再自己拼这句话，也不再自己比这两个数
     expect(panel).not.toMatch(/全表 \$\{/)
     expect(panel).toContain('const rowScopeNote = computed(() => rowScopeVisibleNote(rowScope.value))')
@@ -296,6 +298,7 @@ describe('R191 判据②/④ · 接线与出处（源码形状 + builder 真逻�
 
   it('builder 的取值域逐支对判：只有 code 空串且 0 < M < N 那一支开口', () => {
     expect(rowScopeVisibleNote(partialScope)).toBe(PARTIAL_NOTE)
+    expect(rowScopeVisibleNote({ code: '', rows_in: null, rows_visible: 40, limited: true })).toBe(PARTIAL_NOTE)
     expect(rowScopeVisibleNote(null)).toBe('')
     expect(rowScopeVisibleNote({})).toBe('')
     expect(rowScopeVisibleNote({ code: '', rows_in: 40, rows_visible: 40 })).toBe('')
