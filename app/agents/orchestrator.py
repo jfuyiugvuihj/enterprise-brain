@@ -1997,7 +1997,7 @@ def run_with_stream(
                        str((latest_document_version(name) or {}).get('version') or ''))
             documents.append({'filename': name, 'version_id': version})
         task_context = review_context(raw_question, filename,
-            previous_context if same_owner and 'metric_binding' not in data_context else {},
+            previous_context if same_owner and (preserving_previous or 'metric_binding' not in data_context) else {},
             {"version_id": getattr(dataset, "version_id", ""), "sha256": getattr(dataset, "content_sha256", "")},
             documents=documents)
         if data_context.get('alert_id'):
