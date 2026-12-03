@@ -337,7 +337,8 @@ export function closeKeyAction(event) {
 </script>
 
 <script setup>
-import { computed, nextTick, onMounted, shallowRef } from 'vue'
+import { computed, inject, nextTick, onMounted, shallowRef } from 'vue'
+import { routerKey } from 'vue-router'
 
 // 模板要用的原语必须在 <script setup> 里 import：普通 <script> 的绑定进不了 setupState，
 // 放在那里模板只会解析不到组件、静默画出一枚不认识的标签（本单实撞过一次，这条不是猜的）。
@@ -346,6 +347,7 @@ import UiEmptyState from './ui/UiEmptyState.vue'
 import UiErrorState from './ui/UiErrorState.vue'
 import UiLoadingState from './ui/UiLoadingState.vue'
 
+const router = inject(routerKey, null)
 const inbox = shallowRef(null)
 const rows = shallowRef([])
 // R385 判据②：那台缺席台账的两格派生值。初值【空】就是「还不知道」——
@@ -417,6 +419,16 @@ function closePanel() {
   if (!open.value) return
   open.value = false
   focusTarget(bellEl.value)
+}
+
+function openAlert(row) {
+  if (!router) return
+  const current = router.currentRoute.value
+  const sameAlert = current.name === 'insights' && current.query.alert === row.sourceId
+  closePanel()
+  return router.push({
+    name: 'insights', query: { alert: row.sourceId }, force: sameAlert, replace: sameAlert,
+  })
 }
 
 async function togglePanel() {
@@ -710,6 +722,13 @@ defineExpose({
             <span v-if="!row.read && !stateUnknown" class="notif__row-state">未读</span>
           </p>
           <div class="notif__row-actions">
+            <UiButton
+              v-if="row.sourceType === 'alert' && /^[1-9]\d{0,18}$/.test(row.sourceId)"
+              variant="secondary"
+              size="sm"
+              label="查看告警"
+              @click="openAlert(row)"
+            />
             <UiButton
               v-if="!row.read"
               variant="secondary"

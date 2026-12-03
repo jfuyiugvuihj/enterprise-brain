@@ -27,15 +27,15 @@
   判据与文案都在 lib/alerts.js 里单点实现，本文件只做状态编排与渲染，
   所以「失败被画成空态」这件事不可能在这里再写错一遍。
 
-  进页面只发两条 GET：巡检、规则增删与处置三动作都是写操作，一律等人工点击。
+  从通知等入口带编号进入时，直接读取单条详情。巡检、规则增删与处置仍由人工触发。
 -->
 <script>
 export default { name: 'InsightPanel' }
 </script>
 
 <script setup>
-import { computed, onMounted, ref } from 'vue'
-import { useRoute } from 'vue-router'
+import { computed, nextTick, onMounted, ref, watch } from 'vue'
+import { RouterLink, useRoute } from 'vue-router'
 import { http } from '../lib/http'
 import { useChatArtifactDownload } from '../composables/useChatArtifactDownload'
 import { loading as analysisLoading, hitl } from '../lib/sessions'
@@ -60,6 +60,7 @@ import {
   disposalOutcomeView,
   emptyRuleForm,
   faceOf,
+  fetchAlert,
   fetchAlerts,
   fetchRules,
   mapAlertRow,
@@ -75,6 +76,8 @@ import AlertPeriodComparison from './AlertPeriodComparison.vue'
 
 const emit = defineEmits(['ask'])
 const route = useRoute()
+const alertQuery = computed(() => route?.query?.alert)
+const hasAlertTarget = computed(() => alertQuery.value !== undefined)
 const analysisBusy = computed(() => analysisLoading.value || Boolean(hitl.value))
 const alertDownloads = useChatArtifactDownload()
 function analyzeAlert(item) {
@@ -97,6 +100,8 @@ function analyzeAlert(item) {
 const alerts = ref([])
 const alertsLoading = ref(true)
 const alertsFailure = ref(null)
+const alertHeading = ref(null)
+let alertReadVersion = 0
 
 const rules = ref([])
 const rulesLoading = ref(true)
@@ -167,11 +172,15 @@ function countText(face, rows) {
 }
 
 const summary = computed(() => [
-  { label: '最近告警', value: countText(alertsFace.value, alerts.value) },
+  { label: hasAlertTarget.value ? '当前告警' : '最近告警', value: countText(alertsFace.value, alerts.value) },
   { label: '告警规则', value: countText(rulesFace.value, rules.value) },
 ])
 
 async function loadAlerts() {
+  const version = ++alertReadVersion
+  const alertId = alertQuery.value
+  const focused = hasAlertTarget.value
+  const failedTitle = focused ? '无法查看这条告警' : '告警列表没能读出来'
   alertsLoading.value = true
   alertsFailure.value = null
   // 一次列表读取＝一块新账本：上一轮的待确认、草稿与回执都不再作数，留着只会指错行。
@@ -183,20 +192,33 @@ async function loadAlerts() {
   actionReceipt.value = null
   actionFailure.value = null
   try {
-    const rows = await fetchAlerts()
+    if (focused && (typeof alertId !== 'string' || !/^[1-9]\d{0,18}$/.test(alertId))) {
+      alertsFailure.value = {
+        face: 'error', title: failedTitle,
+        description: '链接里的告警编号无效，请从通知或异常记录重新打开。',
+      }
+      return
+    }
+    const row = focused ? await fetchAlert(alertId) : null
+    const rows = focused ? row && [row] : await fetchAlerts()
+    if (version !== alertReadVersion) return
     if (rows === null) {
-      alertsFailure.value = shapeFailureView('告警列表没能读出来')
+      alertsFailure.value = shapeFailureView(failedTitle)
       return
     }
     alerts.value = rows.map(mapAlertRow)
   } catch (err) {
-    alertsFailure.value = readFailureView(err, {
-      deniedTitle: '这个账号没有查看告警的权限',
-      failedTitle: '告警列表没能读出来',
-    })
+    if (version === alertReadVersion) {
+      alertsFailure.value = readFailureView(err, {
+        deniedTitle: '这个账号没有查看告警的权限',
+        failedTitle,
+      })
+    }
   } finally {
-    alerts.value = alertsFailure.value ? [] : alerts.value
-    alertsLoading.value = false
+    if (version === alertReadVersion) {
+      alerts.value = alertsFailure.value ? [] : alerts.value
+      alertsLoading.value = false
+    }
   }
 }
 
@@ -421,6 +443,7 @@ async function runDisposal(item, action) {
   // 最后一道闸：这一格根本出发不了这枚动作（状态词认不下、已经是终态、后端那一格只从别处出发），
   // 就不发这发注定被 409 拒掉的 POST。为什么点不动，屏上由 rowActionNote 那句话说给客户听。
   if (!Array.isArray(item.actions) || item.actions.indexOf(action) < 0) return
+  const target = alertQuery.value
   const detail = action === 'assign' ? String(assignDrafts.value[item.id] || '').trim()
     : action === 'close' && pendingCloseId.value === item.id ? closeNote.value : ''
   disposing.value = action + ':' + item.id
@@ -437,17 +460,18 @@ async function runDisposal(item, action) {
     failure = { id: item.id, action, message: item.message, ...disposalFailureView(err, action) }
   }
   disposing.value = ''
+  if (alertQuery.value !== target) return
   // 顺序要紧：loadAlerts() 一进去就把上一轮的回执与失败条擦了，所以必须先重读、再把这一发的话
   // 留在屏上。反过来写的后果是 404 / 409 点完像什么都没发生——那张脸被自己的重读顶掉了。
   if (failure) {
     // 404 与 409 说的是「屏上这一版已经不作数」：先重读，别拿旧的一格继续点。
-    if (failure.reload) await loadAlerts()
-    actionFailure.value = failure
+    if (failure.reload || (hasAlertTarget.value && ['denied', 'unauthorized'].includes(failure.face))) await loadAlerts()
+    if (alertQuery.value === target && (!hasAlertTarget.value || !alertsFailure.value)) actionFailure.value = failure
     return
   }
   if (receipt === 'invalid') {
     await loadAlerts()
-    actionFailure.value = { id: item.id, action, message: item.message, ...INVALID_ID_FAILURE }
+    if (alertQuery.value === target) actionFailure.value = { id: item.id, action, message: item.message, ...INVALID_ID_FAILURE }
     return
   }
   if (serverRow) {
@@ -459,9 +483,10 @@ async function runDisposal(item, action) {
     }
   }
   await loadAlerts()
+  if (alertQuery.value !== target) return
   if (alertsFailure.value) {
     // 写成了却读不回来：仍是降级那张脸，不宣布成功，也不说这一条没有了。
-    actionReceipt.value = { id: item.id, message: item.message, ...DISPOSED_BUT_UNREADABLE }
+    actionReceipt.value = { id: item.id, message: hasAlertTarget.value ? '' : item.message, ...DISPOSED_BUT_UNREADABLE }
     return
   }
   const readBack = alerts.value.find(row => row.id === item.id) || serverRow
@@ -533,9 +558,19 @@ function alertNextStep(item) {
   return alertOwner(item) ? '请负责人确认并核对明细。' : '请确认提醒，或指派负责人核对明细。'
 }
 
+function focusAlertHeading() {
+  if (hasAlertTarget.value) nextTick(() => alertHeading.value?.focus())
+}
+
 onMounted(() => {
   loadAll()
   loadRuleDataFiles()
+  focusAlertHeading()
+})
+watch(() => route?.query, (query, previous) => {
+  if (route?.name !== 'insights' || (query?.alert === undefined && previous?.alert === undefined)) return
+  loadAlerts()
+  focusAlertHeading()
 })
 </script>
 
@@ -556,7 +591,10 @@ onMounted(() => {
     <div class="panel-grid">
       <section class="panel-card" data-testid="alerts-card" :data-face="alertsFace">
         <div class="section-head">
-          <h4>异常记录</h4>
+          <h4 ref="alertHeading" tabindex="-1">{{ hasAlertTarget ? '告警详情' : '异常记录' }}</h4>
+          <RouterLink v-if="hasAlertTarget" :to="{ name: 'insights' }" class="ui-button ui-button--ghost ui-button--sm">
+            返回异常记录
+          </RouterLink>
           <UiButton
             size="sm"
             variant="ghost"
@@ -567,7 +605,7 @@ onMounted(() => {
           />
         </div>
 
-        <UiLoadingState v-if="alertsFace === 'loading'" label="正在读取告警列表..." dense />
+        <UiLoadingState v-if="alertsFace === 'loading'" :label="hasAlertTarget ? '正在读取告警详情...' : '正在读取告警列表...'" dense />
         <UiErrorState
           v-else-if="alertsFailure"
           :title="alertsFailure.title"
@@ -586,7 +624,7 @@ onMounted(() => {
           dense
         />
         <div v-else class="record-list" data-testid="alert-rows">
-          <article v-for="item in alerts" :key="item.id" class="record-item" :class="{ 'record-item--selected': String(route?.query?.alert || '') === item.id }" :data-alert-id="item.id">
+          <article v-for="item in alerts" :key="item.id" class="record-item" :class="{ 'record-item--selected': hasAlertTarget }" :data-alert-id="item.id">
             <div class="record-body">
               <strong>{{ item.message }}</strong>
               <div class="alert-summary" data-testid="alert-summary">

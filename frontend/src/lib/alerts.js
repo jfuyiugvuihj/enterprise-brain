@@ -511,6 +511,12 @@ export async function fetchAlerts(client = http) {
   return listRows(response && response.data, 'alerts')
 }
 
+export async function fetchAlert(alertId, client = http) {
+  const response = await client.get(ALERTS_PATH + '/' + encodeURIComponent(alertId))
+  const row = response?.data?.alert
+  return row && idText(row.id) === alertId ? row : null
+}
+
 export async function fetchRules(client = http) {
   const response = await client.get(RULES_PATH)
   return listRows(response && response.data, 'rules')
