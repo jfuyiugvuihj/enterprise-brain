@@ -110,7 +110,8 @@ def test_preview_hides_foreign_and_blank_rows_for_an_authorized_viewer(monkeypat
     assert OWN_TOKEN in payload, "本人部门的行被误删：绿就成了空转"
     assert FOREIGN_TOKEN not in payload, "反证①：别部门的行仍从预览泄漏"
     assert BLANK_TOKEN not in payload, "反证①：空部门的行没按 fail-closed 藏起来"
-    assert body["row_scope"]["rows_in"] == 3
+    assert body["row_scope"]["rows_in"] is None
+    assert body["row_scope"]["limited"] is True
     assert body["row_scope"]["rows_visible"] == 1
     assert body["row_scope"]["code"] == "", "有部分可见行时不该报成整体拒绝"
 
@@ -123,7 +124,8 @@ def test_preview_that_hides_every_row_says_rows_exist_but_denied(monkeypatch, tm
     body = client.get("/api/v1/data-files/consolidated.csv/preview").json()
     assert body["rows"] == []
     assert body["row_scope"]["code"] == "row_scope_denied", "有但不能看被退回了空列表"
-    assert body["row_scope"]["rows_in"] > 0
+    assert body["row_scope"]["rows_in"] is None
+    assert body["row_scope"]["limited"] is True
     assert body["row_scope"]["rows_visible"] == 0
     assert "可见范围" in body["row_scope"]["message"]
     assert FOREIGN_TOKEN not in json.dumps(body, ensure_ascii=False, default=str)
@@ -332,7 +334,8 @@ def test_preview_without_any_principal_fails_closed(monkeypatch, tmp_path):
     body = asyncio.run(data.preview_data_file("noprincipal.csv", request=None, response=Response()))
 
     assert body["row_scope"]["code"] == data.ROW_SCOPE_DENIED, body["row_scope"]
-    assert body["row_scope"]["rows_in"] == 2
+    assert body["row_scope"]["rows_in"] is None
+    assert body["row_scope"]["limited"] is True
     assert body["row_scope"]["rows_visible"] == 0
     assert FOREIGN_TOKEN not in json.dumps(body, ensure_ascii=False, default=str)
 

@@ -344,16 +344,16 @@ def test_the_message_key_exists_precisely_when_the_code_says_denied():
         assert ("message" in status) == (status["code"] == data.ROW_SCOPE_DENIED), (
             f"{name}: message 的有无与 code 脱钩了，契约那句「同一条件下才挂」当场是假话 {status}"
         )
-        assert status["rows_in"] == scope_info["rows_in"]
+        limited = scope_info["rows_visible"] < scope_info["rows_in"]
+        assert status["limited"] is limited
+        assert status["rows_in"] == (None if limited else scope_info["rows_in"])
         assert status["rows_visible"] == scope_info["rows_visible"]
         if status["code"] == data.NO_VISIBLE_ROWS:
             assert "message" not in status, f"{name}: 后端故意沉默的那一支又被人塞回了因由"
         if name in ("empty_table", "partial", "all_visible"):
             assert status["code"] == "", f"{name}: 真空表/部分可见/全部可见被冒充成行级拒绝"
         if name == "partial":
-            assert 0 < status["rows_visible"] < status["rows_in"], (
-                "契约那句「rows_in > rows_visible > 0 仍是正常答案」失去事实依据"
-            )
+            assert status["rows_visible"] > 0 and status["rows_in"] is None
 
 
 # ==================== ④ 端点与字段归属：路径现算，不许写错格子 ====================

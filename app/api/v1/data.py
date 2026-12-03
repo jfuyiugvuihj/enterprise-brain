@@ -394,6 +394,7 @@ def _row_scope_status(scope_info: dict) -> dict:
 
     rows_in = int(scope_info.get("rows_in") or 0)
     rows_visible = int(scope_info.get("rows_visible") or 0)
+    limited = rows_visible < rows_in
     # Only a frame that came back with nothing left is this layer's to explain; a
     # partially visible frame is a normal answer and an empty table is R170's.
     cleared = rows_in > 0 and rows_visible == 0
@@ -402,8 +403,9 @@ def _row_scope_status(scope_info: dict) -> dict:
     status = {
         "code": code,
         "reason_code": str(scope_info.get("reason_code") or ""),
-        "rows_in": rows_in,
+        "rows_in": None if limited else rows_in,
         "rows_visible": rows_visible,
+        "limited": limited,
     }
     if message:
         status["message"] = message

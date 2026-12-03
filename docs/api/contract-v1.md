@@ -834,8 +834,9 @@ counts are equal or only part of the frame is visible and `code` stays the empty
   "row_scope": {
     "code": "",
     "reason_code": "department_scope",
-    "rows_in": 120,
-    "rows_visible": 40
+    "rows_in": null,
+    "rows_visible": 40,
+    "limited": true
   }
 }
 ```
@@ -844,8 +845,9 @@ counts are equal or only part of the frame is visible and `code` stays the empty
 | --- | --- | --- |
 | `code` | string | the row layer's own verdict; see the value domain below |
 | `reason_code` | string | `app/common/rbac.py` row-scope reason passed through verbatim - **not** a contract enum, consumers must branch on `code` |
-| `rows_in` | int | rows in the frame before row-level filtering |
+| `rows_in` | int or null | rows in the frame when all rows are visible, otherwise null |
 | `rows_visible` | int | rows the caller may see, i.e. the rows the rest of this body describes |
+| `limited` | bool | whether row-level filtering omitted any rows |
 | `message` | string | optional; present only when the row layer has something to say (see below) |
 
 `row_scope.code` value domain: row_scope_denied | no_visible_rows | ""
@@ -871,9 +873,10 @@ only. Example, with the shape the route actually returns:
   "row_scope": {
     "code": "row_scope_denied",
     "reason_code": "department_scope",
-    "rows_in": 3,
+    "rows_in": null,
     "rows_visible": 0,
-    "message": "本表 3 行属于其他部门，都不在当前账号（部门「财务」）的可见范围内"
+    "limited": true,
+    "message": "本表存在属于其他部门的数据，不在当前账号（部门「财务」）的可见范围内"
   }
 }
 ```
@@ -883,9 +886,8 @@ either stay silent or state only facts this body already carries (`rows_in`, `ro
 must not reuse the `row_scope_denied` sentence, and must not introduce permission, visibility or
 department wording of their own.
 
-`rows_in > rows_visible > 0` keeps `code: ""` - it is a normal answer, not a refusal - but the two
-counts differ, and a consumer that prints `rows_visible` as the size of the table is lying about
-the table. Say both numbers.
+When `limited` is true and `rows_visible` is positive, `code` stays empty. Display the visible
+row count and describe it as the current account's view.
 
 A refusal at this layer is audited (`record_audit(... "denied" ...)` with subject, dataset id and
 verdict only) while the body stays free of row contents, column names, and any other account's

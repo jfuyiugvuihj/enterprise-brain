@@ -140,8 +140,9 @@ class TestQueryDataPermissionTerminal:
 
         answer = _query_data("各部门金额合计", _config(role="staff", department="sales"))
 
-        assert "1 行未标注部门" in answer, answer
-        assert "1 行属于其他部门" in answer, answer
+        assert "未标注部门" in answer, answer
+        assert "属于其他部门" in answer, answer
+        assert not re.search(r"\d+\s*[行条]", answer), answer
 
     def test_an_account_without_a_department_is_not_told_to_rephrase(self, tmp_path, monkeypatch):
         _files(monkeypatch, tmp_path, ("sales.csv", MIXED_CSV))
@@ -151,6 +152,7 @@ class TestQueryDataPermissionTerminal:
         assert not _blamed(answer), answer
         assert "没有部门归属" in answer, answer
         assert "属于其他部门" not in answer, answer
+        assert not re.search(r"\d+\s*[行条]", answer), answer
 
     def test_the_permission_terminal_carries_no_bare_code_name(self, tmp_path, monkeypatch):
         """R16 那条政策对后端同样成立：用户可见文案里不许夹裸码名。"""
@@ -412,15 +414,14 @@ class TestLegacyOpenDepartmentScope:
     def _legacy(self, monkeypatch):
         monkeypatch.setenv(rbac.ROW_DEPARTMENT_SCOPE_ENV, rbac.ROW_DEPARTMENT_SCOPE_LEGACY)
 
-    def test_it_names_hidden_foreign_rows_and_marks_the_fallback(self, tmp_path, monkeypatch):
+    def test_it_explains_hidden_rows_without_the_count_in_legacy_mode(self, tmp_path, monkeypatch):
         self._legacy(monkeypatch)
         _files(monkeypatch, tmp_path, ("sales.csv", FOREIGN_ONLY_CSV))
 
         answer = _analyze_data("金额合计", _config(role="staff", department="sales"))
 
         assert "属于其他部门" in answer, answer
-        assert "1 行" in answer, answer
-        assert "放宽档" in answer, answer
+        assert not re.search(r"\d+\s*[行条]", answer), answer
 
     def test_it_keeps_blank_department_rows_visible(self, tmp_path, monkeypatch):
         """回退档下空部门行是可见的 ⇒ 根本不该出现「没有可见数据行」这类断言。"""

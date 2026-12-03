@@ -344,6 +344,21 @@ def test_the_readback_partition_is_the_same_scope_allows(history, case, override
     assert withheld == len(catalog) - len(visible_through_exit)
 
 
+def test_known_legacy_hidden_row_count_is_not_replayed(history):
+    from app.agents.contracts import Principal
+
+    principal = Principal.from_user(_keeper_row())
+    messages = [
+        {"role": "assistant", "content": "其他部门：5行记录，但不在当前账号的可见范围内。", "steps": []},
+        {"role": "assistant", "content": "当前授权范围内纳入 5 行记录，合计 200 元。", "steps": []},
+    ]
+    readout, withheld = history._history_scope_face(messages, principal, "r295-matrix")
+    assert withheld == 1
+    assert readout[0]["answer_withheld"]
+    assert "5行" not in readout[0]["content"]
+    assert readout[1] == messages[1]
+
+
 def test_the_readback_never_derives_a_scope_rule_of_its_own(history):
     """判据②反面钉：回读这一段只许问闸门，不许自己认部门、密级与档位。"""
     import inspect

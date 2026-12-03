@@ -1782,25 +1782,25 @@ def _row_scope_reason(info: dict | None) -> str:
     foreign = max(0, department_hidden - blank - accountless)
 
     if reason == "authorization_unavailable":
-        return f"当前账号没有部门归属，本表 {rows_in} 行全部不可见"
+        return "当前账号没有部门归属，当前可见范围内没有数据行"
     if reason == "department_scope":
         bits = []
         if blank:
-            bits.append(f"{blank} 行未标注部门")
+            bits.append("未标注部门的数据")
         if foreign:
-            bits.append(f"{foreign} 行属于其他部门")
+            bits.append("属于其他部门的数据")
         if not bits:
             # 部门维度一行都没藏过：这帧是被别的维度清空的，本单不许对它下结论。
             return ""
         account_department = str(info.get("account_department") or "")
         who = f"（部门「{account_department}」）" if account_department else ""
         all_marker = "都" if len(bits) > 1 else ""
-        return f"本表 {'、'.join(bits)}，{all_marker}不在当前账号{who}的可见范围内"
+        return f"本表存在{'、'.join(bits)}，{all_marker}不在当前账号{who}的可见范围内"
     if reason == "legacy_open_department_scope":
         hidden = foreign or department_hidden
         if not hidden:
             return ""
-        return f"本表 {hidden} 行属于其他部门，不在当前账号的可见范围内（行级口径已回退为放宽档）"
+        return "本表存在属于其他部门的数据，不在当前账号的可见范围内"
     return ""
 
 

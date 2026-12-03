@@ -3320,7 +3320,9 @@ async def ask(request: AskRequest, http_request: FastAPIRequest = None):
     manifest = _cached_source_manifest(rewritten_msg, answer_scope) if cached else None
     if cached and manifest and not _current_document_sources_allowed(manifest.values(), request_principal):
         cached = None
-    if cached and not _answer_body(cached):
+    if cached and (
+        not _answer_body(cached) or _legacy_hidden_row_totals(cached, request_principal)
+    ):
         # R439：缓存里躺着一句只剩内部交接标记的条目——改前的树真产过（run9 的 data-09 交回
         # 15 个字，收尾把那句当终答写进了 ``cache_answer``），后来说不出这句话从哪来。
         # 一律按未命中处理：宁肯重算一遍再走具名结局，也不许把编排层的中转文字顶着
@@ -4919,6 +4921,18 @@ def _current_document_sources_allowed(sources, principal) -> bool:
                and scope.allows(row) for source in sources)
 
 
+def _legacy_hidden_row_totals(content, principal) -> bool:
+    if is_administrator(principal):
+        return False
+    text = str(content or "")
+    # Recognize the old tool templates and their recorded summary form.
+    return bool(re.search(
+        r"本表\s*\d+\s*行(?:全部不可见|未标注部门|属于其他部门)"
+        r"|其他部门\s*[：:]\s*\d+\s*[行条][^\n]{0,70}(?:不可见|可见范围)",
+        text,
+    ))
+
+
 def _history_scope_face(messages, principal, session_id: str) -> tuple[list[dict], int]:
     """回读时把每一轮重新过一遍检索闸门（app/rag/filters.py 的 ``scope.allows``）。
 
@@ -4969,17 +4983,20 @@ def _history_scope_face(messages, principal, session_id: str) -> tuple[list[dict
                                 str(row.get("content") or ""), re.I))
         missing_source = row.get("role") == "assistant" and any(
             not any(item.get("filename") == name for item in catalog) for name in named)
-        if not blocked and not missing_source and not (data_denied and row.get("role") == "assistant"):
+        protected_data = row.get("role") == "assistant" and (
+            data_denied or _legacy_hidden_row_totals(row.get("content"), principal)
+        )
+        if not blocked and not missing_source and not protected_data:
             readout.append(row)
             continue
-        reason = "source_scope_denied" if data_denied or missing_source else scope_code or str(scope.refusal_code(blocked[0]) or "permission_denied")
+        reason = "source_scope_denied" if protected_data or missing_source else scope_code or str(scope.refusal_code(blocked[0]) or "permission_denied")
         withheld += 1
         record_audit(principal, ACTION_VIEW, "denied", session_id, reason)
         readout.append(
             {
                 "role": row.get("role"),
                 "created_at": row.get("created_at"),
-                "steps": [] if data_denied else [
+                "steps": [] if protected_data else [
                     {key: step[key] for key in ("tool", "label", "status", "elapsed") if key in step}
                     for step in row.get("steps") or [] if isinstance(step, dict)
                 ],
