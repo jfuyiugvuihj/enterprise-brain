@@ -1477,7 +1477,10 @@ def _rewrite_followup(session_id: str, user_msg: str, config: Any = None) -> str
     records nothing stays the only gate, so an un-armed call leaves the segment honestly
     missing instead of inventing a duration for it.
     """
-    if not _is_followup(user_msg):
+    from app.agents.policy_deadlines import expense_date_question, expense_date_reply
+
+    occurrence = expense_date_reply(user_msg)
+    if occurrence is None and not _is_followup(user_msg):
         return user_msg
 
     from app.trace.spans import current_turn_identity, stage_account
@@ -1495,6 +1498,11 @@ def _rewrite_followup(session_id: str, user_msg: str, config: Any = None) -> str
             return user_msg
 
         previous_user_msg = prev_user[-1]
+        if occurrence is not None:
+            asks_deadline, previous_date = expense_date_question(previous_user_msg)
+            if asks_deadline and previous_date is None:
+                return f"{previous_user_msg}\n这笔费用发生在{occurrence.isoformat()}。"
+            return user_msg
         try:
             prompt = f"""把追问改写为完整独立问题。结合上文语境。
 

@@ -1,0 +1,47 @@
+from datetime import date
+
+from langchain_core.messages import HumanMessage
+
+from app.agents.policy_deadlines import expense_date_question, expense_date_reply, expense_deadline_answer
+from app.agents.task_review import turn_clarification
+
+
+def test_reimbursement_week_is_not_substituted_with_today():
+    question = "以2026年11月12日为今天。我上周出差，最晚哪天交报销材料？"
+    intent, event = expense_date_question(question)
+    assert intent and event is None
+    assert "具体发生日期" in turn_clarification({"messages": [HumanMessage(content=question)]})
+
+
+def test_event_date_uses_occurrence_not_reference_date():
+    intent, event = expense_date_question(
+        "今天是2026年11月12日，我的出差费用发生在2026年11月6日，最晚几天内提交？"
+    )
+    assert intent and event == date(2026, 11, 6)
+    assert expense_date_question("按月汇总出差费用金额")[0] is False
+    assert expense_date_question("费用发生后几个工作日内提交原始凭证？")[0] is False
+    assert expense_date_reply("2026年11月6日。") == date(2026, 11, 6)
+    assert expense_date_reply("截至2026年11月6日的费用都有哪些？") is None
+
+
+def test_natural_day_deadline_cites_the_selected_clause_and_version():
+    answer = expense_deadline_answer(date(2026, 11, 6), [{
+        "source_name": "差旅制度.txt",
+        "version_id": "1",
+        "excerpt": "差旅报销材料须在费用发生后7个自然日内提交。",
+    }])
+    assert "2026年11月13日" in answer
+    assert "第 1 版" in answer
+    assert "差旅报销材料须在费用发生后7个自然日内提交" in answer
+
+
+def test_ambiguous_clause_or_working_day_calendar_does_not_supply_a_date():
+    working_days = {
+        "source_name": "差旅制度.txt",
+        "version_id": "1",
+        "excerpt": "差旅报销材料须在费用发生后7个工作日内提交。",
+    }
+    assert "工作日历" in expense_deadline_answer(date(2026, 11, 6), [working_days])
+    assert "2026年11月13日" not in expense_deadline_answer(date(2026, 11, 6), [working_days])
+    conflict = {**working_days, "version_id": "2"}
+    assert "无法确认" in expense_deadline_answer(date(2026, 11, 6), [working_days, conflict])

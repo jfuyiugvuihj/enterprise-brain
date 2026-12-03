@@ -83,8 +83,25 @@ def is_plain_weekly_sales_report(question: str) -> bool:
     ))
 
 
+def group_label_order(question: str) -> tuple[str, tuple[str, bool] | None]:
+    """Separate a display order on an existing grouping from the calculation."""
+    match = re.search(
+        r"(?<=[。；;\n])\s*表格\s*(?:请\s*)?按\s*([^\W]+?)\s*(升序|降序)?\s*排序"
+        r"(?=\s*(?:[。！？；;\n.!]|$))",
+        question,
+    )
+    if not match:
+        return question, None
+    groups = re.findall(r"按\s*([^\W]+?)\s*(?:分组|汇总|合计|统计)", question[:match.start()])
+    for group in groups:
+        if match[1] in (group, f"{group}名称"):
+            return question[:match.start()] + question[match.end():], (group, match[2] == "降序")
+    return question, None
+
+
 def requires_query_calculation(question: str) -> bool:
     intent, _ = output_constraints(question)
+    intent, _ = group_label_order(intent)
     return bool(re.search(r'同比|环比|预算|预测|SQL|相关性|中位|标准差|方差|分位|去重|唯一|排序|降序|升序|排名|排行|前\s*[\d一二三四五六七八九十]+', intent, re.I))
 
 
@@ -154,6 +171,12 @@ def turn_clarification(state: dict) -> str:
         return ''
     question = context.get('analysis_question') or context.get('query') or latest
     items = question_items(question)
+    if not items and not state.get('data_filename'):
+        from app.agents.policy_deadlines import EXPENSE_DATE_REQUIRED, expense_date_question
+
+        asks_deadline, occurrence = expense_date_question(question)
+        if asks_deadline and occurrence is None:
+            return EXPENSE_DATE_REQUIRED
     mode = report_delivery(context.get('execution_question') or latest)
     if not mode and latest != question and not output_constraints(latest)[1]:
         mode = report_delivery(question)

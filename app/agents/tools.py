@@ -2951,6 +2951,9 @@ def _report_data_facts(filename: str, df, question: str, *, version_id: str = ""
 
 def _verified_data_answer(facts: list[dict], *, question: str = "", include_groups: bool = True) -> str:
     """Present calculated table facts without model-written units or artifact claims."""
+    from app.agents.task_review import group_label_order
+
+    _, order = group_label_order(question)
     parts = []
     for source in facts:
         if source.get('metric_result'):
@@ -2997,6 +3000,8 @@ def _verified_data_answer(facts: list[dict], *, question: str = "", include_grou
             if metric["groups"] and include_groups:
                 mean_groups = bool(re.search(r'平均|均值',question) and not re.search(r'合计|总计|总额|求和|汇总',question))
                 groups = metric.get('group_means',[]) if mean_groups else metric['groups']
+                if order is not None and order[0] == metric["dimension"]:
+                    groups = sorted(groups, key=lambda group: group[0], reverse=order[1])
                 parts.append(f"| {metric['dimension']} | {_column_with_unit(metric['column'], metric['unit'])}{'平均值' if mean_groups else '合计'} |\n| --- | ---: |\n"
                     + "\n".join(f"| {label} | {value:,.2f} |" for label, value in groups))
                 if len(metric["groups"]) == 1:
