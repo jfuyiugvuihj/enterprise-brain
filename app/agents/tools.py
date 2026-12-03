@@ -1665,6 +1665,10 @@ def search_docs(query: str, config: RunnableConfig) -> str:
             span.finish("rejected", error_code="permission_denied")
             return access_error
 
+        if not requested_documents_valid(task, principal):
+            span.finish('rejected', error_code='validation_error')
+            return '指定制度版本在检索期间发生变化，请重新核对制度版本。'
+
         if not docs:
             span.finish("empty", summary={"hit_count": 0, "rewrite_count": len(rewrites or [])})
             return f"未找到与'{query}'相关的文档信息。建议尝试以下改写角度的关键词：{', '.join(rewrites[:3])}"

@@ -925,6 +925,28 @@ const weeklyDraftCard = ref(null)
 const activeWeeklyDraft = computed(() => reuseDraft.value?.session_id === activeId.value
   && reuseDraft.value.filename === activeDataFilename.value ? reuseDraft.value.week : null)
 
+function chooseWeeklyDocuments(versions) {
+  const week = activeWeeklyDraft.value
+  if (!week) return
+  reuseDraft.value = { ...reuseDraft.value, week: { ...week, documentVersions: versions } }
+  referenceDocuments.value = Object.keys(versions)
+  syncActive()
+}
+
+async function previewWeeklyDocument(document) {
+  const sessionId = activeId.value
+  const opened = { filename: document.filename, weeklySession: sessionId }
+  await openSourcePreview(opened)
+}
+
+function useWeeklyPreview() {
+  const week = activeWeeklyDraft.value
+  if (!week || preview.weeklySession !== activeId.value || !preview.version || preview.loading || preview.error) return
+  chooseWeeklyDocuments({ ...week.documentVersions, [preview.filename]: preview.version })
+  closeSourcePreview()
+  weeklyDraftCard.value?.focus({ preventScroll: true })
+}
+
 function selectReportWeek(event) {
   const week = activeWeeklyDraft.value
   if (!week) return
@@ -976,7 +998,7 @@ async function reuseAnalysis(record, weekly = false) {
         }
       }))
       draft.week = { ...update, period, originalQuestion: draft.question,
-        oldVersion: record.dataset_version_id, documents }
+        oldVersion: record.dataset_version_id, documents, documentVersions: documents.length ? null : {} }
       draft.question = update.question
     }
     if (loading.value || hitl.value || input.value.trim() || activeId.value !== originalSession
@@ -1203,9 +1225,14 @@ function streamTick() {
 async function send(dataFilename = activeDataFilename.value) {
   const draft = input.value.trim()
   if (!draft || loading.value) return
+  if (activeWeeklyDraft.value?.documentVersions === null) {
+    reuseStatus.value = '请先选用查阅过的制度，或选择本次只分析数据。'
+    weeklyDraftCard.value?.focus()
+    return
+  }
   const sessionId = activeId.value
   const lane = selectedLane.value
-  const text = lane === 'report' || dataFilename
+  let text = lane === 'report' || dataFilename
     ? documentQuestion(draft, []) : documentQuestion(draft, referenceDocuments.value)
   if (hitl.value) {
     note('请先处理待确认动作，再发起新一轮提问。', 'warn')
@@ -1217,6 +1244,12 @@ async function send(dataFilename = activeDataFilename.value) {
   const bindingForSend = metricBinding.value?.session_id === activeId.value
     && metricBinding.value?.filename === dataFilename
     ? metricBinding.value : null
+  const documentVersions = reusePin?.week?.documentVersions ?? reusePin?.documentVersions
+  const selectedDocuments = documentVersions ? Object.keys(documentVersions) : [...referenceDocuments.value]
+  const weeklyDataOnly = Boolean(documentVersions && !selectedDocuments.length)
+  if (reusePin?.week && selectedDocuments.length) {
+    text += '\n核对所选制度中适用于本期的条款与适用条件，引用原文。依据不足时请说明。'
+  }
   reuseDraft.value = null
 
   messages.value.push({ role: 'user', content: text, sources: null, taskOrigin: effectiveOrigin.value })
@@ -1228,8 +1261,9 @@ async function send(dataFilename = activeDataFilename.value) {
   // 问的是哪张表」。这是界面的发依据，不是后端的用表读数（那枚字段今天线上没有）。
   messages.value.push({
     role: 'assistant', content: '', steps: [], sources: null, mid: genId(), dataFilename: dataFilename || '',
-    documentFilenames: [...referenceDocuments.value],
-    ...(reusePin?.week ? { weeklyReport: { start: reusePin.week.start, version_id: reusePin.version_id, metric: bindingForSend } } : {}),
+    documentFilenames: selectedDocuments,
+    ...(reusePin?.week ? { weeklyReport: { start: reusePin.week.start, version_id: reusePin.version_id,
+      metric: bindingForSend, documentVersions } } : {}),
   })
   repaint()
   const aiMsg = messages.value[messages.value.length - 1]
@@ -1258,7 +1292,8 @@ async function send(dataFilename = activeDataFilename.value) {
         ...(bindingForSend?.explicit ? { metric_definition_id: bindingForSend.definition_id || '' } : {}),
         ...(bindingForSend?.explicit && bindingForSend.definition_id && bindingForSend.expected_sha256
           ? { expected_metric_binding_sha256: bindingForSend.expected_sha256 } : {}),
-        document_filenames: [...referenceDocuments.value],
+        document_filenames: selectedDocuments,
+        ...(documentVersions ? { expected_document_versions: documentVersions, weekly_data_only: weeklyDataOnly } : {}),
         ...(effectiveOrigin.value?.kind === 'alert' && effectiveOrigin.value.versionId ? {
           alert_id: Number(effectiveOrigin.value.id), alert_version_id: effectiveOrigin.value.versionId,
         } : {}),
@@ -1268,6 +1303,22 @@ async function send(dataFilename = activeDataFilename.value) {
       }),
     })
 
+    if (reusePin?.week && [403, 404, 409].includes(response.status)) {
+      const problem = await response.clone().json().catch(() => ({}))
+      if (problem.detail === 'document_version_changed' || (documentVersions && [403, 404].includes(response.status))) {
+        aiMsg.content = '本轮未开始。请重新查看制度版本或检查资料权限。'
+        aiMsg.weeklyReport = null
+        input.value = draft
+        reuseDraft.value = documentVersions && Object.keys(documentVersions).length
+          ? { ...reusePin, week: { ...reusePin.week, documentVersions: null } } : reusePin
+        referenceDocuments.value = []
+        reuseStatus.value = aiMsg.content
+        note(aiMsg.content, 'warn')
+        repaint()
+        syncActive()
+        return
+      }
+    }
     if ((reusePin || bindingForSend?.explicit) && [400, 409].includes(response.status)) {
       const problem = await response.clone().json().catch(() => ({}))
       const detail = problem?.detail
@@ -1656,6 +1707,8 @@ const preview = reactive({
   kind: 'text',
   text: '',
   blobUrl: '',
+  version: '',
+  weeklySession: '',
   error: '',
   loading: false,
   truncated: false,
@@ -1894,12 +1947,13 @@ async function requestContextReport() {
   const weeklyData = week && filename && !referenceDocuments.value.length
   input.value = weeklyData ? `${question}\n导出一份 PDF，标题是「经营周报 ${week.start}」，不生成图表。` : [
     '请将以下已完成的分析原文排版导出为 PDF 报告。仅使用提供的分析内容，保留原有计算结果、范围、引用和限制；不要重新分析数据、查询其他文档或添加未提供的业务结论。',
+    ...(week ? [`标题是「经营周报 ${week.start}」`] : []),
     `分析问题：${question}`,
     filename ? `实际使用的数据文件：${filename}` : '数据文件：以分析原文记载为准；未记载的资料不要补写。',
     '分析原文开始：', turn.msg.content, '分析原文结束。',
   ].join('\n\n')
-  if (weeklyData) {
-    reuseDraft.value = { filename, session_id: activeId.value, version_id: week.version_id }
+  if (week && filename) {
+    reuseDraft.value = { filename, session_id: activeId.value, version_id: week.version_id, documentVersions: week.documentVersions }
     metricBinding.value = week.metric ? { ...week.metric, explicit: true } : null
   }
   chooseLane('report')
@@ -1910,7 +1964,7 @@ async function requestContextReport() {
     input.value = draft
     chooseLane(lane)
     activeDataFilename.value = selectedData
-    if (weeklyData) metricBinding.value = selectedMetric
+    if (week && filename) metricBinding.value = selectedMetric
     referenceDocuments.value = selectedDocuments
     syncActive()
   }
@@ -2443,40 +2497,56 @@ async function checkCacheStaleness(key, msg) {
 }
 
 /** 出处卡片上的「看原文」：复用既有预览弹窗组件（只 import，不改它一行）。 */
+let sourcePreviewRequest = 0
+
 async function openSourcePreview(row) {
   const filename = typeof row?.filename === 'string' ? row.filename.trim() : ''
   if (!filename) return
+  const request = ++sourcePreviewRequest
   if (preview.blobUrl) {
     URL.revokeObjectURL(preview.blobUrl)
     preview.blobUrl = ''
   }
   preview.open = true
   preview.filename = filename
+  preview.version = ''
+  preview.weeklySession = row.weeklySession || ''
   preview.kind = 'text'
   preview.text = ''
   preview.error = ''
   preview.loading = true
   preview.truncated = false
   try {
-    const res = await http.get(`/documents/${encodeURIComponent(filename)}/preview`)
+    const endpoint = `/documents/${encodeURIComponent(filename)}`
+    if (row.weeklySession) {
+      const { data } = await http.get(`${endpoint}/versions`)
+      const latest = (data?.versions || []).reduce((version, item) => Math.max(version, Number(item.version) || 0), 0)
+      if (!latest) throw new Error('当前没有可查看的制度版本。')
+      if (request !== sourcePreviewRequest || activeId.value !== row.weeklySession) return
+      preview.version = String(latest)
+    }
+    const res = await http.get(`${endpoint}/preview`, { params: { expected_version: preview.version || undefined } })
+    if (request !== sourcePreviewRequest) return
     preview.kind = res.data?.kind || 'text'
     preview.text = res.data?.text || ''
     preview.truncated = Boolean(res.data?.truncated)
     if (preview.kind === 'pdf') {
       const file = await http.get(`/documents/${encodeURIComponent(filename)}/file`, {
         responseType: 'blob',
-        params: { inline: true },
+        params: { inline: true, expected_version: preview.version || undefined },
       })
+      if (request !== sourcePreviewRequest) return
       preview.blobUrl = URL.createObjectURL(file.data)
     }
   } catch (err) {
-    preview.error = errorDetail(err, '文件预览失败')
+    if (request === sourcePreviewRequest) preview.error = errorDetail(err, '文件预览失败')
   } finally {
-    preview.loading = false
+    if (request === sourcePreviewRequest) preview.loading = false
   }
 }
 
 function closeSourcePreview() {
+  sourcePreviewRequest++
   preview.open = false
   if (preview.blobUrl) {
     URL.revokeObjectURL(preview.blobUrl)
@@ -2490,7 +2560,7 @@ async function downloadSourcedFile() {
   try {
     const file = await http.get(`/documents/${encodeURIComponent(filename)}/file`, {
       responseType: 'blob',
-      params: { inline: false },
+      params: { inline: false, expected_version: preview.version || undefined },
     })
     const url = URL.createObjectURL(file.data)
     const link = document.createElement('a')
@@ -2955,12 +3025,18 @@ function renderMd(raw) {
           </p>
           <p>指标口径 {{ metricBinding?.label || '沿用原问题中的计算口径' }}</p>
           <div v-if="activeWeeklyDraft.documents.length">
-            <p>制度需要重新核对。周报草稿未选用原来的制度。</p>
+            <p v-if="activeWeeklyDraft.documentVersions === null">请选择本周依据。</p>
             <ul>
               <li v-for="document in activeWeeklyDraft.documents" :key="document.filename">
-                {{ document.filename }} · {{ document.status }}
+                {{ document.filename }} · {{ activeWeeklyDraft.documentVersions?.[document.filename]
+                  ? `已选第 ${activeWeeklyDraft.documentVersions[document.filename]} 版` : document.status }}
+                <UiButton variant="ghost" size="sm" data-testid="weekly-preview-policy"
+                  @click="previewWeeklyDocument(document)">{{ document.status === '已有新版' ? '查看新版' : '查看制度' }}</UiButton>
               </li>
             </ul>
+            <UiButton variant="secondary" size="sm" data-testid="weekly-data-only"
+              @click="chooseWeeklyDocuments({})">本次只分析数据</UiButton>
+            <span v-if="activeWeeklyDraft.documentVersions && !Object.keys(activeWeeklyDraft.documentVersions).length"> 本次仅使用台账</span>
           </div>
         </section>
         <details class="analysis-input-settings" :open="!messages.length">
@@ -3084,7 +3160,13 @@ function renderMd(raw) {
       :truncated="preview.truncated"
       @close="closeSourcePreview"
       @download="downloadSourcedFile"
-    />
+    >
+      <template v-if="preview.weeklySession && preview.version && !preview.loading && !preview.error" #actions>
+        <UiButton variant="primary" size="sm" data-testid="weekly-use-policy" @click="useWeeklyPreview">
+          本周使用第 {{ preview.version }} 版
+        </UiButton>
+      </template>
+    </DocumentPreviewModal>
   </div>
   <AnalysisContext :selected-data="activeDataFilename" :reference-documents="referenceDocuments"
     :calculations="contextCalculations" :calculation-status="contextCalculationStatus"

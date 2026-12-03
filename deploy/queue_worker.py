@@ -801,7 +801,7 @@ def _named_dataset(payload) -> dict:
     """
     named = str((payload or {}).get("data_filename") or "").strip()
     selection = {"data_filename": named} if named else {}
-    for key in ('document_filenames', 'task_question', 'data_context'):
+    for key in ('document_filenames', 'task_question', 'data_context', 'expected_document_versions', 'weekly_data_only'):
         if key in (payload or {}):
             selection[key] = payload[key]
     return selection

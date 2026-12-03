@@ -670,6 +670,7 @@ onMounted(() => {
               />
               <!-- 下载这一腿归父组件，而父组件只认它自己打开的那一篇：跳过去的那一发不摆下载，
                    免得点下去拿到的是别一篇（判据②不许改对外契约，所以收掉的是按钮本身）。 -->
+              <slot v-if="!navActive" name="actions" />
               <UiButton v-if="!navActive" class="preview-btn" type="button" label="下载" data-testid="preview-download" @click="emit('download')" />
               <UiButton class="preview-close" type="button" variant="ghost" aria-label="关闭" label="×" data-testid="preview-close-x" @click="emit('close')" />
             </div>

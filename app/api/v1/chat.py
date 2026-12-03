@@ -1561,6 +1561,8 @@ class AskRequest(BaseModel):
     alert_id: int | None = None
     alert_version_id: str | None = None
     expected_data_version_id: str | None = None
+    expected_document_versions: dict[str, str] | None = None
+    weekly_data_only: bool = False
     metric_definition_id: str | None = None
     expected_metric_binding_sha256: str | None = None
     _alert_context: dict = PrivateAttr(default_factory=dict)
@@ -3011,6 +3013,10 @@ def _enqueue_ask_turn(
     if request.document_filenames is not None:
         payload['document_filenames'] = request.document_filenames
         payload['task_question'] = request.message
+    if request.expected_document_versions is not None:
+        payload['expected_document_versions'] = request.expected_document_versions
+    if request.weekly_data_only:
+        payload['weekly_data_only'] = True
     if request._alert_context:
         payload['data_context'] = request._alert_context
     elif request._data_context:
@@ -3149,10 +3155,17 @@ async def ask(request: AskRequest, http_request: FastAPIRequest = None):
             'query': (evidence.get('query') or '') + f"，按{evidence.get('dimension') or '部门'}汇总{evidence['metric']}与记录数"}
         request._alert_context = alert_context
     original_msg = request.message
+    if request.weekly_data_only and (not request.data_filename or request.document_filenames):
+        raise HTTPException(status_code=400, detail='validation_error')
+    expected_documents = request.expected_document_versions
+    if expected_documents is not None and set(expected_documents) != set(request.document_filenames or []):
+        raise HTTPException(status_code=400, detail='validation_error')
     if request.document_filenames:
         names = list(dict.fromkeys(name.strip() for name in request.document_filenames if name.strip()))
         for name in names:
-            _authorize_document_request(http_request, name, ACTION_VIEW)
+            version, _decision = _authorize_document_request(http_request, name, ACTION_VIEW)
+            if expected_documents is not None and expected_documents.get(name) != str(version.get('version') or ''):
+                raise HTTPException(status_code=409, detail='document_version_changed')
         if not request.data_filename:
             from app.agents.orchestrator import multi_agent_graph
             from app.agents.task_review import legacy_document_selection_unpinned, requested_documents_valid
@@ -3235,6 +3248,12 @@ async def ask(request: AskRequest, http_request: FastAPIRequest = None):
             user_ctx = user_ctx or {"username": username}
             user_ctx["document_filenames"] = request.document_filenames
             user_ctx["task_question"] = original_msg
+        if expected_documents is not None:
+            user_ctx = user_ctx or {'username': username}
+            user_ctx['expected_document_versions'] = expected_documents
+        if request.weekly_data_only:
+            user_ctx = user_ctx or {'username': username}
+            user_ctx['weekly_data_only'] = True
         if alert_context:
             user_ctx = user_ctx or {'username': username}
             user_ctx['data_context'] = alert_context
@@ -5982,8 +6001,11 @@ async def get_document_file(
     filename: str,
     request: FastAPIRequest,
     inline: bool = False,
+    expected_version: str = "",
 ):
     version, _decision = _authorize_document_request(request, filename, ACTION_DOWNLOAD)
+    if expected_version and expected_version != str(version.get('version') or ''):
+        raise HTTPException(status_code=409, detail='document_version_changed')
     file_path = _document_storage_path(version)
     # A spreadsheet also registered as a document must not bypass the data route's
     # row scope by downloading its complete bytes through this alternate URL.
@@ -6009,8 +6031,11 @@ async def get_document_preview(
     filename: str,
     request: FastAPIRequest,
     response: FastAPIResponse,
+    expected_version: str = "",
 ):
     version, _decision = _authorize_document_request(request, filename, ACTION_VIEW)
+    if expected_version and expected_version != str(version.get('version') or ''):
+        raise HTTPException(status_code=409, detail='document_version_changed')
     file_path = _document_storage_path(version)
     try:
         payload = await asyncio.to_thread(build_document_preview, file_path, filename,

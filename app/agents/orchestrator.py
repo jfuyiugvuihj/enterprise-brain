@@ -922,6 +922,10 @@ def route_main(state: AgentState, config=None):
             workers.insert(0, 'data')
         if 'doc' in kinds and 'doc' not in workers:
             workers.insert(0, 'doc')
+    if ((config or {}).get('configurable') or {}).get('weekly_data_only') and not preserving_report:
+        workers = [worker for worker in workers if worker not in ('doc', 'approval')]
+        if 'data' not in workers:
+            workers.insert(0, 'data')
     if declared:
         workers = [worker for worker in workers if worker in turn.allowed_workers]
     completed_workers = set((state.get("worker_results") or {}).keys())
@@ -1965,10 +1969,13 @@ def run_with_stream(
     task_context = {}
     data_context = context.get('data_context') or {}
     raw_question = alert_task_question(raw_question, data_context)
+    expected_documents = context.get('expected_document_versions')
+    data_only = context.get('weekly_data_only') is True
+    config['configurable']['weekly_data_only'] = data_only
     preserving_previous = raw_question.startswith('请将以下已完成的分析原文排版导出') and same_owner
     if preserving_previous and not previous_context and previous.get('data_context'):
         data_context = dict(previous['data_context'])
-    if filename and ((is_review_question(raw_question) and not preserving_previous) or (previous_context and same_owner)):
+    if filename and not data_only and ((is_review_question(raw_question) and not preserving_previous) or (previous_context and same_owner)):
         from app.storage.datasets import dataset_registry
         from app.documents.catalog import latest_document_version
         dataset = (dataset_registry.resolve_version(filename, data_context.get('version_id') or '')
@@ -1977,8 +1984,9 @@ def run_with_stream(
         requested = context.get('document_filenames')
         documents = None if requested is None else []
         for name in requested or []:
-            version = latest_document_version(name) or {}
-            documents.append({'filename': name, 'version_id': str(version.get('version') or '')})
+            version = (expected_documents.get(name, '') if expected_documents is not None else
+                       str((latest_document_version(name) or {}).get('version') or ''))
+            documents.append({'filename': name, 'version_id': version})
         task_context = review_context(raw_question, filename,
             previous_context if same_owner and 'metric_binding' not in data_context else {},
             {"version_id": getattr(dataset, "version_id", ""), "sha256": getattr(dataset, "content_sha256", "")},
@@ -2021,8 +2029,14 @@ def run_with_stream(
     initial_state["task_context"] = task_context
     if not task_context and context.get('document_filenames'):
         from app.agents.task_review import document_selection_context
-        initial_state['document_selection'] = document_selection_context(
-            context['document_filenames'], previous.get('document_selection') or {} if same_owner else {})
+        if expected_documents is not None:
+            initial_state['document_selection'] = {'requested_documents': [
+                {'filename': name, 'version_id': expected_documents.get(name, '')}
+                for name in context['document_filenames']
+            ]}
+        else:
+            initial_state['document_selection'] = document_selection_context(
+                context['document_filenames'], previous.get('document_selection') or {} if same_owner else {})
     initial_state['data_context'] = data_context
     if initial_state.get('data_context') and same_owner and raw_question.startswith('请将以下已完成的分析原文排版导出'):
         initial_state['data_context'] = {**initial_state['data_context'], 'report_body': str((previous.get('data_context') or {}).get('report_body') or previous.get('final_answer') or '')}

@@ -4,7 +4,7 @@ from langgraph.types import Send
 from app.agents.orchestrator import route_main
 
 
-def _routed(question, *, data_filename="", document_filenames=(), workers=("doc", "data")):
+def _routed(question, *, data_filename="", document_filenames=(), workers=("doc", "data"), weekly_data_only=False):
     state = {
         "messages": [
             HumanMessage(content=question),
@@ -13,7 +13,8 @@ def _routed(question, *, data_filename="", document_filenames=(), workers=("doc"
         "data_filename": data_filename,
         "worker_results": {},
     }
-    result = route_main(state, {"configurable": {"document_filenames": list(document_filenames)}})
+    result = route_main(state, {"configurable": {"document_filenames": list(document_filenames),
+                                                   "weekly_data_only": weekly_data_only}})
     return [item.node for item in result if isinstance(item, Send)]
 
 
@@ -31,3 +32,13 @@ def test_two_selected_policies_compare_without_a_data_table():
         document_filenames=("new.md", "old.md"),
     )
     assert workers == ["doc"]
+
+
+def test_weekly_data_only_does_not_search_policy_even_when_old_question_mentions_it():
+    workers = _routed(
+        "2026-11-09至2026-11-15，统计销售额合计，并核对退款制度和凭证要求。",
+        data_filename="weekly.csv",
+        workers=("doc",),
+        weekly_data_only=True,
+    )
+    assert workers == ["data"]
