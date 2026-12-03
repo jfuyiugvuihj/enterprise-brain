@@ -1124,7 +1124,7 @@ def _selected_policy_versions(question, child_conf) -> list[dict]:
     return documents
 
 
-def _answer_policy_periods(question, periods, child_conf, *, occurrence=None) -> str:
+def _answer_policy_periods(question, periods, child_conf, *, occurrence=None, require_verified=False) -> str:
     from app.agents.evidence import record_document_hits
     from app.agents.policy_deadlines import expense_deadline_answer
     from app.agents.task_review import document_selection_context, policy_deadline_documents
@@ -1160,6 +1160,8 @@ def _answer_policy_periods(question, periods, child_conf, *, occurrence=None) ->
         applicable = policy_deadline_documents(documents, period)
         matches = {(doc['source_name'], doc['version_id'], doc['clause']): doc for doc in applicable}
         if len(matches) != 1:
+            if require_verified:
+                raise ValueError('无法确认每个发生期间适用的制度依据，请回到分析重新核对。')
             if occurrence:
                 break
             answers.append(f'{period}：当前可核验材料无法确定唯一适用的提交时限。')
@@ -1268,7 +1270,7 @@ def _comparable_expense_change(current, prior, prior_period, attribution) -> str
     return answer
 
 
-def _numbered_data_answer(subtasks, question, child_cfg, *, mixed: bool) -> str:
+def _numbered_data_answer(subtasks, question, child_cfg, *, mixed: bool, require_verified=False) -> str:
     from datetime import timedelta
 
     from app.agents.task_review import DATE_RANGE, EXPLANATION_INTENT, exact_date_bounds, requires_query_calculation
@@ -1313,7 +1315,10 @@ def _numbered_data_answer(subtasks, question, child_cfg, *, mixed: bool) -> str:
             query_mode = requires_query_calculation(scoped)
             result, bag = calculate(scoped, query_data if query_mode else analyze_data)
             facts = bag.get('report_facts') or []
-            if any(row.get("error_code") == "validation_error" for row in bag["tool_statuses"]):
+            invalid = any(row.get('error_code') == 'validation_error' for row in bag['tool_statuses'])
+            if require_verified and (invalid or not bag['datasets'] or not (facts or bag.get('verified_queries'))):
+                raise ValueError('有一题的统计未通过复核，请重新检查该题期间、筛选和数据权限。')
+            if invalid:
                 body = f'未能计算：{result}'
             elif query_mode:
                 body = str(result)
@@ -1520,15 +1525,13 @@ def _make_worker_wrapper(graph, name: str):
                 table_answer = _answer_policy_periods(child_conf["data_question"], [occurrence.isoformat()],
                                                      child_conf, occurrence=occurrence)
             elif doc_questions:
-                from app.agents.task_review import DATE_RANGE
-                data_periods = list(dict.fromkeys(period for _, item, kind in subtasks if kind == 'data'
-                                                   for period in re.findall(DATE_RANGE, item)))
+                from app.agents.task_review import DATE_RANGE, mixed_deadline_periods
                 answers = []
                 for label, question in doc_questions:
                     explicit = re.findall(DATE_RANGE, question)
                     linked = re.search(r'(?:这|上述|以上)(?:两|二|2)个(?:区间|期间|时间段)', question)
-                    periods = explicit or (data_periods if linked and len(data_periods) == 2 else [])
                     if mixed and (explicit or linked) and re.search(r'提交(?:期限|时限)|按(?:时|期)提交', question):
+                        periods = mixed_deadline_periods(question, subtasks)
                         body = (_answer_policy_periods(question, periods, child_conf) if periods
                                 else '请明确需要核验的两个发生期间。')
                         answers.append(f'{label} {question}\n\n{body}')
@@ -2189,7 +2192,7 @@ def run_with_stream(
         # 与上面两枚同一个理由：能进 state 的东西才进 state，声明只是一个字符串，但它要影响
         # 的是**图内**派发，跨不过节点的只有 config，所以走同一条 configurable 通道。
         config["configurable"][DECLARED_LANE_KEY] = declared
-    from app.agents.task_review import TARGETED_EDIT, alert_task_question, is_review_question, review_context
+    from app.agents.task_review import TARGETED_EDIT, alert_task_question, is_review_question, review_context, scoped_question_items
     raw_question = str(context.get("task_question") or user_message)
     raw_question = re.sub(r'^仅依据以下文件(?:《[^》\r\n]+》)+回答：\n', '', raw_question)
     filename = str(context.get("data_filename") or "").strip()
@@ -2274,13 +2277,22 @@ def run_with_stream(
             initial_state['document_selection'] = document_selection_context(
                 context['document_filenames'], previous.get('document_selection') or {} if same_owner else {})
     initial_state['data_context'] = data_context
-    if initial_state.get('data_context') and same_owner and raw_question.startswith('请将以下已完成的分析原文排版导出'):
+    if initial_state.get('data_context') and preserving_previous:
         initial_state['data_context'] = {**initial_state['data_context'], 'report_body': str((previous.get('data_context') or {}).get('report_body') or previous.get('final_answer') or '')}
         initial_state['data_context']['report_source_documents'] = [
             {'source_name': row['source_name'], 'version_id': row['document_version_id'], 'index_version_id': row['index_version_id']}
             for row in ((previous.get('agent_results') or {}).get('doc') or {}).get('evidence', [])
             if row.get('source_type') == 'document' and row.get('document_version_id') and row.get('index_version_id')
         ] or (previous.get('data_context') or {}).get('report_source_documents') or []
+    if filename and preserving_previous:
+        context_target = initial_state['task_context'] or initial_state['data_context']
+        kinds = {kind for _, _, kind in scoped_question_items(context_target.get('analysis_question') or '')}
+        if {'data', 'doc'} <= kinds:
+            evidence = ((previous.get('agent_results') or {}).get('doc') or {}).get('evidence', [])
+            context_target['mixed_report_sources'] = [
+                {'source_name': row['source_name'], 'version_id': row['document_version_id']}
+                for row in evidence if row.get('source_type') == 'document' and row.get('document_version_id')
+            ] or context_target.get('mixed_report_sources', [])
     exported_body = report_body_from_export_prompt(raw_question)
     if exported_body:
         # The export prompt carries the settled answer itself. Keep it on a dedicated

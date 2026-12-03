@@ -3224,14 +3224,65 @@ def _verified_report_query(question: str, config, facts: list[dict]) -> str:
     return _query_result_body(replayed)
 
 
+def _mixed_report_body(question, items, config, bag, expected_sources) -> str:
+    from app.agents.evidence import new_evidence_bag
+    from app.agents.orchestrator import _answer_policy_periods, _numbered_data_answer
+    from app.agents.task_review import mixed_deadline_periods
+    from app.rag.indexing import default_metadata_path, document_index_id, document_resource_version_id, read_index_metadata
+
+    evidence = new_evidence_bag()
+    conf = {**config['configurable'], 'evidence_bag': evidence}
+    expected = {(row['source_name'], row['version_id']) for row in expected_sources}
+    if not expected:
+        raise ValueError('原分析缺少可复核的制度依据，请重新核对原文后导出。')
+    policy_parts = []
+    for label, item, kind in items:
+        if kind == 'unknown':
+            raise ValueError('报告有一题尚未明确，请补全该题后重新分析。')
+        if kind == 'doc':
+            periods = mixed_deadline_periods(item, items)
+            if not periods:
+                raise ValueError('这项制度问题需要单独核验后再导出，请明确适用期间。')
+            answer = _answer_policy_periods(item, periods, conf, require_verified=True)
+            policy_parts.append(f'{label} {item}\n\n{answer}')
+    documents = evidence['documents']
+    if {(row['source_name'], row['version_id']) for row in documents} != expected:
+        raise ValueError('原分析引用的制度依据已变化或当前无权访问，请重新核对原文后导出。')
+    versions, _ = read_index_metadata(default_metadata_path())
+    indexed = {(v.index_id, v.source_version_id): v.index_version_id for v in versions
+               if v.status in {'published', 'superseded'}}
+    for row in documents:
+        name, version = row['source_name'], row['version_id']
+        row['index_version_id'] = indexed.get((document_index_id(name), document_resource_version_id(name, int(version))), '')
+        if not row['index_version_id']:
+            raise ValueError('有一项制度依据的版本记录无法核验，请重新核对后导出。')
+    data_body = _numbered_data_answer(items, question, {**config, 'configurable': conf}, mixed=True, require_verified=True)
+    markers = '|'.join(re.escape(label) for label, _, _ in items)
+    blocks = dict(re.findall(rf'(?ms)^({markers}) (.*?)(?=^(?:{markers}) |\Z)', '\n\n'.join([data_body, *policy_parts])))
+    if any(label not in blocks for label, _, _ in items):
+        raise ValueError('有一题没有可核对的结果，未生成多题报告。')
+    for key, rows in evidence.items():
+        if isinstance(rows, list):
+            bag.setdefault(key, []).extend(rows)
+    return '\n\n'.join(f'### 第{i}项 · {blocks[label].strip()}' for i, (label, _, _) in enumerate(items, 1))
+
+
 def _analyze_report_inputs(question: str, config, bag: dict) -> tuple[str, str]:
     """Revalidate independent statistics separately across the export confirmation."""
-    from app.agents.task_review import independent_period_questions, requires_query_calculation, report_delivery
+    from app.agents.task_review import independent_period_questions, requires_query_calculation, report_delivery, scoped_question_items
     from app.agents.evidence import new_evidence_bag
+    conf = (config or {}).get('configurable') or {}
+    context = conf.get('task_context') or conf.get('data_context') or {}
+    subtasks = scoped_question_items(question)
+    if {'data', 'doc'} <= {kind for _, _, kind in subtasks}:
+        try:
+            body = _mixed_report_body(question, subtasks, config, bag, context.get('mixed_report_sources') or [])
+        except ValueError as exc:
+            return str(exc), ''
+        return body, body
     items = independent_period_questions(question)
     if not items:
         return _analyze_data(question, config), ''
-    conf = (config or {}).get('configurable') or {}
     preserved = conf.get('report_body') or (conf.get('task_context') or conf.get('data_context') or {}).get('report_body')
     if not preserved and report_delivery(conf.get('execution_question') or question) not in ('combined', 'separate'):
         return '多项问题的报告形式尚未明确。请说明合并成一份PDF报告，或逐题分别发起导出；本轮未生成报告。', ''
@@ -3500,8 +3551,10 @@ def _export_report(report_title: str, sections_json: str,
         if not requested_documents_valid(conf.get('task_context') or conf.get('document_selection') or {}, principal):
             return _denial_text(config, tool='export_report', code='validation_error',
                 head='指定制度版本已变化或当前无权访问，未生成报告。请新建任务并重新选择制度版本。')
+        task_context = conf.get('task_context') or conf.get('data_context') or {}
+        mixed_report = bool(task_context.get('mixed_report_sources'))
         report_sources = conf.get('report_source_documents') or (conf.get('data_context') or {}).get('report_source_documents') or []
-        if not requested_documents_valid({'requested_documents': [
+        if not mixed_report and not requested_documents_valid({'requested_documents': [
                 {'filename': row['source_name'], 'version_id': row['version_id']} for row in report_sources]}, principal):
             return _denial_text(config, tool='export_report', code='validation_error',
                 head='原分析引用的制度版本已变化或当前无权访问，未生成报告。请重新核对原文后导出。')
@@ -3523,7 +3576,14 @@ def _export_report(report_title: str, sections_json: str,
                                     head="未生成报告。" + (limitation or "选中数据未能完成授权核验。"))
             facts = verified_bag.get("report_facts") or []
             original_body = str(conf.get('report_body') or (conf.get('task_context') or conf.get('data_context') or {}).get('report_body') or '')
-            if combined_body and not original_body:
+            if mixed_report:
+                report_sources = [{key: row[key] for key in ('source_name', 'version_id', 'index_version_id')}
+                                  for row in verified_bag['documents']]
+                conf = {**conf, 'report_source_documents': report_sources}
+                if conf.get('task_context'):
+                    conf['task_context'] = {**conf['task_context'], 'policy_sources': report_sources}
+                config = {**config, 'configurable': conf}
+            if combined_body and (mixed_report or not original_body):
                 original_body = combined_body
             from app.agents.task_review import requires_query_calculation
             if conf.get('report_part_key') and facts and not requires_query_calculation(question):
@@ -3577,6 +3637,8 @@ def _export_report(report_title: str, sections_json: str,
             bag = bag_from_config(config)
             if bag is not None:
                 bag.setdefault("datasets", []).extend(verified_bag["datasets"])
+                if mixed_report:
+                    bag.setdefault('documents', []).extend(verified_bag['documents'])
         # Chart paths supplied by a model are never filesystem authority.
         sections = [item for item in sections if item.get("type") != "chart"]
         #: 装箱由产品自己做：模型交回的 sections 里那一格图永远填不出来（它只拿到 URL，

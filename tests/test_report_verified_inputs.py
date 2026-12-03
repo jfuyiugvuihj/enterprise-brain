@@ -1,6 +1,50 @@
 from app.agents.tools import _verified_data_sections
 
 
+def test_mixed_report_rechecks_each_period_and_keeps_historical_policy_versions(monkeypatch):
+    from app.agents import orchestrator, tools
+    from app.agents.evidence import new_evidence_bag
+    from app.rag import indexing
+    from types import SimpleNamespace
+
+    question = ('1. 2026-11-02至2026-11-08 已支付金额合计？\n'
+                '2. 2026-11-09至2026-11-15 仅统计销售已支付金额合计？\n'
+                '3. 这两个期间适用哪版制度的提交时限？')
+    periods = ('2026-11-02至2026-11-08', '2026-11-09至2026-11-15')
+    policy = '差旅制度.txt'
+    references = [{'source_name': policy, 'version_id': str(i)} for i in (1, 2)]
+    versions = [SimpleNamespace(index_id=indexing.document_index_id(policy), status='superseded' if i == 1 else 'published',
+                source_version_id=indexing.document_resource_version_id(policy, i), index_version_id=f'index-{i}') for i in (1, 2)]
+    monkeypatch.setattr(indexing, 'read_index_metadata', lambda _: (versions, {}))
+
+    def stats(items, text, config, *, mixed, require_verified):
+        assert mixed and require_verified
+        assert [kind for _, _, kind in items if kind == 'data'] == ['data', 'data']
+        config['configurable']['evidence_bag']['datasets'].append({'filename': '报销.csv'})
+        return '1. 首期\n\n2,000.00 元\n\n2. 第二期销售\n\n1,450.00 元'
+
+    def deadlines(question, dates, config, *, require_verified):
+        assert require_verified
+        assert tuple(dates) == periods
+        config['evidence_bag']['documents'].extend(references)
+        return '7个自然日；10个自然日。'
+
+    monkeypatch.setattr(orchestrator, '_numbered_data_answer', stats)
+    monkeypatch.setattr(orchestrator, '_answer_policy_periods', deadlines)
+    monkeypatch.setattr(tools, '_analyze_data', lambda *_: '日期范围不唯一')
+    conf = {'data_context': {'mixed_report_sources': references}, 'report_body': '任意客户端文本'}
+    bag = new_evidence_bag()
+    _, body = tools._analyze_report_inputs(question, {'configurable':conf}, bag)
+    assert all(text in body for text in ('2,000.00', '1,450.00', '7个自然日', '10个自然日'))
+    assert '任意客户端文本' not in body
+    assert {row['index_version_id'] for row in bag['documents']} == {'index-1','index-2'}
+
+    conf['data_context']['mixed_report_sources'] = references[1:]
+    denied_bag = new_evidence_bag()
+    denied, body = tools._analyze_report_inputs(question, {'configurable':conf}, denied_bag)
+    assert '制度依据' in denied and not body and not denied_bag['datasets']
+
+
 def test_query_chart_uses_the_actual_group_medians_and_preserves_their_order():
     import pandas as pd
     from app.tools.excel import safe_query

@@ -212,6 +212,19 @@ def scoped_question_items(question: str) -> list[tuple[str, str, str]]:
     return result
 
 
+def mixed_deadline_periods(question: str, items: list[tuple[str, str, str]]) -> list[str]:
+    if not re.search(r'提交(?:期限|时限)|按(?:时|期)提交', question):
+        return []
+    explicit = re.findall(DATE_RANGE, question)
+    if explicit:
+        return list(dict.fromkeys(explicit))
+    if not re.search(r'(?:这|上述|以上)(?:两|二|2)个(?:区间|期间|时间段)', question):
+        return []
+    periods = list(dict.fromkeys(period for _, item, kind in items if kind == 'data'
+                                for period in re.findall(DATE_RANGE, item)))
+    return periods if len(periods) == 2 else []
+
+
 def independent_period_questions(question: str) -> list[tuple[str, str]]:
     """Split numbered, independently scoped statistics before any calculation."""
     def output_tail(text: str) -> bool:
@@ -399,7 +412,7 @@ def review_context(question: str, filename: str, previous: dict, dataset: dict,
         saved['execution_question'] = question
         if question.startswith('请将以下已完成的分析原文排版导出'):
             return _with_document_selection(saved, documents)
-        for key in ('report_body', 'report_source_documents', 'report_calculation_request_id'):
+        for key in ('report_body', 'report_source_documents', 'report_calculation_request_id', 'mixed_report_sources'):
             saved.pop(key, None)
         target = TARGETED_EDIT.search(question)
         if target:
