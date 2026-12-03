@@ -241,7 +241,7 @@ import { computed, nextTick, onActivated, onMounted, onUnmounted, reactive, ref,
 import { useRoute, useRouter } from 'vue-router'
 import { useChatArtifactDownload } from '../composables/useChatArtifactDownload'
 import { useCalculationContext } from '../composables/useCalculationContext'
-import { analysisReuseDraft, nextWeekPeriod, weeklyQuestion } from '../lib/analysis-reuse'
+import { analysisReuseDraft, isWeeklyPresentationEdit, nextWeekPeriod, questionWeekRange, weeklyQuestion } from '../lib/analysis-reuse'
 import { beginReportApproval, reportApprovalInProgress } from '../lib/reportActivity'
 import AnswerHeadlineCard from './AnswerHeadlineCard.vue'
 import CacheFace from './CacheFace.vue'
@@ -924,6 +924,14 @@ const reuseDraft = ref(null)
 const weeklyDraftCard = ref(null)
 const activeWeeklyDraft = computed(() => reuseDraft.value?.session_id === activeId.value
   && reuseDraft.value.filename === activeDataFilename.value ? reuseDraft.value.week : null)
+const weeklyReview = computed(() => {
+  const week = activeWeeklyDraft.value
+  const question = input.value.trim()
+  if (!week || !question || isWeeklyPresentationEdit(week.question.trim(), question)) return ''
+  const range = questionWeekRange(question)
+  if (range?.start !== week.start || range.end !== week.end) return 'period'
+  return question === week.reviewedQuestion ? '' : 'scope'
+})
 
 function chooseWeeklyDocuments(versions) {
   const week = activeWeeklyDraft.value
@@ -955,12 +963,15 @@ function selectReportWeek(event) {
     event.target.value = week.start
     return
   }
-  reuseDraft.value = { ...reuseDraft.value, week: { ...week, ...updated } }
-  input.value = updated.question
+  const range = questionWeekRange(input.value)
+  const edited = range && weeklyQuestion(input.value, range, updated.start)
+  reuseDraft.value = { ...reuseDraft.value, week: { ...week, ...updated, reviewedQuestion: '' } }
+  input.value = edited?.question ?? updated.question
 }
 
-function editReportQuestion() {
-  if (activeWeeklyDraft.value) reuseDraft.value = { ...reuseDraft.value, week: null }
+function reviewWeeklyQuestion() {
+  if (weeklyReview.value !== 'scope') return
+  reuseDraft.value = { ...reuseDraft.value, week: { ...activeWeeklyDraft.value, reviewedQuestion: input.value.trim() } }
 }
 
 async function reuseAnalysis(record, weekly = false) {
@@ -1225,6 +1236,10 @@ function streamTick() {
 async function send(dataFilename = activeDataFilename.value) {
   const draft = input.value.trim()
   if (!draft || loading.value) return
+  if (weeklyReview.value) {
+    weeklyDraftCard.value?.focus()
+    return
+  }
   if (activeWeeklyDraft.value?.documentVersions === null) {
     reuseStatus.value = '请先选用查阅过的制度，或选择本次只分析数据。'
     weeklyDraftCard.value?.focus()
@@ -1263,7 +1278,7 @@ async function send(dataFilename = activeDataFilename.value) {
     role: 'assistant', content: '', steps: [], sources: null, mid: genId(), dataFilename: dataFilename || '',
     documentFilenames: selectedDocuments,
     ...(reusePin?.week ? { weeklyReport: { start: reusePin.week.start, version_id: reusePin.version_id,
-      metric: bindingForSend, documentVersions } } : {}),
+      metric: bindingForSend, documentVersions, edited: draft !== reusePin.week.question.trim() } } : {}),
   })
   repaint()
   const aiMsg = messages.value[messages.value.length - 1]
@@ -1308,6 +1323,7 @@ async function send(dataFilename = activeDataFilename.value) {
       if (problem.detail === 'document_version_changed' || (documentVersions && [403, 404].includes(response.status))) {
         aiMsg.content = '本轮未开始。请重新查看制度版本或检查资料权限。'
         aiMsg.weeklyReport = null
+        aiMsg.terminalState = 'failed'
         input.value = draft
         reuseDraft.value = documentVersions && Object.keys(documentVersions).length
           ? { ...reusePin, week: { ...reusePin.week, documentVersions: null } } : reusePin
@@ -1330,7 +1346,13 @@ async function send(dataFilename = activeDataFilename.value) {
         aiMsg.content = metricRefused
           ? `${errorDetail({ status: response.status, detail: detailMessage })} 本轮未开始计算。请重新选择口径，或取消口径后检查问题再发送。`
           : '资料在准备问题后又有更新，本轮未开始计算。请核对当前版本和字段，再发起分析。'
-        input.value = text
+        input.value = reusePin?.week ? draft : text
+        if (reusePin?.week) {
+          aiMsg.weeklyReport = null
+          aiMsg.terminalState = 'failed'
+          reuseDraft.value = reusePin
+          repaint()
+        }
         reuseStatus.value = aiMsg.content
         note(aiMsg.content, 'warn')
         syncActive()
@@ -1827,14 +1849,15 @@ const contextTurn = computed(() => {
 })
 const contextHasAnswer = computed(() => {
   const msg = contextTurn.value?.msg
-  if (!msg?.content || msg.answer_withheld || loading.value || hitl.value) return false
+  if (!msg?.content || msg.answer_withheld || msg.terminalState === 'failed' || loading.value || hitl.value) return false
   if (/^\[(?:请求错误|网络错误|错误)\]|^(?:任务已提交，|暂未收到回答内容。|本次回答已中断。)/.test(msg.content)) return false
   if (msg.queue && !['done', 'completed', 'succeeded'].includes(msg.queue.status)) return false
   return !(msg.steps || []).some(step => ['failed', 'error', 'rejected', 'cancelled', 'interrupted'].includes(step.status))
 })
 const contextIncomplete = computed(() => {
   const msg = contextTurn.value?.msg
-  return !!msg && ((msg.steps || []).some(step => ['failed', 'error', 'rejected', 'cancelled', 'interrupted'].includes(step.status))
+  return !!msg && (msg.terminalState === 'failed'
+    || (msg.steps || []).some(step => ['failed', 'error', 'rejected', 'cancelled', 'interrupted'].includes(step.status))
     || ['failed', 'cancelled'].includes(msg.queue?.status)
     || /^\[(?:请求错误|网络错误|错误)\]|^本次回答已中断/.test(msg.content || ''))
 })
@@ -1944,7 +1967,7 @@ async function requestContextReport() {
   const selectedDocuments = [...referenceDocuments.value]
   referenceDocuments.value = [...(turn.msg.documentFilenames || referenceDocuments.value)]
   const week = turn.msg.weeklyReport
-  const weeklyData = week && filename && !referenceDocuments.value.length
+  const weeklyData = week && !week.edited && filename && !referenceDocuments.value.length
   input.value = weeklyData ? `${question}\n导出一份 PDF，标题是「经营周报 ${week.start}」，不生成图表。` : [
     '请将以下已完成的分析原文排版导出为 PDF 报告。仅使用提供的分析内容，保留原有计算结果、范围、引用和限制；不要重新分析数据、查询其他文档或添加未提供的业务结论。',
     ...(week ? [`标题是「经营周报 ${week.start}」`] : []),
@@ -3019,11 +3042,19 @@ function renderMd(raw) {
           <label for="weekly-start">周开始日期</label>
           <input id="weekly-start" type="date" :value="activeWeeklyDraft.start" required
             :disabled="loading" @change="selectReportWeek" />
-          <p>统计 {{ activeWeeklyDraft.start }} 至 {{ activeWeeklyDraft.end }}。沿用原筛选和分组。</p>
+          <p>统计 {{ activeWeeklyDraft.start }} 至 {{ activeWeeklyDraft.end }}。</p>
           <p>使用 {{ activeDataFilename }} · {{ reuseDraft.version_id }}
             <span v-if="activeWeeklyDraft.oldVersion !== reuseDraft.version_id">（原周报版本 {{ activeWeeklyDraft.oldVersion }}）</span>
           </p>
           <p>指标口径 {{ metricBinding?.label || '沿用原问题中的计算口径' }}</p>
+          <template v-if="weeklyReview === 'period'">
+            <p role="status">问题中的日期与周报期间不一致。请用上方日期选择器调整期间，或恢复本周原问题。</p>
+            <UiButton variant="secondary" size="sm" @click="input = activeWeeklyDraft.question">恢复本周原问题</UiButton>
+          </template>
+          <template v-else-if="weeklyReview === 'scope'">
+            <p role="status">请核对修改后的统计条件。确认后将按当前问题和已选资料分析。</p>
+            <UiButton variant="secondary" size="sm" @click="reviewWeeklyQuestion">确认统计条件</UiButton>
+          </template>
           <div v-if="activeWeeklyDraft.documents.length">
             <p v-if="activeWeeklyDraft.documentVersions === null">请选择本周依据。</p>
             <ul>
@@ -3066,6 +3097,7 @@ function renderMd(raw) {
             class="lane-picker"
             data-testid="chat-data-table-select"
             :value="activeDataFilename"
+            :disabled="Boolean(activeWeeklyDraft)"
             @focus="loadDataFiles()"
             @change="chooseDataTable($event.target.value); loadDataFiles()"
           >
@@ -3106,7 +3138,6 @@ function renderMd(raw) {
         <textarea
             data-testid="chat-input"
             v-model="input"
-            @input="editReportQuestion"
             placeholder="输入您的问题… (Enter 发送, Shift+Enter 换行)"
             @keydown="handleKeydown"
             :disabled="loading || !!hitl"
@@ -3124,14 +3155,13 @@ function renderMd(raw) {
             data-testid="chat-cancel"
             @click="requestCancel"
           >中断本次回答</UiButton>
-          <!-- 发出去那一枚：忙碌态交给原语的 loading（它同时管 aria-busy 与点不动），
-               禁用态还是「没写字就不能发」那一条，不多判一件。 -->
+          <!-- 忙碌态由原语处理；周报改动在通过核对后才可发送。 -->
           <UiButton
             v-else
             class="send-pill"
             variant="primary"
             data-testid="chat-send"
-            :disabled="!input.trim()"
+            :disabled="!input.trim() || Boolean(weeklyReview)"
             :loading="loading"
             @click="send()"
           >

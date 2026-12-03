@@ -7,19 +7,23 @@ const DAY_MS = 86400000
 const dateStamp = value => Date.parse(`${value}T00:00:00Z`)
 const asDate = stamp => new Date(stamp).toISOString().slice(0, 10)
 
-export function nextWeekPeriod(record) {
-  const question = record?.parameters?.query || ''
+export function questionWeekRange(question) {
   const dates = [...question.matchAll(ISO_DAY)]
-  const period = (record?.result?.analysis_scope?.period || '').match(/^(\d{4}-\d{2}-\d{2}) 至 (\d{4}-\d{2}-\d{2})(?:（|$)/)
-  if (record?.status !== 'completed' || !period || dates.length !== 2) return null
+  if (dates.length !== 2) return null
   const [first, last] = dates
-  if (first[0] !== period[1] || last[0] !== period[2]
-      || !/^\s*(?:至|到|~|～|—|–|-)\s*$/.test(question.slice(first.index + first[0].length, last.index))) return null
-  const end = dateStamp(last[0])
-  if (end - dateStamp(first[0]) !== 6 * DAY_MS) return null
+  if (!/^\s*(?:至|到|~|～|—|–|-)\s*$/.test(question.slice(first.index + first[0].length, last.index))) return null
+  return { start: first[0], end: last[0], first: first.index, last: last.index }
+}
+
+export function nextWeekPeriod(record) {
+  const period = (record?.result?.analysis_scope?.period || '').match(/^(\d{4}-\d{2}-\d{2}) 至 (\d{4}-\d{2}-\d{2})(?:（|$)/)
+  const range = questionWeekRange(record?.parameters?.query || '')
+  if (record?.status !== 'completed' || !period || range?.start !== period[1] || range.end !== period[2]) return null
+  const end = dateStamp(range.end)
+  if (end - dateStamp(range.start) !== 6 * DAY_MS) return null
   const nextEnd = asDate(end + 7 * DAY_MS)
   if (nextEnd.length !== 10) return null
-  return { start: asDate(end + DAY_MS), end: nextEnd, first: first.index, last: last.index }
+  return { ...range, start: asDate(end + DAY_MS), end: nextEnd }
 }
 
 export function weeklyQuestion(question, period, start) {
@@ -30,6 +34,17 @@ export function weeklyQuestion(question, period, start) {
   if (end.length !== 10 || end < start) return null
   return { start, end, question: question.slice(0, period.first) + start
     + question.slice(period.first + 10, period.last) + end + question.slice(period.last + 10) }
+}
+
+export function isWeeklyPresentationEdit(original, edited) {
+  if (edited === original) return true
+  if (!edited.startsWith(original)) return false
+  const suffix = edited.slice(original.length)
+  if (!/[。！？；.!?;]$/.test(original) && !/^[ \t]*[。；;\n]/.test(suffix)) return false
+  // Sorting may only refer to an existing grouping. Extra clauses need review.
+  const sort = /^\s*[。；;]?\s*表格\s*(?:请\s*)?按\s*([\p{L}\p{N}_]+?)\s*(?:升序\s*|降序\s*)?排序[。.!！]?$/u.exec(suffix)
+  return !!sort && [...original.matchAll(/按\s*([\p{L}\p{N}_]+?)\s*(?:分组|汇总|合计|统计)/gu)]
+    .some(([, field]) => sort[1] === field || sort[1] === `${field}名称`)
 }
 
 export function analysisReuseDraft(record, preview) {
