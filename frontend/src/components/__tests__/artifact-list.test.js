@@ -220,6 +220,8 @@ describe('ArtifactList · 后端行 -> 视图模型（snake_case 只在这一处
     expect(item).toEqual({
       artifactId: 'a1',
       filename: '销售额趋势.png',
+      title: '销售额趋势.png',
+      businessPeriod: '',
       typeRaw: 'chart',
       typeLabel: '图表',
       contentUrl: '/api/v1/artifacts/a1/content',
@@ -232,6 +234,19 @@ describe('ArtifactList · 后端行 -> 视图模型（snake_case 只在这一处
       sourceArtifactIds: [],
       sourceAlertId: null,
       lineage: { face: 'unrecorded', text: LINEAGE_UNRECORDED_TEXT, title: LINEAGE_UNRECORDED_TEXT },
+    })
+  })
+
+  it('经营周报展示实际业务期间和生成时间，同时保留下载文件名', () => {
+    const filename = '销售周报-20261203-b3ead8.pdf'
+    const item = mapArtifactRow(apiRow({
+      artifact_type: 'report', filename,
+      business_periods: [{ start: '2026-11-09', end: '2026-11-15' }],
+      created_at: '2026-12-03T09:58:13Z',
+    }))
+    expect(item).toMatchObject({
+      filename, title: '销售周报', businessPeriod: '2026-11-09 至 2026-11-15',
+      createdAt: '2026-12-03 09:58:13',
     })
   })
 

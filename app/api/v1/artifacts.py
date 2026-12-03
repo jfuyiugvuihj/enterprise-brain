@@ -4,9 +4,11 @@ import hashlib
 import json
 import re
 import secrets
+from calendar import monthrange
+from datetime import date
 from pathlib import Path
 
-from fastapi import APIRouter, HTTPException, Request
+from fastapi import APIRouter, HTTPException, Query, Request
 from fastapi.responses import FileResponse
 
 from app.common.audit import record_audit
@@ -282,12 +284,46 @@ def _artifact_row(record) -> dict:
     return row
 
 
+def _artifact_business_periods(record) -> list[dict[str, str]]:
+    """Use confirmed calculation periods, independently of the file creation time."""
+    from app.storage.calculations import calculation_storage
+
+    periods = []
+    for calculation_id in record.metadata.get("calculation_run_ids", []):
+        calculation = calculation_storage.get(calculation_id)
+        if not calculation or calculation.get("status") != "completed":
+            continue
+        scope = calculation.get("result", {}).get("analysis_scope") or {}
+        if scope.get("period_kind") != "requested":
+            continue
+        label = scope.get("period", "")
+        period = re.fullmatch(r"(\d{4}-\d{2}-\d{2}) 至 (\d{4}-\d{2}-\d{2})(?:（[^）]+）)?", label)
+        month = re.fullmatch(r"(\d{4}-\d{2})(?:（[^）]+）)?", label)
+        try:
+            if period:
+                start, end = (date.fromisoformat(value) for value in period.groups())
+            elif month:
+                start = date.fromisoformat(month[1] + "-01")
+                end = start.replace(day=monthrange(start.year, start.month)[1])
+            else:
+                continue
+        except ValueError:
+            continue
+        span = {"start": start.isoformat(), "end": end.isoformat()}
+        if start <= end and span not in periods:
+            periods.append(span)
+    return periods
+
+
 @router.get("")
 async def list_artifacts(
     request: Request,
     artifact_type: str | None = None,
     limit: int = DEFAULT_LIST_LIMIT,
     offset: int = 0,
+    search: str = Query("", max_length=120),
+    period_from: date | None = None,
+    period_to: date | None = None,
 ):
     """Page through the artifacts this caller may open, newest first (R2).
 
@@ -303,19 +339,39 @@ async def list_artifacts(
         raise HTTPException(status_code=401, detail="authentication_required")
     applied_limit = max(1, min(int(limit), MAX_LIST_LIMIT))
     applied_offset = max(0, int(offset))
-    visible = [
-        record
-        for record in artifact_storage.artifact_registry.list_active(artifact_type=artifact_type)
-        if authorization_decision(
-            principal,
-            record.resource_scope,
-            action=ACTION_VIEW,
-            require_resource_scope=True,
-        ).allowed and artifact_storage.artifact_sources_allowed(record, principal)
-    ]
+    if period_from and period_to and period_from > period_to:
+        raise HTTPException(status_code=400, detail="invalid_date_range")
+    needle = search.strip().casefold()
+    start_day = period_from.isoformat() if period_from else None
+    end_day = period_to.isoformat() if period_to else None
+    visible = []
+    for record in artifact_storage.artifact_registry.list_active(artifact_type=artifact_type):
+        if needle and needle not in record.filename.casefold():
+            continue
+        allowed = authorization_decision(
+            principal, record.resource_scope, action=ACTION_VIEW, require_resource_scope=True,
+        ).allowed
+        if not allowed or not artifact_storage.artifact_sources_allowed(record, principal):
+            continue
+        periods = _artifact_business_periods(record) if start_day or end_day else None
+        if (start_day or end_day) and not any(
+            (not start_day or period["end"] >= start_day)
+            and (not end_day or period["start"] <= end_day)
+            for period in (periods or [])
+        ):
+            continue
+        visible.append((record, periods))
     page = visible[applied_offset : applied_offset + applied_limit]
+    rows = []
+    for record, periods in page:
+        row = _artifact_row(record)
+        if periods is None:
+            periods = _artifact_business_periods(record)
+        if periods:
+            row["business_periods"] = periods
+        rows.append(row)
     return {
-        "artifacts": [_artifact_row(record) for record in page],
+        "artifacts": rows,
         "total": len(visible),
         "returned": len(page),
         "limit": applied_limit,

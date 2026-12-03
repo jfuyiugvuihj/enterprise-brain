@@ -96,14 +96,22 @@ export function lineageView(source) {
 /** 后端行 -> 视图模型。snake_case 字段名只在这一个函数里出现，模板里全是视图字段。 */
 export function mapArtifactRow(row) {
   const source = row && typeof row === 'object' ? row : {}
+  const filename = String(source.filename || '未命名产物')
+  const typeRaw = String(source.artifact_type || '')
+  const generatedReportName = typeRaw === 'report' && /-\d{8}-[a-f0-9]{6}\.pdf$/i.test(filename)
+  const businessPeriods = Array.isArray(source.business_periods) ? source.business_periods : []
   const view = {
     artifactId: String(source.artifact_id || ''),
-    filename: String(source.filename || '未命名产物'),
-    typeRaw: String(source.artifact_type || ''),
+    filename,
+    title: generatedReportName ? filename.replace(/-\d{8}-[a-f0-9]{6}\.pdf$/i, '') : filename,
+    businessPeriod: businessPeriods.map(period => period.start === period.end ? period.start : `${period.start} 至 ${period.end}`).join('、'),
+    typeRaw,
     typeLabel: artifactTypeLabel(source.artifact_type),
     contentUrl: String(source.content_url || ''),
     downloadUrl: String(source.download_url || ''),
-    createdAt: formatArtifactTime(source.created_at),
+    createdAt: generatedReportName && /^\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}:\d{2}/.test(source.created_at)
+      ? source.created_at.slice(0, 19).replace('T', ' ')
+      : formatArtifactTime(source.created_at),
     expiryText: artifactExpiryText(source.expires_at),
     sessionId: String(source.session_id || '').split(':')[0],
     requestId: String(source.request_id || ''),
@@ -233,6 +241,12 @@ const loadDenied = ref(false)
 // 这一格存列表那一发 catch 到的原物；它来自 http.js 的 GET /artifacts，不经 lib/artifacts.js。
 const loadErrorSource = ref(null)
 const moreError = ref('')
+const search = ref('')
+const periodFrom = ref('')
+const periodTo = ref('')
+const filters = ref({})
+const filterError = ref('')
+const filtering = computed(() => Object.keys(filters.value).length > 0)
 
 const pendingDelete = ref('')
 const deletingId = ref('')
@@ -288,7 +302,7 @@ async function loadArtifacts(options) {
   try {
     // _ts 沿用 DataPanel 读列表的防缓存写法；后端多余查询参数不校验，不影响 limit/offset 判定。
     const res = await http.get('/artifacts', {
-      params: { limit: ARTIFACT_PAGE_SIZE, offset: requestOffset, _ts: Date.now() },
+      params: { limit: ARTIFACT_PAGE_SIZE, offset: requestOffset, _ts: Date.now(), ...filters.value },
     })
     const page = Array.isArray(res.data.artifacts) ? res.data.artifacts : []
     const mapped = page.map(mapArtifactRow)
@@ -323,6 +337,28 @@ function reload() {
   actionError.value = null
   actionErrorSource.value = null
   loadArtifacts()
+}
+
+function applyFilters() {
+  if (loading.value || loadingMore.value) return
+  filterError.value = ''
+  if (periodFrom.value && periodTo.value && periodFrom.value > periodTo.value) {
+    filterError.value = '结束日期须在开始日期当天或之后。'
+    return
+  }
+  filters.value = {
+    ...(search.value.trim() ? { search: search.value.trim() } : {}),
+    ...(periodFrom.value ? { period_from: periodFrom.value } : {}),
+    ...(periodTo.value ? { period_to: periodTo.value } : {}),
+  }
+  reload()
+}
+
+function clearFilters() {
+  search.value = ''
+  periodFrom.value = ''
+  periodTo.value = ''
+  applyFilters()
 }
 
 // 挂载即取第一发：这枚组件自己取数，谁都不许替它按刷新（DataPanel 读文件列表同一写法）。
@@ -473,6 +509,18 @@ defineExpose({ loadArtifacts, reload })
       </div>
     </div>
 
+    <form class="artifact-filters" @submit.prevent="applyFilters">
+      <label>成果名称<input v-model="search" type="search" maxlength="120" placeholder="如销售周报" /></label>
+      <label>期间开始<input v-model="periodFrom" type="date" /></label>
+      <label>期间结束<input v-model="periodTo" type="date" /></label>
+      <div class="artifact-filter-actions">
+        <UiButton variant="secondary" size="sm" type="submit" label="查找成果" :disabled="loading || loadingMore" />
+        <UiButton v-if="search || periodFrom || periodTo || filtering" variant="ghost"
+          size="sm" label="清除筛选" :disabled="loading || loadingMore" @click="clearFilters" />
+      </div>
+      <p v-if="filterError" role="alert" class="artifact-filter-error">{{ filterError }}</p>
+    </form>
+
     <UiLoadingState v-if="face === 'loading'" label="正在读取分析产物..." dense />
     <UiErrorState
       v-else-if="face === 'error'"
@@ -488,8 +536,8 @@ defineExpose({ loadArtifacts, reload })
     />
     <UiEmptyState
       v-else-if="face === 'empty'"
-      title="暂无分析产物"
-      description="在智能助手中生成图表或报告。"
+      :title="filtering ? '没有符合条件的成果' : '暂无分析产物'"
+      :description="filtering ? '可调整名称或业务期间，也可清除筛选。' : '在智能助手中生成图表或报告。'"
       dense
     />
 
@@ -504,9 +552,12 @@ defineExpose({ loadArtifacts, reload })
         >
           <span class="artifact-type">{{ item.typeLabel }}</span>
           <div class="artifact-main">
-            <span class="artifact-name">{{ item.filename }}</span>
+            <span class="artifact-name" :title="item.filename">{{ item.title }}</span>
+            <span v-if="item.businessPeriod" class="artifact-business-period">
+              业务期间 {{ item.businessPeriod }}
+            </span>
             <span class="artifact-meta">
-              {{ item.createdAt }}
+              <template v-if="item.createdAt">生成于 {{ item.createdAt }}</template>
               <template v-if="item.expiryText">· {{ item.expiryText }}</template>
             </span>
             <div class="artifact-desktop-provenance">
@@ -522,6 +573,7 @@ defineExpose({ loadArtifacts, reload })
             </div>
             <details class="artifact-mobile-provenance" data-testid="artifact-mobile-provenance">
               <summary>来源与版本</summary>
+              <p v-if="item.title !== item.filename">文件名 {{ item.filename }}</p>
               <p :title="item.lineage.title">{{ item.lineage.text }}</p>
               <p v-if="item.sourceVersionLabel">{{ item.sourceVersionLabel }}</p>
               <p v-if="item.sourceArtifactIds.length">关联 {{ item.sourceArtifactIds.length }} 份先前成果或图表；编号 {{ item.sourceArtifactIds.join('、') }}</p>
@@ -612,6 +664,33 @@ defineExpose({ loadArtifacts, reload })
   border-bottom: 1px solid var(--border-1);
 }
 
+.artifact-filters {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: 8px;
+  padding-bottom: 12px;
+}
+.artifact-filters label {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 13px;
+  min-width: 0;
+}
+.artifact-filters input {
+  min-width: 0;
+  max-width: 100%;
+  border: 1px solid var(--border-1);
+  border-radius: var(--r-sm);
+  background: var(--surface-1);
+  color: inherit;
+  font: inherit;
+  padding: 6px 8px;
+}
+.artifact-filter-actions { display: flex; gap: 4px; }
+.artifact-filter-error { flex-basis: 100%; margin: 0; }
+.artifact-business-period { font-size: 13px; overflow-wrap: anywhere; }
 .artifact-tools {
   display: flex;
   align-items: center;

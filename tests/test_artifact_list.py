@@ -242,3 +242,35 @@ def test_the_registry_query_is_not_a_second_access_rule_of_its_own(registry, acc
     assert {row.artifact_id for row in registry.list_active()} == {mine.artifact_id, theirs.artifact_id}
     assert [row.artifact_id for row in registry.list_active(owner_id="owner-g")] == [mine.artifact_id]
     assert registry.list_active(artifact_type="report") == []
+
+
+def test_search_uses_authorized_business_dates_before_pagination(client, registry, account, monkeypatch):
+    from app.storage.calculations import calculation_storage
+
+    account("author")
+    account("outsider", "hr")
+    rows = {
+        "first": "2026-11-02 至 2026-11-08（发生日期）",
+        "second": "2026-11（发生日期）",
+        "outside": "2026-12-01 至 2026-12-31（发生日期）",
+    }
+    monkeypatch.setattr(calculation_storage, "get", lambda key: {
+        "status": "completed",
+        "result": {"analysis_scope": {"period": rows[key], "period_kind": "requested"}},
+    })
+    monkeypatch.setattr(calculation_storage, "can_view", lambda record, principal: principal.username == "author")
+    expected = {
+        _store(registry, "author", f"销售周报-{key}.pdf", artifact_type="report",
+               calculation_run_ids=[key]).artifact_id
+        for key in ("first", "second")
+    }
+    _store(registry, "author", "销售周报-12月.pdf", artifact_type="report", calculation_run_ids=["outside"])
+    _store(registry, "author", "销售周报-未记录期间.pdf", artifact_type="report")
+    params = {"search": "销售周报", "period_from": "2026-11-06", "period_to": "2026-11-07", "limit": 1}
+    first = client.get(LIST_PATH, headers=_headers("author"), params=params).json()
+    second = client.get(LIST_PATH, headers=_headers("author"), params={**params, "offset": 1}).json()
+
+    assert first["total"] == second["total"] == 2
+    assert set(_ids(first) + _ids(second)) == expected
+    assert first["artifacts"][0]["business_periods"] and second["artifacts"][0]["business_periods"]
+    assert client.get(LIST_PATH, headers=_headers("outsider"), params=params).json()["total"] == 0
