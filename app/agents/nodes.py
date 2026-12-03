@@ -3103,6 +3103,33 @@ def _reconcile_document_chart_refusal(state, worker_results: dict):
     return merged
 
 
+def _ordered_mixed_answer(state, question, worker_results):
+    from app.agents.task_review import question_items
+
+    if set(worker_results) != {"doc", "data"}:
+        return ""
+    context = state.get("task_context") or state.get("data_context") or {}
+    labels = [label for label, _ in question_items(context.get("analysis_question") or question)]
+    if len(labels) < 2:
+        return ""
+    heading = re.compile(r"^(" + "|".join(map(re.escape, labels)) + r")\s+", re.MULTILINE)
+    answers = {}
+    for answer in worker_results.values():
+        answer = str(answer).strip()
+        sections = list(heading.finditer(answer))
+        if not sections or sections[0].start():
+            return ""
+        for pos, match in enumerate(sections):
+            label = match[1]
+            if label in answers:
+                return ""
+            end = sections[pos + 1].start() if pos + 1 < len(sections) else len(answer)
+            answers[label] = answer[match.start():end].strip()
+    if len(answers) == len(labels):
+        return "\n\n".join(answers[label] for label in labels)
+    return ""
+
+
 def synthesize(state, config=None) -> dict:
     """把最终回答写入 state，并把值得记的沉淀进长期记忆"""
     # R688（判据①·生产发点）：终答装配是规则腿，没有自己的跨度；worker 的作答往返另有 model 跨度，本件只记这一段自己的墙钟，区间不与之重叠。
@@ -3121,7 +3148,7 @@ def synthesize(state, config=None) -> dict:
             ]
             if answers:
                 # Worker output is authoritative; trailing supervisor chatter is not.
-                final = "\n\n".join(answers)
+                final = _ordered_mixed_answer(state, q, worker_results) or "\n\n".join(answers)
         if not final:
             for m in reversed(state.get("messages", [])):
                 if type(m).__name__ == "AIMessage" and getattr(m, "content", "") and not getattr(m, "tool_calls", None):
