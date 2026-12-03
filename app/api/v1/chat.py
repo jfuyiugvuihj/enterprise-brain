@@ -934,7 +934,12 @@ def _classify_document_rows(
         if decision.allowed:
             visible.append(public_document_row(row))
             continue
-        withheld.append((filename, decision.reason_code))
+        # A list may explain a clearance restriction within the caller's scope.
+        # Files belonging solely to another department must contribute no count.
+        if decision.reason_code == 'clearance_insufficient':
+            base_scope = {**_document_resource_scope(filename, row), 'classification': 1, 'visibility': 'private'}
+            if authorization_decision(principal, base_scope, action=ACTION_VIEW, require_resource_scope=True).allowed:
+                withheld.append((filename, decision.reason_code))
         record_audit(principal, action, "denied", filename, decision.reason_code)
     return visible, withheld
 

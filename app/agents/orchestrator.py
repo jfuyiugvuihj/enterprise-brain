@@ -531,6 +531,13 @@ def main_agent_node(state: AgentState, config=None) -> dict:
     clarification = turn_clarification(state)
     if clarification:
         return {'messages': [AIMessage(content=clarification)], 'final_answer': clarification}
+    if ((config or {}).get('configurable') or {}).get('weekly_selection'):
+        task = state.get('task_context') or state.get('data_context') or {}
+        workers = ['export'] if task.get('report_body') else (
+            ['doc', 'data'] if state.get('task_context') else ['data'])
+        return {"messages": [AIMessage(content="", tool_calls=[{
+            "name": "dispatch", "args": {"workers": workers}, "id": f"weekly-draft-{uuid4().hex}",
+        }])]}
     all_msgs = state.get("messages", [])
 
     # 短期记忆：R33 起确定性裁剪，零模型。旧写法在这里多发一发 COMPRESS 往返，让本机模型
@@ -595,14 +602,6 @@ def main_agent_node(state: AgentState, config=None) -> dict:
             replay = prior.model_copy(update={"id": f"supervisor-replay-{uuid4().hex}"})
             logger.info("[Supervisor] 确定性计划命中 → 复读第 1 发 dispatch，跳过第二发模型往返")
             return {"messages": [replay]}
-        if (not turn_messages and not state.get("worker_results")
-                and (config.get('configurable') or {}).get('weekly_selection')):
-            task = state.get('task_context') or state.get('data_context') or {}
-            workers = ['export'] if task.get('report_body') else (
-                ['doc', 'data'] if state.get('task_context') else ['data'])
-            return {"messages": [AIMessage(content="", tool_calls=[{
-                "name": "dispatch", "args": {"workers": workers}, "id": f"weekly-draft-{uuid4().hex}",
-            }])]}
         if (not turn_messages and not state.get("worker_results")
                 and _plain_selected_report(state, config, turn_question)
                 and _deterministic_plan_hit(state, turn_question)):
