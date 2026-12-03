@@ -921,8 +921,16 @@ def route_main(state: AgentState, config=None):
         workers = ['export']
     elif state.get('document_selection') and 'doc' not in workers:
         workers.insert(0, 'doc')
-    from app.agents.task_review import scoped_question_items
-    subtasks = scoped_question_items((state.get('task_context') or state.get('data_context') or {}).get('analysis_question') or user_msg)
+    from app.agents.task_review import POLICY_INTENT, scoped_question_items, table_summary_intent
+    analysis_question = source_context.get('analysis_question') or user_msg
+    subtasks = scoped_question_items(analysis_question)
+    if (state.get('data_filename') and (state.get('document_selection') or selected_docs)
+            and declared != LANE_QA and not preserving_report and not state.get('task_context')
+            and not subtasks and table_summary_intent(intent_text)
+            and not re.search(POLICY_INTENT + r'|文档|材料|合规|核验|查阅|检索|审批', intent_text)):
+        workers = [worker for worker in workers if worker != 'doc']
+        if 'data' not in workers:
+            workers.insert(0, 'data')
     if subtasks and not preserving_report:
         kinds = {kind for _, _, kind in subtasks}
         if 'data' in kinds and state.get('data_filename') and 'data' not in workers and declared != LANE_QA:
@@ -1064,6 +1072,98 @@ def _doc_question_with_evidence(user_msg: HumanMessage, child_cfg: dict) -> Huma
     return HumanMessage(content=body)
 
 
+def _selected_policy_versions(question, child_conf) -> list[dict]:
+    """Read authorized text versions of an explicitly selected policy."""
+    from pathlib import Path
+
+    from app.agents.task_review import requested_documents_valid
+    from app.agents.tools import _tool_principal
+    from app.documents.catalog import list_document_versions
+    from app.rag.filters import resolve_document_retrieval_scope
+    from app.rag.loader import load_document
+    from app.rag.retrieval_pipeline import requested_document_names
+
+    selected = child_conf.get('task_context') or child_conf.get('document_selection') or {}
+    requested = requested_document_names(question)
+    pinned = selected.get('requested_documents') or []
+    if not pinned or (requested and not requested <= {row['filename'] for row in pinned}):
+        return []
+    config = {'configurable': child_conf}
+    principal = _tool_principal(config)
+    if not requested_documents_valid(selected, principal):
+        return []
+    scope = resolve_document_retrieval_scope(principal)
+    documents = []
+    for reference in pinned:
+        name = reference['filename']
+        if (requested and name not in requested) or Path(name).suffix.lower() not in {'.txt', '.md'}:
+            continue
+        for version in list_document_versions(name):
+            _raise_if_cancelled(child_conf.get('cancel_event'))
+            path = Path(version.get('storage_path') or '')
+            if (not scope.allows(version) or version.get('parse_status') != 'ready'
+                    or path.suffix.lower() != Path(name).suffix.lower()):
+                continue
+            try:
+                if path.stat().st_size > 128 * 1024:
+                    continue
+                excerpt = load_document(str(path), display_name=name)
+            except (OSError, ValueError):
+                continue
+            documents.append({'source_name': name, 'version_id': str(version['version']),
+                              'excerpt': excerpt, 'department': version['department'],
+                              'classification': version['classification'], 'visibility': version['visibility']})
+    if _tool_principal(config) != principal or not requested_documents_valid(selected, principal):
+        return []
+    return documents
+
+
+def _answer_policy_periods(question, periods, child_conf) -> str:
+    from app.agents.evidence import record_document_hits
+    from app.agents.task_review import policy_deadline_documents
+    from app.rag.filters import RetrievalScopeError
+
+    bag = child_conf['evidence_bag']
+    try:
+        documents = _selected_policy_versions(question, child_conf)
+    except (PermissionError, RetrievalScopeError):
+        documents = []
+    if not documents:
+        retrieval_bag = new_evidence_bag()
+        retrieval_config = {'configurable': {**child_conf, 'data_question': question, 'evidence_bag': retrieval_bag}}
+        for period in periods:
+            search_docs.invoke({'query': f'{question}。发生期间：{period}'}, config=retrieval_config)
+        bag['tool_statuses'].extend(retrieval_bag['tool_statuses'])
+        documents = retrieval_bag['documents']
+
+    answers = []
+    matched = False
+    for period in periods:
+        applicable = policy_deadline_documents(documents, period)
+        matches = {(doc['source_name'], doc['version_id'], doc['clause']): doc for doc in applicable}
+        if len(matches) != 1:
+            answers.append(f'{period}：当前可核验材料无法确定唯一适用的提交时限。')
+            continue
+        (name, version, clause), doc = next(iter(matches.items()))
+        matched = True
+        if doc.get('permission_checked'):
+            if doc not in bag['documents']:
+                bag['documents'].append(doc)
+        elif not any(row['source_id'] == f'{name}#version={version}' for row in bag['documents']):
+            record_document_hits(bag, query=question, hits=[{
+                'source': name, 'document_version_id': version, 'content': clause,
+                'classification': doc['classification'], 'department': doc['department'],
+                'visibility': doc['visibility'],
+            }])
+            bag['documents'][-1]['source_id'] = f'{name}#version={version}'
+        answers.append(f'{period}：依据《{name}》版本 {version}，原文“{clause}”。')
+    if not matched:
+        record_tool_status(bag, tool='search_docs', status='partial')
+    if re.search(r'台账|按时|按期|及时提交', question):
+        answers.append('核验是否按时提交，需要可核实的提交日期或提交记录。已支付状态本身无法证明提交时间。')
+    return '\n\n'.join(answers)
+
+
 def _answer_scoped_documents(graph, questions, child_conf, *, mixed: bool) -> str:
     from app.agents.task_review import document_selection_context, quoted_receipt_deadline
     from app.rag.retrieval_pipeline import requested_document_names
@@ -1110,6 +1210,116 @@ def _answer_scoped_documents(graph, questions, child_conf, *, mixed: bool) -> st
         heading = f"{label} {question if item_bag['documents'] else '制度问题'}\n\n" if label else ""
         answer_parts.append(heading + (answer or "未生成可核验的文档答复。"))
     return "\n\n".join(answer_parts)
+
+
+def _comparable_expense_change(current, prior, prior_period, attribution) -> str:
+    """Compare matching calculated totals and group contributions."""
+    if len(current) != 1 or len(prior) != 1:
+        return '未取得同一口径的两期计算结果，无法确认变化。'
+    current, prior = current[0], prior[0]
+    if (any(not current[key] or current[key] != prior[key] for key in ('filename', 'version_id', 'sha256'))
+            or current['sheet'] != prior['sheet']
+            or len(current['metrics']) != 1 or len(prior['metrics']) != 1
+            or current['period'].partition('（')[2] != prior['period'].partition('（')[2]):
+        return '未取得同一口径的两期计算结果，无法确认变化。'
+    current, prior = current['metrics'][0], prior['metrics'][0]
+    if (current['column'], current['unit']) != (prior['column'], prior['unit']) or current['missing'] or prior['missing']:
+        return '两期的金额字段、单位或数据完整性不足，无法确认变化。'
+    unit = current['unit']
+    answer = (f'按本题相同筛选条件，上期（{prior_period}）合计 {prior["sum"]:,.2f}（{unit}），'
+              f'本期较上期变化 {current["sum"] - prior["sum"]:+,.2f}（{unit}）。')
+    if attribution:
+        if current['dimension'] != attribution or prior['dimension'] != attribution or not (current['groups'] or prior['groups']):
+            return answer + f' 未取得按「{attribution}」分组的可比结果，无法判断哪个分组贡献最大。'
+        previous = dict(prior['groups'])
+        latest = dict(current['groups'])
+        deltas = {name: latest.get(name, 0) - previous.get(name, 0) for name in sorted(latest.keys() | previous.keys())}
+        direction = min if current['sum'] < prior['sum'] else max
+        contribution = direction(deltas.values())
+        if contribution:
+            leaders = '、'.join(name for name, value in deltas.items() if round(value, 2) == round(contribution, 2))
+            answer += f' 对该变化贡献最大的{attribution}为 {leaders}（{contribution:+,.2f} {unit}）。'
+        else:
+            answer += f' 「{attribution}」分组未出现同方向的金额变化。'
+    return answer
+
+
+def _numbered_data_answer(subtasks, question, child_cfg, *, mixed: bool) -> str:
+    from datetime import timedelta
+
+    from app.agents.task_review import DATE_RANGE, EXPLANATION_INTENT, exact_date_bounds, requires_query_calculation
+    from app.agents.tools import _verified_data_answer
+
+    notes = '当前统计可以说明数值及构成，金额变化与分组贡献无法单独证明业务原因。'
+    scope = question.split(subtasks[0][0], 1)[0] if subtasks[0][0] in question else ''
+    answers = []
+    preceding = []
+    child_conf = child_cfg['configurable']
+
+    def calculate(query, tool):
+        bag = new_evidence_bag()
+        config = {**child_cfg, 'configurable': {**child_conf, 'data_question': query, 'evidence_bag': bag}}
+        result = tool.invoke({'query': query}, config=config)
+        for key, rows in bag.items():
+            if isinstance(rows, list):
+                child_conf['evidence_bag'].setdefault(key, []).extend(rows)
+        return result, bag
+
+    for label, item, kind in subtasks:
+        if kind == 'doc':
+            continue
+        if kind != 'data':
+            body = notes if kind == 'explanation' else '这项要求尚不明确，请补充处理对象和预期结果。'
+        else:
+            scoped = (scope + ' ' + item).strip()
+            compare = bool(mixed and re.search(r'(?:与|较|比)上期.*(?:变化|差|增|减|对比)', item))
+            explain = bool(mixed and re.search(EXPLANATION_INTENT, item))
+            attribution = None
+            if compare:
+                match = re.search(r'(?:哪个|哪一(?:个|种)|哪些)([^，,？?。；;\s]{1,20}?)(?:贡献最大|影响最大)', item)
+                attribution = match[1] if match else None
+            if compare or explain:
+                scoped = re.split(r'[？?]|[，,]\s*(?=(?:(?:与|较|比)上期|这能证明|为什么))', scoped, maxsplit=1)[0]
+            if mixed:
+                status = re.search(r'(已支付|已批准|待审批|已驳回)的(?:金额|费用)', scoped)
+                if status and not re.search(r'(?:仅|只)(?:统计|计算|包含|保留|分析|汇总).*' + status[1], scoped):
+                    scoped += f'，仅统计状态为「{status[1]}」'
+            if attribution:
+                scoped += f'，按{attribution}汇总金额'
+            query_mode = requires_query_calculation(scoped)
+            result, bag = calculate(scoped, query_data if query_mode else analyze_data)
+            facts = bag.get('report_facts') or []
+            if any(row.get("error_code") == "validation_error" for row in bag["tool_statuses"]):
+                body = f'未能计算：{result}'
+            elif query_mode:
+                body = str(result)
+            elif facts:
+                show_groups = not attribution or any(len(metric['groups']) > 1
+                    for fact in facts for metric in fact['metrics'])
+                body = _verified_data_answer(facts, question=scoped, include_groups=show_groups)
+            else:
+                body = str(result) if bag['tool_statuses'] else '未得到可核实的计算结果。'
+
+            current_match = re.search(DATE_RANGE, scoped)
+            period = current_match.group() if current_match else ''
+            bounds = exact_date_bounds(period)
+            if compare:
+                comparable = [other_period for other_period, other in preceding if bounds and other
+                              and other[1] + timedelta(days=1) == bounds[0]
+                              and other[1] - other[0] == bounds[1] - bounds[0]]
+                if len(set(comparable)) == 1 and facts and not query_mode:
+                    previous = comparable[0]
+                    prior = scoped.replace(period, previous, 1)
+                    _, prior_bag = calculate(prior, analyze_data)
+                    body += '\n\n' + _comparable_expense_change(facts, prior_bag.get('report_facts') or [], previous, attribution)
+                else:
+                    body += '\n\n未取得明确且可比的上期口径，无法确认变化或分组贡献。'
+            if period:
+                preceding.append((period, bounds))
+            if explain:
+                body += '\n\n' + notes
+        answers.append(f'{label} {item}\n\n{body}')
+    return '\n\n'.join(answers)
 
 
 def _make_worker_wrapper(graph, name: str):
@@ -1184,8 +1394,9 @@ def _make_worker_wrapper(graph, name: str):
                 break
         if user_msg is None:
             user_msg = HumanMessage(content="请完成你的专业工作。")
-        child_conf["data_question"] = str(child_conf.get("task_context", {}).get("analysis_question")
-            or child_conf.get('data_context', {}).get('query') or user_msg.content or "")
+        tabular_context = child_conf.get('data_context') or {}
+        child_conf["data_question"] = str(child_conf.get('task_context', {}).get('analysis_question')
+            or tabular_context.get('analysis_question') or tabular_context.get('query') or user_msg.content or "")
         child_conf["execution_question"] = str((child_conf.get('task_context') or child_conf.get('data_context') or {}).get("execution_question") or user_msg.content or "")
         from app.agents.task_review import REPORT_TITLE, scoped_question_items
         if not child_conf.get('task_context'):
@@ -1193,11 +1404,11 @@ def _make_worker_wrapper(graph, name: str):
         subtasks = scoped_question_items(child_conf['data_question'])
         mixed = subtasks and len({kind for _, _, kind in subtasks}) > 1
         doc_questions = []
-        if name == 'doc' and not child_conf.get('task_context'):
+        if name == 'doc':
             from app.rag.retrieval_pipeline import requested_document_names
             if mixed:
                 doc_questions = [(label, item) for label, item, kind in subtasks if kind == 'doc']
-            elif requested_document_names(child_conf['data_question']):
+            elif not child_conf.get('task_context') and requested_document_names(child_conf['data_question']):
                 doc_questions = [('', child_conf['data_question'])]
         if name == "export":
             chart_result = (state.get("agent_results") or {}).get("chart") or {}
@@ -1236,42 +1447,11 @@ def _make_worker_wrapper(graph, name: str):
             table_answer = None
             if name == "data" and child_conf.get("data_filename"):
                 from app.agents.task_review import independent_period_questions
-                from app.agents.tools import _verified_data_answer
-                independent = independent_period_questions(child_conf["data_question"])
-                if mixed:
-                    independent = [(label, item) for label, item, kind in subtasks if kind == 'data']
-                if independent:
-                    answers = []
-                    first_label = subtasks[0][0] if mixed else independent[0][0]
-                    shared_scope = (child_conf["data_question"].split(first_label, 1)[0]
-                                    if first_label in child_conf["data_question"] else '')
-                    for label, question in independent:
-                        scoped_question = shared_scope + " " + question
-                        item_bag = new_evidence_bag()
-                        item_cfg = {**child_cfg, "configurable": {**child_conf,
-                            "data_question": scoped_question, "evidence_bag": item_bag}}
-                        from app.agents.task_review import requires_query_calculation
-                        item_result = (query_data if requires_query_calculation(scoped_question) else analyze_data).invoke(
-                            {"query": scoped_question}, config=item_cfg)
-                        for key, rows in item_bag.items():
-                            if isinstance(rows, list):
-                                evidence_bag.setdefault(key, []).extend(rows)
-                        if any(row.get("error_code") == "validation_error" for row in item_bag["tool_statuses"]):
-                            answers.append(f"{label} {question}\n\n未能计算：{item_result}")
-                        elif requires_query_calculation(scoped_question):
-                            answers.append(f'{label} {question}\n\n{item_result}')
-                        elif item_bag.get("report_facts"):
-                            answers.append(f"{label} {question}\n\n{_verified_data_answer(item_bag['report_facts'], question=question)}")
-                        else:
-                            answers.append(f"{label} {question}\n\n未得到可核实的计算结果。")
-                    if mixed:
-                        for label, item, kind in subtasks:
-                            if kind == 'explanation':
-                                answers.append(f'{label} {item}\n\n当前统计可以说明数值及构成，不能单凭金额确认业务原因。'
-                                    '请补充可比期间、业务量、价格及对应明细，再逐项核查；本轮未把贡献因素认定为确定原因。')
-                            elif kind == 'unknown':
-                                answers.append(f'{label} {item}\n\n这项要求尚不明确，请补充处理对象和预期结果；其余题按各自范围回答。')
-                    table_answer = "\n\n".join(answers)
+                numbered = subtasks if mixed else [
+                    (label, item, 'data') for label, item in independent_period_questions(child_conf['data_question'])
+                ]
+                if numbered and any(kind == 'data' for _, _, kind in numbered):
+                    table_answer = _numbered_data_answer(numbered, child_conf['data_question'], child_cfg, mixed=bool(mixed))
             if table_answer is None and name in ("data", "chart") and child_conf.get("data_filename"):
                 from app.agents.task_review import table_summary_intent
                 from app.semantics.execution import binding_from_config
@@ -1311,8 +1491,22 @@ def _make_worker_wrapper(graph, name: str):
             if name == "export" and child_conf.get("data_filename"):
                 table_answer = export_report.invoke({"report_title": "制度核查简报" if child_conf.get("task_context") else "经营分析简报", "sections_json": "[]"}, config=child_cfg)
             if doc_questions:
-                table_answer = _answer_scoped_documents(graph, doc_questions, child_conf, mixed=bool(mixed))
-            if name == "doc" and child_conf.get("task_context"):
+                from app.agents.task_review import DATE_RANGE
+                data_periods = list(dict.fromkeys(period for _, item, kind in subtasks if kind == 'data'
+                                                   for period in re.findall(DATE_RANGE, item)))
+                answers = []
+                for label, question in doc_questions:
+                    explicit = re.findall(DATE_RANGE, question)
+                    linked = re.search(r'(?:这|上述|以上)(?:两|二|2)个(?:区间|期间|时间段)', question)
+                    periods = explicit or (data_periods if linked and len(data_periods) == 2 else [])
+                    if mixed and (explicit or linked) and re.search(r'提交(?:期限|时限)|按(?:时|期)提交', question):
+                        body = (_answer_policy_periods(question, periods, child_conf) if periods
+                                else '请明确需要核验的两个发生期间。')
+                        answers.append(f'{label} {question}\n\n{body}')
+                    else:
+                        answers.append(_answer_scoped_documents(graph, [(label, question)], child_conf, mixed=bool(mixed)))
+                table_answer = '\n\n'.join(answers)
+            elif name == "doc" and child_conf.get("task_context"):
                 from app.agents.tools import search_docs
                 from app.agents.task_review import policy_review_text, policy_identity, _applicable_policy_documents, policy_question_reviews
                 searched = search_docs.invoke({"query": child_conf["data_question"]}, config=child_cfg)
@@ -1966,7 +2160,7 @@ def run_with_stream(
         # 与上面两枚同一个理由：能进 state 的东西才进 state，声明只是一个字符串，但它要影响
         # 的是**图内**派发，跨不过节点的只有 config，所以走同一条 configurable 通道。
         config["configurable"][DECLARED_LANE_KEY] = declared
-    from app.agents.task_review import alert_task_question, is_review_question, review_context
+    from app.agents.task_review import TARGETED_EDIT, alert_task_question, is_review_question, review_context
     raw_question = str(context.get("task_question") or user_message)
     raw_question = re.sub(r'^仅依据以下文件(?:《[^》\r\n]+》)+回答：\n', '', raw_question)
     filename = str(context.get("data_filename") or "").strip()
@@ -2006,13 +2200,18 @@ def run_with_stream(
         task_context.pop('report_body', None)
         if raw_question.startswith('请将以下已完成的分析原文排版导出') and same_owner:
             task_context['report_body'] = str(previous_context.get('report_body') or previous.get('final_answer') or '')
-    if filename and not task_context and not data_context:
+    if (filename and not task_context and (not data_context
+            or (not data_context.get('version_policy') and TARGETED_EDIT.search(raw_question)))):
         from app.storage.datasets import dataset_registry
         dataset = dataset_registry.get_active_by_filename(filename)
         prior_data = previous.get('data_context') or {}
-        data_context = review_context(raw_question, filename, prior_data if same_owner else {},
-            {'version_id': getattr(dataset, 'version_id', ''), 'sha256': getattr(dataset, 'content_sha256', '')})
-        data_context['query'] = data_context['analysis_question']
+        if 'analysis_question' not in prior_data and prior_data.get('query'):
+            prior_data = {**prior_data, 'analysis_question': prior_data['query']}
+        resolved = review_context(raw_question, filename, prior_data if same_owner else {}, {
+            'version_id': data_context.get('version_id') or getattr(dataset, 'version_id', ''),
+            'sha256': data_context.get('sha256') or getattr(dataset, 'content_sha256', ''),
+        })
+        data_context = {**data_context, **resolved, 'query': resolved['analysis_question']}
     if filename:
         prior = (previous.get('data_context') or previous_context) if same_owner else {}
         supplied = context.get('data_context') or {}

@@ -1,9 +1,15 @@
 """Task-specific presentation over the existing version, calculation and evidence records."""
 from __future__ import annotations
 
+from datetime import date
 import re
 
 
+DATE_RANGE = r'\d{4}[-/]\d{1,2}[-/]\d{1,2}\s*(?:至|到|~|～)\s*\d{4}[-/]\d{1,2}[-/]\d{1,2}'
+STATISTIC = r'合计|总额|总计|记录数|平均|均值|中位数|标准差|方差|分位|排序|排名|预算'
+POLICY_INTENT = r'制度|规定|凭证|审批要求|提交(?:期限|时限)|政策'
+EXPLANATION_INTENT = r'为什么|原因|解释.*(?:增长|变化|下降)'
+TARGETED_EDIT = re.compile(r'第?([一二两三四五六七八九十\d]+)(?:题|项|问)[^。；;\n]*?(?:改为|改成|修改为)(.+)')
 REPORT_TITLE = re.compile(r'标题\s*(?:为|是|[:：])?\s*[「《“"]([^」》”"\r\n]{1,80})[」》”"]')
 
 
@@ -192,12 +198,14 @@ def scoped_question_items(question: str) -> list[tuple[str, str, str]]:
     result = []
     for label, item in question_items(question):
         intent = output_constraints(item)[0]
-        if re.search(r'制度|规定|凭证|审批要求|提交期限|政策', intent) and not re.search(r'金额.*(?:合计|平均|均值)', intent):
+        lead = re.split(r'[？?]', intent, maxsplit=1)[0]
+        asks_statistic = bool(re.search(STATISTIC, intent) and not re.search(EXPLANATION_INTENT, lead))
+        if re.search(POLICY_INTENT, intent) and not asks_statistic:
             kind = 'doc'
-        elif re.search(r'为什么|原因|解释.*(?:增长|变化|下降)', intent):
-            kind = 'explanation'
-        elif re.search(r'合计|总额|总计|记录数|平均|均值|中位数|排序|排名|预算', intent):
+        elif asks_statistic:
             kind = 'data'
+        elif re.search(EXPLANATION_INTENT, intent):
+            kind = 'explanation'
         else:
             kind = 'unknown'
         result.append((label, item, kind))
@@ -320,7 +328,9 @@ def _with_document_selection(context: dict, documents: list[dict] | None) -> dic
 
 def _revise_question_item(original: str, replacement: str) -> str:
     """Apply an explicit single condition change without dropping the other filters."""
-    replacement = re.split(r'[，,。；;]?\s*(?:其他|其余)(?:题|项|条件)?不变', replacement, maxsplit=1)[0]
+    replacement = re.split(
+        r'[，,。；;]?\s*(?:(?:其他|其余)(?:题|项|条件)?不变|第?[一二两三四五六七八九十\d]+(?:题|项|问).*?(?:不变|保持原样))',
+        replacement, maxsplit=1)[0]
     replacement = output_constraints(replacement)[0].strip(' ，,。；;？?')
     date = r'\d{4}[-/]\d{1,2}(?:[-/]\d{1,2})?'
     period = rf'{date}(?:\s*(?:至|到|~|～)\s*{date})?'
@@ -335,7 +345,27 @@ def _revise_question_item(original: str, replacement: str) -> str:
         prior = re.sub(status, replacement, original)
         prior = re.sub(r'状态(?:为|是|仅包含|包含)(?:已批准|已支付|待审批|已驳回)(?:或(?:已批准|已支付|待审批|已驳回))*(?:的?记录)?', replacement, prior)
         return prior if prior != original or replacement in prior else prior + '，' + replacement
-    if re.search(period, replacement) and re.search(r'合计|总额|总计|平均|均值|记录数|多少|中位数|标准差|方差|分位|排名|预算', replacement):
+    # A scoped edit may name a table value without knowing its exact column label.
+    # The data tool resolves the quoted value to one actual column or rejects it.
+    combined = re.fullmatch(r'(?:仅|只)(?:统计|计算|包含|保留|分析|汇总)(.+?)(?:的)?(已批准|已支付|待审批|已驳回)(?:的?记录)?', replacement)
+    category = (combined[1].removesuffix('的') if combined else
+                re.sub(r'^(?:仅|只)(?:统计|计算|包含|保留|分析|汇总)', '', replacement))
+    inferred = re.fullmatch(r'([^，,。；;、或和及\s「」“”"]{1,24})类别', category)
+    qualified = re.fullmatch(r'[^，,。；;、\s]+?(?:为|是|等于|[:：=])\s*[「“"]([^」”"]+)[」”"](?:的?记录)?', category)
+    if (inferred or qualified) and category != replacement:
+        clause = f'仅统计「{inferred[1]}」' if inferred else f'仅统计{category}'
+        lead, *tail = re.split(r'([？?])', original, maxsplit=1)
+        if combined:
+            # Replace the status on the statistic as well as an existing status filter.
+            lead = re.sub(r'(?:已批准|已支付|待审批|已驳回)的(?=金额|费用|记录)', '', lead)
+            lead = _revise_question_item(lead, f'仅统计{combined[2]}')
+        field = re.split(r'(?:为|是|等于|[:：=])', category, maxsplit=1)[0] if qualified else ''
+        if field:
+            prior_filter = rf'(?:仅|只)(?:统计|计算|包含|保留|分析|汇总){re.escape(field)}(?:为|是|等于|[:：=])[^，。；;\n？?]+'
+            if re.search(prior_filter, lead):
+                return ''.join([re.sub(prior_filter, lambda _: clause, lead), *tail])
+        return ''.join([lead, '，', clause, *tail])
+    if re.search(period, replacement) and re.search(STATISTIC + r'|多少', replacement):
         # Conditions embedded in the statistic cannot be separated reliably.
         # Ask for an explicit scope instead of silently broadening it.
         clauses = re.split(r'[，,；;]', original)
@@ -371,7 +401,7 @@ def review_context(question: str, filename: str, previous: dict, dataset: dict,
             return _with_document_selection(saved, documents)
         for key in ('report_body', 'report_source_documents', 'report_calculation_request_id'):
             saved.pop(key, None)
-        target = re.search(r'第?([一二两三四五六七八九十\d]+)(?:题|项|问).*?(?:改为|改成|修改为)(.+)', question)
+        target = TARGETED_EDIT.search(question)
         if target:
             numerals = dict(zip('一二三四五六七八九十', range(1, 11)))
             number = int(target[1]) if target[1].isdigit() else numerals.get(target[1], 2 if target[1] == '两' else 0)
@@ -382,9 +412,9 @@ def review_context(question: str, filename: str, previous: dict, dataset: dict,
             elif replacement:
                 items[number - 1] = (items[number - 1][0], replacement)
                 prefix = saved['analysis_question'].split(items[0][0], 1)[0] if items[0][0] in saved['analysis_question'] else ''
-                saved['analysis_question'] = prefix + ''.join(label + item + '？' for label, item in items)
+                saved['analysis_question'] = prefix + '\n'.join(f'{label} {item}？' for label, item in items)
             else:
-                saved['clarification'] = '请明确该题要修改的期间、状态或完整统计问题，例如“第二题的期间改为2026-04”；其他题尚未改动。'
+                saved['clarification'] = '请明确该题要修改的期间、筛选字段及实际取值，或补充完整统计问题。其他题尚未改动。'
             return _with_document_selection(saved, documents)
         if saved.get('metric_binding') and re.search(
                 r'按.+(?:统计|汇总|计算)|(?:计算|统计).*(?:合计|均值|平均|记录数|最大|最小)|(?:合计|均值|平均值|最大值|最小值).*(?:多少|是)', question):
@@ -422,6 +452,54 @@ def review_context(question: str, filename: str, previous: dict, dataset: dict,
     return _with_document_selection({"filename": filename, "version_id": dataset.get("version_id", ""),
             "sha256": dataset.get("sha256", ""), "analysis_question": question,
             "execution_question": question}, documents)
+
+
+def exact_date_bounds(text: str) -> tuple[date, date] | None:
+    """Resolve one explicit day or range, including dates with a shared month."""
+    day = r'(?<!\d)(\d{4})(?:[-/]|年\s*)(\d{1,2})(?:[-/]|月\s*)(\d{1,2})(?:日)?(?!\d)'
+    match = re.search(
+        rf'{day}(?:\s*(?:至|到|~|～)\s*(?:{day}|(\d{{1,2}})日))?', text
+    )
+    if not match or re.search(day, text[match.end():]) or re.match(r'\s*(?:至|到|~|～)\s*\d', text[match.end():]):
+        return None
+    try:
+        start = date(*map(int, match.group(1, 2, 3)))
+        end = (date(*map(int, match.group(4, 5, 6))) if match[4] else
+               start.replace(day=int(match[7])) if match[7] else start)
+        return (start, end) if start <= end else None
+    except ValueError:
+        return None
+
+
+def policy_deadline_documents(documents: list[dict], period: str) -> list[dict]:
+    """Find deadline clauses in versions that explicitly cover the occurrence dates."""
+    requested = exact_date_bounds(period)
+    if requested is None:
+        return []
+    usable = []
+    for document in documents:
+        parts = re.split(r'[。！？；\n]+', str(document.get('excerpt') or ''))
+        applies = []
+        excludes = []
+        deadlines = []
+        for part in parts:
+            bounds = exact_date_bounds(part)
+            if bounds and re.search(r'不适用|除外|排除', part):
+                excludes.append(bounds)
+            elif bounds and re.search(r'适用(?:于|日期)|费用发生日期自', part):
+                applies.append(bounds)
+            elif bounds and re.search(r'生效日[：:]|(?:自|从).+起(?:生效|施行|执行)', part):
+                applies.append((bounds[0], date.max))
+            if (re.search(r'费用发生后\s*[\d一二三四五六七八九十百两]+\s*个?\s*(?:自然日|工作日|天)\s*(?:以内|内)', part)
+                    and re.search(r'(?:提交|递交|提供).*(?:材料|凭证)|(?:材料|凭证).*(?:提交|递交|提供)', part)
+                    and not re.search(r'退款|补交|例外|除外', part)):
+                deadlines.append(part.strip())
+        bounded = [bounds for bounds in applies if bounds[1] != date.max] or applies
+        if (len(set(deadlines)) == 1
+                and any(lo <= requested[0] <= requested[1] <= hi for lo, hi in bounded)
+                and not any(lo <= requested[1] and hi >= requested[0] for lo, hi in excludes)):
+            usable.append({**document, 'clause': deadlines[0]})
+    return usable
 
 
 def policy_identity(documents: list[dict], *, period: str = "") -> list[dict]:

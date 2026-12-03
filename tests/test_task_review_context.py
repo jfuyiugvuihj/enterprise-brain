@@ -608,3 +608,107 @@ def test_review_routing_keeps_original_action_constraints_after_rewrite():
         {'name': 'dispatch', 'args': {'workers': ['chart', 'export']}, 'id': 'call-actions'}]))
     dispatched = route_main(state)
     assert [step.node for step in dispatched if hasattr(step, 'node')] == ['export']
+
+
+MIXED_EXPENSE_QUESTION = (
+    '只使用已选择的合成台账和制度，分别回答三个问题。\n'
+    '1. 2026-11-02至2026-11-08 已支付的金额合计多少元？\n'
+    '2. 2026-11-09至2026-11-15 已支付的金额合计多少元？与上期变化多少，哪个费用类别贡献最大？这能证明实际原因吗？\n'
+    '3. 发生在这两个区间的差旅分别适用哪一版提交时限？台账能证明已按时提交吗？'
+)
+
+
+def test_mixed_expenses_calculate_both_periods_and_compare_the_same_scope(monkeypatch, tmp_path):
+    from app.agents.contracts import Principal
+    from app.agents.orchestrator import _initial_execution_state, _make_worker_wrapper
+    from app.agents.task_review import review_context
+    from app.agents import tools
+    from app.storage import datasets
+
+    # The actual authorized CSV, filtering and aggregation run through analyze_data.
+    # This worker regression does not exercise the SQL calculation-history sink.
+    monkeypatch.setattr(tools, '_start_calculation', lambda *args, **kwargs: None)
+    monkeypatch.setattr(tools, '_finish_calculation', lambda *args, **kwargs: None)
+    filename = '费用.csv'
+    path = tmp_path / filename
+    path.write_text('发生日期,费用类别,状态,金额（元）\n'
+        '2026-11-04,销售,已支付,1000\n2026-11-05,运营,已支付,1000\n'
+        '2026-11-11,销售,已支付,1450\n2026-11-12,运营,已支付,1150\n'
+        '2026-11-12,销售,待支付,9000\n', encoding='utf-8')
+    registry = datasets.DatasetRegistry(root=tmp_path, metadata_path=tmp_path / 'registry.json')
+    monkeypatch.setattr(datasets, 'dataset_registry', registry)
+    principal = Principal.from_user({'id': 'mixed-owner', 'username': 'mixed-owner',
+        'role': 'manager', 'department': 'finance'})
+    registry.register(path, principal=principal)
+    record = registry.get_active_by_filename(filename)
+    version = {'version_id': record.version_id, 'sha256': record.content_sha256}
+    state = _initial_execution_state(MIXED_EXPENSE_QUESTION, thread_id='mixed-expenses',
+        user={'data_filename': filename}, request_id='', trace_id='', task_id='')
+    worker = _make_worker_wrapper(None, 'data')
+    state['data_context'] = review_context(MIXED_EXPENSE_QUESTION, filename, {}, version)
+    config = {'configurable': {'principal': principal, 'request_id': 'mixed-first'}}
+    answer = worker(state, config)['worker_results']['data']
+    assert '2,000.00' in answer and '2,600.00' in answer and '9,000.00' not in answer
+    assert '+600.00' in answer and '销售' in answer and '+450.00' in answer
+    assert answer.index('2,600.00') < answer.index('无法单独证明业务原因')
+    assert '3. 发生在' not in answer
+
+    followup = '只修改第2问，改为只统计销售类别的已支付记录，第1问和第3问条件都保持原样。请保留编号回答。'
+    state['data_context'] = review_context(followup, filename, state['data_context'], version)
+    assert not state['data_context'].get('clarification')
+    config['configurable']['request_id'] = 'mixed-follow'
+    first, second = worker(state, config)['worker_results']['data'].split('2. ', 1)
+    assert '2,000.00' in first and '1,450.00' in second and '2,600.00' not in second
+    assert '费用类别仅包含销售' in second and '+450.00' in second and '运营' not in second
+
+
+def test_mixed_expenses_cite_applicable_selected_policy_versions(monkeypatch, tmp_path):
+    from app.agents.contracts import Principal
+    from app.agents.orchestrator import _initial_execution_state, _make_worker_wrapper
+    from app.documents import catalog
+
+    monkeypatch.setattr(catalog, 'DOCUMENTS_DIR', str(tmp_path))
+    filename = '费用提交制度.txt'
+    for version, applies, days, department in (
+        (1, '仅适用于2026年11月1日至8日发生的差旅', 7, 'finance'),
+        (2, '仅适用于2026年11月9日至15日发生的差旅', 10, 'finance'),
+        (3, '自2026年11月16日起生效', 14, 'finance'),
+        (4, '仅适用于2026年11月9日至15日发生的差旅', 20, 'hr'),
+        (5, '自2026年11月23日起生效', 21, 'finance'),
+        (6, '不适用于2026年11月9日至15日发生的差旅', 22, 'finance'),
+    ):
+        path = tmp_path / f'费用提交制度__v{version}.txt'
+        path.write_text(f'费用提交制度。{applies}。差旅报销材料须在费用发生后{days}个自然日内提交。'
+                        f'退款发生后{days}个工作日内核对凭证。', encoding='utf-8')
+        catalog.record_local_document_version(filename, 1, department, str(path), version, parse_status='ready')
+
+    state = _initial_execution_state(MIXED_EXPENSE_QUESTION, thread_id='mixed-policies',
+        user={'data_filename': '费用.csv'}, request_id='', trace_id='', task_id='')
+    state['document_selection'] = {'requested_documents': [{'filename': filename, 'version_id': '6'}]}
+    principal = Principal.from_user({'id': 'policy-reader', 'username': 'policy-reader',
+        'role': 'manager', 'department': 'finance'})
+    result = _make_worker_wrapper(None, 'doc')(state, {'configurable': {'principal': principal}})
+    answer = result['worker_results']['doc']
+    assert '3. 发生在' in answer and '2. 2026' not in answer
+    assert all(text in answer for text in ('版本 1', '7个自然日', '版本 2', '10个自然日', '提交日期'))
+    assert all(text not in answer for text in ('14个自然日', '20个自然日', '21个自然日', '22个自然日', '工作日', '金额数据'))
+    evidence = result['agent_results']['doc']['evidence']
+    assert {row['document_version_id'] for row in evidence} == {'1', '2'}
+    assert len({row['source_id'] for row in evidence}) == 2
+
+    state['document_selection']['requested_documents'][0]['version_id'] = '3'
+    answer = _make_worker_wrapper(None, 'doc')(state, {'configurable': {'principal': principal}})['worker_results']['doc']
+    assert '7个自然日' not in answer and '10个自然日' not in answer
+
+
+def test_selected_policy_does_not_dispatch_for_a_calculation_only_question():
+    from langchain_core.messages import AIMessage
+    from app.agents.orchestrator import _initial_execution_state, route_main
+
+    question = '2026-11-02至2026-11-08，仅统计状态为「已支付」，按费用类别汇总金额（元），同时给出合计和记录数。'
+    state = _initial_execution_state(question, thread_id='selected-table',
+        user={'data_filename': '费用.csv'}, request_id='', trace_id='', task_id='')
+    state['document_selection'] = {'requested_documents': [{'filename': '制度.txt', 'version_id': '1'}]}
+    state['messages'].append(AIMessage(content='', tool_calls=[
+        {'name': 'dispatch', 'args': {'workers': ['doc', 'data']}, 'id': 'both'}]))
+    assert [step.node for step in route_main(state) if hasattr(step, 'node')] == ['data']
