@@ -596,6 +596,14 @@ def main_agent_node(state: AgentState, config=None) -> dict:
             logger.info("[Supervisor] 确定性计划命中 → 复读第 1 发 dispatch，跳过第二发模型往返")
             return {"messages": [replay]}
         if (not turn_messages and not state.get("worker_results")
+                and (config.get('configurable') or {}).get('weekly_selection')):
+            task = state.get('task_context') or state.get('data_context') or {}
+            workers = ['export'] if task.get('report_body') else (
+                ['doc', 'data'] if state.get('task_context') else ['data'])
+            return {"messages": [AIMessage(content="", tool_calls=[{
+                "name": "dispatch", "args": {"workers": workers}, "id": f"weekly-draft-{uuid4().hex}",
+            }])]}
+        if (not turn_messages and not state.get("worker_results")
                 and _plain_selected_report(state, config, turn_question)
                 and _deterministic_plan_hit(state, turn_question)):
             logger.info("[Supervisor] 明确的单表汇总报告，直接派发计算和导出")
@@ -1972,6 +1980,7 @@ def run_with_stream(
     expected_documents = context.get('expected_document_versions')
     data_only = context.get('weekly_data_only') is True
     config['configurable']['weekly_data_only'] = data_only
+    config['configurable']['weekly_selection'] = bool(filename and expected_documents)
     preserving_previous = raw_question.startswith('请将以下已完成的分析原文排版导出') and same_owner
     if preserving_previous and not previous_context and previous.get('data_context'):
         data_context = dict(previous['data_context'])
