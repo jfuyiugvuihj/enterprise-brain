@@ -906,6 +906,7 @@ describe('W7 lib/alerts.js · 判脸与归码矩阵（R1 裁定 (c) 的逻辑全
       evidence: null,
       observations: [],
       recoveredAt: '',
+      closeNote: '',
       artifacts: [],
       actions: ['ack', 'close', 'assign'],
       ledger: [
@@ -934,6 +935,7 @@ describe('W7 lib/alerts.js · 判脸与归码矩阵（R1 裁定 (c) 的逻辑全
       evidence: null,
       observations: [],
       recoveredAt: '',
+      closeNote: '',
       artifacts: [],
       actions: ['ack', 'close', 'assign'],
       ledger: [

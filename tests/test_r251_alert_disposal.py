@@ -475,6 +475,31 @@ def test_close_without_an_ack_is_legal(ledger):
     assert body["status"] == "closed"
     assert body["acknowledged_by"] == "" and body["acknowledged_at"] == ""
     assert body["closed_by"] == OWN_MANAGER
+    assert body.get("close_note", "") == ""
+
+
+@pytest.mark.parametrize("fixture", ["ledger", "db_ledger"])
+def test_close_note_is_saved_and_cannot_be_replaced_after_closing(request, fixture):
+    client = request.getfixturevalue(fixture).client
+    path = f"/api/v1/alerts/{OWN_ALERT}/close"
+    note = "已核对发票。这是计划内采购，无需继续跟进。"
+    result = client.post(path, headers=_headers(OWN_MANAGER), json={"note": f"  {note}  "})
+    assert result.status_code == 200
+    assert result.json()["alert"]["close_note"] == note
+    assert _row(client, TARGET_MANAGER, OWN_ALERT)["close_note"] == note
+    if fixture == "ledger":
+        assert _listed(client, TARGET_MANAGER)[OWN_ALERT]["close_note"] == note
+        assert OWN_ALERT not in _listed(client, FX_MANAGER)
+        assert client.post(path, headers=_headers(FX_MANAGER), json={"note": note}).status_code == 404
+    assert client.post(path, headers=_headers(OWN_MANAGER), json={"note": "覆盖原记录"}).status_code == 409
+    assert _row(client, OWN_MANAGER, OWN_ALERT)["close_note"] == note
+
+
+def test_oversize_close_note_leaves_the_alert_open(ledger):
+    response = ledger.client.post(f"/api/v1/alerts/{OWN_ALERT}/close",
+                                  headers=_headers(OWN_MANAGER), json={"note": "甲" * 301})
+    assert response.status_code == 422
+    assert _row(ledger.client, OWN_MANAGER, OWN_ALERT)["status"] == "open"
 
 
 def test_assign_moves_the_holder_and_leaves_the_state_alone(ledger):

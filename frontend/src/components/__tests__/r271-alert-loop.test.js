@@ -142,14 +142,17 @@ function makeServer(rows, opts) {
       if (writes) { row.assignee = target; row.assigned_by = ACTOR; row.assigned_at = STAMP_RAW }
       echo.assignee = target; echo.assigned_by = ACTOR; echo.assigned_at = STAMP_RAW
     } else {
-      // ack / close 两枚 handler 没有请求体：多发一格，本件当场红
-      if (body !== undefined) throw new Error(action + ' 后端不收请求体，前端多发了：' + JSON.stringify(body))
+      if (action === 'ack' && body !== undefined) throw new Error('确认动作不接收请求体')
       if (action === 'ack') {
         if (writes) { row.status = 'acknowledged'; row.acknowledged_by = ACTOR; row.acknowledged_at = STAMP_RAW }
         echo.status = 'acknowledged'; echo.acknowledged_by = ACTOR; echo.acknowledged_at = STAMP_RAW
       } else {
         if (writes) { row.status = 'closed'; row.closed_by = ACTOR; row.closed_at = STAMP_RAW }
         echo.status = 'closed'; echo.closed_by = ACTOR; echo.closed_at = STAMP_RAW
+        if (body?.note) {
+          if (writes) row.close_note = body.note
+          echo.close_note = body.note
+        }
       }
     }
     if (options.echo === 'no_row') return { data: {} }
@@ -351,6 +354,23 @@ describe('R271 判据① · 关闭：两下才发，发完这一条到此为止'
     for (const testId of ['alert-ack', 'alert-close', 'alert-assign']) {
       expect(buttonTag(page, testId)).toMatch(/\bdisabled\b/)
     }
+  })
+
+  it('取消关闭丢弃说明，重新填写后保存并显示在已关闭记录上', async () => {
+    const { server, bindings, html } = await openPanel()
+    const row = bindings.alerts.value[0]
+    bindings.askCloseAlert(row)
+    bindings.closeNote.value = '不要提交这条草稿'
+    expect(await html()).toContain('关闭说明（选填）')
+    bindings.cancelCloseAlert()
+    expect(server.posts).toHaveLength(0)
+    bindings.askCloseAlert(row)
+    expect(bindings.closeNote.value).toBe('')
+    bindings.closeNote.value = '  已核对账单。无需跟进。  '
+    bindings.askCloseAlert(row)
+    await settled()
+    expect(server.posts).toEqual([{ url: '/alerts/7/close', body: { note: '已核对账单。无需跟进。' } }])
+    expect(visibleText(await html())).toContain('已核对账单。无需跟进。')
   })
 
   it('错位点击不顶替：两行时第二行的一下不会关掉第一行', async () => {

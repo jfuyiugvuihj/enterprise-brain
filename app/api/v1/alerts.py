@@ -18,7 +18,7 @@ from itertools import islice
 from pathlib import Path
 from fastapi import APIRouter, HTTPException, Request
 from fastapi.concurrency import run_in_threadpool
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 from app.common.logger import logger
 # Resolved through the module so the journal stays the single sink a test harness can
 # observe: an early `from app.common.audit import record_audit` would freeze the binding.
@@ -87,6 +87,7 @@ MIGRATION_REQUIRED_HINTS: dict[str, str] = {
     "alerts table": "migrations/0003_legacy_runtime_tables.sql",
     "alerts.department column": "migrations/0012_alert_and_pending_approval_attribution_columns.sql",
     "alerts.status column": "migrations/0014_alert_disposal_columns.sql",
+    "alerts.close_note column": "migrations/0024_alert_close_note.sql",
 }
 
 
@@ -185,6 +186,7 @@ _ALERT_OBSERVATION_LAZY_DDLS = (
     "ALTER TABLE alerts ADD COLUMN IF NOT EXISTS last_observed_at TEXT NOT NULL DEFAULT ''",
     "CREATE INDEX IF NOT EXISTS alerts_finding_key_idx ON alerts (finding_key, id DESC) WHERE finding_key <> ''",
 )
+_ALERT_CLOSE_NOTE_DDL = "ALTER TABLE alerts ADD COLUMN IF NOT EXISTS close_note TEXT NOT NULL DEFAULT ''"
 
 
 def _ensure():
@@ -250,6 +252,7 @@ def _ensure():
         # 处置列同一套路：IF NOT EXISTS 幂等补列，给这一版之前已经自建过的开发库让出位置。
         for _disposal_ddl in _ALERT_DISPOSAL_LAZY_DDLS:
             conn.execute(_disposal_ddl)
+        conn.execute(_ALERT_CLOSE_NOTE_DDL)
         for observation_ddl in _ALERT_OBSERVATION_LAZY_DDLS:
             conn.execute(observation_ddl)
         conn.commit()
@@ -276,6 +279,10 @@ class CheckSelection(BaseModel):
 #: 转派的请求体只有一枚目标用户名：谁派的、什么时候派的，服务端自己记，不接受客户端代填。
 class AlertAssignCreate(BaseModel):
     assignee: str
+
+
+class AlertCloseRequest(BaseModel):
+    note: str = Field(default="", max_length=300, pattern=r"^[^\x00]*$")
 
 
 # 审计里的资源名：读台账与写规则是两条不同的口，拒绝行要看得出是哪条拒的。
@@ -537,6 +544,7 @@ def alert_disposal_writes(
     *,
     actor: str,
     assignee: str = "",
+    close_note: str = "",
     disposed_at: str,
 ) -> tuple[tuple[str, ...], tuple[str, ...]]:
     """``(列名串, 值串)``：守卫过了才谈得上写，非法跳转在这里直接抛。
@@ -550,6 +558,8 @@ def alert_disposal_writes(
     columns = ALERT_DISPOSAL_WRITE_COLUMNS[action]
     if action == ALERT_ACTION_ASSIGN:
         return columns, (assignee, actor, disposed_at)
+    if action == ALERT_ACTION_CLOSE and close_note:
+        return (*columns, "close_note"), (target, actor, disposed_at, close_note)
     return columns, (target, actor, disposed_at)
 
 
@@ -660,18 +670,18 @@ def _alert_row_from_memory(principal, alert_id: int) -> dict | None:
     return None
 
 
-def _require_alert_disposal_schema(conn) -> None:
+def _require_alert_disposal_schema(conn, required_column=ALERT_DISPOSAL_SCHEMA_COLUMN) -> None:
     """生产库缺 ``alerts.status`` 就说指名的一句话，不退 500，也不在这儿偷偷 ALTER。"""
     if not _is_production_environment():
         return
     column = conn.execute(
         "SELECT column_name FROM information_schema.columns "
         "WHERE table_name = 'alerts' AND column_name = %s LIMIT 1",
-        (ALERT_DISPOSAL_SCHEMA_COLUMN,),
+        (required_column,),
     ).fetchone()
     if not column:
         raise AlertSchemaNotMigratedError(
-            "alerts.status column is required in production; run migrations first"
+            f"alerts.{required_column} column is required in production; run migrations first"
         )
 
 
@@ -744,7 +754,7 @@ def _require_capable_assignee(principal, row: dict, assignee: str) -> None:
         _refuse_alert_disposal(principal, ALERT_DISPOSAL_ASSIGNEE_CODE, 400)
 
 
-def _dispose_alert(principal, alert_id: int, action: str, assignee: str = "") -> dict:
+def _dispose_alert(principal, alert_id: int, action: str, assignee: str = "", *, close_note: str = "") -> dict:
     """把一条告警处置掉，并把**处置之后**的行交回。
 
     三件事按顺序判，前一件不过就碰不到后一件的数据：
@@ -778,6 +788,7 @@ def _dispose_alert(principal, alert_id: int, action: str, assignee: str = "") ->
             current,
             actor=principal.username,
             assignee=assignee,
+            close_note=close_note,
             disposed_at=_alert_disposal_now(),
         )
         row.update(zip(columns, values))
@@ -794,11 +805,14 @@ def _dispose_alert(principal, alert_id: int, action: str, assignee: str = "") ->
                 _refuse_alert_disposal(principal, ALERT_DISPOSAL_CONFLICT_CODE, 409)
             if action == ALERT_ACTION_ASSIGN:
                 _require_capable_assignee(principal, row, assignee)
+            if action == ALERT_ACTION_CLOSE and close_note:
+                _require_alert_disposal_schema(conn, "close_note")
             columns, values = alert_disposal_writes(
                 action,
                 current,
                 actor=principal.username,
                 assignee=assignee,
+                close_note=close_note,
                 disposed_at=_alert_disposal_now(),
             )
             assignments = ", ".join(f"{column} = %s" for column in columns)
@@ -1456,7 +1470,7 @@ async def acknowledge_alert(alert_id: int, request: Request):
 
 
 @router.post("/alerts/{alert_id}/close")
-async def close_alert(alert_id: int, request: Request):
+async def close_alert(alert_id: int, request: Request, data: AlertCloseRequest | None = None):
     """关闭：``open`` / ``acknowledged`` → ``closed``（终态），落关闭人与关闭时间。
 
     没确认也能直接关：一条已经处置完的告警不需要先补一次「我看过了」才能销掉，那只会让人
@@ -1464,7 +1478,7 @@ async def close_alert(alert_id: int, request: Request):
     """
     principal = _require_alert_management(request, ALERT_DISPOSAL_RESOURCE)
     with _migrations_first_at_http_exit("close_alert"):
-        alert = _dispose_alert(principal, alert_id, ALERT_ACTION_CLOSE)
+        alert = _dispose_alert(principal, alert_id, ALERT_ACTION_CLOSE, close_note=data.note.strip() if data else "")
     return {"alert": _with_linked_artifacts([alert], principal)[0]}
 
 

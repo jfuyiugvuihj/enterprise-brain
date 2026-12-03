@@ -21,5 +21,6 @@
   "0020_alert_observation_evidence.sql": "c51a5cc77d7619c0628825d30f0ed66e401a0f6670bc4aabc9958a2bc6e30558",
   "0021_document_visibility.sql": "8bde870170a1da61dbfdcdf85ec01d51ab90218334e7972cfe6d79b7cbe417a8",
   "0022_account_credentials.sql": "99aebd5c3fa37e99ede027fddc9707ce20f47f0835f65a91e9e322b302448c95",
-  "0023_account_status.sql": "6fb5b7c6e201c4f0c54c27ea0e52e340af49e78c63026ab7214ca559365ca8aa"
+  "0023_account_status.sql": "6fb5b7c6e201c4f0c54c27ea0e52e340af49e78c63026ab7214ca559365ca8aa",
+  "0024_alert_close_note.sql": "ec2e2965ee98c39cbbe0189a6e625d766c355c0bca9470a8a4cb872bf9f30a47"
 }

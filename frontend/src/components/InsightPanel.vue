@@ -131,6 +131,7 @@ const ruleDeleteFailure = ref(null)
 const disposing = ref('')
 // 关闭是终态，所以和删除规则一样按两下：第一次只把「确认关闭？」挪到这一行。
 const pendingCloseId = ref('')
+const closeNote = ref('')
 // 转派草稿与报错按告警编号各记一格，别让上一行填的用户名串到下一行去。
 const assignOpen = ref('')
 const assignDrafts = ref({})
@@ -175,6 +176,7 @@ async function loadAlerts() {
   alertsFailure.value = null
   // 一次列表读取＝一块新账本：上一轮的待确认、草稿与回执都不再作数，留着只会指错行。
   pendingCloseId.value = ''
+  closeNote.value = ''
   assignOpen.value = ''
   assignDrafts.value = {}
   assignErrors.value = {}
@@ -372,19 +374,21 @@ function closeLabel(item) {
   return Boolean(item && item.id) && pendingCloseId.value === item.id ? '确认关闭？' : '关闭'
 }
 
-/** 关闭是终态：第一次点击只点亮「确认关闭？」，第二次才真发 POST。与删除规则共用一枚状态机。 */
+function cancelCloseAlert() {
+  pendingCloseId.value = ''
+  closeNote.value = ''
+}
+
+/** 第一次展开说明，确认后保存。 */
 function askCloseAlert(item) {
+  if (!canDispose('close', item)) return
   const next = advanceTwoStep(pendingCloseId.value, item ? item.id : '')
   if (next === 'arm') {
     pendingCloseId.value = item.id
+    closeNote.value = ''
     return
   }
-  if (next !== 'execute') {
-    pendingCloseId.value = ''
-    return
-  }
-  pendingCloseId.value = ''
-  runDisposal(item, 'close')
+  if (next === 'execute') runDisposal(item, 'close')
 }
 
 /** 指派分两步：先点亮输入框，填完登录用户名再发。空着一个请求都不发。 */
@@ -417,7 +421,8 @@ async function runDisposal(item, action) {
   // 最后一道闸：这一格根本出发不了这枚动作（状态词认不下、已经是终态、后端那一格只从别处出发），
   // 就不发这发注定被 409 拒掉的 POST。为什么点不动，屏上由 rowActionNote 那句话说给客户听。
   if (!Array.isArray(item.actions) || item.actions.indexOf(action) < 0) return
-  const assignee = action === 'assign' ? String(assignDrafts.value[item.id] || '').trim() : ''
+  const detail = action === 'assign' ? String(assignDrafts.value[item.id] || '').trim()
+    : action === 'close' && pendingCloseId.value === item.id ? closeNote.value : ''
   disposing.value = action + ':' + item.id
   actionFailure.value = null
   actionReceipt.value = null
@@ -425,7 +430,7 @@ async function runDisposal(item, action) {
   let serverRow = null
   let receipt = ''
   try {
-    const verdict = await disposeAlert(item.id, action, assignee)
+    const verdict = await disposeAlert(item.id, action, detail)
     receipt = verdict.receipt
     serverRow = verdict.row
   } catch (err) {
@@ -481,6 +486,10 @@ function retryDisposal() {
   const item = alerts.value.find(row => row.id === record.id)
   actionFailure.value = null
   if (!item || !canDispose(record.action, item)) return
+  if (record.action === 'close' && pendingCloseId.value !== item.id) {
+    askCloseAlert(item)
+    return
+  }
   runDisposal(item, record.action)
 }
 
@@ -588,6 +597,7 @@ onMounted(() => {
                   <span class="ledger-dept">{{ item.departmentText }}</span>
                 </p>
                 <p v-if="alertNextStep(item)" class="alert-note">{{ alertNextStep(item) }}</p>
+                <p v-if="item.closeNote" class="alert-close-note" data-testid="alert-close-note"><strong>关闭说明</strong> {{ item.closeNote }}</p>
                 <p v-if="item.recoveredAt" data-testid="alert-recovered">{{ item.recoveredAt }} 恢复正常。</p>
               </div>
               <details v-if="item.evidence || item.analysis" data-testid="alert-evidence">
@@ -644,6 +654,7 @@ onMounted(() => {
                   @click="runDisposal(item, 'ack')"
                 />
                 <UiButton
+                  v-if="pendingCloseId !== item.id"
                   size="sm"
                   variant="secondary"
                   :disabled="!canDispose('close', item)"
@@ -662,6 +673,17 @@ onMounted(() => {
                   data-testid="alert-assign"
                   @click="openAssign(item)"
                 />
+              </div>
+              <div v-if="pendingCloseId === item.id" class="assign-form" data-testid="alert-close-form">
+                <UiField v-model="closeNote" label="关闭说明（选填）" multiline :rows="2" :maxlength="300"
+                  hint="记录核查结论或后续安排。" :disabled="disposalBusy('close', item)" />
+                <div class="alert-actions">
+                  <UiButton size="sm" variant="primary" :label="closeLabel(item)" data-testid="alert-close"
+                    :disabled="!canDispose('close', item)" :loading="disposalBusy('close', item)"
+                    @click="askCloseAlert(item)" />
+                  <UiButton size="sm" variant="ghost" label="取消关闭" :disabled="disposalBusy('close', item)"
+                    @click="cancelCloseAlert" />
+                </div>
               </div>
               <p v-if="analysisBusy" class="alert-note">请先处理当前分析的待确认操作。</p>
               <UiButton v-if="rowActionNote(item)" size="sm" variant="ghost" label="重新加载"
@@ -1090,6 +1112,10 @@ onMounted(() => {
 
 .alert-summary p {
   margin: 0;
+}
+
+.alert-close-note {
+  white-space: pre-wrap;
 }
 
 .alert-ledger {

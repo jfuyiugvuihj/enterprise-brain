@@ -397,6 +397,7 @@ export function mapAlertRow(row) {
     } : null,
     observations: Array.isArray(source.observations) ? source.observations : [],
     recoveredAt: String(source.recovered_at || ''),
+    closeNote: status === 'closed' && typeof source.close_note === 'string' ? source.close_note.trim() : '',
     artifacts: Array.isArray(source.artifacts) ? source.artifacts : [],
     actions: alertActionsFor(source.status),
     ledger,
@@ -568,12 +569,16 @@ export function assigneeError(assignee) {
  *   unreadable   后端没把「处置之后的那一行」交回来：不装作处置成功，也不点名是谁处理的
  *   done         交回的就是库里现在这一版（后端写完再从同一条归属谓词读回，:559-620）
  */
-export async function disposeAlert(alertId, action, assignee = '', client = http) {
+export async function disposeAlert(alertId, action, detail = '', client = http) {
   const path = alertActionPath(alertId, action)
   if (!path) return { receipt: 'invalid', row: null }
-  const response = action === 'assign'
-    ? await client.post(path, assignRequestBody(assignee))
-    : await client.post(path)
+  let bodyToSend
+  if (action === 'assign') bodyToSend = assignRequestBody(detail)
+  if (action === 'close' && typeof detail === 'string') {
+    const note = detail.trim()
+    if (note) bodyToSend = { note }
+  }
+  const response = bodyToSend ? await client.post(path, bodyToSend) : await client.post(path)
   const body = response && response.data && typeof response.data === 'object' ? response.data.alert : null
   if (!body || typeof body !== 'object' || Array.isArray(body)) return { receipt: 'unreadable', row: null }
   return { receipt: 'done', row: mapAlertRow(body) }
