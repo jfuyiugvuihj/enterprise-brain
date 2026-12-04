@@ -121,17 +121,27 @@ def policy_occurrence_windows(excerpt: str) -> list[tuple[date, date]]:
 
 
 def expense_date_question(question: str) -> tuple[bool, date | None]:
-    if not (re.search(r"出差|差旅|报销", question)
-            and re.search(r"最晚|截止|提交(?:期限|时限)", question)
-            and re.search(r"发生|上周|上个月|上月|昨天|前天|我|这(?:笔|次)", question)):
+    named_deadline = re.search(r"最晚|截止|提交(?:期限|时限)", question)
+    if not named_deadline:
+        # A named policy is a source reference, not evidence of a specific expense.
+        question = re.sub(r"《[^》\r\n]+》", "", question)
+        if not re.search(r"(?:几|多少)\s*个?\s*(?:自然日|工作日|天|日)\s*(?:之|以)?内\s*(?:提交|提供|递交)", question):
+            return False, None
+    if not re.search(r"出差|差旅|报销", question):
+        return False, None
+    matches = [match for pattern in _EVENT_DATE for match in pattern.finditer(question)]
+    if named_deadline:
+        concrete_expense = re.search(r"发生|上周|上个月|上月|昨天|前天|我|这(?:笔|次)", question)
+    else:
+        concrete_expense = matches or re.search(r"上周|上个月|上月|昨天|前天|这(?:笔|次)|我(?:的)?(?:出差|差旅|报销)", question)
+    if not concrete_expense:
         return False, None
     dates = set()
-    for pattern in _EVENT_DATE:
-        for match in pattern.finditer(question):
-            try:
-                dates.add(date(*map(int, match.groups())))
-            except ValueError:
-                continue
+    for match in matches:
+        try:
+            dates.add(date(*map(int, match.groups())))
+        except ValueError:
+            continue
     return True, next(iter(dates)) if len(dates) == 1 else None
 
 

@@ -25,6 +25,40 @@ def test_event_date_uses_occurrence_not_reference_date():
     assert expense_date_reply("截至2026年11月6日的费用都有哪些？") is None
 
 
+def test_selected_policy_date_question_checks_scope_before_answering(monkeypatch, tmp_path):
+    from app.agents.contracts import Principal
+    from app.agents.orchestrator import _initial_execution_state, _make_worker_wrapper, main_agent_node
+    from app.api.v1.chat import _select_final_answer
+    from app.documents import catalog
+
+    monkeypatch.setattr(catalog, "DOCUMENTS_DIR", str(tmp_path))
+    name = "合成差旅制度六月版.txt"
+    path = tmp_path / name
+    path.write_text("差旅报销制度。生效日：2026-01-01；适用日期：2026-06-01至2026-10-31。"
+                    "员工须在费用发生后47个自然日内提交原始凭证。", encoding="utf-8")
+    catalog.record_local_document_version(name, 1, "finance", str(path), 1, parse_status="ready")
+    principal = Principal.from_user({"id": "policy-reader", "username": "policy-reader",
+                                     "role": "manager", "department": "finance"})
+    selected = f"仅依据以下文件《{name}》回答：\n"
+    assert expense_date_question(selected + "费用发生后几个工作日内提交原始凭证？") == (False, None)
+    assert expense_date_question("这笔差旅费用发生于2026-05-31，请问几天后支付？") == (False, None)
+    for occurrence, duration, expected in (("2026-05-31", "几天", None),
+                                            ("2026年6月1日", "多少个自然日", "2026年7月18日")):
+        question = selected + f"这笔差旅费用发生于{occurrence}，发生后{duration}内提交原始凭证？"
+        assert expense_date_question(question)[1] is not None
+        state = _initial_execution_state(question, thread_id="deadline-scope", user={},
+                                         request_id="", trace_id="", task_id="")
+        state["document_selection"] = {"requested_documents": [{"filename": name, "version_id": "1"}]}
+        dispatch, = main_agent_node(state)["messages"]
+        assert dispatch.tool_calls[0]["args"]["workers"] == ["doc"]
+        result = _make_worker_wrapper(None, "doc")(state, {"configurable": {"principal": principal}})
+        answer = _select_final_answer(worker_results=result["worker_results"])
+        if expected:
+            assert expected in answer and "47个自然日" in answer and name in answer
+        else:
+            assert "无法确认" in answer and "47个自然日" not in answer and name not in answer
+
+
 def test_natural_day_deadline_cites_the_selected_clause_and_version():
     answer = expense_deadline_answer(date(2026, 11, 6), [{
         "source_name": "差旅制度.txt",
@@ -36,11 +70,12 @@ def test_natural_day_deadline_cites_the_selected_clause_and_version():
     assert "差旅报销材料须在费用发生后7个自然日内提交" in answer
 
 
-def test_reimbursement_follow_up_uses_a_date_without_model_rewriting(monkeypatch):
+@pytest.mark.parametrize("initial_question", ["我上周出差，最晚哪天交报销材料？", "我上周出差，发生后几天内提交原始凭证？"])
+def test_reimbursement_follow_up_uses_a_date_without_model_rewriting(monkeypatch, initial_question):
     from app.api.v1 import chat
 
     monkeypatch.setattr(chat, "_get_session_messages", lambda _: [{
-        "role": "user", "content": "我上周出差，最晚哪天交报销材料？",
+        "role": "user", "content": initial_question,
     }])
     reply = "仅依据以下文件《差旅制度.txt》回答：\n2026年11月6日"
     question = chat._rewrite_followup("test", reply)
