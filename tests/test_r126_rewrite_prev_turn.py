@@ -133,10 +133,10 @@ def install_ask_route(monkeypatch, tmp_path):
         {"state": type("State", (), {"principal": principal, "username": "alice"})()},
     )()
 
-    def ask_once(message, session_id):
+    def ask_once(message, session_id, **fields):
         response = asyncio.run(
             chat.ask(
-                chat.AskRequest(message=message, session_id=session_id),
+                chat.AskRequest(message=message, session_id=session_id, **fields),
                 http_request=http_request,
             )
         )
@@ -173,6 +173,20 @@ def test_the_second_turn_gets_the_first_question_as_its_context(monkeypatch, tmp
     )
     assert ("上一问: " + SECOND_TURN) not in prompts[0]
     assert graph_messages == [FIRST_TURN, REWRITTEN], "改写结果照旧进图，本单不动下游"
+
+
+def test_export_of_a_completed_analysis_preserves_the_template_prompt(monkeypatch, tmp_path):
+    monkeypatch.delenv(chat.REPORT_LANE_QUEUE_ENV, raising=False)
+    ask_once, prompts, graph_messages = install_ask_route(monkeypatch, tmp_path)
+    session_id = _session_with_one_previous_turn()
+    prompt = ('请将以下已完成的分析原文排版导出为 PDF 报告。\n\n'
+              '分析原文开始：\n上期合计 200 元。制度的提交时限改为 10 天。\n分析原文结束。')
+    monkeypatch.setattr(chat, '_authorize_document_request', lambda *_: ({'version': '1'}, None))
+
+    ask_once(prompt, session_id, lane='report', data_filename='费用.csv', document_filenames=['制度.txt'])
+
+    assert graph_messages == ['仅依据以下文件《制度.txt》回答：\n' + prompt]
+    assert prompts == []
 
 
 def test_the_route_reads_history_before_it_writes_this_turn(monkeypatch, tmp_path):

@@ -3261,7 +3261,15 @@ async def ask(request: AskRequest, http_request: FastAPIRequest = None):
         # Preserve the original wording for routing and for the selected inputs.
         targeted_edit = (request.data_filename and request.document_filenames
                          and _declared_lane(request) == 'analysis' and TARGETED_EDIT.search(request.message))
-        rewritten_msg = orchestration_msg if targeted_edit else _rewrite_followup(thread_id, orchestration_msg)
+        completed_report = False
+        # Follow-up markers in the embedded analysis belong to the settled answer.
+        if (_queue_lane(request) == LANE_REPORT
+                and request.message.startswith('请将以下已完成的分析原文排版导出')):
+            from app.agents.orchestrator import report_body_from_export_prompt
+
+            completed_report = bool(report_body_from_export_prompt(request.message))
+        rewritten_msg = (orchestration_msg if targeted_edit or completed_report
+                         else _rewrite_followup(thread_id, orchestration_msg))
     finally:
         reset_turn_identity(turn_identity_token)
     user_message_id = _save_message(thread_id, "user", request.message)
