@@ -660,17 +660,17 @@ def _drain_report_stream(
     return final_answer, agent_results, stream_error
 
 
-def _save_background_turn(session_id: str, content: str, *, agent_results=None) -> None:
+def _save_background_turn(session_id: str, content: str, *, agent_results=None) -> int | None:
     """把后台这一轮补写进会话历史（判据⑤）。写不成就明着留话，不许假装写了。
 
-    共用件返回 False 就是真没写成：纯内存会话的部署里，worker 往自己进程的内存补一行
+    共用件返回 None 就是真没写成：纯内存会话的部署里，worker 往自己进程的内存补一行
     等于没写，用户在 API 进程的历史里一个字也看不见。
     """
     from app.api.v1 import chat
 
     if not session_id:
         logger.warning("[QueueWorker] 后台轮次缺少 session_id，历史回写跳过")
-        return
+        return None
     try:
         sources = {}
         chat._collect_document_sources(agent_results or {}, sources)
@@ -679,13 +679,13 @@ def _save_background_turn(session_id: str, content: str, *, agent_results=None) 
         else:
             written = chat.save_session_turn(session_id, content)
     except Exception as exc:
-        # 答案已经发布，回写失败绝不能把这一轮升级成"再跑一次"——那会变成两个答案。
         logger.error(f"[QueueWorker] 后台轮次写回会话历史失败 session={session_id}: {exc}")
-        return
-    if not written:
+        return None
+    if written is None:
         logger.warning(
             f"[QueueWorker] 后台轮次没能写回会话历史 session={session_id}：会话库不可用"
         )
+    return written
 
 
 # ==================== R448：确定性拒绝不该重试三发 ====================
@@ -932,21 +932,22 @@ def _process_report_lane_turn(
     chat._collect_dataset_filenames(agent_results, dataset_files)
 
     if parked:
-        # 挂起记三笔账：审批面板一行待办、队列一个**非 done** 终态、会话历史一句话，缺一笔
-        # 用户就找不到这一轮。归属人只认载荷里解析出的 user_id——上面没有 owner 就已经拒
-        # 执行，这里更不许退回共享身份。
-        recorded = chat.record_hitl_awaiting(
-            session_id or thread_id,
-            owner_id,
-            parked,
-            request_id=request_id,
-            trace_id=trace_id,
-            task_id=task_id,
+        if queue.is_cancelled(request_id):
+            queue.ack(request_id)
+            return True
+        history_message_id = _save_background_turn(session_id, answer, agent_results=agent_results) if write_back else None
+        recorded = history_message_id is not None and chat.record_hitl_awaiting(
+            session_id, owner_id, parked, request_id=request_id, trace_id=trace_id, task_id=task_id,
+            history_message_id=history_message_id,
         )
         if not recorded:
             logger.error(
-                f"[QueueWorker] request_id={request_id} 待办没能开成 session={session_id}："
-                "审批面板看不见这一轮后台挂起"
+                f"[QueueWorker] request_id={request_id} 未能保存可恢复的待办 session={session_id}"
+            )
+            return _fail_report_turn(
+                queue, request_id,
+                {"status": "failed", "error": {"code": "approval_unavailable", "retryable": False}},
+                session_id=session_id, write_back=write_back and history_message_id is None,
             )
         # 判据①：这一轮没有正文。从前它把那句 37 字挂起文案当 `result` 交回、状态还报
         # `done`，客户端读到的是「跑完了」——那既不是正文也不是答案，是谎报终态。今天答案键
@@ -967,10 +968,7 @@ def _process_report_lane_turn(
             dataset_files=dataset_files,
             claims=carried_claims or None,
             claims_error=claims_reason,
-            approval=chat.hitl_approval_handle(
-                session_id=session_id or thread_id,
-                parked=parked if recorded else {**parked, "approval_id": ""},
-            ),
+            approval=chat.hitl_approval_handle(session_id=session_id, parked=parked),
         )
         published = queue.complete(request_id, None, terminal=terminal)
     else:
@@ -1036,7 +1034,7 @@ def _process_report_lane_turn(
         )
         _log_discard_cause(queue, request_id)
         return True
-    if write_back:
+    if write_back and not parked:
         _save_background_turn(session_id, answer, agent_results=agent_results)
     logger.info(
         "request_id={rid} 报告档跑完 status={status} awaiting_hitl={awaiting} "

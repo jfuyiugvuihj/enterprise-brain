@@ -25,8 +25,9 @@ The runner loads `DATABASE_URL` from the process environment or local `.env`,
 validates that it is PostgreSQL, and reports failures without swallowing rollback.
 PostgreSQL must have PGVector installed before this catalog can be applied.
 
-Migration `0025_pending_approval_instances.sql` adds two nullable columns and keeps
-the existing single-awaiting-row constraint. Before rolling back the application,
+Migration `0025_pending_approval_instances.sql` adds nullable approval identity,
+execution claim and deadline, and queued history message fields. It keeps the
+existing single-awaiting-row constraint. Before rolling back the application,
 let in-flight confirmations settle or cancel them, then roll back the frontend,
 backend, and worker together. Keep migration 0025 applied. Old pending records
 without an approval ID need to be started again after the new application returns.

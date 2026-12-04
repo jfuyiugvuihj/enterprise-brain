@@ -1232,17 +1232,20 @@ def _settled_history_steps(previous, steps, sources):
     return _steps_with_history_sources([*steps, *retained_sources], sources)
 
 
-def _approval_history_anchor(session_id: str):
+def _approval_history_anchor(session_id: str, message_id: int | None = None):
     """Identify the assistant message currently associated with the interruption."""
     if not _session_database_available():
         rows = _MEM_SESSION_MESSAGES.get(session_id, [])
+        if message_id is not None:
+            return None, ""
         if rows and rows[-1]["role"] == "assistant":
             return rows[-1], str(rows[-1]["content"] or "")
         return None, ""
     with _sess_conn() as conn:
         row = conn.execute(
-            "SELECT id, role, content FROM session_messages WHERE session_id = %s ORDER BY id DESC LIMIT 1",
-            (session_id,),
+            "SELECT id, role, content FROM session_messages WHERE session_id = %s "
+            "AND (%s::bigint IS NULL OR id = %s) ORDER BY id DESC LIMIT 1",
+            (session_id, message_id, message_id),
         ).fetchone()
     return (row["id"], str(row["content"] or "")) if row and row["role"] == "assistant" else (None, "")
 
@@ -2547,23 +2550,19 @@ def hitl_park_text(intr: dict) -> str:
     )
 
 
-def save_session_turn(session_id: str, content, *, role: str = "assistant", sources=None) -> bool:
+def save_session_turn(session_id: str, content, *, role: str = "assistant", sources=None) -> int | None:
     """把后台跑完的一轮补写进会话历史（判据三：历史里不许留空洞）。
 
     只在会话库真在的时候写。内存会话是每个进程私有的：worker 往自己的内存里补
     一行，用户在 API 进程的历史中一个字也看不见。写与不写效果相同，但假装写了
-    会让人以为空洞已经堵上，所以这里明着返回 False 并留一条 warning。
+    会让人以为空洞已经堵上，所以这里返回 None 并留一条 warning。
     """
     if not _session_database_available():
         logger.warning(
             f"[R37] 会话库不可用，后台轮次没能写回 session={session_id}"
         )
-        return False
-    if sources:
-        _save_message(session_id, role, str(content), _steps_with_history_sources(None, sources))
-    else:
-        _save_message(session_id, role, str(content))
-    return True
+        return None
+    return _save_message(session_id, role, str(content), sources=sources)
 
 
 def record_hitl_awaiting(
@@ -2575,6 +2574,7 @@ def record_hitl_awaiting(
     trace_id: str = "",
     task_id: str = "",
     declared_lane: str = "",
+    history_message_id: int,
 ) -> bool:
     """队列 worker 用的挂起记账，语义与同步路径的 _record_pending_approval 同源。
 
@@ -2585,7 +2585,7 @@ def record_hitl_awaiting(
     写域之外，所以后台那一轮的声明今天仍然落不进账本 —— 那一轮续跑读数照旧是无声明的
     resumed（第四态本来就说这句话），不是 explicit。工单转出项写在交付说明里。
     """
-    if not owner_user_id or not intr:
+    if not owner_user_id or not intr or not intr.get("approval_id"):
         return False
     try:
         pending_approvals.record_awaiting(
@@ -2597,6 +2597,7 @@ def record_hitl_awaiting(
             task_id=task_id,
             declared_lane=declared_lane,
             approval_id=str(intr.get("approval_id") or ""),
+            history_message_id=history_message_id,
         )
     except Exception:
         logger.exception(
@@ -2812,6 +2813,10 @@ def approval_ledger_state(session_id: str, owner_user_id: str, approval_id: str)
         return "absent"
     if owner_user_id and str(row.owner_user_id or "") != str(owner_user_id):
         return "owner_mismatch"
+    return _approval_row_status(row)
+
+
+def _approval_row_status(row: pending_approvals.PendingApprovalRecord) -> str:
     if row.status == pending_approvals.AWAITING:
         if row.claimed_request_id:
             return "processing"
@@ -4110,6 +4115,7 @@ def _record_pending_approval(
     trace_id: str = "",
     task_id: str = "",
     declared_lane: str = "",
+    history_message_id: int | None = None,
 ) -> bool:
     """把一次挂起写成一行 awaiting。
 
@@ -4132,6 +4138,7 @@ def _record_pending_approval(
             task_id=task_id,
             declared_lane=declared_lane,
             approval_id=str(intr.get("approval_id") or ""),
+            history_message_id=history_message_id,
         )
     except Exception:
         logger.exception(
@@ -4247,26 +4254,27 @@ async def hitl_pending(
 
     applied_limit = max(1, min(int(limit), MAX_PENDING_LIMIT))
     applied_offset = max(0, int(offset))
+    owner_id = str(principal.user_id or "")
     try:
-        # 多问一行只为知道还有没有：这一行不参与下面的复核。
-        rows = pending_approvals.open_items(
-            owner_user_id=str(principal.user_id or ""),
-            session_id=session_id or None,
-            approval_id=approval_id or None,
-            limit=applied_limit + 1,
-            offset=applied_offset,
-        )
-        # R175 判据②：同一本账上「已闭合为失败」的那几行也跟着回。它们是**已经办完的事**，
-        # 不是待办，所以只多取一行问 has_more、一条都不进上面的复核循环 —— 复核问的是
-        # 「图还挂着吗」，答案必然是「没挂着」，走那条腿就会被 :2363-2365 就地判成 stale，
-        # 于是「你批过、那一轮失败了」在屏上变成「已作废」。同一张表、同一次连接，
-        # 缺表照旧翻 503：把这一格读不到洗成"没有失败的那一轮"又是一句假话。
-        failed_rows = pending_approvals.failed_items(
-            owner_user_id=str(principal.user_id or ""),
-            session_id=session_id or None,
-            limit=applied_limit + 1,
-            offset=0,
-        )
+        if approval_id:
+            exact = pending_approvals.get_row(session_id, approval_id=approval_id)
+            rows = [exact] if exact and exact.owner_user_id == owner_id else []
+            failed_rows = []
+            applied_offset = 0
+        else:
+            # 额外一行只用于判断是否还有下一页。
+            rows = pending_approvals.open_items(
+                owner_user_id=owner_id,
+                session_id=session_id or None,
+                limit=applied_limit + 1,
+                offset=applied_offset,
+            )
+            failed_rows = pending_approvals.failed_items(
+                owner_user_id=owner_id,
+                session_id=session_id or None,
+                limit=applied_limit + 1,
+                offset=0,
+            )
     except pending_approvals.PendingApprovalStoreMissing as exc:
         raise HTTPException(status_code=503, detail="storage_schema_missing") from exc
     has_more = len(rows) > applied_limit
@@ -4278,21 +4286,34 @@ async def hitl_pending(
     for row in page:
         if not row.parked_steps:
             continue
-        try:
-            confirmed = check_interrupt(row.session_id)
-        except Exception:
-            logger.exception(f"[HITL] 复核挂起态失败，本次不列出 session={row.session_id}")
+        status = _approval_row_status(row)
+        labels = []
+        if status == pending_approvals.AWAITING:
+            try:
+                confirmed = check_interrupt(row.session_id)
+            except Exception:
+                logger.exception(f"[HITL] 复核挂起态失败 session={row.session_id}")
+                if not approval_id:
+                    continue
+                status = "unavailable"
+            else:
+                if not _approval_matches(row, confirmed):
+                    _decide_pending_approval(row.session_id, pending_approvals.STALE, approval_id=row.approval_id)
+                    if not approval_id:
+                        continue
+                    status = approval_ledger_state(row.session_id, owner_id, row.approval_id)
+                    if status == pending_approvals.AWAITING:
+                        status = "unavailable"
+                else:
+                    pending = [str(step) for step in confirmed["pending"]]
+                    graph_labels = [str(label) for label in (confirmed.get("labels") or [])]
+                    if len(graph_labels) == len(pending):
+                        wanted = set(row.parked_steps)
+                        labels = [label for step, label in zip(pending, graph_labels) if step in wanted]
+                    else:
+                        labels = graph_labels
+        elif not approval_id:
             continue
-        if not _approval_matches(row, confirmed):
-            _decide_pending_approval(row.session_id, pending_approvals.STALE, approval_id=row.approval_id)
-            continue
-        pending = [str(step) for step in confirmed["pending"]]
-        graph_labels = [str(label) for label in ((confirmed or {}).get("labels") or [])]
-        if len(graph_labels) == len(pending):
-            wanted = set(row.parked_steps)
-            labels = [label for step, label in zip(pending, graph_labels) if step in wanted]
-        else:
-            labels = graph_labels
         items.append(
             {
                 "session_id": row.session_id,
@@ -4300,7 +4321,7 @@ async def hitl_pending(
                 "owner_user_id": row.owner_user_id,
                 "parked_steps": list(row.parked_steps),
                 "labels": labels,
-                "status": row.status,
+                "status": status,
                 "created_at": row.created_at,
                 "expires_at": row.expires_at,
                 "request_id": row.request_id,
@@ -4359,6 +4380,7 @@ async def approve(request: ApproveRequest, http_request: FastAPIRequest):
     reason = await asyncio.to_thread(principal_current_reason, principal)
     if reason:
         raise HTTPException(status_code=503 if reason == "storage_unavailable" else 403, detail=reason)
+    budget = RequestBudget(float(os.getenv("CHAT_REQUEST_TIMEOUT", "300")))
     try:
         parked = await asyncio.to_thread(pending_approvals.get_row, request.session_id, approval_id=approval_id)
         if parked is None or parked.owner_user_id != str(principal.user_id):
@@ -4369,9 +4391,15 @@ async def approve(request: ApproveRequest, http_request: FastAPIRequest):
         if not _approval_matches(parked, interruption):
             _decide_pending_approval(request.session_id, pending_approvals.STALE, approval_id=approval_id)
             raise HTTPException(status_code=409, detail="conflict")
-        history_anchor, screen_at_open = await asyncio.to_thread(_approval_history_anchor, request.session_id)
+        history_anchor, screen_at_open = await asyncio.to_thread(
+            _approval_history_anchor, request.session_id, parked.history_message_id
+        )
+        if parked.history_message_id is not None and history_anchor is None:
+            _decide_pending_approval(request.session_id, pending_approvals.STALE, approval_id=approval_id)
+            raise HTTPException(status_code=409, detail="conflict")
         claimed = await asyncio.to_thread(pending_approvals.claim_approval,
-            request.session_id, str(principal.user_id), approval_id, request_id)
+            request.session_id, str(principal.user_id), approval_id, request_id,
+            execution_timeout=timedelta(seconds=budget.timeout_seconds + 60))
     except pending_approvals.PendingApprovalStoreMissing as exc:
         raise HTTPException(status_code=503, detail="storage_unavailable") from exc
     if not claimed:
@@ -4437,7 +4465,6 @@ async def approve(request: ApproveRequest, http_request: FastAPIRequest):
     async def _approve_stream(cancel_event: CancelGeneration):
         from app.agents.orchestrator import ApprovalCheckpointChanged, run_interrupt_stream
 
-        budget = RequestBudget(float(os.getenv("CHAT_REQUEST_TIMEOUT", "300")))
         heartbeat_interval = float(os.getenv("SSE_HEARTBEAT_INTERVAL", "15"))
         result_queue: qmod.Queue = qmod.Queue()
         authority_failure = ""
@@ -4490,6 +4517,8 @@ async def approve(request: ApproveRequest, http_request: FastAPIRequest):
                 if authority_failure:
                     result_queue.put(("authority", authority_failure))
                     return
+                if budget.expired():
+                    return
                 for event in run_interrupt_stream(
                     request.session_id,
                     approved=request.approved,
@@ -4522,6 +4551,7 @@ async def approve(request: ApproveRequest, http_request: FastAPIRequest):
                             request.session_id, principal, next_interruption,
                             request_id=request_id, trace_id=trace_id, task_id=task_id,
                             declared_lane=str(lane_readout.get("declared_lane") or ""),
+                            history_message_id=claimed.history_message_id,
                         )
                         if not recorded:
                             next_interruption = {**next_interruption, "approval_id": ""}

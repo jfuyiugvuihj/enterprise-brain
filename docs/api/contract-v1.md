@@ -723,7 +723,12 @@ HTTP 404. Refresh the pending list or restart the task if the old operation is g
 
 Use `GET /api/v1/hitl/decision/{session_id}?approval_id=…` to read the outcome of that
 approval when the response stream is interrupted. The status can be `processing`
-while the claimed operation runs, and `expired` once its action window closes.
+while the claimed operation runs. A claim that outlives its execution deadline
+settles as `failed` and retains its approval ID and claim. Confirming that ID again
+returns HTTP 409. An unclaimed approval can become `expired` when its action window closes.
+`GET /api/v1/hitl/pending` with both IDs returns that approval's current status in
+`items` and leaves `failed_turns` empty. Queued turns save the history message
+before opening the approval and use that message when saving the resumed answer.
 Approval notifications reference the same session and approval IDs and keep
 their own read and dismissal state.
 

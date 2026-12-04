@@ -97,16 +97,24 @@ def memory_ledger(monkeypatch):
     monkeypatch.setattr(store, "_database_available", lambda: False)
 
 
-def _park(session_id: str = SESSION_ID, owner: str = OWNER) -> None:
+def _park(session_id: str = SESSION_ID, owner: str = OWNER):
     """预置一行「员工已经在待办屏上点了同意」的账。"""
-    store.record_awaiting(
+    return store.record_awaiting(
         session_id,
         owner,
         list(PARKED_STEPS),
         request_id="req-r175-parked",
         trace_id="trace-r175-parked",
         task_id="task-r175-parked",
+        approval_id=f"park-{session_id}-{len(store._all_rows())}",
     )
+
+
+def _checkpoint(session_id: str, pending=PARKED_STEPS):
+    if pending is None:
+        return None
+    return {"pending": list(pending), "labels": ["📈 生成图表"],
+            "approval_id": store.get_row(session_id).approval_id}
 
 
 def _offline(monkeypatch, tmp_path, stream, *, pending=PARKED_STEPS, env=None):
@@ -125,7 +133,7 @@ def _offline(monkeypatch, tmp_path, stream, *, pending=PARKED_STEPS, env=None):
     monkeypatch.setattr("app.agents.orchestrator.run_with_stream", stream)
     monkeypatch.setattr(
         "app.agents.orchestrator.check_interrupt",
-        lambda _tid: None if pending is None else {"pending": list(pending), "labels": ["📈 生成图表"]},
+        lambda session_id: _checkpoint(session_id, pending),
     )
     registry = SessionRegistry(tmp_path / "sessions.json")
     registry.bind(SESSION_ID, principal)
@@ -139,7 +147,7 @@ def _offline(monkeypatch, tmp_path, stream, *, pending=PARKED_STEPS, env=None):
 def _approve_request(chat, principal):
     """端点协程（不起服务、不开端口）。要在跑着的循环里边读边取证时用这一枚。"""
     return chat.approve(
-        chat.ApproveRequest(session_id=SESSION_ID, approved=True),
+        chat.ApproveRequest(session_id=SESSION_ID, approved=True, approval_id=store.get_row(SESSION_ID).approval_id),
         http_request=_request_for(principal),
     )
 
@@ -274,8 +282,8 @@ def test_the_failure_status_goes_through_the_existing_state_machine():
     assert store.FAILED in store.ALL_STATUSES
     assert store.FAILED in store.DECIDED_STATUSES, "failed 是一格闭合，不是半开"
     assert store.AWAITING not in store.DECIDED_STATUSES
-    _park()
-    assert store.mark_status(SESSION_ID, store.FAILED).status == store.FAILED
+    row = _park()
+    assert store.mark_status(SESSION_ID, store.FAILED, approval_id=row.approval_id).status == store.FAILED
     with pytest.raises(ValueError, match="unsupported pending approval status"):
         store.mark_status(SESSION_ID, "exploded")
 
@@ -369,7 +377,7 @@ def test_the_panel_asks_the_graph_once_per_todo_and_zero_times_per_failed_turn(
     calls = []
     monkeypatch.setattr(
         "app.agents.orchestrator.check_interrupt",
-        lambda tid: calls.append(tid) or {"pending": list(PARKED_STEPS), "labels": ["📈 生成图表"]},
+        lambda tid: calls.append(tid) or _checkpoint(tid),
     )
 
     payload = _list_pending(chat, principal)
@@ -401,14 +409,14 @@ def test_someone_elses_failed_turn_is_not_listed(monkeypatch, tmp_path):
     """归属过滤 fail-closed：别人的失败那一轮，连这句话都不该在别人屏上出现。"""
     chat, principal = _offline(monkeypatch, tmp_path, crashing_stream)
     asyncio.run(_read_all(_drive_approve(chat, principal)))
-    _park("r175-foreign", owner="u-someone-else")
+    foreign = _park("r175-foreign", owner="u-someone-else")
 
     payload = _list_pending(chat, principal)
 
     assert [turn["session_id"] for turn in payload["failed_turns"]] == [SESSION_ID]
     # 别人的那一行确实存在，只是归不到本账号头上 —— 两边各钉一次，防止「空列表」
     # 是因为根本没写进行而虚假成立。
-    store.mark_status("r175-foreign", store.FAILED)
+    store.mark_status(foreign.session_id, store.FAILED, approval_id=foreign.approval_id)
     assert [row.session_id for row in store.failed_items(owner_user_id="u-someone-else")] == [
         "r175-foreign"
     ]
@@ -484,7 +492,8 @@ def test_each_failure_exit_leaves_exactly_one_audit_line_with_no_body(
     assert event["username"] == "r175-approver", "主体由 record_audit 自己投影，这里不另写一份"
     assert event["owner_id"] == OWNER
     assert token not in json.dumps(event, ensure_ascii=False), "人读的原文灌进台账 = 往审计里塞内容"
-    assert not event["before_summary"] and not event["after_summary"]
+    assert not event["before_summary"]
+    assert event["after_summary"] == {"approval_id": store.get_row(SESSION_ID).approval_id}
     assert event["resource"] == store_ledger_surface()
 
 

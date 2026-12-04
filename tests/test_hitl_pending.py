@@ -140,6 +140,35 @@ def test_a_pending_approval_is_claimed_by_one_execution():
                              claimed_request_id=winner).status == store.RESUMED
 
 
+def test_an_interrupted_claim_reaches_a_terminal_status_without_reexecution(monkeypatch):
+    from app.api.v1 import chat
+
+    now = datetime(2026, 12, 4, 10, tzinfo=timezone.utc)
+    monkeypatch.setattr(store, "_NOW", lambda: now)
+    older = _park(approval_id="park-older")
+    store.mark_status(older.session_id, store.FAILED, approval_id=older.approval_id)
+    now += timedelta(seconds=1)
+    row = _park(approval_id="park-interrupted")
+    assert store.claim_approval(row.session_id, row.owner_user_id, row.approval_id, "req-original",
+                                execution_timeout=timedelta(minutes=6))
+    request, _ = _request_for(row.owner_user_id, "tester")
+    monkeypatch.setattr(chat, "_authorize_session_request", lambda *args: None)
+
+    def lookup():
+        return _hitl_pending(request, session_id=row.session_id, approval_id=row.approval_id)
+
+    exact = lookup()
+    assert [(item["approval_id"], item["status"]) for item in exact["items"]] == [(row.approval_id, "processing")]
+    assert exact["failed_turns"] == []
+    now += timedelta(minutes=7)
+    assert chat.approval_ledger_state(row.session_id, row.owner_user_id, row.approval_id) == "failed"
+    exact = lookup()
+    assert [(item["approval_id"], item["status"]) for item in exact["items"]] == [(row.approval_id, "failed")]
+    assert exact["failed_turns"] == []
+    assert store.claim_approval(row.session_id, row.owner_user_id, row.approval_id, "req-retry") is None
+    assert _park(approval_id="park-fresh").status == "awaiting"
+
+
 # ---------------------------------------------------------------- 端点
 
 
@@ -154,7 +183,7 @@ def _request_for(user_id, username):
     )(), principal
 
 
-def _hitl_pending(http_request, session_id="", limit=None, offset=None):
+def _hitl_pending(http_request, session_id="", limit=None, offset=None, approval_id=""):
     from app.api.v1 import chat
 
     kwargs = {}
@@ -163,7 +192,7 @@ def _hitl_pending(http_request, session_id="", limit=None, offset=None):
     if offset is not None:
         kwargs["offset"] = offset
     return asyncio.run(
-        chat.hitl_pending(http_request=http_request, session_id=session_id, **kwargs)
+        chat.hitl_pending(http_request=http_request, session_id=session_id, approval_id=approval_id, **kwargs)
     )
 
 

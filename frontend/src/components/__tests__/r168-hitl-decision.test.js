@@ -211,6 +211,19 @@ describe('R168 判据② · 这一屏上批准与驳回都是活的', () => {
     expect(decideBody(1)).toEqual({ session_id: 'sess-1', approval_id: 'park-sess-1', approved: false })
   })
 
+  it.each([
+    ['processing', '确认正在处理'],
+    ['failed', '本轮执行结果未能确认'],
+  ])('精确查询返回 %s 时只显示该项的状态', async (status, title) => {
+    http.get.mockResolvedValue({ data: pendingPage([pendingRow({ status })]) })
+    const bindings = await mountBindings(HitlPendingPanel)
+    await bindings.loadPending()
+
+    const html = await renderState(HitlPendingPanel, bindings)
+    expect(codeText(html)).toContain(title)
+    expect(html).not.toMatch(/data-testid="hitl-(approve|reject)"/)
+  })
+
   it('批准成功与批准失败回的话不同：一个说放行，一个说没生效', async () => {
     http.get.mockResolvedValue({ data: pendingPage([pendingRow()]) })
     const bindings = await mountBindings(HitlPendingPanel)

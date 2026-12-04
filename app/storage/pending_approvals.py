@@ -34,7 +34,8 @@ except ImportError:  # pragma: no cover
 TABLE = "pending_approvals"
 _COLUMNS = (
     "session_id, owner_user_id, parked_steps, status, request_id, trace_id, task_id, "
-    "created_at, expires_at, decided_at, declared_lane, approval_id, claimed_request_id"
+    "created_at, expires_at, decided_at, declared_lane, approval_id, claimed_request_id, "
+    "claimed_until, history_message_id"
 )
 # 状态名在这里是具名常量而不是散落的字面量：库上生效的那枚 CHECK 钉着同一组词（0008 建五枚、
      # 0013 前滚到六枚），路由侧写错一个字母就会在真库上撞约束，而在内存后端里悄悄"成功"。
@@ -93,6 +94,8 @@ class PendingApprovalRecord:
     decided_at: str | None = None
     approval_id: str = ""
     claimed_request_id: str = ""
+    claimed_until: datetime | None = None
+    history_message_id: int | None = None
 
 
 _MEM_ROWS: dict[int, PendingApprovalRecord] = {}
@@ -183,6 +186,33 @@ def _record_from_row(row: dict) -> PendingApprovalRecord:
         decided_at=str(row["decided_at"]) if row.get("decided_at") else None,
         approval_id=str(row.get("approval_id") or ""),
         claimed_request_id=str(row.get("claimed_request_id") or ""),
+        claimed_until=row.get("claimed_until"),
+        history_message_id=row.get("history_message_id"),
+    )
+
+
+def _expire_claims_in_memory(
+    now: datetime, *, session_id: str | None = None, owner_user_id: str | None = None,
+    approval_id: str | None = None,
+) -> None:
+    for row in _MEM_ROWS.values():
+        if (row.status == AWAITING and row.claimed_request_id and row.claimed_until is not None
+                and row.claimed_until <= now
+                and (session_id is None or row.session_id == session_id)
+                and (owner_user_id is None or row.owner_user_id == owner_user_id)
+                and (approval_id is None or row.approval_id == approval_id)):
+            row.status = FAILED
+            row.decided_at = now.isoformat()
+
+
+def _expire_claims(conn, *, session_id=None, owner_user_id=None, approval_id=None) -> None:
+    # Keep the original claim for audit. The checkpoint must never be made claimable again.
+    conn.execute(
+        "UPDATE pending_approvals SET status = %s, decided_at = NOW() "
+        "WHERE status = %s AND claimed_request_id IS NOT NULL AND claimed_until <= NOW() "
+        "AND (%s::text IS NULL OR session_id = %s) AND (%s::text IS NULL OR owner_user_id = %s) "
+        "AND (%s::text IS NULL OR approval_id = %s)",
+        (FAILED, AWAITING, session_id, session_id, owner_user_id, owner_user_id, approval_id, approval_id),
     )
 
 
@@ -197,6 +227,7 @@ def record_awaiting(
     expires_at: str | None = None,
     declared_lane: str = "",
     approval_id: str = "",
+    history_message_id: int | None = None,
 ) -> PendingApprovalRecord:
     """为一次挂起开一行 awaiting；同一会话上未闭合的旧行先判 stale。
 
@@ -232,10 +263,12 @@ def record_awaiting(
         expires_at=until,
         declared_lane=str(declared_lane or ""),
         approval_id=approval_id,
+        history_message_id=history_message_id,
     )
 
     if not _database_available():
         with _LOCK:
+            _expire_claims_in_memory(now, session_id=session_id)
             if approval_id:
                 existing = next((row for row in _MEM_ROWS.values() if row.approval_id == approval_id), None)
                 if existing is not None:
@@ -249,6 +282,7 @@ def record_awaiting(
 
     with _conn() as conn:
         _require_table(conn)
+        _expire_claims(conn, session_id=session_id)
         if approval_id:
             conn.execute("SELECT pg_advisory_xact_lock(hashtextextended(%s, 0))",
                          (f"pending_approval:{session_id}",))
@@ -265,8 +299,8 @@ def record_awaiting(
         conn.execute(
             "INSERT INTO pending_approvals "
             "(session_id, owner_user_id, parked_steps, status, request_id, trace_id, task_id, "
-            " created_at, expires_at, declared_lane, approval_id) "
-            "VALUES (%s, %s, %s::jsonb, %s, %s, %s, %s, %s, %s, %s, %s)",
+            " created_at, expires_at, declared_lane, approval_id, history_message_id) "
+            "VALUES (%s, %s, %s::jsonb, %s, %s, %s, %s, %s, %s, %s, %s, %s)",
             (
                 record.session_id,
                 record.owner_user_id,
@@ -279,6 +313,7 @@ def record_awaiting(
                 until,
                 record.declared_lane,
                 approval_id or None,
+                history_message_id,
             ),
         )
     return record
@@ -325,6 +360,7 @@ def mark_status(
 
 def claim_approval(
     session_id: str, owner_user_id: str, approval_id: str, execution_request_id: str,
+    *, execution_timeout: timedelta = timedelta(minutes=6),
 ) -> PendingApprovalRecord | None:
     """Give exactly one execution the right to settle a live approval."""
     if not approval_id or not execution_request_id:
@@ -336,17 +372,18 @@ def claim_approval(
                 if (row.session_id == session_id and row.owner_user_id == owner_user_id
                         and row.approval_id == approval_id and not row.claimed_request_id and is_open(row, now)):
                     row.claimed_request_id = execution_request_id
+                    row.claimed_until = now + execution_timeout
                     return row
         return None
 
     with _conn() as conn:
         _require_table(conn)
         row = conn.execute(
-            "UPDATE pending_approvals SET claimed_request_id = %s "
+            "UPDATE pending_approvals SET claimed_request_id = %s, claimed_until = NOW() + %s "
             "WHERE session_id = %s AND owner_user_id = %s AND approval_id = %s "
             "AND status = %s AND claimed_request_id IS NULL AND expires_at > NOW() "
             f"RETURNING {_COLUMNS}",
-            (execution_request_id, session_id, owner_user_id, approval_id, AWAITING),
+            (execution_request_id, execution_timeout, session_id, owner_user_id, approval_id, AWAITING),
         ).fetchone()
     return _record_from_row(dict(row)) if row else None
 
@@ -372,6 +409,8 @@ def _items_with_status(
     if not _database_available():
         now = _NOW()
         with _LOCK:
+            if status == FAILED and owner_user_id is not None:
+                _expire_claims_in_memory(now, session_id=session_id, owner_user_id=owner_user_id)
             records = [
                 record
                 for record in _MEM_ROWS.values()
@@ -411,6 +450,8 @@ def _items_with_status(
 
     with _conn() as conn:
         _require_table(conn)
+        if status == FAILED and owner_user_id is not None:
+            _expire_claims(conn, session_id=session_id, owner_user_id=owner_user_id)
         rows = conn.execute(sql, tuple(params)).fetchall()
     return [_record_from_row(dict(row)) for row in rows]
 
@@ -477,6 +518,7 @@ def get_row(session_id: str, *, approval_id: str | None = None) -> PendingApprov
     session_id = str(session_id or "").strip()
     if not _database_available():
         with _LOCK:
+            _expire_claims_in_memory(_NOW(), session_id=session_id, approval_id=approval_id)
             candidates = [record for record in _MEM_ROWS.values() if record.session_id == session_id
                           and (approval_id is None or record.approval_id == approval_id)]
         if not candidates:
@@ -485,6 +527,7 @@ def get_row(session_id: str, *, approval_id: str | None = None) -> PendingApprov
 
     with _conn() as conn:
         _require_table(conn)
+        _expire_claims(conn, session_id=session_id, approval_id=approval_id)
         row = conn.execute(
             f"SELECT {_COLUMNS} FROM pending_approvals "
             "WHERE session_id = %s AND (%s::text IS NULL OR approval_id = %s) "

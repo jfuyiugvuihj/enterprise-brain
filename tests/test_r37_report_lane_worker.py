@@ -137,9 +137,11 @@ def _install_worker(
     )
     # 只有 PG 就绪的部署里，跨进程回写历史才是真的写得回去；这里按那条前提钉。
     monkeypatch.setattr(chat, "_session_database_available", lambda: True)
-    monkeypatch.setattr(
-        chat, "_save_message", lambda *args, **kwargs: ctx.history.append(tuple(args))
-    )
+    def save_message(*args, **kwargs):
+        ctx.history.append(tuple(args))
+        return len(ctx.history)
+
+    monkeypatch.setattr(chat, "_save_message", save_message)
     monkeypatch.setattr(orchestrator, "_trace_store", TraceStore(tmp_path / "traces.jsonl"))
     if stream is not None:
         monkeypatch.setattr(orchestrator, "run_with_stream", stream)
@@ -206,6 +208,13 @@ def test_a_parked_report_turn_opens_one_awaiting_row_for_the_right_owner(monkeyp
         payload={"session_id": session},
         graph=_parked_graph(_SinkWorker(sink)),
     )
+    record_awaiting = ctx.chat.record_hitl_awaiting
+
+    def record_after_history(*args, **kwargs):
+        assert ctx.history == [(session, "assistant", ctx.chat.hitl_park_text({"labels": ["📋 导出报告"]}))]
+        return record_awaiting(*args, **kwargs)
+
+    monkeypatch.setattr(ctx.chat, "record_hitl_awaiting", record_after_history)
 
     assert ctx.worker.process_one() is True
 
@@ -215,6 +224,23 @@ def test_a_parked_report_turn_opens_one_awaiting_row_for_the_right_owner(monkeyp
     assert row.parked_steps == ["export"]
     assert row.owner_user_id == USER_ID
     assert row.session_id == session
+    assert row.history_message_id == 1
+
+
+def test_a_parked_turn_with_no_history_cannot_open_an_approval(monkeypatch, tmp_path):
+    session = "r37-unwriteable-park-session"
+    sink = tmp_path / "unwriteable-park-artifact"
+    ctx = _install_worker(
+        monkeypatch, tmp_path, name="r37-unwriteable-park",
+        payload={"session_id": session}, graph=_parked_graph(_SinkWorker(sink)),
+    )
+    monkeypatch.setattr(ctx.chat, "save_session_turn", lambda *args, **kwargs: None)
+
+    assert ctx.worker.process_one() is True
+    assert ctx.queue.status(_request_id(ctx)) == "dead"
+    assert ctx.queue.failure(_request_id(ctx))["last_error"] == "approval_unavailable"
+    assert pending_approvals.get_row(session) is None
+    assert not sink.exists()
 
 
 def test_the_parked_wording_written_into_history_matches_the_sync_path(monkeypatch, tmp_path):

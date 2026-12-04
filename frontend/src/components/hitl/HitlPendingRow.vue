@@ -94,6 +94,20 @@ const emit = defineEmits(['decide', 'open'])
 const labels = computed(() => rowLabels(props.row))
 const face = computed(() => rowFace({ busy: props.busy, outcome: props.outcome }))
 const requestShort = computed(() => shortId(props.row.requestId))
+const statusTitles = {
+  awaiting: '等你拍板',
+  processing: '确认正在处理',
+  resumed: '已续跑',
+  refused: '已驳回',
+  abandoned: '本轮处理已取消',
+  stale: '这条确认已失效',
+  expired: '这条确认已过期',
+  failed: '本轮执行结果未能确认',
+  unavailable: '暂时无法读取确认状态',
+}
+const statusTitle = computed(() => statusTitles[props.row.status] || statusTitles.unavailable)
+const actionable = computed(() => props.row.status === 'awaiting' && Boolean(props.row.approvalId))
+const decisionDisabled = computed(() => ['expired', 'unknown'].includes(props.outcome?.face))
 // 为什么跳不过去，父组件判完带下来；没带就兜底走 REPLAY_NONE —— 宁可多说一句，也不静默。
 const replayText = computed(() => String((props.replay && props.replay.note) || REPLAY_NONE))
 const replayBasis = computed(() => String((props.replay && props.replay.basis) || 'local'))
@@ -108,31 +122,33 @@ const replayBasis = computed(() => String((props.replay && props.replay.basis) |
     :data-request="row.requestId"
   >
     <div class="hitl-row__head">
-      <strong class="hitl-row__title">等你拍板</strong>
+      <strong class="hitl-row__title" role="status">{{ statusTitle }}</strong>
       <span v-for="(label, index) in labels" :key="index" class="chip">{{ label }}</span>
     </div>
 
     <p class="hitl-row__meta">
       <span v-if="row.createdAt">挂起于 {{ row.createdAt }}</span>
-      <span v-if="row.expiresAt">· 超过 {{ row.expiresAt }} 就不再算挂着</span>
+      <span v-if="row.status === 'awaiting' && row.expiresAt">· 超过 {{ row.expiresAt }} 就不再算挂着</span>
       <span v-if="requestShort" class="hitl-row__trace">请求 #{{ requestShort }}</span>
     </p>
 
     <div class="hitl-row__actions">
       <UiButton
+        v-if="actionable"
         variant="primary"
         size="sm"
         :loading="busy"
-        :disabled="!row.approvalId || outcome?.face === 'expired' || outcome?.face === 'unknown'"
+        :disabled="decisionDisabled"
         label="批准执行"
         data-testid="hitl-approve"
         @click="emit('decide', { row, approved: true })"
       />
       <UiButton
+        v-if="actionable"
         variant="secondary"
         size="sm"
         :loading="busy"
-        :disabled="!row.approvalId || outcome?.face === 'expired' || outcome?.face === 'unknown'"
+        :disabled="decisionDisabled"
         label="驳回"
         data-testid="hitl-reject"
         @click="emit('decide', { row, approved: false })"
