@@ -2830,6 +2830,9 @@ def _export_terminal_error_code(text: object) -> str:
 
 def _require_requested_metric(df, question: str) -> list[str]:
     """An explicit named metric cannot silently fall back to every numeric column."""
+    from app.tools.excel import normalize_calendar_query
+
+    question = normalize_calendar_query(question)
     columns = [str(column) for column in df.select_dtypes(include=['number']).columns]
     requested = []
     generic = {'全部', '所有', '总', '本月', '当月', '上月', '记录', '数据', '各月', '各部门'}
@@ -2879,6 +2882,7 @@ def _report_data_facts(filename: str, df, question: str, *, version_id: str = ""
     """Compute report claims directly from the authorized, filtered frame."""
     import pandas as pd
     from app.insights.alert_evidence import additive_metric, metric_unit
+    from app.tools.excel import calendar_columns, calendar_dates
     requested = _require_requested_metric(df, question) if not df.attrs.get('metric_result') else []
     numeric = [column for column in df.select_dtypes(include=['number']).columns if additive_metric(column)]
     named = [column for column in numeric if str(column) in question]
@@ -2911,14 +2915,12 @@ def _report_data_facts(filename: str, df, question: str, *, version_id: str = ""
                         for _, row in frame.iterrows()]}
             for column, value, frame in _named_row_hits(df, question, select_text_columns(df))
         ]
-    dates = [c for c in df.columns if "日期" in str(c) or "月份" in str(c) or str(c) == '年月'
-             or pd.api.types.is_datetime64_any_dtype(df[c])]
+    dates = calendar_columns(df)
     named_dates = [column for column in dates if str(column) in question]
     date_column = (named_dates[0] if len(named_dates) == 1 else
                    dimension if not named_dates and dimension in dates else
                    dates[0] if len(dates) == 1 else None)
     if date_column is not None and not df.empty:
-        from app.tools.excel import calendar_dates
         parsed = calendar_dates(df[date_column]).dropna()
         if not parsed.empty:
             date_format = "%Y-%m" if "月份" in str(date_column) or str(date_column) == '年月' else "%Y-%m-%d"

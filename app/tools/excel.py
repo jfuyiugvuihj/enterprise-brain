@@ -218,6 +218,21 @@ def calendar_dates(values: pd.Series) -> pd.Series:
     return pd.to_datetime(normalized, errors="coerce", format="mixed")
 
 
+def normalize_calendar_query(query: str) -> str:
+    return re.sub(
+        r"(?<!\d)(\d{4})\s*年\s*(\d{1,2})\s*月(?:\s*(\d{1,2})\s*[日号])?",
+        lambda match: "-".join(part.zfill(2) for part in match.groups() if part is not None),
+        query,
+    )
+
+
+def calendar_columns(df: pd.DataFrame) -> list:
+    return [column for column in df.columns
+            if "日期" in str(column) or "月份" in str(column) or str(column) == "年月"
+            or pd.api.types.is_datetime64_any_dtype(df[column])
+            or (str(column).endswith("时间") and not pd.api.types.is_numeric_dtype(df[column]))]
+
+
 def _filter_numeric_conditions(df: pd.DataFrame, query: str):
     import operator
     operations = {'不低于': operator.ge, '不少于': operator.ge, '至少': operator.ge,
@@ -269,33 +284,34 @@ def filter_explicit_categories(
     if source_filename:
         # The selected filename is a data reference, even if it contains a date or a status.
         query = re.sub(rf'[《「“"]?{re.escape(source_filename)}[》」”"]?(?:\s*[中内])?', "", query)
-    query = re.sub(
-        r"(?<!\d)(\d{4})\s*年\s*(\d{1,2})\s*月(?:\s*(\d{1,2})\s*[日号])?",
-        lambda match: "-".join(part.zfill(2) for part in match.groups() if part is not None),
-        query,
-    )
-    selected, category_query, notes = _filter_numeric_conditions(df, query)
+    query = normalize_calendar_query(query)
+    selected, notes = df, []
     domain = df if category_frame is None else category_frame
     # A requested period is a filter, not the min/max date of the eventual result.
-    date_token = r"\d{4}[-/]\d{1,2}[-/]\d{1,2}"
-    periods = re.findall(rf"({date_token})\s*(?:至|到|~|～)\s*({date_token})", query)
-    months = re.findall(r"(?<!\d)(\d{4}[-/]\d{1,2})(?![\d/-])", query)
-    if (periods and months) or len(set(months)) > 1:
+    month_token = r"\d{4}[-/]\d{1,2}"
+    date_token = rf"{month_token}[-/]\d{{1,2}}"
+    token = rf"(?<![\d/-])({month_token}(?:[-/]\d{{1,2}})?)(?![\d/-])"
+    period_pattern = rf"{token}(?:\s*(?:至|到|~|～)\s*{token})?"
+    periods = list(re.finditer(period_pattern, query))
+    # A malformed date must not make a scoped question an unfiltered calculation.
+    if re.search(r"(?<!\d)\d{4}[-/]\d{1,2}[-/](?!\d{1,2}(?![\d/-]))", query):
+        raise ValueError("日期范围无法确定，请填写有效起止日期。")
+    if len({match.groups() for match in periods}) > 1:
         raise ValueError("包含多段统计期间，请逐项明确口径。")
-    if previous_period and not (periods or months):
-        raise ValueError("请为规则填写完整的统计起止日期或一个月份。")
-    if periods or months:
-        if len(set(periods)) != 1:
-            if periods:
-                raise ValueError("日期范围不唯一，请明确一个统计期间。")
-        if periods:
-            start, end = (pd.to_datetime(v, errors="coerce") for v in periods[0])
-        else:
-            start = pd.to_datetime(months[0] + "-01", errors="coerce")
-            end = start + pd.offsets.MonthEnd(1) if pd.notna(start) else pd.NaT
-        date_columns = [c for c in df.columns if "日期" in str(c) or str(c) in {"月份", "年月", "统计月份"}
-                        or pd.api.types.is_datetime64_any_dtype(df[c])]
+    if previous_period and not periods:
+        raise ValueError("请为规则填写单日、完整的统计起止日期或一个月份。")
+    date_columns = calendar_columns(df) if periods else []
+    if periods:
+        first, last = periods[0].groups()
+        by_month = not re.fullmatch(date_token, first)
+        if last and (by_month or not re.fullmatch(date_token, last)):
+            raise ValueError("请填写完整的统计起止日期或一个月份。")
+        start = pd.to_datetime(first + "-01" if by_month else first, errors="coerce")
+        end = pd.to_datetime(last, errors="coerce") if last else start
+        if by_month and pd.notna(end):
+            end += pd.offsets.MonthEnd(1)
         named_dates = [c for c in date_columns if str(c) in query]
+        named_dates = [c for c in named_dates if not any(str(c) in str(other) for other in named_dates if other != c)]
         chosen_dates = named_dates or date_columns
         if len(chosen_dates) != 1 or pd.isna(start) or pd.isna(end) or start > end:
             raise ValueError("日期字段或日期范围无法确定，请明确字段和有效起止日期。")
@@ -306,19 +322,28 @@ def filter_explicit_categories(
             else:
                 length = end - start + pd.Timedelta(days=1)
                 start, end = start - length, end - length
-        column = chosen_dates[0]
-        raw_dates = df[column].astype(str)
-        compact_month = raw_dates.str.fullmatch(r"\d{6}")
-        month_precision = raw_dates.str.fullmatch(r"\d{4}[-/]\d{1,2}") | compact_month
-        if month_precision.any() and periods and (start.day != 1 or not end.is_month_end):
-            raise ValueError(f"字段「{column}」仅有月度精度，无法判断月内起止日期，请改用完整月份或提供逐日数据。")
-        values = calendar_dates(df[column])
-        if values.isna().any():
-            raise ValueError(f"日期字段「{column}」有缺失或无法识别的日期，未静默忽略。")
-        selected = selected.loc[values.loc[selected.index].between(start, end + pd.Timedelta(days=1), inclusive="left")].copy()
-        selected.attrs["requested_period"] = (f"{start:%Y-%m}（{column}）" if months
-                                             else f"{start:%Y-%m-%d} 至 {end:%Y-%m-%d}（{column}）")
+        date_column = chosen_dates[0]
+        raw_dates = df[date_column].astype(str)
+        month_precision = ("月份" in str(date_column) or str(date_column) == "年月"
+                           or raw_dates.str.fullmatch(rf"{month_token}|\d{{6}}").any())
+        if month_precision and (start.day != 1 or not end.is_month_end):
+            raise ValueError(f"字段「{date_column}」仅有月度精度，无法判断月内起止日期，请改用完整月份或提供逐日数据。")
+        values = calendar_dates(df[date_column])
+        if values.isna().any() or not raw_dates.str.contains(r"\d{4}").all():
+            raise ValueError(f"日期字段「{date_column}」有缺失或无法识别的日期，未静默忽略。")
+        # Offset-bearing timestamps use the calendar day recorded by the source.
+        if isinstance(values.dtype, pd.DatetimeTZDtype):
+            values = values.dt.tz_localize(None)
+        elif values.dtype == object:
+            values = values.map(lambda value: pd.Timestamp(value).tz_localize(None))
+        selected = df.loc[values.between(start, end + pd.Timedelta(days=1), inclusive="left")].copy()
+        label = f"{start:%Y-%m}" if by_month else f"{start:%Y-%m-%d}"
+        if not by_month and start != end:
+            label += f" 至 {end:%Y-%m-%d}"
+        selected.attrs["requested_period"] = f"{label}（{date_column}）"
         notes.append(selected.attrs["requested_period"])
+    selected, category_query, numeric_notes = _filter_numeric_conditions(selected, query)
+    notes.extend(numeric_notes)
     # Resolve common 已经X wording only against values that really exist in the table.
     columns = select_text_columns(df)
     known_values = {str(v) for c in columns for v in domain[c].dropna().unique()}
@@ -345,9 +370,9 @@ def filter_explicit_categories(
             values = re.findall(r'[「“"]([^」”"]+)[」”"]', clause)
             columns = select_text_columns(df)
             # Prefer the longest explicit column name (复核状态 must not also name 状态).
-            named = [c for c in columns if str(c) in clause]
+            named = [c for c in columns if c not in date_columns and str(c) in clause]
             named = [c for c in named if not any(str(c) in str(other) for other in named if other != c)]
-            if not values and periods and re.search(date_token, clause):
+            if not values and periods and re.search(period_pattern, clause):
                 # A combined request can name a date column and one real category
                 # value in the same clause. The date range was already applied above;
                 # it must not become a candidate value for the category column.
@@ -369,11 +394,9 @@ def filter_explicit_categories(
                 if not named and not any(v in known for v in values):
                     operations = {str(c) for c in df.select_dtypes(include=["number"]).columns} | {"合计", "总金额", "金额合计", "总额", "行数", "总行数", "记录数", "总记录数", "数量", "总数"}
                     operation = raw
-                    if months or periods:
-                        scope = re.escape(months[0]) if months else (
-                            rf"{re.escape(periods[0][0])}\s*(?:至|到|~|～)\s*{re.escape(periods[0][1])}"
-                        )
-                        operation = re.sub(rf"^{scope}\s*[的内]?\s*", "", operation)
+                    if periods:
+                        date_field = rf"(?:{re.escape(str(date_column))}\s*(?:为|是|等于|[：:=])?\s*)?"
+                        operation = re.sub(rf"^{date_field}{period_pattern}\s*[的内]?\s*", "", operation)
                     operation = re.sub(r"^(?:这份|这张|该|本|全部|所有|所选|已选|当前选中|选中)的?(?:数据|表格|文件|表)?的?", "", operation)
                     if not raw or not operation or raw in operations or operation in operations:
                         continue
@@ -702,7 +725,7 @@ def compile_explicit_aggregate(df: pd.DataFrame, query: str) -> str | None:
     """Compile a fully specified single-column aggregate question to safe_query syntax."""
     if not isinstance(query, str) or not isinstance(df, pd.DataFrame):
         return None
-    text = query.strip()
+    text = normalize_calendar_query(query.strip())
     period = re.match(
         r"^(?P<first>\d{4}-\d{2}(?:-\d{2})?)(?:\s*(?:至|到)\s*"
         r"(?P<last>\d{4}-\d{2}(?:-\d{2})?))?\s*",
@@ -712,8 +735,9 @@ def compile_explicit_aggregate(df: pd.DataFrame, query: str) -> str | None:
         first, last = period.group("first"), period.group("last")
         if last and len(first) != len(last):
             return None
-        # The existing scope filter handles a month or a complete day range only.
-        if (len(first) == 10 and not last) or (len(first) == 7 and last):
+        # A single-day calculation can only compile after the date filter ran.
+        if ((len(first) == 10 and not last and not df.attrs.get('requested_period'))
+                or (len(first) == 7 and last)):
             return None
         for value in (first, last):
             if value is None:

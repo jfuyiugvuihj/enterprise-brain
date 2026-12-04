@@ -47,6 +47,63 @@ def test_distinct_months_and_range_must_not_be_combined_into_one_answer():
                                           "③2026-01-01 至 2026-06-30 总合计")
 
 
+@pytest.mark.parametrize(("question", "amount"), [
+    ("2026-10-01金额合计", 10),
+    ("2026年10月1日金额合计", 10),
+    ("2026-10-01至2026-10-01金额合计", 10),
+    ("2026-10金额合计", 100),
+])
+def test_requested_calendar_day_includes_late_transactions(question, amount):
+    frame = pd.DataFrame({"交易时间": ["2026-10-01 23:59:59", "2026-10-02 00:00:00"],
+                          "金额": [10, 90]})
+    assert filter_explicit_categories(frame, question)["金额"].sum() == amount
+
+
+@pytest.mark.parametrize(("question", "match"), [
+    ("2026-10-01金额合计", "明确字段"),
+    ("按交易日期统计2026年2月30日金额合计", "有效起止日期"),
+    ("交易日期2026-10-01或2026-10-02金额合计", "多段统计期间"),
+    ("月份2026-10-01金额合计", "月度精度"),
+])
+def test_invalid_or_ambiguous_requested_day_does_not_calculate_all_rows(question, match):
+    frame = pd.DataFrame({"交易日期": ["2026-10-01"], "支付日期": ["2026-10-02"],
+                          "月份": [202610], "金额": [10]})
+    with pytest.raises(ValueError, match=match):
+        filter_explicit_categories(frame, question)
+
+
+def test_single_day_alert_compares_to_yesterday():
+    from app.insights.alert_evidence import calculate_finding
+
+    frame = pd.DataFrame({"交易日期": ["2026-10-01", "2026-10-02"], "金额": [10, 90]})
+    rule = {"id": "daily", "metric": "金额", "threshold": 30,
+            "options": {"query": "2026-10-02金额合计", "compare_previous": True}}
+    finding = calculate_finding(frame, rule, filename="费用.csv", dataset_id="fees",
+                                version_id="fees:v1", sha256="hash", principal=None)
+    assert finding["current"] == 90
+    assert finding["period"] == "2026-10-02（交易日期）"
+    assert finding["comparison"]["current"] == 10
+
+
+def test_chinese_day_uses_the_same_amount_in_report_and_bound_metric():
+    from app.agents.tools import _report_data_facts, _verified_report_sections
+    from app.semantics.execution import calculate_metric
+    from app.tools.excel import compile_explicit_aggregate, safe_query
+    from test_metric_execution import binding
+
+    frame = pd.DataFrame({"发生日期": ["2026-10-01", "2026-10-02"], "金额（元）": [10, 90],
+                          "状态": ["有效", "有效"]})
+    question = "2026年10月1日金额（元）合计"
+    selected = filter_explicit_categories(frame, question)
+    facts = _report_data_facts("费用.csv", selected, question, version_id="v1")
+    assert facts["period"] == "2026-10-01（发生日期）"
+    assert facts["metrics"][0]["sum"] == 10
+    assert "10.00" in str(_verified_report_sections([facts], ""))
+    assert safe_query(selected, compile_explicit_aggregate(selected, question))["result"] == 10
+    _, result = calculate_metric(selected, binding(formula="SUM(金额（元）)"), question)
+    assert result["value"] == 10
+
+
 def test_numbered_independent_periods_keep_each_question():
     question = ("分别回答：①财务部 2026-01 报销金额合计；"
                 "②财务部 2026-03 报销金额合计；"
