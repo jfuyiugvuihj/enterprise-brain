@@ -85,6 +85,17 @@ def test_single_day_alert_compares_to_yesterday():
     assert finding["comparison"]["current"] == 10
 
 
+def test_alert_excludes_missing_amount_from_breakdown_but_keeps_recorded_zero():
+    from app.insights.alert_evidence import calculate_finding
+
+    frame = pd.DataFrame({"部门": ["甲组", "乙组", "丙组"], "金额": [None, 20, 0]})
+    finding = calculate_finding(frame, {"id": "totals", "metric": "金额", "threshold": 10},
+                                filename="费用.csv", dataset_id="fees", version_id="fees:v1",
+                                sha256="hash", principal=None)
+    assert finding["current"] == 20
+    assert {part["label"]: part["value"] for part in finding["contributions"]} == {"乙组": 20, "丙组": 0}
+
+
 def test_chinese_day_uses_the_same_amount_in_report_and_bound_metric():
     from app.agents.tools import _report_data_facts, _verified_report_sections
     from app.semantics.execution import calculate_metric

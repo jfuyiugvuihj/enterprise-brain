@@ -947,10 +947,14 @@ def _answer_query(
             cols_use = [num_cols[0]]
         direction = m.group(2)
         for col in cols_use:
+            values = df[col].dropna()
+            if values.empty:
+                results.append(f"{col}：缺数据，无法判断{direction}。")
+                continue
             if "低" in direction or "少" in direction or "小" in direction:
-                row = df.loc[df[col].idxmin()]
+                row = df.loc[values.idxmin()]
             else:
-                row = df.loc[df[col].idxmax()]
+                row = df.loc[values.idxmax()]
             name_val = label_value(row)
             results.append(f"🎯 {direction}({col}): {name_val} — {col}={row[col]}")
 
@@ -981,8 +985,10 @@ def _answer_query(
             # 这一格语义本单不动（改前「排名前10」在三行表上印的也是三行，R189 钉的就是那个形状）。
             count = _ranking_count(query)
             top_n = _DEFAULT_RANKING_COUNT if count is None else count
-            sorted_df = df.sort_values(sort_col, ascending=False).head(top_n)
+            sorted_df = df.dropna(subset=[sort_col]).sort_values(sort_col, ascending=False).head(top_n)
             lines = [f"📊 按 {sort_col} 排名前{top_n}:"]
+            if sorted_df.empty:
+                lines.append("  缺数据，无法排名。")
             for _, r in sorted_df.iterrows():
                 name = label_value(r)
                 vals = ", ".join(f"{c}={r[c]}" for c in num_cols[:3])
@@ -1004,15 +1010,14 @@ def _answer_query(
             desc = df[num_cols].describe().to_dict()
             # describe() has no sum row, so 合计 printed N/A for a frame whose upload
             # profile had already reported that same total correctly.
-            totals = {column: float(df[column].sum()) for column in num_cols}
+            totals = {column: df[column].sum(min_count=1) for column in num_cols}
             lines = [f"📈 数值统计 ({len(num_cols)}个指标):"]
             for stat in ["mean", "min", "max", "sum"]:
                 stat_name = {"mean": "均值", "min": "最小", "max": "最大", "sum": "合计"}
                 parts = []
                 for column in num_cols[:5]:
                     value = totals[column] if stat == "sum" else desc.get(column, {}).get(stat)
-                    usable = isinstance(value, (int, float)) and value == value
-                    parts.append(f"{column}: {value:.1f}" if usable else f"{column}: N/A")
+                    parts.append(f"{column}: {value:.1f}" if pd.notna(value) else f"{column}: 缺数据")
                 lines.append(f"  {stat_name[stat]}: " + ", ".join(parts))
             results.append("\n".join(lines))
 
@@ -1040,11 +1045,12 @@ def _answer_query(
             re.search(r'平均|均值', query)
             and not re.search(r'合计|总计|总额|求和|汇总', query)
         )
-        agg = df.groupby(group_col)[num_cols[:3]].mean() if mean_groups else df.groupby(group_col)[num_cols[:3]].sum()
+        grouped = df.groupby(group_col, observed=True)[num_cols[:3]]
+        agg = grouped.mean() if mean_groups else grouped.sum(min_count=1)
         lines = [f"📋 按 {group_col} 分组{'平均值' if mean_groups else '汇总'}:"]
         total_groups = len(agg)
         for idx, row in agg.head(_MAX_GROUP_ROWS).iterrows():
-            vals = ", ".join(f"{c}={v:.1f}" for c, v in row.items())
+            vals = ", ".join(f"{c}={v:.1f}" if pd.notna(v) else f"{c}=缺数据" for c, v in row.items())
             lines.append(f"  {idx}: {vals}")
         if total_groups > _MAX_GROUP_ROWS:
             # 截断要看得见：这一段直接进 prompt，静默少列几组＝让模型以为这就是全部。
@@ -1054,13 +1060,14 @@ def _answer_query(
             )
         shown = agg.head(_MAX_GROUP_ROWS)
         for _col in num_cols[:3]:
+            values = shown[_col].dropna()
             _record_series(
                 series_out,
                 kind="group",
                 dimension=group_col,
                 column=_col,
-                labels=[str(item) for item in shown.index],
-                values=shown[_col].tolist(),
+                labels=values.index.tolist(),
+                values=values.tolist(),
                 operation="MEAN" if mean_groups else None,
             )
         results.append("\n".join(lines))
@@ -2937,18 +2944,26 @@ def _report_data_facts(filename: str, df, question: str, *, version_id: str = ""
     for column in chosen:
         values = df[column].dropna()
         metric = {"column": str(column), "unit": metric_unit(column),
-            "sum": float(values.sum()), "mean": float(values.mean()) if len(values) else None,
-            "missing": int(df[column].isna().sum()), "negative": bool((values < 0).any()),
+            "sum": float(values.sum()) if not values.empty else None,
+            "mean": float(values.mean()) if not values.empty else None,
+            "non_null": len(values), "missing": len(df) - len(values), "negative": bool((values < 0).any()),
             "dimension": dimension, "groups": []}
         if dimension and dimension in df.columns:
-            grouped = df.groupby(dimension, dropna=False)[column].sum()
-            grouped = grouped.sort_index() if dimension in dates else grouped.sort_values(ascending=False)
-            metric["groups"] = [(str(label) if pd.notna(label) else "未标注", float(value)) for label, value in grouped.items()]
-            metric['group_means'] = [(str(label) if pd.notna(label) else '未标注', float(value))
-                for label,value in df.groupby(dimension, dropna=False)[column].mean().dropna().items()]
+            grouped = df.groupby(dimension, dropna=False, observed=True)[column]
+            totals = grouped.sum(min_count=1)
+            totals = totals.sort_index() if dimension in dates else totals.sort_values(ascending=False)
+            for key, values in [('groups', totals), ('group_means', grouped.mean())]:
+                metric[key] = [
+                    (str(label) if pd.notna(label) else '未标注', float(value) if pd.notna(value) else None)
+                    for label, value in values.items()
+                ]
             metric["time_dimension"] = dimension in dates
         facts["metrics"].append(metric)
     return facts
+
+
+def _format_metric_value(value, *, missing="缺数据") -> str:
+    return f"{value:,.2f}" if value is not None else missing
 
 
 def _verified_data_answer(facts: list[dict], *, question: str = "", include_groups: bool = True) -> str:
@@ -2976,6 +2991,8 @@ def _verified_data_answer(facts: list[dict], *, question: str = "", include_grou
                          f"版本：{source['version_id'] or '未登记'}。")
             continue
         parts.append(f"当前授权范围内纳入 **{source['rows']} 条记录**。")
+        if not source['rows']:
+            parts.append("筛选后没有符合条件的记录。")
         if (re.search(r'记录数|记录.*(?:几条|多少条)|几笔', question)
                 and not re.search(r'合计|总计|汇总|平均|均值|总额', question)):
             parts.append(f"筛选：{source['filter'] or '未指定分类筛选'}\n\n期间：{source['period']}\n\n"
@@ -2993,11 +3010,14 @@ def _verified_data_answer(facts: list[dict], *, question: str = "", include_grou
         if source.get('non_additive_columns'):
             parts.append('未直接求和的字段：' + '、'.join(source['non_additive_columns']) + '；编号、比例及单价等需要各自的计算口径。')
         for metric in source["metrics"]:
+            sum_text = _format_metric_value(metric["sum"], missing="无匹配记录" if not source["rows"] else "缺数据")
+            if metric["sum"] is not None:
+                sum_text += f"（{metric['unit']}）"
             if re.search(r'平均|均值', question) and not re.search(r'合计|总计|总额|求和|汇总', question):
                 mean = f"{metric['mean']:,.2f}（{metric['unit']}）" if metric['mean'] is not None else '没有可计算的非空记录'
-                parts.append(f"**{metric['column']}平均值：{mean}**；同一范围合计：{metric['sum']:,.2f}（{metric['unit']}）。")
+                parts.append(f"**{metric['column']}平均值：{mean}**；同一范围合计：{sum_text}。")
             else:
-                parts.append(f"**{metric['column']}合计：{metric['sum']:,.2f}（{metric['unit']}）**；"
+                parts.append(f"**{metric['column']}合计：{sum_text}**；"
                     + (f"非空记录均值：{metric['mean']:,.2f}。" if metric["mean"] is not None else "没有可计算的非空记录。"))
             if metric["groups"] and include_groups:
                 mean_groups = bool(re.search(r'平均|均值',question) and not re.search(r'合计|总计|总额|求和|汇总',question))
@@ -3005,11 +3025,12 @@ def _verified_data_answer(facts: list[dict], *, question: str = "", include_grou
                 if order is not None and order[0] == metric["dimension"]:
                     groups = sorted(groups, key=lambda group: group[0], reverse=order[1])
                 parts.append(f"| {metric['dimension']} | {_column_with_unit(metric['column'], metric['unit'])}{'平均值' if mean_groups else '合计'} |\n| --- | ---: |\n"
-                    + "\n".join(f"| {label} | {value:,.2f} |" for label, value in groups))
+                    + "\n".join(f"| {label} | {_format_metric_value(value)} |" for label, value in groups))
                 if len(metric["groups"]) == 1:
                     parts.append("仅一个可见分组，不能用于跨部门比较。")
             if metric["missing"]:
-                parts.append(f"{metric['missing']} 条记录缺失该指标，未按零值填充。")
+                parts.append(f"{metric.get('non_null', source['rows'] - metric['missing'])} 条有效记录，"
+                             f"{metric['missing']} 条记录缺失该指标。")
         if source.get("records"):
             def cell(value):
                 return str(value).replace("|", "\\|").replace("\n", " ")
@@ -3130,7 +3151,8 @@ def _report_chart_metric(facts: list[dict], question: str = ''):
     mean = bool(re.search(r'平均|均值',question) and not re.search(r'合计|总计|总额|求和|汇总',question))
     for source in facts:
         for metric in source.get('metrics', []):
-            groups = metric.get('group_means' if mean else 'groups') or []
+            groups = [(label, value) for label, value in metric.get('group_means' if mean else 'groups', [])
+                      if value is not None]
             if 2 <= len(groups) <= 50:
                 return metric, groups, '平均值' if mean else '合计'
     return None, [], ''
@@ -3397,43 +3419,53 @@ def _verified_report_sections(facts: list[dict], analysis: str) -> list[dict]:
         group_tables = []
         filter_text = re.sub(r"\s+", " ", source["filter"]).strip() or "未指定分类筛选"
         first = next(iter(source["metrics"]), {})
+        missing = "缺数据" if source["rows"] else "无匹配记录"
         missing_unit = any(metric["unit"] == "单位未标注" for metric in source["metrics"])
         sections.append({"type": "summary", "period": source["period"], "cards": [
             {"label": "金额合计" if "金额" in first.get("column", "") else "指标合计",
-             "value": f"{first['sum']:,.2f}" if first else "未提供", "hint":
+             "value": _format_metric_value(first["sum"], missing=missing) if first else "未提供", "hint":
              '单位待确认：原表未标注' if first.get('unit') == '单位未标注' else first.get("unit", "无数值字段")},
             {"label": "计算范围内的记录数", "value": str(source["rows"]), "hint": "已应用本次期间、筛选和权限"},
             {"label": "有数值记录的平均值", "value": f"{first['mean']:,.2f}" if first.get("mean") is not None else "未提供",
              "hint": f"参与平均：{source['rows'] - first.get('missing', 0)}条有数值记录" if first else '没有可用于平均的数值'}]})
         sections.append({"type": "heading", "content": "管理摘要"})
         if not source["rows"]:
-            sections.append({"type": "callout", "content": "筛选后 0 行，合计 0.00；没有可用于分组比较或趋势判断的数据。"})
+            sections.append({"type": "callout", "content": "筛选后 0 行，没有可用于汇总、分组比较或趋势判断的记录。"})
         for metric in source["metrics"]:
             unit = metric["unit"]
-            text = f"{metric['column']}合计 {metric['sum']:,.2f}（{unit}）。"
+            total = metric["sum"]
+            shown_total = _format_metric_value(total, missing=missing)
+            text = (f"{metric['column']}合计 {shown_total}（{unit}）。" if total is not None
+                    else f"{metric['column']}合计：{shown_total}。")
             if metric["mean"] is not None:
                 text += f"每条非空记录均值 {metric['mean']:,.2f}（{unit}）。"
             if metric["missing"]:
                 text += f"有 {metric['missing']} 条记录缺失该数值，未作为零值填充。"
             groups = metric["groups"]
             if groups:
-                ranked = sorted(groups, key=lambda item: item[1], reverse=True)
-                top, value = ranked[0]
-                if len(groups) > 1 and metric["sum"] > 0 and not metric["negative"]:
-                    text += f"\n{top}指标值最高，占当前筛选合计的 {value / metric['sum']:.2%}。"
+                ranked = sorted(((label, value) for label, value in groups if value is not None),
+                                key=lambda item: item[1], reverse=True)
+                share_available = total is not None and total > 0 and not metric["negative"]
+                if len(ranked) < len(groups):
+                    text += "\n缺数据的分组单独列示，未纳入图表或占比。"
+                if len(ranked) > 1 and share_available:
+                    top, value = ranked[0]
+                    text += f"\n{top}指标值最高，占当前筛选合计的 {value / total:.2%}。"
+                    combined = sum(group_value for _, group_value in ranked[:2])
+                    text += f"\n前两位合计 {combined:,.2f}，占比 {combined / total:.2%}；可优先核对对应业务明细。"
                 elif metric["negative"]:
                     text += "\n存在负数，本报告列出各组净额，未计算分组占比。"
-                if len(groups) == 1:
-                    text += "\n当前只有一个可见分组，无法比较各组。"
-                elif len(groups) >= 2 and metric["sum"] > 0 and not metric["negative"]:
-                    combined = sum(group_value for _, group_value in ranked[:2])
-                    text += f"\n前两位合计 {combined:,.2f}，占比 {combined / metric['sum']:.2%}；可优先核对对应业务明细。"
+                elif total == 0:
+                    text += "\n筛选合计为零，无法计算分组占比。"
+                if len(ranked) == 1:
+                    text += "\n只有一个分组有可用数值，无法比较各组。" if len(groups) > 1 else "\n当前只有一个可见分组，无法比较各组。"
             sections.append({"type": "callout", "content": text})
             if groups:
                 group_tables.extend([
                     {"type": "table", "headers": [metric["dimension"], _column_with_unit(metric['column'], unit), "占筛选合计"],
-                     "rows": [[label, f"{value:,.2f}", f"{value / metric['sum']:.2%}" if metric['sum'] > 0 and not metric['negative'] else "不适用"]
-                              for label, value in groups] + [["合计", f"{metric['sum']:,.2f}", "100.00%" if metric['sum'] > 0 and not metric['negative'] else "不适用"]]},
+                     "rows": [[label, _format_metric_value(value),
+                               f"{value / total:.2%}" if value is not None and share_available else "不适用"]
+                              for label, value in groups] + [["合计", shown_total, "100.00%" if share_available else "不适用"]]},
                 ])
         sections.extend([
             {"type": "heading", "content": "分组图表"},
@@ -3446,6 +3478,7 @@ def _verified_report_sections(facts: list[dict], analysis: str) -> list[dict]:
             {"type": "table", "headers": ["事项", "建议动作", "完成依据"],
              "col_widths": [24, 94, 60], "align": "LEFT", "rows": [
                 ["范围复核", "核对期间、筛选条件和授权数据是否完整", "确认0条为本次查询的真实结果"] if not source["rows"] else
+                ["缺失复核", "核对原始记录中缺失的数值及填报口径", "来源能确认对应指标数值"] if first and first["sum"] is None else
                 ["指标复核", "核对指标较高分组的原始记录与业务范围", "明细与来源记录一致"],
                 *([["单位口径", "由材料提供者确认数值单位", "来源表明确标注单位"]] if missing_unit else []),
                 ["预算与对比", "明确预算与可比上期口径后进行差异计算", "同一范围、单位和时间口径"]]},

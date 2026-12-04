@@ -1256,7 +1256,8 @@ def _comparable_expense_change(current, prior, prior_period, attribution) -> str
             or current['period'].partition('（')[2] != prior['period'].partition('（')[2]):
         return '未取得同一口径的两期计算结果，无法确认变化。'
     current, prior = current['metrics'][0], prior['metrics'][0]
-    if (current['column'], current['unit']) != (prior['column'], prior['unit']) or current['missing'] or prior['missing']:
+    if ((current['column'], current['unit']) != (prior['column'], prior['unit'])
+            or any(item['sum'] is None or item['missing'] for item in (current, prior))):
         return '两期的金额字段、单位或数据完整性不足，无法确认变化。'
     unit = current['unit']
     answer = (f'按本题相同筛选条件，上期（{prior_period}）合计 {prior["sum"]:,.2f}（{unit}），'

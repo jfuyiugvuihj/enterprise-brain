@@ -47,6 +47,39 @@ def test_summary_explains_mean_denominator_and_unconfirmed_unit(report_output):
     assert '400.00' in text and '200.00' in text
 
 
+def test_missing_group_and_recorded_zero_are_distinct_in_chat_chart_and_pdf(report_output):
+    import pandas as pd
+    from app.agents.tools import _report_chart_metric, _report_data_facts, _verified_data_answer, _verified_report_sections
+
+    question = '按部门汇总金额'
+    frame = pd.DataFrame({'部门': ['甲组', '乙组', '丙组'], '金额（元）': [None, 20, 0]})
+    facts = _report_data_facts('费用.csv', frame, question)
+    answer = _verified_data_answer([facts], question=question)
+    assert '| 甲组 | 缺数据 |' in answer
+    assert '| 丙组 | 0.00 |' in answer
+    assert facts['metrics'][0]['non_null'] == 2
+    assert dict(_report_chart_metric([facts])[1]) == {'乙组': 20, '丙组': 0}
+    sections = _verified_report_sections([facts], '')
+    group_rows = next(item['rows'] for item in sections if '占筛选合计' in item.get('headers', []))
+    assert ['甲组', '缺数据', '不适用'] in group_rows
+    assert ['丙组', '0.00', '0.00%'] in group_rows
+    report = PdfReader(export.generate_pdf_report('缺失金额核查', sections))
+    assert '缺数据' in ''.join(page.extract_text() for page in report.pages)
+
+
+def test_all_missing_amount_does_not_display_a_zero_total(report_output):
+    import pandas as pd
+    from app.agents.tools import _report_data_facts, _verified_data_answer, _verified_report_sections
+
+    question = '按部门汇总金额'
+    frame = pd.DataFrame({'部门': ['甲组'], '金额（元）': [float('nan')]})
+    facts = _report_data_facts('费用.csv', frame, question)
+    assert '金额（元）合计：缺数据' in _verified_data_answer([facts], question=question)
+    sections = _verified_report_sections([facts], '')
+    assert sections[0]['cards'][0]['value'] == '缺数据'
+    assert all('合计 0.00' not in str(item) for item in sections)
+
+
 def test_short_verified_answer_pdf_keeps_content_without_a_separate_cover(report_output):
     from app.agents.tools import _report_sections
     sections = _report_sections([{'period': '2026-01 至 2026-02'}], '', '金额合计35元，原分析内容。')

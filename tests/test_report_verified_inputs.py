@@ -263,7 +263,7 @@ def test_report_empty_and_negative_rows_do_not_claim_positive_shares():
         text = "\n".join(item.get("content", "") for item in _verified_report_sections([facts], ""))
         assert "nan" not in text.lower() and "100.00%" not in text
         if not values:
-            assert "0 行" in text and "0.00" in text
+            assert "0 行" in text and "无匹配记录" in text and "0.00" not in text
 
 
 def test_equivalent_filter_wording_keeps_report_input_total():

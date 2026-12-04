@@ -95,7 +95,8 @@ def calculate_finding(frame, rule, *, filename, dataset_id, version_id, sha256, 
     contributions = []
     if group and group in selected:
         contributions = [{'label': str(label), 'value': float(value)} for label, value in
-            selected.groupby(group, dropna=False)[metric].sum().sort_values(ascending=False).head(20).items()]
+            selected.groupby(group, dropna=False, observed=True)[metric].sum(min_count=1).dropna()
+            .sort_values(ascending=False).head(20).items()]
     period = selected.attrs.get('requested_period') or '全部授权可见记录（未限定期间）'
     scope = {'role': role, 'department': department or system_department,
              'department_ids': sorted(principal.department_ids) if principal else []}
@@ -105,7 +106,7 @@ def calculate_finding(frame, rule, *, filename, dataset_id, version_id, sha256, 
         'owner_id': principal.user_id if principal else '', 'scope': scope,
         'finding_key': hashlib.sha256(json.dumps(key, ensure_ascii=False, sort_keys=True).encode()).hexdigest(),
         'metric': metric, 'current': current, 'threshold': threshold, 'op': op, 'breached': breached,
-        'rows': len(selected), 'missing': int(selected[metric].isna().sum()),
+        'rows': len(selected), 'non_null': len(values), 'missing': len(selected) - len(values),
         'unit': metric_unit(metric), 'period': period,
         'query': query, 'filter': selected.attrs.get('filter_note') or '未指定分类筛选',
         'dimension': group, 'contributions': contributions,
@@ -121,6 +122,8 @@ def explain_finding(evidence):
     result = [f"阈值提醒：{evidence['metric']}={evidence['current']:g}（{evidence['unit']}），"
               f"规则为{compare}{evidence['threshold']:g}；纳入{evidence['rows']}条记录。",
               f"期间：{evidence['period']}；筛选：{filter_summary}。"]
+    if evidence.get('missing'):
+        result.append(f"其中{evidence['missing']}条记录缺失指标数值，构成只列出有数值的分组。")
     if evidence['contributions']:
         result.append('主要构成：' + '；'.join(f"{item['label']} {item['value']:g}" for item in evidence['contributions'][:5]) + '。构成不代表确定原因。')
     previous = evidence.get('comparison')

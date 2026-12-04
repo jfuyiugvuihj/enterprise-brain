@@ -578,7 +578,7 @@ def profile_dataframe(df: pd.DataFrame) -> dict[str, Any]:
             info["min"] = _safe_float(series.min())
             info["max"] = _safe_float(series.max())
             info["mean"] = _safe_float(series.mean())
-            info["sum"] = _safe_float(series.sum())
+            info["sum"] = _safe_float(series.sum(min_count=1))
 
         # 文本列
         elif is_text:
