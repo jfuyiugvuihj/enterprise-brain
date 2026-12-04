@@ -184,6 +184,18 @@ def test_the_postgres_leg_no_longer_selects_the_legacy_column(pg_store):
     assert all("department" not in text.lower() for text in selects), selects
 
 
+@pytest.mark.parametrize("stored,expected", [
+    (PREFERENCES, PREFERENCES), (json.dumps(PREFERENCES), PREFERENCES), ([], []),
+])
+def test_profile_reads_native_json_array_and_legacy_serialized_preferences(client, pg_store, headers, stored, expected):
+    pg_store.row["preferences"] = stored
+    response = client.get(PROFILE_PATH, headers=headers(STAFF))
+    assert response.status_code == 200
+    profile = response.json()["profile"]
+    assert profile["position"] == POSITION
+    assert profile["preferences"] == expected
+
+
 def test_the_in_memory_leg_drops_the_legacy_key_before_merging(memory_store):
     """另一条读腿（无 PG 的内存表）同口径：老 dict 里带 department 也进不了返回值。"""
     memory_store._MEM_PROFILES[STAFF] = {"department": LEGACY, "position": POSITION}

@@ -229,8 +229,14 @@ def get_profile(user_id: str, fallback: dict | None = None) -> dict:
             ).fetchone()
         if row:
             stored = _without_legacy_department(dict(row))
-            if stored.get("preferences"):
-                stored["preferences"] = json.loads(stored["preferences"])
+            preferences = stored.pop("preferences", None)
+            if isinstance(preferences, (str, bytes, bytearray)) and preferences:
+                try:
+                    preferences = json.loads(preferences)
+                except ValueError:
+                    logger.warning("[Profile] saved preferences are not valid JSON")
+            if isinstance(preferences, list):
+                stored["preferences"] = preferences
             profile.update({k: v for k, v in stored.items() if v not in (None, "")})
     except Exception as exc:
         logger.warning(f"[Profile] load skipped: {exc}")
