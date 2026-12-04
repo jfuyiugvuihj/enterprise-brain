@@ -87,6 +87,7 @@ MIGRATION_REQUIRED_HINTS: dict[str, str] = {
     "alerts table": "migrations/0003_legacy_runtime_tables.sql",
     "alerts.department column": "migrations/0012_alert_and_pending_approval_attribution_columns.sql",
     "alerts.status column": "migrations/0014_alert_disposal_columns.sql",
+    "alerts.assignee column": "migrations/0014_alert_disposal_columns.sql",
     "alerts.close_note column": "migrations/0024_alert_close_note.sql",
 }
 
@@ -1380,11 +1381,11 @@ async def delete_rule(rule_id: int, request: Request = None):
 
 
 @router.get("/alerts")
-async def list_alerts(request: Request):
-    return await run_in_threadpool(_list_alerts, request)
+async def list_alerts(request: Request, assignee: str = "", unresolved: bool = False):
+    return await run_in_threadpool(_list_alerts, request, assignee, unresolved)
 
 
-def _list_alerts(request: Request):
+def _list_alerts(request: Request, assignee: str = "", unresolved: bool = False):
     """第二层：行级归属。资源级那道门放行之后，这一条还得真的是他部门的。
 
     两条腿共用 ``alert_row_scope_departments`` 这一份判定：无库时在内存行上跑谓词，有库时把
@@ -1394,6 +1395,10 @@ def _list_alerts(request: Request):
     """
     principal = _require_alert_management(request, ALERT_LEDGER_RESOURCE)
     _require_ready_store("list_alerts")
+    assignee = assignee.strip()
+    if "\x00" in assignee:
+        raise HTTPException(status_code=400, detail="validation_error")
+    unresolved_statuses = (ALERT_STATUS_OPEN, ALERT_STATUS_ACKNOWLEDGED)
     if not _database_available():
         visible = list(
             islice(
@@ -1401,6 +1406,8 @@ def _list_alerts(request: Request):
                     alert_ledger_row(alert)
                     for alert in reversed(_MEM_ALERTS)
                     if alert_row_visible(principal, alert)
+                    and (not assignee or alert.get("assignee") == assignee)
+                    and (not unresolved or alert_row_status(alert) in unresolved_statuses)
                 ),
                 100,
             )
@@ -1409,13 +1416,26 @@ def _list_alerts(request: Request):
     with _migrations_first_at_http_exit("list_alerts"):
         _ensure()
         predicate, params = alert_row_scope_sql(principal)
+        conditions = [predicate.removeprefix("WHERE ")] if predicate else []
+        if assignee:
+            conditions.append("assignee = %s")
+            params += (assignee,)
+        if unresolved:
+            conditions.append("status = ANY(%s::text[])")
+            params += (list(unresolved_statuses),)
+        predicate = "WHERE " + " AND ".join(conditions) if conditions else ""
         sql = " ".join(
             part
             for part in ("SELECT * FROM alerts", predicate, "ORDER BY id DESC")
             if part
         )
         with _conn() as conn:
+            if assignee:
+                _require_alert_disposal_schema(conn, "assignee")
+            if unresolved:
+                _require_alert_disposal_schema(conn)
             rows = conn.execute(sql, params).fetchall()
+    # Source visibility needs the current dataset registry. Apply the limit after that check.
     visible = list(islice((dict(r) for r in rows if alert_row_visible(principal, r)), 100))
     return {"alerts": _with_linked_artifacts(visible, principal)}
 

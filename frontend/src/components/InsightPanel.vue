@@ -102,6 +102,13 @@ const alertsLoading = ref(true)
 const alertsFailure = ref(null)
 const alertHeading = ref(null)
 let alertReadVersion = 0
+const alertFilterDraft = ref({ assignee: '', unresolved: false })
+const alertFilters = ref({})
+const alertFiltersActive = computed(() => !hasAlertTarget.value && Boolean(alertFilters.value.assignee || alertFilters.value.unresolved))
+const alertStatusFilters = [
+  { label: '全部状态', value: false },
+  { label: '仅未结', value: true },
+]
 
 const rules = ref([])
 const rulesLoading = ref(true)
@@ -161,6 +168,7 @@ const rulesFace = computed(() => {
 // 读台账、写规则、手动巡检与处置三动作过的是同一项权限：查看被 403 判掉，写操作也不该留成可点的按钮。
 const denied = computed(() => alertsFace.value === 'denied')
 const canManage = computed(() => !denied.value)
+const alertFiltersBusy = computed(() => alertsLoading.value || disposing.value !== '')
 
 // 计数格在读取失败时给的是「没读到」而不是 0：0 只可能来自真拿到空数组。
 function countText(face, rows) {
@@ -172,7 +180,7 @@ function countText(face, rows) {
 }
 
 const summary = computed(() => [
-  { label: hasAlertTarget.value ? '当前告警' : '最近告警', value: countText(alertsFace.value, alerts.value) },
+  { label: hasAlertTarget.value ? '当前告警' : alertFiltersActive.value ? '符合条件' : '最近告警', value: countText(alertsFace.value, alerts.value) },
   { label: '告警规则', value: countText(rulesFace.value, rules.value) },
 ])
 
@@ -200,7 +208,7 @@ async function loadAlerts() {
       return
     }
     const row = focused ? await fetchAlert(alertId) : null
-    const rows = focused ? row && [row] : await fetchAlerts()
+    const rows = focused ? row && [row] : await fetchAlerts(http, alertFilters.value)
     if (version !== alertReadVersion) return
     if (rows === null) {
       alertsFailure.value = shapeFailureView(failedTitle)
@@ -220,6 +228,16 @@ async function loadAlerts() {
       alertsLoading.value = false
     }
   }
+}
+
+async function applyAlertFilters() {
+  alertFilters.value = { ...alertFilterDraft.value, assignee: alertFilterDraft.value.assignee.trim() }
+  await loadAlerts()
+}
+
+async function clearAlertFilters() {
+  alertFilterDraft.value = { assignee: '', unresolved: false }
+  await applyAlertFilters()
 }
 
 async function loadRules() {
@@ -605,6 +623,18 @@ watch(() => route?.query, (query, previous) => {
           />
         </div>
 
+        <form v-if="!hasAlertTarget && !denied" class="alert-filters" @submit.prevent="applyAlertFilters">
+          <UiField v-model="alertFilterDraft.assignee" label="负责人" placeholder="输入登录用户名" type="search"
+            size="sm" :disabled="alertFiltersBusy" />
+          <UiSelect v-model="alertFilterDraft.unresolved" label="处置状态" :options="alertStatusFilters"
+            size="sm" :disabled="alertFiltersBusy" />
+          <div class="alert-filter-actions">
+            <UiButton type="submit" size="sm" label="筛选" :disabled="alertFiltersBusy" />
+            <UiButton v-if="alertFiltersActive || alertFilterDraft.assignee || alertFilterDraft.unresolved"
+              size="sm" variant="ghost" label="清除筛选" :disabled="alertFiltersBusy" @click="clearAlertFilters" />
+          </div>
+        </form>
+
         <UiLoadingState v-if="alertsFace === 'loading'" :label="hasAlertTarget ? '正在读取告警详情...' : '正在读取告警列表...'" dense />
         <UiErrorState
           v-else-if="alertsFailure"
@@ -619,8 +649,8 @@ watch(() => route?.query, (query, previous) => {
         />
         <UiEmptyState
           v-else-if="alertsFace === 'empty'"
-          :title="ALERTS_EMPTY_TITLE"
-          :description="ALERTS_EMPTY_DESCRIPTION"
+          :title="alertFiltersActive ? '没有符合筛选条件的告警' : ALERTS_EMPTY_TITLE"
+          :description="alertFiltersActive ? '可调整负责人或处置状态，也可清除筛选。' : ALERTS_EMPTY_DESCRIPTION"
           dense
         />
         <div v-else class="record-list" data-testid="alert-rows">
@@ -776,7 +806,9 @@ watch(() => route?.query, (query, previous) => {
           <p class="alert-note">{{ actionTargetText(actionReceipt) }}</p>
         </div>
 
-        <p v-if="alerts.length >= ALERTS_FEED_LIMIT" class="foot-note">{{ ALERTS_LIMIT_NOTE }}</p>
+        <p v-if="alerts.length >= ALERTS_FEED_LIMIT" class="foot-note">
+          {{ alertFiltersActive ? '显示最近 100 条符合筛选条件的告警。' : ALERTS_LIMIT_NOTE }}
+        </p>
       </section>
 
       <div class="side-stack">
@@ -1208,6 +1240,20 @@ watch(() => route?.query, (query, previous) => {
   align-items: center;
   gap: var(--s-2);
   margin-top: var(--s-2);
+}
+
+.alert-filters {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 10rem), 1fr));
+  align-items: end;
+  gap: var(--s-2);
+  margin-bottom: var(--s-3);
+}
+
+.alert-filter-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--s-2);
 }
 
 .assign-form {

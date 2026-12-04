@@ -506,8 +506,11 @@ export function checkOutcomeView(data) {
 // ==================== 请求：一律走 lib/http.js 那一个 axios 实例 ====================
 
 /** GET /alerts -> 告警行数组；结构不对返回 null，由面板画失败脸。 */
-export async function fetchAlerts(client = http) {
-  const response = await client.get(ALERTS_PATH)
+export async function fetchAlerts(client = http, { assignee = '', unresolved = false } = {}) {
+  const params = {}
+  if (assignee) params.assignee = assignee
+  if (unresolved) params.unresolved = true
+  const response = Object.keys(params).length ? await client.get(ALERTS_PATH, { params }) : await client.get(ALERTS_PATH)
   return listRows(response && response.data, 'alerts')
 }
 

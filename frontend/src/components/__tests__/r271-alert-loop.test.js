@@ -104,13 +104,15 @@ function rawRow(overrides) {
 function makeServer(rows, opts) {
   const options = opts || {}
   const server = { rows: rows.map(row => ({ ...row })), alertsReads: 0, posts: [], pending: [] }
-  http.get.mockImplementation(async url => {
+  http.get.mockImplementation(async (url, { params = {} } = {}) => {
     if (url === ALERTS_PATH) {
       server.alertsReads += 1
       if (options.failReadsAfter !== undefined && server.alertsReads > options.failReadsAfter) {
         throw httpError(500, 'internal_error')
       }
-      return { data: { alerts: server.rows.map(row => ({ ...row })) } }
+      const matching = server.rows.filter(row => (!params.assignee || row.assignee === params.assignee)
+        && (!params.unresolved || ['open', 'acknowledged'].includes(row.status)))
+      return { data: { alerts: matching.map(row => ({ ...row })) } }
     }
     if (url === RULES_PATH) return { data: { rules: options.rules === undefined ? [] : options.rules } }
     throw new Error('未预期的 GET 路径：' + url)
@@ -243,6 +245,28 @@ it('首屏显示两期变化、负责人和下一步，技术依据默认收起'
   expect(summary).not.toContain('internal-v2')
   expect(page).toMatch(/<details[^>]*data-testid="alert-evidence"[^>]*>/)
   expect(page).not.toMatch(/<details[^>]*data-testid="alert-evidence"[^>]*open/)
+})
+
+it('按负责人和未结状态查历史，改派后仍显示回执，清除筛选可找回记录', async () => {
+  const rows = [rawRow({ assignee: 'alice' }), rawRow({ id: 8, assignee: 'alice', status: 'closed' })]
+  const { bindings, html } = await openPanel(rows, { assignable: ['bob'] })
+  bindings.alertFilterDraft.value = { assignee: ' alice ', unresolved: true }
+  await bindings.applyAlertFilters()
+  expect(http.get).toHaveBeenLastCalledWith(ALERTS_PATH, { params: { assignee: 'alice', unresolved: true } })
+  expect(bindings.alerts.value.map(row => row.id)).toEqual(['7'])
+
+  const [row] = bindings.alerts.value
+  bindings.setAssignDraft(row, 'bob')
+  await bindings.runDisposal(row, 'assign')
+  expect(bindings.alerts.value).toHaveLength(0)
+  const page = await html()
+  expect(visibleText(alertsCard(page))).toContain('没有符合筛选条件的告警')
+  expect(visibleText(actionStrip(page, 'alert-action-receipt'))).toContain('bob')
+  expect(alertsCard(page)).not.toContain(ALERTS_EMPTY_TITLE)
+
+  await bindings.clearAlertFilters()
+  expect(http.get).toHaveBeenLastCalledWith(ALERTS_PATH)
+  expect(bindings.alerts.value.map(row => row.id)).toEqual(['7', '8'])
 })
 
 describe('R271 判据① · 确认：就地做完，处理人与处理时间留在屏上', () => {

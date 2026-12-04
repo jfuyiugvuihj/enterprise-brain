@@ -344,6 +344,65 @@ def test_sweep_over_an_unregistered_file_stays_unattributed(tenant_data):
 # ==================== 有库那一腿必须把归属落进 SQL ====================
 
 
+def test_history_filters_older_matching_alerts_before_the_page_limit(ledger):
+    reader = ledger.serve("keeper", "alert_history")
+    ledger.rows[0].update(assignee="alice", status="open")
+    ledger.rows[1].update(assignee="alice", status="open")
+    ledger.rows.extend([
+        {"id": 4, "department": DEPT_OWN, "assignee": "alice", "status": "acknowledged",
+         "recovered_at": "2026-12-04"},
+        {"id": 5, "department": DEPT_OWN, "assignee": "alice", "status": "closed"},
+        {"id": 6, "department": DEPT_OWN, "assignee": "alice2", "status": "open"},
+    ])
+    ledger.rows.extend({"id": number, "department": DEPT_OWN, "assignee": "bob"}
+                       for number in range(100, 221))
+
+    def read(**filters):
+        response = ledger.client.get("/api/v1/alerts", headers=_headers(reader), params=filters)
+        assert response.status_code == 200
+        return [row["id"] for row in response.json()["alerts"]]
+
+    assert read() == list(range(220, 120, -1))
+    assert read(assignee=" alice ") == [5, 4, 1]
+    assert read(assignee="alice", unresolved=True) == [4, 1]
+    assert read(assignee="nobody", unresolved=True) == []
+
+
+def test_database_history_filters_before_the_page_limit_and_checks_current_scope(ledger, alert_pg):
+    ledger.mp.setattr(ledger.alerts, "_database_available", lambda: True)
+    ledger.mp.setattr(ledger.alerts, "_initialized", True)
+    ledger.mp.setattr(ledger.alerts, "_conn", alert_pg)
+    reader = ledger.serve("keeper", "alert_history_pg")
+    with alert_pg() as connection:
+        connection.execute(
+            "INSERT INTO alerts (id, department, assignee, status) VALUES "
+            "(1, %s, 'alice', 'open'), (2, %s, 'alice', 'open'), "
+            "(3, %s, 'alice', 'acknowledged'), (4, %s, 'alice', 'closed')",
+            (DEPT_OWN, DEPT_FOREIGN, DEPT_OWN, DEPT_OWN),
+        )
+        connection.execute(
+            "INSERT INTO alerts (id, department, assignee) "
+            "SELECT id, %s, 'bob' FROM generate_series(10, 119) AS id",
+            (DEPT_OWN,),
+        )
+        connection.execute(
+            "INSERT INTO alerts (id, department, assignee, evidence) "
+            "SELECT id, %s, 'alice', '{\"version_id\": \"unavailable\"}'::jsonb "
+            "FROM generate_series(120, 229) AS id",
+            (DEPT_OWN,),
+        )
+
+    def read(**filters):
+        response = ledger.client.get("/api/v1/alerts", headers=_headers(reader), params=filters)
+        assert response.status_code == 200
+        return [row["id"] for row in response.json()["alerts"]]
+
+    assert read() == list(range(119, 19, -1))
+    assert read(assignee="alice") == [4, 3, 1]
+    assert read(assignee="alice", unresolved=True) == [3, 1]
+    assert read(assignee="alice'archive", unresolved=True) == []
+
+
 def test_database_read_pushes_the_row_scope_into_sql(ledger):
     """归属过滤要落在查询上：``LIMIT 100`` 之后才在 Python 里裁，会把整页别人的告警读空。"""
     connection = _RecordingConnection(
