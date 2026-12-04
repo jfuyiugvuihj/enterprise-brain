@@ -533,6 +533,40 @@ def test_partial_scope_change_preserves_other_conditions(change):
     assert revised['version_id'] == 'v1'
 
 
+def test_date_followup_replaces_single_day_without_dropping_status_or_group():
+    from app.agents.task_review import review_context
+    from app.tools.excel import filter_explicit_categories
+
+    fee_rows = pd.DataFrame({
+        "发生日期": ["2026-12-01", "2026-12-02", "2026-12-02", "2026-12-03"],
+        "费用类别": ["运营", "销售", "运营", "销售"], "状态": ["已支付", "未支付", "已支付", "已支付"],
+        "金额（元）": [120, 9000, 180, 220],
+    })
+    version = {"version_id": "fees:v1"}
+    context = review_context("2026-12-01，按费用类别汇总金额，仅统计状态为已支付的记录",
+                             "费用.csv", {}, version)
+    for period, expected in (("2026年12月1日", [120]), ("2026-12-01至2026-12-01", [120]),
+                             ("2026-12-02至2026-12-02", [180])):
+        context = review_context(period + "，重新统计", "费用.csv", context, version)
+        question = context["analysis_question"]
+        assert "按费用类别汇总金额" in question
+        assert filter_explicit_categories(fee_rows, question)["金额（元）"].tolist() == expected
+
+
+def test_complete_period_questions_keep_each_scope_in_a_followup():
+    from app.agents.task_review import independent_period_questions, review_context
+
+    version = {"version_id": "fees:v1"}
+    context = review_context("2026-12-01，按费用类别汇总金额", "费用.csv", {}, version)
+    followup = ("①2026-12-02至2026-12-02按费用类别合计金额。"
+                "②2026-12-03至2026-12-03按费用类别合计金额。生成一份PDF报告。")
+    context = review_context(followup, "费用.csv", context, version)
+    assert len(independent_period_questions(context["analysis_question"])) == 2
+    revised = review_context("把日期改成2026-12-04", "费用.csv", context, version)
+    assert "哪一题" in revised["clarification"]
+    assert revised["analysis_question"] == context["analysis_question"]
+
+
 def test_policy_identity_does_not_depend_on_file_title():
     from app.agents.task_review import policy_identity
     assert policy_identity([{'source_name': '报销办法.pdf', 'version_id': '2',

@@ -431,13 +431,23 @@ def _revise_question_item(original: str, replacement: str) -> str:
     return ''
 
 
+def _review_calendar_query(question: str, filename: str) -> tuple[str, list[re.Match[str]]]:
+    from app.tools.excel import calendar_query_periods, normalize_calendar_query
+
+    normalized = normalize_calendar_query(question)
+    # Mask references so period spans still point into the normalized question.
+    scope = REPORT_TITLE.sub(lambda match: " " * len(match[0]), normalized)
+    if filename:
+        reference = normalize_calendar_query(filename)
+        scope = scope.replace(reference, " " * len(reference))
+    return normalized, calendar_query_periods(scope)
+
+
 def review_context(question: str, filename: str, previous: dict, dataset: dict,
                    *, documents: list[dict] | None = None) -> dict:
     """Follow-ups retain the user's input criteria, never criteria inferred by a model."""
     same = previous and previous.get("filename") == filename
     status_clause = r"(?:仅|只)(?:统计|计算|包含|保留|分析|汇总)[^，。；;\n]+"
-    explicit_scope = bool(re.search(r"\d{4}[-/]\d{1,2}[-/]\d{1,2}|工作表", question)
-                          or re.search(status_clause, question))
     if same and not re.search(r"新任务|重新发起|改用新版本", question):
         saved = dict(previous)
         saved.pop('clarification', None)
@@ -467,32 +477,47 @@ def review_context(question: str, filename: str, previous: dict, dataset: dict,
             # already selected input version and server-side definition snapshot.
             saved['analysis_question'] = question
             return _with_document_selection(saved, documents)
-        if explicit_scope:
-            # A partial scope change must not silently discard earlier status criteria.
-            date_range = r"\d{4}[-/]\d{1,2}[-/]\d{1,2}\s*(?:至|到|~|～)\s*\d{4}[-/]\d{1,2}[-/]\d{1,2}"
-            found = re.search(date_range, question)
-            if found:
-                prior = saved["analysis_question"]
-                saved["analysis_question"] = (re.sub(date_range, found.group(), prior)
-                    if re.search(date_range, prior) else prior + "，" + found.group())
-            # Replace only the explicitly changed condition, not the entire task.
-            changed = re.search(status_clause, question)
-            if changed:
-                clause = changed.group()
-                statuses = r"已批准|已支付|待审批|已驳回"
-                prior = saved["analysis_question"]
-                if re.search(statuses, clause):
-                    prior = re.sub(status_clause, lambda m: clause if re.search(statuses, m.group()) else m.group(), prior)
-                    prior = re.sub(r"状态(?:为|是|仅包含|包含)(?:已批准|已支付|待审批|已驳回)(?:或(?:已批准|已支付|待审批|已驳回))*(?:记录)?", clause, prior)
-                if clause not in prior:
-                    prior += "，" + clause
-                saved["analysis_question"] = prior
-            sheet = r'工作表\s*[「“"]([^」”"]+)[」”"]|[「“"]([^」”"]+)[」”"]\s*工作表'
-            changed_sheet = re.search(sheet, question)
-            if changed_sheet:
-                prior = saved["analysis_question"]
-                saved["analysis_question"] = (re.sub(sheet, changed_sheet.group(), prior)
-                    if re.search(sheet, prior) else prior + "，" + changed_sheet.group())
+        if question_items(question):
+            saved["analysis_question"] = question
+            return _with_document_selection(saved, documents)
+        try:
+            _, periods = _review_calendar_query(question, filename)
+            if len(periods) > 1:
+                # Keep all explicit periods for the normal calculation or clarification.
+                saved["analysis_question"] = question
+                return _with_document_selection(saved, documents)
+            if periods:
+                prior, previous_periods = _review_calendar_query(saved["analysis_question"], filename)
+                if len(previous_periods) > 1:
+                    saved["clarification"] = "原任务有多个统计期间，请说明要修改哪一题，或写明新任务的完整范围。"
+                    return _with_document_selection(saved, documents)
+                period = periods[0][0]
+                if previous_periods:
+                    start, end = previous_periods[0].span()
+                    saved["analysis_question"] = prior[:start] + period + prior[end:]
+                else:
+                    saved["analysis_question"] = prior + "，" + period
+        except ValueError as exc:
+            saved["clarification"] = str(exc)
+            return _with_document_selection(saved, documents)
+        # Replace only the explicitly changed condition, not the entire task.
+        changed = re.search(status_clause, question)
+        if changed:
+            clause = changed.group()
+            statuses = r"已批准|已支付|待审批|已驳回"
+            prior = saved["analysis_question"]
+            if re.search(statuses, clause):
+                prior = re.sub(status_clause, lambda m: clause if re.search(statuses, m.group()) else m.group(), prior)
+                prior = re.sub(r"状态(?:为|是|仅包含|包含)(?:已批准|已支付|待审批|已驳回)(?:或(?:已批准|已支付|待审批|已驳回))*(?:记录)?", clause, prior)
+            if clause not in prior:
+                prior += "，" + clause
+            saved["analysis_question"] = prior
+        sheet = r'工作表\s*[「“"]([^」”"]+)[」”"]|[「“"]([^」”"]+)[」”"]\s*工作表'
+        changed_sheet = re.search(sheet, question)
+        if changed_sheet:
+            prior = saved["analysis_question"]
+            saved["analysis_question"] = (re.sub(sheet, changed_sheet.group(), prior)
+                if re.search(sheet, prior) else prior + "，" + changed_sheet.group())
         return _with_document_selection(saved, documents)
     return _with_document_selection({"filename": filename, "version_id": dataset.get("version_id", ""),
             "sha256": dataset.get("sha256", ""), "analysis_question": question,
