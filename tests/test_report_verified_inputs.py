@@ -290,6 +290,39 @@ def test_sales_report_explains_negative_values_using_its_own_metric():
     assert "未标注单位不能视为人民币" not in text
 
 
+def test_period_comparison_describes_single_category_and_ranks_only_shared_categories():
+    import pandas as pd
+    from app.agents.orchestrator import _comparable_expense_change
+    from app.agents.tools import _report_data_facts
+
+    def facts(rows):
+        frame = pd.DataFrame(rows, columns=['费用类别', '金额（元）'])
+        return [_report_data_facts('费用.csv', frame, '按费用类别汇总金额', version_id='v1', sha256='hash')]
+
+    one = _comparable_expense_change(facts([('销售', 1450)]), facts([('销售', 1000)]), '上周', '费用类别')
+    assert '上期（上周）合计 1,000.00 元' in one and '本期合计 1,450.00 元' in one
+    assert '+450.00 元' in one and '排名' not in one and '贡献最大' not in one
+    many = _comparable_expense_change(facts([('销售', 1450), ('运营', 600), ('新增', 9000)]),
+                                     facts([('销售', 1000), ('运营', 500)]), '上周', '费用类别')
+    assert '2 个费用类别两期均有数值' in many
+    assert '| 1 | 销售 | 1,000.00 | 1,450.00 | +450.00 |' in many
+    assert '| 2 | 运营 | 500.00 | 600.00 | +100.00 |' in many
+    assert '| 新增 |' not in many
+
+
+def test_chat_shows_applied_period_and_filter_before_detail():
+    import pandas as pd
+    from app.agents.tools import _report_data_facts, _verified_data_answer
+    from app.tools.excel import filter_explicit_categories
+
+    frame = pd.DataFrame({'发生日期': ['2026-11-09'], '部门': ['销售'], '金额（元）': [1450]})
+    question = '2026-11-09按部门汇总金额'
+    facts = [_report_data_facts('费用.csv', filter_explicit_categories(frame, question), question)]
+    answer = _verified_data_answer(facts, question=question)
+    assert answer.index('金额（元）合计：1,450.00') < answer.index('期间：2026-11-09')
+    assert answer.index('筛选：') < answer.index('| 部门 |') < answer.index('来源：费用.csv')
+
+
 def test_report_instructions_do_not_turn_into_metric_column_names():
     import pandas as pd
     import pytest

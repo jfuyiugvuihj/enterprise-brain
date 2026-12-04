@@ -1260,22 +1260,40 @@ def _comparable_expense_change(current, prior, prior_period, attribution) -> str
             or any(item['sum'] is None or item['missing'] for item in (current, prior))):
         return '两期的金额字段、单位或数据完整性不足，无法确认变化。'
     unit = current['unit']
-    answer = (f'按本题相同筛选条件，上期（{prior_period}）合计 {prior["sum"]:,.2f}（{unit}），'
-              f'本期较上期变化 {current["sum"] - prior["sum"]:+,.2f}（{unit}）。')
-    if attribution:
-        if current['dimension'] != attribution or prior['dimension'] != attribution or not (current['groups'] or prior['groups']):
-            return answer + f' 未取得按「{attribution}」分组的可比结果，无法判断哪个分组贡献最大。'
-        previous = dict(prior['groups'])
-        latest = dict(current['groups'])
-        deltas = {name: latest.get(name, 0) - previous.get(name, 0) for name in sorted(latest.keys() | previous.keys())}
-        direction = min if current['sum'] < prior['sum'] else max
-        contribution = direction(deltas.values())
-        if contribution:
-            leaders = '、'.join(name for name, value in deltas.items() if round(value, 2) == round(contribution, 2))
-            answer += f' 对该变化贡献最大的{attribution}为 {leaders}（{contribution:+,.2f} {unit}）。'
-        else:
-            answer += f' 「{attribution}」分组未出现同方向的金额变化。'
-    return answer
+    delta = current['sum'] - prior['sum']
+    change = '增加' if delta > 0 else '减少' if delta < 0 else '持平'
+    answer = (f'按本题相同筛选条件，上期（{prior_period}）合计 {prior["sum"]:,.2f} {unit}，'
+              f'本期合计 {current["sum"]:,.2f} {unit}，变化 {delta:+,.2f} {unit}（{change}）。')
+    if not attribution:
+        return answer
+    if current['dimension'] != attribution or prior['dimension'] != attribution:
+        return answer + f' 未取得按「{attribution}」分组的可比结果。'
+    previous = {name: value for name, value in prior['groups'] if value is not None}
+    latest = {name: value for name, value in current['groups'] if value is not None}
+    comparable = [(name, previous[name], latest[name], latest[name] - previous[name])
+                  for name in sorted(previous.keys() & latest.keys())]
+    if not comparable:
+        return answer + f' 没有两期均有数值的{attribution}。'
+    if len(comparable) == 1:
+        name, before, after, difference = comparable[0]
+        if len(previous) == len(latest) == 1:
+            return f'{name}：{answer}'
+        return (answer + f' 两期均有数值的{attribution}为{name}，上期 {before:,.2f} {unit}，'
+                f'本期 {after:,.2f} {unit}，变化 {difference:+,.2f} {unit}。')
+    order = '减少额' if delta < 0 else '增加额' if delta > 0 else '变化绝对额'
+    if delta < 0:
+        comparable.sort(key=lambda item: item[3])
+    else:
+        comparable.sort(key=lambda item: item[3] if delta > 0 else abs(item[3]), reverse=True)
+    scope = f'{len(comparable)} 个{attribution}两期均有数值，按{order}从大到小排序。'
+    if len(comparable) > 20:
+        scope += '展示前 20 项。'
+    cell = lambda value: str(value).replace('|', '\\|').replace('\n', ' ')
+    rows = [f'| 排名 | {cell(attribution)} | 上期（{unit}） | 本期（{unit}） | 变化（{unit}） |',
+            '| ---: | --- | ---: | ---: | ---: |']
+    rows.extend(f'| {rank} | {cell(name)} | {before:,.2f} | {after:,.2f} | {difference:+,.2f} |'
+                for rank, (name, before, after, difference) in enumerate(comparable[:20], 1))
+    return '\n\n'.join((answer, scope, '\n'.join(rows)))
 
 
 def _numbered_data_answer(subtasks, question, child_cfg, *, mixed: bool, require_verified=False) -> str:
@@ -1303,7 +1321,7 @@ def _numbered_data_answer(subtasks, question, child_cfg, *, mixed: bool, require
         if kind == 'doc':
             continue
         if kind != 'data':
-            body = notes if kind == 'explanation' else '这项要求尚不明确，请补充处理对象和预期结果。'
+            body = '当前统计列出了金额和构成，不能单凭金额确认业务原因。' if kind == 'explanation' else '这项要求尚不明确，请补充处理对象和预期结果。'
         else:
             scoped = (scope + ' ' + item).strip()
             compare = bool(mixed and re.search(r'(?:与|较|比)上期.*(?:变化|差|增|减|对比)', item))
@@ -1348,7 +1366,9 @@ def _numbered_data_answer(subtasks, question, child_cfg, *, mixed: bool, require
                     previous = comparable[0]
                     prior = scoped.replace(period, previous, 1)
                     _, prior_bag = calculate(prior, analyze_data)
-                    body += '\n\n' + _comparable_expense_change(facts, prior_bag.get('report_facts') or [], previous, attribution)
+                    comparison = _comparable_expense_change(facts, prior_bag.get('report_facts') or [], previous, attribution)
+                    summary, _, detail = comparison.partition('\n\n')
+                    body = '\n\n'.join(part for part in (summary, body, detail) if part)
                 else:
                     body += '\n\n未取得明确且可比的上期口径，无法确认变化或分组贡献。'
             if period:

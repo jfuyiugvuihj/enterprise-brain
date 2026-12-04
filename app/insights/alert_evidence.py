@@ -27,11 +27,10 @@ def metric_unit(name):
 def _comparison_contributions(selected, previous, metric, group):
     if group not in selected:
         return []
-    current_groups = selected.groupby(group, dropna=False, sort=False)[metric].sum(min_count=1)
-    previous_groups = previous.groupby(group, dropna=False, sort=False)[metric].sum(min_count=1)
-    labels = current_groups.index.union(previous_groups.index, sort=False)
-    values = pd.DataFrame({'current': current_groups.reindex(labels, fill_value=0),
-                           'previous': previous_groups.reindex(labels, fill_value=0)}).dropna().astype(float)
+    current_groups = selected.groupby(group, dropna=False, sort=False, observed=True)[metric].sum(min_count=1)
+    previous_groups = previous.groupby(group, dropna=False, sort=False, observed=True)[metric].sum(min_count=1)
+    values = pd.concat([current_groups.rename('current'), previous_groups.rename('previous')],
+                       axis=1, join='inner').dropna().astype(float)
     values['delta'] = values['current'] - values['previous']
     values = values.loc[values['delta'].map(math.isfinite)]
     return [{'label': '未填写' if pd.isna(label) else str(label), **totals}
@@ -134,7 +133,7 @@ def explain_finding(evidence):
     elif 'delta' in previous:
         result.append(f"上期 {previous['period']}合计 {previous['current']:g}，本期比上期 {previous['delta']:+g} {evidence['unit']}。")
         leading = previous['contributions'][:1]
-        if leading and leading[0]['delta'] > 0:
+        if len(previous['contributions']) > 1 and leading[0]['delta'] > 0:
             result.append(f"增量最多：{leading[0]['label']} {leading[0]['delta']:+g} {evidence['unit']}。请结合明细核查变动原因。")
     else:
         result.append(previous.get('reason') or ('上期无符合筛选条件的记录，无法比较。' if previous['status'] == 'no_prior_data'

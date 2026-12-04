@@ -96,6 +96,21 @@ def test_alert_excludes_missing_amount_from_breakdown_but_keeps_recorded_zero():
     assert {part["label"]: part["value"] for part in finding["contributions"]} == {"乙组": 20, "丙组": 0}
 
 
+def test_period_alert_comparison_does_not_assign_zero_to_unobserved_group():
+    from app.insights.alert_evidence import calculate_finding, explain_finding
+
+    frame = pd.DataFrame({"交易日期": ["2026-10-01", "2026-10-02", "2026-10-02"],
+                          "部门": ["销售", "销售", "新增"], "金额": [0, 90, 999]})
+    rule = {"id": "daily", "metric": "金额", "threshold": 30,
+            "options": {"query": "2026-10-02金额合计", "compare_previous": True}}
+    finding = calculate_finding(frame, rule, filename="费用.csv", dataset_id="fees",
+                                version_id="fees:v1", sha256="hash", principal=None)
+    previous = finding["comparison"]
+    assert previous["status"] == "zero_baseline" and previous["percent_change"] is None
+    assert [part["label"] for part in previous["contributions"]] == ["销售"]
+    assert "增量最多" not in explain_finding(finding)
+
+
 def test_chinese_day_uses_the_same_amount_in_report_and_bound_metric():
     from app.agents.tools import _report_data_facts, _verified_report_sections
     from app.semantics.execution import calculate_metric

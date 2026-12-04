@@ -3008,11 +3008,13 @@ def _verified_data_answer(facts: list[dict], *, question: str = "", include_grou
     _, order = group_label_order(question)
     parts = []
     for source in facts:
+        scope = f"期间：{source['period']}\n\n筛选：{source['filter'] or '未指定分类筛选'}"
+        provenance = (f"来源：{source['filename']}；工作表：{source['sheet'] or '单表'}；"
+                      f"版本：{source['version_id'] or '未登记'}。")
         if source.get('metric_result'):
             from app.semantics.execution import metric_answer
-            parts.append(metric_answer(source['metric_result'], include_groups=include_groups))
-            parts.append(f"筛选：{source['filter'] or '未指定分类筛选'}\n\n期间：{source['period']}\n\n"
-                         f"来源：{source['filename']}；工作表：{source['sheet'] or '单表'}；版本：{source['version_id']}。")
+            headline, _, details = metric_answer(source['metric_result'], include_groups=include_groups).partition('\n\n')
+            parts.extend((headline, scope, details, provenance))
             continue
         if source.get("named_rows"):
             for hit in source["named_rows"]:
@@ -3022,15 +3024,13 @@ def _verified_data_answer(facts: list[dict], *, question: str = "", include_grou
                         unit = re.search(r"[（(]([^）)]+)[）)]", column)
                         shown = f"{float(value):,.2f}" if value is not None else "未标注"
                         parts.append(f"**{column}：{shown}（{unit.group(1) if unit else '单位未标注'}）**。")
-            parts.append(f"来源：{source['filename']}；工作表：{source['sheet'] or '单表'}；"
-                         f"版本：{source['version_id'] or '未登记'}。")
+            parts.extend((scope, provenance))
             continue
         parts.append(f"当前授权范围内纳入 **{source['rows']} 条记录**。")
         if not source['rows']:
             parts.append("筛选后没有符合条件的记录。")
         if _count_only_question(question):
-            parts.append(f"筛选：{source['filter'] or '未指定分类筛选'}\n\n期间：{source['period']}\n\n"
-                         f"来源：{source['filename']}；工作表：{source['sheet'] or '单表'}；版本：{source['version_id'] or '未登记'}。")
+            parts.extend((scope, provenance))
             continue
         if re.search(r"最早|最晚", question):
             extremes = source.get("date_extremes")
@@ -3041,8 +3041,9 @@ def _verified_data_answer(facts: list[dict], *, question: str = "", include_grou
                     parts.append(f"最晚{extremes['column']}：{extremes['latest']}。")
             else:
                 parts.append("日期字段或有效日期不足，无法确定最早或最晚日期。")
+        details, limitations = [], []
         if source.get('non_additive_columns'):
-            parts.append('未直接求和的字段：' + '、'.join(source['non_additive_columns']) + '；编号、比例及单价等需要各自的计算口径。')
+            limitations.append('未直接求和的字段：' + '、'.join(source['non_additive_columns']) + '；编号、比例及单价等需要各自的计算口径。')
         for metric in source["metrics"]:
             sum_text = _format_metric_value(metric["sum"], missing="无匹配记录" if not source["rows"] else "缺数据")
             if metric["sum"] is not None:
@@ -3058,13 +3059,14 @@ def _verified_data_answer(facts: list[dict], *, question: str = "", include_grou
                 groups = metric.get('group_means',[]) if mean_groups else metric['groups']
                 if order is not None and order[0] == metric["dimension"]:
                     groups = sorted(groups, key=lambda group: group[0], reverse=order[1])
-                parts.append(f"| {metric['dimension']} | {_column_with_unit(metric['column'], metric['unit'])}{'平均值' if mean_groups else '合计'} |\n| --- | ---: |\n"
+                details.append(f"| {metric['dimension']} | {_column_with_unit(metric['column'], metric['unit'])}{'平均值' if mean_groups else '合计'} |\n| --- | ---: |\n"
                     + "\n".join(f"| {label} | {_format_metric_value(value)} |" for label, value in groups))
                 if len(metric["groups"]) == 1:
-                    parts.append("仅一个可见分组，不能用于跨部门比较。")
+                    limitations.append("仅一个可见分组，无法进行分组比较。")
             if metric["missing"]:
-                parts.append(f"{metric.get('non_null', source['rows'] - metric['missing'])} 条有效记录，"
-                             f"{metric['missing']} 条记录缺失该指标。")
+                limitations.append(f"{metric.get('non_null', source['rows'] - metric['missing'])} 条有效记录，"
+                                   f"{metric['missing']} 条记录缺失该指标。")
+        parts.extend((scope, *details))
         if source.get("records"):
             def cell(value):
                 return str(value).replace("|", "\\|").replace("\n", " ")
@@ -3073,9 +3075,7 @@ def _verified_data_answer(facts: list[dict], *, question: str = "", include_grou
                 + " | ".join(["---"] * len(headers)) + " |\n"
                 + "\n".join("| " + " | ".join(map(cell, row)) + " |" for row in source["records"])
                 + f"\n\n展示 {len(source['records'])} / {source['rows']} 条纳入记录；合计仅由上述筛选范围产生。")
-        parts.append(f"筛选：{source['filter'] or '未指定分类筛选'}\n\n"
-                     f"期间：{source['period']}\n\n来源：{source['filename']}；"
-                     f"工作表：{source['sheet'] or '单表'}；版本：{source['version_id'] or '未登记'}。")
+        parts.extend((provenance, *limitations))
     return "\n\n".join(parts)
 
 
@@ -3502,6 +3502,7 @@ def _verified_report_sections(facts: list[dict], analysis: str) -> list[dict]:
                               for label, value in groups] + [["合计", shown_total, "100.00%" if share_available else "不适用"]]},
                 ])
         sections.extend([
+            {"type": "text", "font_size": 10, "line_height": 5.3, "content": f"筛选口径：{filter_text}"},
             {"type": "heading", "content": "分组图表"},
             {"type": "chart_slot", "omit_if_empty": True},
             {"type": "page_break"},
@@ -3523,7 +3524,7 @@ def _verified_report_sections(facts: list[dict], analysis: str) -> list[dict]:
             {"type": "heading", "content": "编制口径与数据来源", "level": 3},
             {"type": "text", "font_size": 10, "line_height": 5.3, "content": f"数据来源：{source['filename']}；版本：{source['version_id'] or '未登记'}\n"
                 f"工作表：{source['sheet'] or '单表'}；当前授权范围内筛选后 {source['rows']} 行。\n"
-                f"日期范围：{source['period']}\n筛选口径：{filter_text}\n"
+                f"日期范围：{source['period']}\n"
                 "合计按筛选后非空数值求和，均值按非空记录计算；占比为分组指标除以当前筛选合计。"},
         ])
         if source.get("sha256"):
