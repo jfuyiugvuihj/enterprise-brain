@@ -434,13 +434,19 @@ def _revise_question_item(original: str, replacement: str) -> str:
 def _review_calendar_query(question: str, filename: str) -> tuple[str, list[re.Match[str]]]:
     from app.tools.excel import calendar_query_periods, normalize_calendar_query
 
-    normalized = normalize_calendar_query(question)
-    # Mask references so period spans still point into the normalized question.
-    scope = REPORT_TITLE.sub(lambda match: " " * len(match[0]), normalized)
-    if filename:
-        reference = normalize_calendar_query(filename)
-        scope = scope.replace(reference, " " * len(reference))
-    return normalized, calendar_query_periods(scope)
+    references = re.compile(rf"{REPORT_TITLE.pattern}|{re.escape(filename)}") if filename else REPORT_TITLE
+    normalized, scope = [], []
+    start = 0
+    for match in references.finditer(question):
+        text = normalize_calendar_query(question[start:match.start()])
+        normalized.extend((text, match[0]))
+        # Mask references without changing the offsets of actual periods.
+        scope.extend((text, " " * len(match[0])))
+        start = match.end()
+    tail = normalize_calendar_query(question[start:])
+    normalized.append(tail)
+    scope.append(tail)
+    return "".join(normalized), calendar_query_periods("".join(scope))
 
 
 def review_context(question: str, filename: str, previous: dict, dataset: dict,

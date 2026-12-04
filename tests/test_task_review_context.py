@@ -553,6 +553,21 @@ def test_date_followup_replaces_single_day_without_dropping_status_or_group():
         assert filter_explicit_categories(fee_rows, question)["金额（元）"].tolist() == expected
 
 
+def test_date_followup_preserves_dates_in_selected_filename_and_report_title():
+    from app.agents.task_review import review_context
+    from app.tools.excel import filter_explicit_categories
+
+    filename = "2026年12月1日费用.csv"
+    title = "标题是「2026年12月1日费用」"
+    version = {"version_id": "fees:v1"}
+    first = review_context(f"用《{filename}》统计2026-12-01的金额，{title}", filename, {}, version)
+    context = review_context("改到2026-12-02", filename, first, version)
+    question = context["analysis_question"]
+    rows = pd.DataFrame({"发生日期": ["2026-12-01", "2026-12-02"], "金额（元）": [120, 180]})
+    assert filename in question and title in question
+    assert filter_explicit_categories(rows, question, source_filename=filename)["金额（元）"].tolist() == [180]
+
+
 def test_complete_period_questions_keep_each_scope_in_a_followup():
     from app.agents.task_review import independent_period_questions, review_context
 
