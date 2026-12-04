@@ -142,6 +142,32 @@ def test_a_regression_attempt_leaves_the_row_alone_and_is_counted(tmp_path, capl
     assert run_id in caplog.text
 
 
+@pytest.mark.parametrize("event,status", [
+    ("request.completed", "completed"), ("request.completed", "rejected"),
+    ("request.cancelled", "cancelled"),
+])
+def test_late_first_visible_text_keeps_the_terminal_verdict(tmp_path, monkeypatch, event, status):
+    from app.api.v1 import chat, observability
+
+    store, engine = _store(tmp_path)
+    monkeypatch.setattr("app.trace.store.default_trace_store", lambda: store)
+    ids = dict(trace_id="trace-approval", request_id="req-approval", task_id="task-approval")
+    payload = {"owner_id": "owner", "session_id": "session"}
+    store.record_event(**ids, event_type="request.started", status="running", payload=payload)
+    store.record_event(**ids, event_type=event, status=status, payload=payload)
+    run_id = run_id_for(ids["trace_id"])
+    original = dict(engine.rows("agent_runs")[run_id])
+
+    chat._FirstVisibleTextMark(**ids, **payload).note("操作结果", leg="approved")
+
+    assert durability.durability_status()["illegal_status_transitions"] == 0
+    assert engine.rows("agent_runs")[run_id] == original
+    events = store.replay(ids["trace_id"])
+    assert [item["event_type"] for item in events][-2:] == [event, "wire.first_text"]
+    first_text = observability.wire_first_text_row(events, ids["trace_id"])
+    assert first_text["status"] == "measured" and first_text["visible_chars"] == len("操作结果")
+
+
 def test_an_unregistered_literal_never_reaches_the_table(tmp_path):
     store, engine = _store(tmp_path)
     trace = "r250-unregistered-word"

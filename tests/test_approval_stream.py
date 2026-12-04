@@ -31,10 +31,15 @@ def _bind_session(chat_module, monkeypatch, tmp_path, session_id: str, username:
     monkeypatch.setattr(chat_module, "session_registry", registry)
     return registry
 
-def test_approve_stream_emits_worker_result_when_no_plain_ai_message(monkeypatch, tmp_path):
+def test_approve_stream_emits_worker_result_when_no_plain_ai_message(monkeypatch, tmp_path, caplog):
     from app.api.v1 import chat as chat_module
     from app.storage import pending_approvals
+    from tests.test_r250_run_terminal_status_honesty import _store
+    from tests.test_r551_resumed_lane_seeds_before_executor import EagerExecutor
 
+    store, _ = _store(tmp_path)
+    monkeypatch.setattr("app.trace.store.default_trace_store", lambda: store)
+    monkeypatch.setattr(chat_module, "_executor", EagerExecutor())
     _bind_session(
         chat_module, monkeypatch, tmp_path, "approval-worker-result-test", "admin"
     )
@@ -85,7 +90,12 @@ def test_approve_stream_emits_worker_result_when_no_plain_ai_message(monkeypatch
     assert response.status_code == 200
     text_events = _event_payloads(response.text, "text")
     assert [event["content"] for event in text_events] == [answer]
-
+    events = store.replay(seen["turn_ids"][1])
+    assert [event["event_type"] for event in events] == [
+        "request.started", "request.completed", "wire.first_text",
+    ]
+    assert events[-1]["payload"]["visible_chars"] == len(answer)
+    assert "not a permitted transition" not in caplog.text
 
     # Resuming without the caller principal runs the approved action as nobody, and
     # every tool then refuses with authorization_required.

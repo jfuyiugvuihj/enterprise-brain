@@ -35,6 +35,9 @@ SPAN_EVENT_TYPES = {
 #: The lifecycle event that folds a worker result into the run row.
 TOOL_COMPLETED_EVENT = "tool.completed"
 
+#: The timestamp of the first visible response frame, recorded after execution if needed.
+WIRE_FIRST_TEXT_EVENT_TYPE = "wire.first_text"
+
 
 #: The address book of a journal line whose number the tables never confirmed (R263). Such a
 #: line is replayed under ``{trace_id}:u{token}``, an id no event addressed by
@@ -388,6 +391,10 @@ def project_event(
     not cosmetic -- a child written first would be rejected by the database.
     """
     event_type = str(event["event_type"])
+    if event_type == WIRE_FIRST_TEXT_EVENT_TYPE:
+        # The event row already holds the timing sample. The response can reach the wire
+        # after the worker finishes, so this event carries no judgment about the run.
+        return []
     projections = [project_run(event, owner_id, fetch("agent_runs", run_id_for(event["trace_id"])) or {})]
 
     if event_type == TOOL_COMPLETED_EVENT:

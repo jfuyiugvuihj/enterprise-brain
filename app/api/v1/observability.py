@@ -34,6 +34,7 @@ from app.common.policy import authorization_decision
 from app.quality.eval import ScorabilityDerivationError, scorability_metrics
 from app.rag.debug import run_retrieval_debug
 from app.rag.filters import RetrievalScopeError
+from app.trace.projections import WIRE_FIRST_TEXT_EVENT_TYPE
 from app.trace.store import TraceStoreError
 
 router = APIRouter(tags=["observability"])
@@ -829,12 +830,6 @@ SLO_BLOCKERS: dict[str, str] = {
 
 
 # ==================== R649 · 首屏那一格：从已在册的那本账里派生读数 ====================
-#: wire 上第一枚**屏上看得见**的 text 帧落进 trace 账时的事件名。唯一真源在这里；写侧只有
-#: ``app/api/v1/chat.py::_record_wire_first_text`` 一枚，它迟 import 本名，不抄第二份。
-#: 🔴 这不是 SSE 事件名：客户端那一侧的帧一枚都不因本单多出或改变，它只是那本已在册的账上
-#: （``app/trace/store.py::TraceStore.record_event``）多出的一行。
-WIRE_FIRST_TEXT_EVENT_TYPE = "wire.first_text"
-
 #: The stamp that opens the window 首屏 is measured across. It is the same event the
 #: request-window distribution already pairs on, so 首屏 and 端到端 share one denominator
 #: (``app/common/stage_timing.py::request_windows_from_events``) rather than inventing a second

@@ -293,8 +293,8 @@ def text_sse_frame(content: str, cache_fields: dict | None = None) -> str:
 # ==================== R649 · 首屏那一格：把 wire 上第一枚**可见** text 帧落进 trace 账 ====================
 #
 # 计划书 §3.1 的「首屏」量的是客户端看见第一行字的时刻。本单不提速、不填数，只把那一枚时刻落进
-# **已在册的那本账**：``app/trace/store.py::TraceStore.record_event``。事件名由观测面那一侧署名
-# （``app/api/v1/observability.py::WIRE_FIRST_TEXT_EVENT_TYPE``，迟 import——抄第二份就是平行实现），
+# **已在册的那本账**：``app/trace/store.py::TraceStore.record_event``。事件名由 Trace 投影层定义
+# （``app/trace/projections.py::WIRE_FIRST_TEXT_EVENT_TYPE``），
 # 而 ``sequence`` 与 ``timestamp`` 两枚都由那本账自己盖：本单不带第二枚时钟，也不新造第三本账。
 # 读数怎么从那两枚已在册的戳算出来，见 ``app/api/v1/observability.py::wire_first_text_from_events``。
 #
@@ -308,9 +308,8 @@ def text_sse_frame(content: str, cache_fields: dict | None = None) -> str:
 #     blocker ``first_token_not_a_stage_sample`` 说的正是那一族。
 #
 # 🔴 命中道不记：``app/api/v1/chat.py::ask`` 里 ``cached_response`` 那一腿一条 canonical 事件都没有、
-# 一个 run 行都不该有。为它补一枚 wire 事件会给一轮压根没跑过的编排造出 ``agent_runs`` 行
-# （每一枚 trace 事件都刷新那一行），那是造证据，不是量首屏。这一格的缺席继续由
-# blocker ``cache_hits_are_not_traced`` 说着，本单不替它翻绿。
+# 一个 run 行都不该有。命中道没有可配对的 ``request.started``，这格仍由
+# blocker ``cache_hits_are_not_traced`` 标记。
 
 
 def _record_wire_first_text(
@@ -337,7 +336,7 @@ def _record_wire_first_text(
     记账坏了不许打断用户已经等到的流（与 ``app/api/v1/chat.py::_record_pending_approval`` 同一裁定），
     但留痕迹：量具哑掉与量具在场是两件不同的事。
     """
-    from app.api.v1.observability import WIRE_FIRST_TEXT_EVENT_TYPE
+    from app.trace.projections import WIRE_FIRST_TEXT_EVENT_TYPE
     from app.trace.store import default_trace_store
 
     try:
@@ -2040,7 +2039,7 @@ def _record_chat_round_verdict(
 
     为什么这一枚必须有，而不是「本单只欠一行 ``model_calls``」就算完：本单为这条道开的 span
     经 ``app/trace/projections.py::project_run`` 会造出 ``model_calls`` 的 FK 父行
-    ``agent_runs``（每一枚 trace 事件都刷新那一行）。父行若永远停在 ``running``，本单就是在一边
+    ``agent_runs``。父行若永远停在 ``running``，本单就是在一边
     补 R38 的账、一边新造一笔「这一轮还没结束」的假账 —— 而 ``app/trace/lifecycle.py`` 把
     「终态不可回退」钉得很死，那一行今天没有别人能替它收口。
 
