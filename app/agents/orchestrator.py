@@ -1296,6 +1296,17 @@ def _comparable_expense_change(current, prior, prior_period, attribution) -> str
     return '\n\n'.join((answer, scope, '\n'.join(rows)))
 
 
+_NUMBERED_PERIOD = r'第\s*(?P<number>[0-9]+|[一二三四五六七八九十])\s*(?P<kind>期|题|问)'
+_EXPLICIT_PERIOD_COMPARISON = re.compile(
+    rf'(?:与|较|比)\s*(?P<references>{_NUMBERED_PERIOD}[^，,。！？?；;\n]*?)'
+    r'(?:相比|变化|差额|差异|差多少|增加|减少|对比)'
+)
+
+
+def _reference_number(text: str) -> int:
+    return int(text) if text.isdecimal() else '一二三四五六七八九十'.index(text) + 1
+
+
 def _numbered_data_answer(subtasks, question, child_cfg, *, mixed: bool, require_verified=False) -> str:
     from datetime import timedelta
 
@@ -1324,14 +1335,21 @@ def _numbered_data_answer(subtasks, question, child_cfg, *, mixed: bool, require
             body = '当前统计列出了金额和构成，不能单凭金额确认业务原因。' if kind == 'explanation' else '这项要求尚不明确，请补充处理对象和预期结果。'
         else:
             scoped = (scope + ' ' + item).strip()
-            compare = bool(mixed and re.search(r'(?:与|较|比)上期.*(?:变化|差|增|减|对比)', item))
+            relative = bool(mixed and re.search(r'(?:与|较|比)上期.*(?:变化|差|增|减|对比)', item))
+            references = [reference for clause in _EXPLICIT_PERIOD_COMPARISON.finditer(item)
+                          for reference in re.finditer(_NUMBERED_PERIOD, clause['references'])] if mixed else []
+            compare = relative or bool(references)
             explain = bool(mixed and re.search(EXPLANATION_INTENT, item))
             attribution = None
             if compare:
                 match = re.search(r'(?:哪个|哪一(?:个|种)|哪些)([^，,？?。；;\s]{1,20}?)(?:贡献最大|影响最大)', item)
+                if not match and references:
+                    match = re.search(r'按([^，,？?。；;\s]{1,20}?)(?:列出|展示)[^，,？?。；;]*(?:变化|差异|差额)', item)
                 attribution = match[1] if match else None
             if compare or explain:
                 scoped = re.split(r'[？?]|[，,]\s*(?=(?:(?:与|较|比)上期|这能证明|为什么))', scoped, maxsplit=1)[0]
+            if references:
+                scoped = _EXPLICIT_PERIOD_COMPARISON.sub('', scoped)
             if mixed:
                 status = re.search(r'(已支付|已批准|待审批|已驳回)的(?:金额|费用)', scoped)
                 if status and not re.search(r'(?:仅|只)(?:统计|计算|包含|保留|分析|汇总).*' + status[1], scoped):
@@ -1351,7 +1369,8 @@ def _numbered_data_answer(subtasks, question, child_cfg, *, mixed: bool, require
             elif facts:
                 show_groups = not attribution or any(len(metric['groups']) > 1
                     for fact in facts for metric in fact['metrics'])
-                body = _verified_data_answer(facts, question=scoped, include_groups=show_groups)
+                body = _verified_data_answer(facts, question=scoped, include_groups=show_groups,
+                                             describe_group_comparison=not compare)
             else:
                 body = str(result) if bag['tool_statuses'] else '未得到可核实的计算结果。'
 
@@ -1359,11 +1378,20 @@ def _numbered_data_answer(subtasks, question, child_cfg, *, mixed: bool, require
             period = current_match.group() if current_match else ''
             bounds = exact_date_bounds(period)
             if compare:
-                comparable = [other_period for other_period, other in preceding if bounds and other
+                candidates = [(other_period, other) for other_period, other, _, _ in preceding]
+                if references:
+                    candidates = []
+                    if len(references) == 1 and not relative:
+                        reference = references[0]
+                        number = _reference_number(reference['number'])
+                        matches = [(other_period, other) for other_period, other, question_number, period_number in preceding
+                                   if (period_number if reference['kind'] == '期' else question_number) == number]
+                        candidates = matches if len(matches) == 1 else []
+                comparable = {other_period for other_period, other in candidates if bounds and other
                               and other[1] + timedelta(days=1) == bounds[0]
-                              and other[1] - other[0] == bounds[1] - bounds[0]]
-                if len(set(comparable)) == 1 and facts and not query_mode:
-                    previous = comparable[0]
+                              and other[1] - other[0] == bounds[1] - bounds[0]}
+                if len(comparable) == 1 and facts and not query_mode:
+                    previous, = comparable
                     prior = scoped.replace(period, previous, 1)
                     _, prior_bag = calculate(prior, analyze_data)
                     comparison = _comparable_expense_change(facts, prior_bag.get('report_facts') or [], previous, attribution)
@@ -1371,8 +1399,14 @@ def _numbered_data_answer(subtasks, question, child_cfg, *, mixed: bool, require
                     body = '\n\n'.join(part for part in (summary, body, detail) if part)
                 else:
                     body += '\n\n未取得明确且可比的上期口径，无法确认变化或分组贡献。'
+                    if references:
+                        body += '请明确要比较的基期及其日期范围。'
             if period:
-                preceding.append((period, bounds))
+                circled = '①②③④⑤⑥⑦⑧⑨⑩'
+                question_number = circled.index(label) + 1 if label in circled else int(label.rstrip('.、)）'))
+                named = re.match(_NUMBERED_PERIOD, item)
+                period_number = _reference_number(named['number']) if named and named['kind'] == '期' else None
+                preceding.append((period, bounds, question_number, period_number))
             if explain:
                 body += '\n\n' + notes
         answers.append(f'{label} {item}\n\n{body}')

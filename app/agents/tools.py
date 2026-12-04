@@ -3001,7 +3001,8 @@ def _format_metric_value(value, *, missing="缺数据") -> str:
     return f"{value:,.2f}" if value is not None else missing
 
 
-def _verified_data_answer(facts: list[dict], *, question: str = "", include_groups: bool = True) -> str:
+def _verified_data_answer(facts: list[dict], *, question: str = "", include_groups: bool = True,
+                          describe_group_comparison: bool = True) -> str:
     """Present calculated table facts without model-written units or artifact claims."""
     from app.agents.task_review import group_label_order
 
@@ -3061,7 +3062,7 @@ def _verified_data_answer(facts: list[dict], *, question: str = "", include_grou
                     groups = sorted(groups, key=lambda group: group[0], reverse=order[1])
                 details.append(f"| {metric['dimension']} | {_column_with_unit(metric['column'], metric['unit'])}{'平均值' if mean_groups else '合计'} |\n| --- | ---: |\n"
                     + "\n".join(f"| {label} | {_format_metric_value(value)} |" for label, value in groups))
-                if len(metric["groups"]) == 1:
+                if len(metric["groups"]) == 1 and describe_group_comparison:
                     limitations.append("仅一个可见分组，无法进行分组比较。")
             if metric["missing"]:
                 limitations.append(f"{metric.get('non_null', source['rows'] - metric['missing'])} 条有效记录，"

@@ -760,7 +760,28 @@ MIXED_EXPENSE_QUESTION = (
 )
 
 
-def test_mixed_expenses_calculate_both_periods_and_compare_the_same_scope(monkeypatch, tmp_path):
+BROWSER_EXPENSE_QUESTION = (
+    '请分别编号回答：① 第1期（2026-11-02至2026-11-08），仅统计状态为「已支付」的记录，给出合计；'
+    '② 第2期（2026-11-09至2026-11-15），同样仅统计状态为「已支付」的记录，'
+    '给出合计、较第1期变化多少，并按费用类别列出各类别金额及变化；'
+    '③ 这些数字能否证明业务原因？金额（元），不生成图表。'
+)
+
+
+@pytest.mark.parametrize('baseline, reference, extra, comparable', [
+    ('', '与上期', '', True),
+    ('第1期', '较第一期', '', True),
+    ('第一期', '较第1期', '', True),
+    ('', '较第一问', '', True),
+    ('第9期', '较第1期', '', False),
+    ('第1期', '较第1期', '4. 第一期（2026-10-26至2026-11-01）已支付的金额合计多少元？\n', False),
+    ('', '较第4问', '4. 2026-10-26至2026-11-01 已支付的金额合计多少元？\n', False),
+    ('第1期', '较第1期和第4期', '', False),
+    ('第1期', '较第1期', '', True),
+])
+def test_mixed_expenses_calculate_both_periods_and_compare_the_same_scope(
+    monkeypatch, tmp_path, baseline, reference, extra, comparable
+):
     from app.agents.contracts import Principal
     from app.agents.orchestrator import _initial_execution_state, _make_worker_wrapper
     from app.agents.task_review import review_context
@@ -776,7 +797,7 @@ def test_mixed_expenses_calculate_both_periods_and_compare_the_same_scope(monkey
     path.write_text('发生日期,费用类别,状态,金额（元）\n'
         '2026-11-04,销售,已支付,1000\n2026-11-05,运营,已支付,1000\n'
         '2026-11-11,销售,已支付,1450\n2026-11-12,运营,已支付,1150\n'
-        '2026-11-12,销售,待支付,9000\n', encoding='utf-8')
+        '2026-11-12,销售,待支付,9000\n2026-10-29,销售,已支付,500\n', encoding='utf-8')
     registry = datasets.DatasetRegistry(root=tmp_path, metadata_path=tmp_path / 'registry.json')
     monkeypatch.setattr(datasets, 'dataset_registry', registry)
     principal = Principal.from_user({'id': 'mixed-owner', 'username': 'mixed-owner',
@@ -784,24 +805,32 @@ def test_mixed_expenses_calculate_both_periods_and_compare_the_same_scope(monkey
     registry.register(path, principal=principal)
     record = registry.get_active_by_filename(filename)
     version = {'version_id': record.version_id, 'sha256': record.content_sha256}
-    state = _initial_execution_state(MIXED_EXPENSE_QUESTION, thread_id='mixed-expenses',
+    browser_prompt = baseline == '第1期' and reference == '较第1期' and not extra
+    question = (BROWSER_EXPENSE_QUESTION if browser_prompt else
+                MIXED_EXPENSE_QUESTION.replace('1. 2026', f'{extra}1. {baseline}2026', 1).replace('与上期', reference))
+    state = _initial_execution_state(question, thread_id=tmp_path.name,
         user={'data_filename': filename}, request_id='', trace_id='', task_id='')
     worker = _make_worker_wrapper(None, 'data')
-    state['data_context'] = review_context(MIXED_EXPENSE_QUESTION, filename, {}, version)
-    config = {'configurable': {'principal': principal, 'request_id': 'mixed-first'}}
+    state['data_context'] = review_context(question, filename, {}, version)
+    config = {'configurable': {'principal': principal, 'request_id': f'{tmp_path.name}-first'}}
     answer = worker(state, config)['worker_results']['data']
     assert '2,000.00' in answer and '2,600.00' in answer and '9,000.00' not in answer
-    assert '+600.00' in answer and '销售' in answer and '+450.00' in answer
-    assert answer.index('2,600.00') < answer.index('无法单独证明业务原因')
+    assert ('+600.00' in answer and '+450.00' in answer) == comparable
+    assert ('无法确认变化或分组贡献' in answer) != comparable
+    assert answer.index('2,600.00') < answer.index('不能单凭金额确认业务原因' if browser_prompt else '无法单独证明业务原因')
     assert '3. 发生在' not in answer
 
+    if extra:
+        return
     followup = '只修改第2问，改为只统计销售类别的已支付记录，第1问和第3问条件都保持原样。请保留编号回答。'
     state['data_context'] = review_context(followup, filename, state['data_context'], version)
     assert not state['data_context'].get('clarification')
-    config['configurable']['request_id'] = 'mixed-follow'
-    first, second = worker(state, config)['worker_results']['data'].split('2. ', 1)
+    config['configurable']['request_id'] = f'{tmp_path.name}-follow'
+    first, second = worker(state, config)['worker_results']['data'].split('② ' if browser_prompt else '2. ', 1)
     assert '2,000.00' in first and '1,450.00' in second and '2,600.00' not in second
-    assert '费用类别仅包含销售' in second and '+450.00' in second and '运营' not in second
+    assert '费用类别仅包含销售' in second and '运营' not in second
+    assert ('+450.00' in second and '1,000.00' in second) == comparable
+    assert '仅一个可见分组，无法进行分组比较' not in second
 
 
 def test_mixed_expenses_cite_applicable_selected_policy_versions(monkeypatch, tmp_path):
