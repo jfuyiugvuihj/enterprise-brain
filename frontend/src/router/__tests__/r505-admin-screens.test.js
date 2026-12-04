@@ -57,7 +57,11 @@ describe('R505 · 三条路由的形状（字面量、壳、meta、非重定向�
     expect(route.meta.title).toBe(title)
     expect(route.meta.icon).toMatch(/^M/)
     expect(route.meta.primary, path + ' 被写成一级入口了').toBe(false)
-    expect(route.meta.administratorOnly, path + ' 没登记成管理员独占').toBe(true)
+    if (name === 'audit-events') {
+      expect(route.meta.navigationRoles).toEqual(['admin', 'auditor'])
+    } else {
+      expect(route.meta.administratorOnly, path + ' 没登记成管理员独占').toBe(true)
+    }
   })
 
   it('屏名三枚互不相同，且不与任何一枚在册屏名撞车（屏名全站唯一的口径归 R136）', () => {
@@ -113,7 +117,7 @@ describe('R505 · 深链直接进真能渲染（不是只「路由表里有这�
   })
 })
 
-describe('R505 · 入口只由路由表派生：管理员多出三枚，其余角色一枚不多', () => {
+describe('R505 · 入口只由路由表派生：管理员看到三枚，审计人员看到审计事件', () => {
   it('一级屏那六枚一枚未增未减：加这三屏没把任何人的入口挤掉', () => {
     expect(screenIds).toEqual(['overview', 'feed', 'insights', 'approval', 'chat', 'artifacts'])
     expect(navigation).toHaveLength(6)
@@ -123,12 +127,16 @@ describe('R505 · 入口只由路由表派生：管理员多出三枚，其余�
     }
   })
 
-  it.each(['staff', 'manager', 'auditor', 'editor', '', undefined, null])('角色 %s：入口清单里三枚管理屏一枚都没有', role => {
+  it.each(['staff', 'manager', 'editor', '', undefined, null])('角色 %s：入口清单里三枚管理屏一枚都没有', role => {
     const ids = navigationForRole(role).map(item => item.id)
     expect(ids).toEqual(['overview', 'feed', 'insights', 'approval', 'chat', 'artifacts'])
     for (const name of SCREEN_NAMES) {
       expect(ids, '侧栏长出了管理员屏入口：' + name).not.toContain(name)
     }
+  })
+
+  it('审计人员只多审计事件', () => {
+    expect(navigationForRole('auditor').map(item => item.id)).toEqual([...screenIds, 'audit-events'])
   })
 
   it('系统管理员那一档恰好多这三枚，顺序 = 路由表顺序', () => {
@@ -158,6 +166,6 @@ describe('R505 · 壳层没有第二套导航清单', () => {
 
   it('这三枚屏都不在派生之外另开口子：路由表里带这三枚名字的记录总数就是三', () => {
     expect(routes.filter(route => SCREEN_NAMES.includes(String(route.name)))).toHaveLength(3)
-    expect(routes.filter(route => route.meta?.administratorOnly === true)).toHaveLength(5)
+    expect(routes.filter(route => route.meta?.administratorOnly === true)).toHaveLength(4)
   })
 })

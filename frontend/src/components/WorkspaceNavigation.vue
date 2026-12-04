@@ -26,8 +26,8 @@ watch(() => props.activeScreen, screen => { if (systemItems.value.some(item => i
       </UiButton>
     </section>
     <section v-if="systemItems.length" class="navigation-module navigation-module--system">
-      <UiButton variant="ghost" class="navigation-settings-toggle" data-testid="nav-settings-toggle" :aria-expanded="settingsOpen" aria-controls="system-navigation" @click="settingsOpen = !settingsOpen">账号与系统管理 <span aria-hidden="true">{{ settingsOpen ? '⌃' : '⌄' }}</span></UiButton>
-      <div v-if="settingsOpen" id="system-navigation">
+      <UiButton v-if="systemItems.length > 1" variant="ghost" class="navigation-settings-toggle" data-testid="nav-settings-toggle" :aria-expanded="settingsOpen" aria-controls="system-navigation" @click="settingsOpen = !settingsOpen">账号与系统管理 <span aria-hidden="true">{{ settingsOpen ? '⌃' : '⌄' }}</span></UiButton>
+      <div v-if="systemItems.length === 1 || settingsOpen" id="system-navigation">
         <UiButton v-for="item in systemItems" :key="item.id" variant="ghost" :class="['nav-item', { active: activeScreen === item.id }]"
           :data-testid="`nav-${item.id}`" :aria-current="activeScreen === item.id ? 'page' : undefined" :aria-label="item.label" @click="emit('navigate', item.id)">
           <svg class="nav-icon" viewBox="0 0 24 24" aria-hidden="true"><path :d="item.icon" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" /></svg>

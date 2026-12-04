@@ -54,6 +54,7 @@ export const DEFAULT_SCREEN = 'overview'
  *   icon      侧栏图标的 SVG path，原来手写在 navigation 数组里，现在跟着屏走
  *   tabs      「喂料」这类一屏多标签才有：标签清单，值就是 feed-tabs.js 那张表
  *   primary   false = 不进一级导航。只有图谱这一条，理由写在它下面
+ *   navigationRoles 可见此附加导航的角色；数据权限由服务端校验。
  *   keepAlive 切走不卸载。只有对话这一条，理由见 cachedScreens
  *   legacyScreenOf 挂在老地址上（下面那组派生 redirect），值是它现在真正落到的屏
  */
@@ -190,12 +191,12 @@ export const routes = [
   },
   // R505 判据 C · 「审计事件」是一屏，而且只读：那条出口自己写着它永不写入一枚 allowed 事件。
   // 这一屏把「这一页是全部还是头一段」摆在明面上 —— 三枚计数、一枚截断旗与那格上限逐格印，
-  // 排序也照服务端给的那一句说。入口形状与上面两屏同一条先例，过的仍是审计那一项权限。
+  // 排序也照服务端给的那一句说。管理员与审计人员都可以从侧栏进入。
   {
     path: '/audit/events',
     name: 'audit-events',
     component: AuditEventsPanel,
-    meta: { screen: true, title: '审计事件', icon: 'M12 4l7 3v5c0 4-3 7-7 8-4-1-7-4-7-8V7zM9 12l2 2 4-4', primary: false, administratorOnly: true },
+    meta: { screen: true, title: '审计事件', icon: 'M12 4l7 3v5c0 4-3 7-7 8-4-1-7-4-7-8V7zM9 12l2 2 4-4', primary: false, navigationRoles: ['admin', 'auditor'] },
   },
   // R136 判据② · 老地址不许白屏：/docs、/data 是合屏之前的两屏，存量链接与总览往
   // @goto 发的落点今天仍指着这两个名字。这一组由 FEED_TABS 派生，于是「加第三枚标签」
@@ -217,16 +218,13 @@ export const routes = [
 
 const isScreen = route => Boolean(route.meta?.screen)
 const isPrimaryScreen = route => isScreen(route) && route.meta.primary !== false
+const navigationItem = route => ({ id: route.name, label: route.meta.title, icon: route.meta.icon })
 
 /**
  * 侧栏导航：路由表的派生视图，顺序就是路由表顺序。
  * 面板与 App.vue 都不许再抄一份这样的数组，否则又回到两张表。
  */
-export const navigation = routes.filter(isPrimaryScreen).map(route => ({
-  id: route.name,
-  label: route.meta.title,
-  icon: route.meta.icon,
-}))
+export const navigation = routes.filter(isPrimaryScreen).map(navigationItem)
 
 /** 一级屏 id（= navigation 的 id 列）。 */
 export const screenIds = navigation.map(item => item.id)
@@ -235,24 +233,21 @@ export const screenIds = navigation.map(item => item.id)
  *  _ADMINISTRATOR_ROLES 就只有这一枚，users:manage 也只登记在它名下（permissions.py:15）。 */
 export const ADMINISTRATOR_ROLE = 'admin'
 
-/**
- * 管理员独占屏的入口清单：与 navigation 同一张路由表派生，写法同一条，只是多认一格
- * meta.administratorOnly。消费方是 App.vue 侧栏那枚 v-for（它吃 navigationForRole(userRole)，
- * 管理员那一档就是 navigation 之后接上这一份）—— 这一格由 R316 判据④ 接线，今天 R399 交出
- * 这一份清单里的第二枚入口；加屏不必改壳层一个字（R309 复核 §G11）。
- * 判据钉在 src/router/__tests__/r316-admin-entry.test.js。
- */
-export const administratorNavigation = routes
-  .filter(route => isScreen(route) && route.meta.administratorOnly === true)
-  .map(route => ({ id: route.name, label: route.meta.title, icon: route.meta.icon }))
+function secondaryNavigationForRole(role) {
+  return routes
+    .filter(route => isScreen(route) && route.meta.primary === false && (
+      route.meta.navigationRoles?.includes(role)
+      || (route.meta.administratorOnly && role === ADMINISTRATOR_ROLE)
+    ))
+    .map(navigationItem)
+}
 
-/**
- * 某个角色该看见的侧栏入口：角色不对就一枚都不派生（不是「画出来再藏起来」）。
- * 这一格只管入口可见性，不管能不能读 —— 读不读得到只在服务端那道闸上说，屏上那五张脸
- * 就是它的答案；所以这里既不复用 permissions，也不在前端建第二套权限表。
- */
+export const administratorNavigation = secondaryNavigationForRole(ADMINISTRATOR_ROLE)
+
+/** 根据账号角色派生附加入口。页面的数据读取权限由服务端校验。 */
 export function navigationForRole(role) {
-  return String(role || '') === ADMINISTRATOR_ROLE ? [...navigation, ...administratorNavigation] : navigation
+  const extra = secondaryNavigationForRole(String(role || ''))
+  return extra.length ? [...navigation, ...extra] : navigation
 }
 
 /**

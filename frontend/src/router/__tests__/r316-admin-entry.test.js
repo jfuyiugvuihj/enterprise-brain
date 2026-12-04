@@ -83,8 +83,8 @@ describe('R316④ · 入口该由谁派生', () => {
     expect(administratorNavigation[1]).toEqual({ id: 'traces', label: '运行留痕', icon: traceRoute.meta.icon })
   })
 
-  it('角色不对就一枚都不派生：staff / manager / auditor / 没有角色，四档拿到的都是同一份 navigation', () => {
-    for (const role of ['staff', 'manager', 'auditor', '', undefined, null, 'Admin', 'ADMIN']) {
+  it('角色不对就一枚都不派生：员工、负责人和未识别角色拿到同一份 navigation', () => {
+    for (const role of ['staff', 'manager', '', undefined, null, 'Admin', 'ADMIN']) {
       expect(navigationForRole(role), `角色 ${String(role)} 拿到了不该看见的入口`).toEqual(navigation)
       const ids = navigationForRole(role).map(item => item.id)
       expect(ids).not.toContain('admin')
