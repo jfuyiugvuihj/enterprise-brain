@@ -90,6 +90,32 @@ def test_unnumbered_statistics_accept_one_explicit_combined_report_without_dropp
     assert report_delivery('分别说明两项统计结果，生成一份PDF报告') == 'combined'
 
 
+def test_numbered_report_tail_is_not_part_of_the_final_calculation_or_heading():
+    from langchain_core.messages import AIMessage, HumanMessage
+    from app.agents.orchestrator import route_main
+    from app.agents.planner import build_task_plan
+    from app.agents.task_review import REPORT_TITLE, independent_period_questions, question_items, report_delivery
+    from app.tools.excel import filter_explicit_categories
+
+    title = "双期费用报告"
+    first = "2026-11-02至2026-11-08，按费用类别汇总已支付金额（元），给出合计和记录数"
+    second = "2026-11-09至2026-11-15，按费用类别汇总金额（元），给出合计和记录数"
+    final_filter = "仅统计状态为「已支付」，仅统计费用类别为「销售」"
+    question = (f"① {first}。\n② {second}。{final_filter}。\n"
+                f"请把以上结果合并成一份 PDF 报告，标题是「{title}」。不生成图表。")
+    items = [("①", first), ("②", f"{second}。{final_filter}")]
+    assert question_items(question) == independent_period_questions(question) == items
+    assert independent_period_questions(REPORT_TITLE.sub("", question)) == items
+    assert (report_delivery(question), REPORT_TITLE.search(question)[1]) == ("combined", title)
+    rows = pd.DataFrame({"发生日期": ["2026-11-11"] * 3, "费用类别": ["销售", "销售", "运营"],
+                         "状态": ["已支付", "待支付", "已支付"], "金额（元）": [1450, 9000, 1150]})
+    assert filter_explicit_categories(rows, items[1][1])["金额（元）"].tolist() == [1450]
+    state = {"messages": [HumanMessage(content=question), AIMessage(content="")],
+             "plan": build_task_plan(question), "data_filename": "费用.csv", "worker_results": {"data": "已计算"}}
+    routed = route_main(state, {"configurable": {"declared_lane": "report"}})
+    assert [step.node for step in routed if hasattr(step, "node")] == ["export"]
+
+
 def test_multi_report_clarifies_before_dispatching_an_export():
     from app.agents.orchestrator import _initial_execution_state, main_agent_node, route_main
     q = '①2026-01金额合计是多少？②2026-02金额合计是多少？生成PDF报告。'

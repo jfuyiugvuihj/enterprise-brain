@@ -140,11 +140,18 @@ def report_delivery(question: str) -> str:
 
 
 def _output_tail(text: str) -> bool:
-    tail = output_constraints(text)[0].strip(' \n，,。；;：:')
+    tail = output_constraints(REPORT_TITLE.sub("", text))[0].strip(' \n，,。；;：:')
     return not tail or bool(re.fullmatch(
         r'(?:请)?(?:(?:把|将)(?:以上|上述)(?:[一二两三四五六七八九十\d]+项)?'
         r'(?:结果|问题)(?:合并|汇总)(?:成|为)|(?:分别|各自|逐题)?(?:生成|导出))'
-        r'(?:[一二两三四五六七八九十\d]+份)?(?:含图|带图)?\s*PDF(?:报告|简报)?', tail, re.I))
+        r'(?:[一二两三四五六七八九十\d]+份)?(?:含图|带图)?\s*PDF(?:\s*(?:报告|简报))?', tail, re.I))
+
+
+def _without_output_tail(item: str) -> str:
+    for boundary in re.finditer(r"[？?。；;\n]+", item):
+        if _output_tail(item[boundary.end():]):
+            return item[:boundary.start()]
+    return item
 
 
 def question_items(question: str) -> list[tuple[str, str]]:
@@ -162,10 +169,7 @@ def question_items(question: str) -> list[tuple[str, str]]:
         parts = list(zip('①②③④⑤⑥⑦⑧⑨⑩', clauses[:-1]))
     result = []
     for label, item in parts:
-        pieces = re.split(r'[？?]', item, maxsplit=1)
-        if len(pieces) == 2 and _output_tail(pieces[1]):
-            item = pieces[0]
-        result.append((label, item.strip(' \n：:；;。？?')))
+        result.append((label, _without_output_tail(item).strip(' \n：:；;。？?')))
     return result if all(item for _, item in result) else []
 
 
@@ -259,15 +263,12 @@ def is_scoped_period_review(state: dict, question: str) -> bool:
 
 def independent_period_questions(question: str) -> list[tuple[str, str]]:
     """Split numbered, independently scoped statistics before any calculation."""
-    def output_tail(text: str) -> bool:
-        return _output_tail(text)
-
     markers = list(re.finditer(r"[①②③④⑤⑥⑦⑧⑨⑩]|(?<!\d)(?:10|[1-9])[.、)）](?=\s|[\u4e00-\u9fff])", question))
     if len(markers) < 2:
         if markers:
             return []  # Mixed numbering must not silently drop a question.
         parts = re.split(r'[？?]', question)
-        if not 3 <= len(parts) <= 11 or not output_tail(parts[-1]):
+        if not 3 <= len(parts) <= 11 or not _output_tail(parts[-1]):
             return []
         clauses = parts[:-1]
         if not all(re.search(r'合计|总额|总计|记录数|平均|均值|中位数|标准差|方差|分位|排名|预算', item) for item in clauses):
@@ -286,10 +287,7 @@ def independent_period_questions(question: str) -> list[tuple[str, str]]:
     items: list[tuple[str, str]] = []
     for index, marker in enumerate(markers):
         end = markers[index + 1].start() if index + 1 < len(markers) else len(question)
-        item = question[marker.end():end].strip(" ：:；;。\n")
-        separated = re.split(r'[？?]', item, maxsplit=1)
-        if len(separated) == 2 and output_tail(separated[1]):
-            item = separated[0].strip()
+        item = _without_output_tail(question[marker.end():end]).strip(" ：:；;。\n")
         ranges = re.findall(range_pattern, item)
         without_ranges = re.sub(range_pattern, "", item)
         months = re.findall(r"(?<!\d)\d{4}[-/]\d{1,2}(?![\d/-])", without_ranges)
