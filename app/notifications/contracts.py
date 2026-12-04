@@ -12,7 +12,7 @@ migrations/0016 文件头同一条：把 unread 铺成行，就得在每个事�
 
 ID 的拼法（<source_type>:<source_record_id>）刻意由源那一侧的键派生，而不是由新表生成一枚自增
 号：跨进程、跨重启、跨「这条通知还没被人读过」都必须是同一个字符串，否则读者状态无处安放。三枚
-源的键各自是 pending_approvals.session_id、alerts.id 与 document_versions 的 (filename, version)
+源的键各自是 pending_approvals.approval_id、alerts.id 与 document_versions 的 (filename, version)
 —— 都是账本里已经存在的稳定键，这里不新造第四枚。
 """
 from __future__ import annotations
@@ -22,6 +22,7 @@ from typing import Any
 
 #: 本期允许的三枚源，一条都不许多。第四枚源就意味着第四本账，而跟进单点名禁止平行实现。
 SOURCE_APPROVAL = 'approval'
+APPROVAL_SOURCE_PREFIX = 'checkpoint:'
 SOURCE_ALERT = 'alert'
 SOURCE_DOCUMENT = 'document'
 NOTIFICATION_SOURCES: tuple[str, ...] = (SOURCE_APPROVAL, SOURCE_ALERT, SOURCE_DOCUMENT)
@@ -62,7 +63,7 @@ class NotificationIdError(ValueError):
 class Notification:
     """一枚候选通知：源那一侧的事实 + 一句人话。没有任何一格是这里新测出来的。
 
-    reference 只装源自己已经交回过的标识（session_id / alert_id / filename+version），前端
+    reference 只装源自己已经交回过的标识（session_id+approval_id / alert_id / filename+version），前端
     拿它跳转，服务端从不据此再判一次权限：权限的答案永远来自那本账的读路径。
     """
 

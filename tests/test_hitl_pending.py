@@ -48,6 +48,12 @@ def _park(session_id="s-1", owner="u-1", steps=("chart",), **kw):
     )
 
 
+def _interrupt(session_id, *steps, labels=None):
+    row = store.get_row(session_id)
+    return {"pending": list(steps or row.parked_steps), "labels": labels or [],
+            "approval_id": row.approval_id}
+
+
 # ---------------------------------------------------------------- 写入
 
 
@@ -119,6 +125,21 @@ def test_an_unparked_session_has_nothing_to_decide():
     assert store.mark_status("never-parked", "resumed") is None
 
 
+def test_a_pending_approval_is_claimed_by_one_execution():
+    from concurrent.futures import ThreadPoolExecutor
+
+    approval = _park(approval_id="park-claim")
+    executions = ["req-click-1", "req-click-2"]
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        claims = list(pool.map(lambda execution: store.claim_approval(
+            approval.session_id, approval.owner_user_id, approval.approval_id, execution), executions))
+    winner, = [claim.claimed_request_id for claim in claims if claim]
+    assert winner in executions
+    assert not store.open_items()
+    assert store.mark_status(approval.session_id, store.RESUMED, approval_id=approval.approval_id,
+                             claimed_request_id=winner).status == store.RESUMED
+
+
 # ---------------------------------------------------------------- 端点
 
 
@@ -149,10 +170,10 @@ def _hitl_pending(http_request, session_id="", limit=None, offset=None):
 def test_the_list_endpoint_rechecks_the_graph_and_drops_a_finished_row(monkeypatch):
     """图里已经不挂起了，就不许再列出来——这条是"面板不撒谎"的唯一保险。"""
     _park(session_id="s-1", owner="u-1")
-    _park(session_id="s-2", owner="u-1", steps=("export",))
+    _park(session_id="s-2", owner="u-1", steps=("export",), approval_id="park-s-2")
     monkeypatch.setattr(
         "app.agents.orchestrator.check_interrupt",
-        lambda thread_id: {"pending": ["export"], "labels": ["导出"]} if thread_id == "s-2" else None,
+        lambda thread_id: _interrupt(thread_id, "export", labels=["导出"]) if thread_id == "s-2" else None,
     )
 
     http_request, _principal = _request_for("u-1", "tester")
@@ -165,11 +186,11 @@ def test_the_list_endpoint_rechecks_the_graph_and_drops_a_finished_row(monkeypat
 
 
 def test_the_list_endpoint_only_shows_the_callers_own_items(monkeypatch):
-    _park(session_id="mine", owner="u-1")
-    _park(session_id="theirs", owner="u-2")
+    _park(session_id="mine", owner="u-1", approval_id="park-mine")
+    _park(session_id="theirs", owner="u-2", approval_id="park-theirs")
     monkeypatch.setattr(
         "app.agents.orchestrator.check_interrupt",
-        lambda thread_id: {"pending": ["chart"], "labels": ["图表"]},
+        lambda thread_id: _interrupt(thread_id, "chart", labels=["图表"]),
     )
 
     http_request, _principal = _request_for("u-1", "tester")
@@ -217,10 +238,10 @@ def test_anonymous_caller_gets_authentication_required():
 
 
 def test_the_endpoint_payload_carries_the_labels_the_panel_shows(monkeypatch):
-    _park(session_id="s-1", owner="u-1", steps=("chart", "export"))
+    _park(session_id="s-1", owner="u-1", steps=("chart", "export"), approval_id="park-labels")
     monkeypatch.setattr(
         "app.agents.orchestrator.check_interrupt",
-        lambda thread_id: {"pending": ["chart", "export"], "labels": ["甲", "乙"]},
+        lambda thread_id: _interrupt(thread_id, "chart", "export", labels=["甲", "乙"]),
     )
 
     http_request, _principal = _request_for("u-1", "tester")
@@ -291,7 +312,7 @@ def test_asking_a_turn_that_parks_writes_the_awaiting_row(monkeypatch, tmp_path)
     monkeypatch.setattr(
         orchestrator,
         "check_interrupt",
-        lambda thread_id: {"pending": ["chart"], "labels": ["生成图表"]},
+        lambda thread_id: {"pending": ["chart"], "labels": ["生成图表"], "approval_id": "park-wire"},
     )
 
     response = asyncio.run(
@@ -314,6 +335,8 @@ def test_asking_a_turn_that_parks_writes_the_awaiting_row(monkeypatch, tmp_path)
     assert row is not None, "/ask 发了 hitl 事件却没写账，面板永远列不到它"
     assert row.status == store.AWAITING
     assert row.owner_user_id == "u-9"
+    assert row.approval_id == "park-wire"
+    assert '"approval_id": "park-wire"' in body
     assert row.parked_steps == ["chart"]
 
 
@@ -331,9 +354,11 @@ def test_approving_and_refusing_close_the_row(monkeypatch, tmp_path):
     # 后图又停在下一个 HITL 节点、一边断言账面必须闭合，桩与断言从来就不自洽；R55 补上
     # chat.py 那条「新挂起不记账」的缺口之后，这个矛盾必然把它逼红。新挂起的账面另由
     # test_approve_records_a_new_awaiting_row_when_the_graph_parks_again 专钉。
-    monkeypatch.setattr(orchestrator, "check_interrupt", lambda thread_id: None)
+    active = {}
+    monkeypatch.setattr(orchestrator, "check_interrupt", active.get)
 
-    def fake_stream(*_args, **_kwargs):
+    def fake_stream(thread_id, **_kwargs):
+        active.pop(thread_id)
         yield {
             "messages": [],
             "worker_results": {"chart": "图已生成"},
@@ -348,11 +373,13 @@ def test_approving_and_refusing_close_the_row(monkeypatch, tmp_path):
             {"id": "u-9", "username": "wire", "role": "staff", "department": "R&D"}
         )
         registry.bind(session_id, principal)
-        store.record_awaiting(session_id, "u-9", ["chart"])
+        approval_id = f"park-{session_id}"
+        store.record_awaiting(session_id, "u-9", ["chart"], approval_id=approval_id)
+        active[session_id] = _interrupt(session_id, "chart")
 
         response = asyncio.run(
             chat.approve(
-                chat.ApproveRequest(session_id=session_id, approved=approved),
+                chat.ApproveRequest(session_id=session_id, approved=approved, approval_id=approval_id),
                 http_request=_request_for_user(principal),
             )
         )
@@ -383,13 +410,11 @@ def test_approve_records_a_new_awaiting_row_when_the_graph_parks_again(monkeypat
     registry = SessionRegistry(tmp_path / "session-registry.json")
     monkeypatch.setattr(chat, "session_registry", registry)
     monkeypatch.setattr(chat, "_save_message", lambda *_args, **_kwargs: None)
-    monkeypatch.setattr(
-        orchestrator,
-        "check_interrupt",
-        lambda thread_id: {"pending": ["chart"], "labels": ["生成图表"]},
-    )
+    parked = {"pending": ["chart"], "labels": ["生成图表"], "approval_id": "park-first"}
+    monkeypatch.setattr(orchestrator, "check_interrupt", lambda _thread_id: parked.copy())
 
     def fake_stream(*_args, **_kwargs):
+        parked["approval_id"] = "park-second"
         yield {
             "messages": [],
             "worker_results": {"chart": "图已生成"},
@@ -410,11 +435,12 @@ def test_approve_records_a_new_awaiting_row_when_the_graph_parks_again(monkeypat
         request_id="req-old",
         trace_id="trace-old",
         task_id="task-old",
+        approval_id="park-first",
     )
 
     response = asyncio.run(
         chat.approve(
-            chat.ApproveRequest(session_id=session_id, approved=True),
+            chat.ApproveRequest(session_id=session_id, approved=True, approval_id=old.approval_id),
             http_request=_request_for_user(principal),
         )
     )
@@ -438,6 +464,7 @@ def test_approve_records_a_new_awaiting_row_when_the_graph_parks_again(monkeypat
     assert fresh[0].status == store.AWAITING
     assert fresh[0].parked_steps == ["chart"]
     assert fresh[0].owner_user_id == "u-9"
+    assert fresh[0].approval_id == "park-second"
     assert "event: hitl" in body, "新挂起没发给客户端，审批面板与回答流各说各话"
 
     completed_ids = []
@@ -455,6 +482,9 @@ def test_approve_records_a_new_awaiting_row_when_the_graph_parks_again(monkeypat
     assert store.open_items(owner_user_id="u-9") == fresh, (
         "待批列表只许有本轮新挂起的一条：先闭合不等于漏记，也不许同时留两条 open"
     )
+    receipt = asyncio.run(chat.read_confirmation_decision(
+        session_id, _request_for_user(principal), approval_id=old.approval_id))
+    assert json.loads(receipt.body)["ledger_status"] == "resumed"
 
 
 # ---------------------------------------------------------------- PG 路径
@@ -549,11 +579,11 @@ class _FixedClock:
 def _three_parked_rows(monkeypatch):
     clock = _FixedClock(datetime(2026, 9, 16, 9, 0, tzinfo=timezone.utc))
     monkeypatch.setattr(store, "_NOW", clock)
-    _park(session_id="oldest", owner="u-1", steps=("chart",))
+    _park(session_id="oldest", owner="u-1", steps=("chart",), approval_id="park-oldest")
     clock.advance()
-    _park(session_id="middle", owner="u-1", steps=("export",))
+    _park(session_id="middle", owner="u-1", steps=("export",), approval_id="park-middle")
     clock.advance()
-    _park(session_id="newest", owner="u-1", steps=("chart",))
+    _park(session_id="newest", owner="u-1", steps=("chart",), approval_id="park-newest")
     return clock
 
 
@@ -563,7 +593,7 @@ def test_the_list_endpoint_never_rechecks_more_rows_than_the_limit(monkeypatch):
 
     def fake_check(thread_id):
         asked.append(thread_id)
-        return {"pending": ["chart", "export"], "labels": ["甲", "乙"]}
+        return _interrupt(thread_id)
 
     monkeypatch.setattr("app.agents.orchestrator.check_interrupt", fake_check)
     http_request, _principal = _request_for("u-1", "tester")
@@ -595,7 +625,7 @@ def test_offset_pages_to_the_next_ledger_rows(monkeypatch):
     _three_parked_rows(monkeypatch)
     monkeypatch.setattr(
         "app.agents.orchestrator.check_interrupt",
-        lambda thread_id: {"pending": ["chart"], "labels": ["甲"]},
+        _interrupt,
     )
     http_request, _principal = _request_for("u-1", "tester")
 
@@ -610,7 +640,7 @@ def test_the_default_page_size_and_the_hard_cap_are_both_readable(monkeypatch):
     _three_parked_rows(monkeypatch)
     monkeypatch.setattr(
         "app.agents.orchestrator.check_interrupt",
-        lambda thread_id: {"pending": ["chart"], "labels": ["甲"]},
+        _interrupt,
     )
     http_request, _principal = _request_for("u-1", "tester")
 

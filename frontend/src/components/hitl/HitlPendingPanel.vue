@@ -7,7 +7,7 @@
  *   GET  /hitl/pending   挂起账本（app/api/v1/chat.py:2294；契约 docs/api/contract-v1.md
  *                        的 HITL Pending Listing 一节）
  * 写操作也只有一个出口：
- *   POST /approve        body 恰为 { session_id, approved }，回来的是一条 SSE 流（chat.py:2415）
+ *   POST /approve        携带 session_id、approval_id 和 approved，返回 SSE 流。
  *
  * 字段逐条照契约抄，不猜：items[].{session_id, owner_user_id, parked_steps, labels, status,
  * created_at, expires_at, request_id, trace_id, task_id}，外层 {items, count, limit, offset, has_more}。
@@ -88,6 +88,7 @@ export function mapPendingRow(row) {
   const given = Array.isArray(source.labels) ? source.labels.filter(Boolean).map(String) : []
   return {
     sessionId: String(source.session_id == null ? '' : source.session_id),
+    approvalId: String(source.approval_id || ''),
     requestId: String(source.request_id == null ? '' : source.request_id),
     traceId: String(source.trace_id == null ? '' : source.trace_id),
     taskId: String(source.task_id == null ? '' : source.task_id),
@@ -198,6 +199,10 @@ export function decisionView({
   // /approve 又停在新一步上时，legacy hitl 事件排在收尾事件之前，读取器当场就停了：
   // 所以"又挂起了"看 stopped，不能只等收尾事件里的那枚旗子。
   const parkedAgain = awaitingHitl || stopped === 'hitl'
+  if (status === 409 || errorCode === 'conflict' || ['stale', 'expired', 'absent'].includes(ledgerStatus)) {
+    return { kind, face: 'expired', title: '这张确认卡已失效或已开始处理',
+      description: '请刷新待办查看当前事项；如未找到这项操作，可以回到对话重新发起。', codeLabel }
+  }
 
   if (!approved && ledgerStatus === 'refused') {
     return { kind, face: 'ok', title: '已驳回，这一步不会执行',
@@ -383,6 +388,7 @@ import { UiButton, UiEmptyState, UiErrorState, UiLoadingState } from '../ui'
 import HitlPendingRow from './HitlPendingRow.vue'
 
 const router = useRouter()
+const focusedApproval = computed(() => router?.currentRoute?.value?.query?.approval || '')
 
 const rows = ref([])
 // 初值就是「在读」：SSR 与首帧都不许先画一张空表骗人。
@@ -460,7 +466,7 @@ function replayOf(row) {
 }
 
 function outcomeOf(row) {
-  return outcomes.value[row.sessionId] || null
+  return outcomes.value[row.approvalId] || null
 }
 
 /** 后端名单判到了就直接采信，没判到（这一屏还没问过、或那一枪没读回来）才就地算一次。 */
@@ -502,7 +508,10 @@ async function replayFromBackend(row) {
 async function loadPending({ append = false } = {}) {
   // inFlight 与 loading 是两件事：loading 首帧就该是 true（还没读过账本，不能画空态），
   // 但它一旦兼作重入闸门，onMounted 那第一次读取就会被自己挡掉 —— 屏上永远停在「正在读取」。
-  if (inFlight.value) return
+  if (inFlight.value) {
+    if (!append) refreshAfterRead = true
+    return
+  }
   inFlight.value = true
   if (append) loadingMore.value = true
   else {
@@ -517,8 +526,14 @@ async function loadPending({ append = false } = {}) {
   // 免得用户在对话里跑了几轮之后回到这一屏，行上还按旧账给跳转。
   localIds.value = readLocalIds()
   const requestOffset = append ? offset.value : 0
+  const approvalId = focusedApproval.value
+  const sessionId = router?.currentRoute?.value?.query?.session || ''
   try {
-    const response = await http.get(PENDING_PATH, { params: { limit: PENDING_PAGE_SIZE, offset: requestOffset } })
+    const response = await http.get(PENDING_PATH, { params: {
+      limit: PENDING_PAGE_SIZE, offset: requestOffset,
+      ...(approvalId ? { session_id: sessionId, approval_id: approvalId } : {}),
+    } })
+    if (approvalId !== focusedApproval.value) return
     const items = listRows(response.data, 'items')
     if (!items) {
       // 形状不对＝坏了，不是空的：画失败脸，绝不落到「现在没有等你拍板的事」。
@@ -530,7 +545,7 @@ async function loadPending({ append = false } = {}) {
     }
     const mapped = items.map(mapPendingRow)
     const retainedOutcomes = { ...outcomes.value }
-    for (const row of mapped) delete retainedOutcomes[row.sessionId]
+    for (const row of mapped) delete retainedOutcomes[row.approvalId]
     outcomes.value = retainedOutcomes
     rows.value = append ? rows.value.concat(mapped) : mapped
     hasMore.value = Boolean(response.data.has_more)
@@ -545,6 +560,7 @@ async function loadPending({ append = false } = {}) {
     // 按 mapped 推进会把被复核掉的行再读一遍（同一笔待办在屏上出现两次）。
     offset.value = requestOffset + (hasMore.value ? Number(response.data.limit) || mapped.length : mapped.length)
   } catch (err) {
+    if (approvalId !== focusedApproval.value) return
     if (append) {
       moreError.value = errorDetail(err, '更早的挂起待办没能读出来')
     } else {
@@ -578,8 +594,8 @@ watch(() => rows.value.filter(row => busyId.value !== row.sessionId && reportApp
  * 不去动 sessions 里那条会话的消息 —— 这一屏只负责把「办没办成」说清楚。
  */
 async function decide({ row, approved } = {}) {
-  if (!row?.sessionId || busyId.value || reportApprovalInProgress(row.sessionId)
-      || outcomes.value[row.sessionId]?.face === 'unknown') return null
+  if (!row?.approvalId || !row.sessionId || busyId.value || reportApprovalInProgress(row.sessionId)
+      || outcomes.value[row.approvalId]?.face === 'unknown') return null
   const activity = approved && row.steps?.includes('export') ? beginReportApproval(row.sessionId) : null
   busyId.value = row.sessionId
   const scratch = { role: 'assistant', content: '', sources: [] }
@@ -589,14 +605,16 @@ async function decide({ row, approved } = {}) {
     const response = await authedFetch(APPROVE_PATH, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ session_id: row.sessionId, approved }),
+      body: JSON.stringify({ session_id: row.sessionId, approval_id: row.approvalId, approved }),
     })
     result = await consumeSseStream(response, scratch)
     const state = result.state || {}
     let ledgerStatus = ''
     if (!approved) {
       try {
-        const decision = await http.get(`/hitl/decision/${encodeURIComponent(row.sessionId)}`)
+        const decision = await http.get(`/hitl/decision/${encodeURIComponent(row.sessionId)}`, {
+          params: { approval_id: row.approvalId },
+        })
         ledgerStatus = decision.data?.ledger_status || ''
       } catch (_) { /* 决定读取失败时不替服务端确认拒绝。 */ }
     }
@@ -614,9 +632,13 @@ async function decide({ row, approved } = {}) {
   } catch (err) {
     view = transportDecisionView(approved, err)
     try {
-      const response = await http.get(`/hitl/decision/${encodeURIComponent(row.sessionId)}`)
+      const response = await http.get(`/hitl/decision/${encodeURIComponent(row.sessionId)}`, {
+        params: { approval_id: row.approvalId },
+      })
       const status = response.data?.ledger_status
       if (!approved && status === 'refused') {
+        view = decisionView({ approved, ledgerStatus: status })
+      } else if (['stale', 'expired', 'absent'].includes(status)) {
         view = decisionView({ approved, ledgerStatus: status })
       } else if (approved && ['resumed', 'failed', 'abandoned'].includes(status)) {
         view = {
@@ -633,12 +655,12 @@ async function decide({ row, approved } = {}) {
     } catch (_) { /* 查询失败仍保留未知，不再次执行原操作。 */ }
   }
   activity?.finish(result, scratch.content)
-  outcomes.value = { ...outcomes.value, [row.sessionId]: view }
+  outcomes.value = { ...outcomes.value, [row.approvalId]: view }
   latestDecision.value = view
   busyId.value = ''
   // 只有真办成才重读账本。失败时重读等于让一次刷新把这一笔洗掉：后端在跑崩那一支
   // 也可能已经把挂起行改成终态，届时屏上只剩下一句「没有待办」——那是把失败说成办完。
-  if (view.face === 'ok' && !disposed) {
+  if (['ok', 'expired'].includes(view.face) && !disposed) {
     localIds.value = readLocalIds()
     await loadPending()
     // 办成之后把【服务端落库的那一份正文】取回 store：这一屏不吃那一轮的流（见 decide 顶上
@@ -662,6 +684,9 @@ onMounted(() => {
   // 不由这台浏览器的历史判。它不占 loadPending 那一枪的预算：读账本与读名单是两件事。
   refreshReplayBasis()
   loadPending()
+})
+watch(() => router?.currentRoute?.value, route => {
+  if (route?.name === 'approval') loadPending()
 })
 onUnmounted(() => { disposed = true })
 </script>
@@ -740,13 +765,13 @@ onUnmounted(() => { disposed = true })
     <UiEmptyState
       v-else-if="face === 'empty'"
       :title="emptyCopy.title"
-      :description="emptyCopy.description"
+      :description="focusedApproval ? '这条通知对应的确认已处理、过期或不可用。' : emptyCopy.description"
       dense
     />
     <div v-else class="hitl-rows" data-testid="hitl-rows">
       <HitlPendingRow
         v-for="row in rows"
-        :key="row.sessionId"
+        :key="row.approvalId"
         :row="row"
         :replay="replayOf(row)"
         :can-open="canOpen(row)"

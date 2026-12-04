@@ -123,6 +123,7 @@ const replayBasis = computed(() => String((props.replay && props.replay.basis) |
         variant="primary"
         size="sm"
         :loading="busy"
+        :disabled="!row.approvalId || outcome?.face === 'expired' || outcome?.face === 'unknown'"
         label="批准执行"
         data-testid="hitl-approve"
         @click="emit('decide', { row, approved: true })"
@@ -131,6 +132,7 @@ const replayBasis = computed(() => String((props.replay && props.replay.basis) |
         variant="secondary"
         size="sm"
         :loading="busy"
+        :disabled="!row.approvalId || outcome?.face === 'expired' || outcome?.face === 'unknown'"
         label="驳回"
         data-testid="hitl-reject"
         @click="emit('decide', { row, approved: false })"
@@ -146,6 +148,7 @@ const replayBasis = computed(() => String((props.replay && props.replay.basis) |
     </div>
 
     <p v-if="busy && row.steps.includes('export')" role="status">正在处理报告，可以切换到其他页面。</p>
+    <p v-if="!row.approvalId">这张确认卡已失效。请刷新待办或重新发起任务。</p>
 
     <p v-if="!canOpen" class="hitl-row__noturn" data-testid="hitl-no-turn" :data-replay="replayBasis">
       {{ replayText }}

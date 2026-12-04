@@ -16,7 +16,7 @@ beforeEach(() => {
   activeId.value = 'confirm-test'
   sessions.value = []
   loading.value = false
-  hitl.value = { pending: ['export'], labels: ['导出报告'] }
+  hitl.value = { pending: ['export'], labels: ['导出报告'], approvalId: 'park-confirm-test' }
   messages.value = [{ role: 'assistant', content: '核查结果', steps: [{ tool: 'export', status: 'unknown' }] }]
   http.get.mockResolvedValue({ data: { ledger_status: 'awaiting' } })
 })
@@ -113,8 +113,8 @@ describe('确认决定不提前冒充后端结果', () => {
     http.get.mockImplementation(path => Promise.resolve({ data: path.startsWith('/hitl/decision/')
       ? { ledger_status: 'refused' } : { items: [], has_more: false } }))
     const state = await bindings(HitlPendingPanel)
-    const view = await state.decide({ row: { sessionId: 'confirm-test' }, approved: false })
-    expect(http.get).toHaveBeenCalledWith('/hitl/decision/confirm-test')
+    const view = await state.decide({ row: { sessionId: 'confirm-test', approvalId: 'park-confirm-test' }, approved: false })
+    expect(http.get).toHaveBeenCalledWith('/hitl/decision/confirm-test', { params: { approval_id: 'park-confirm-test' } })
     expect(view.title).toBe('已驳回，这一步不会执行')
     expect(view.description).toContain('收尾失败')
   })

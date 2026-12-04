@@ -90,6 +90,10 @@ export function mapRow(row) {
     id: text(source.id),
     sourceType: text(source.source_type),
     sourceId: text(source.source_id),
+    ...(source.source_type === 'approval' && source.reference?.approval_id ? {
+      approvalId: text(source.reference.approval_id),
+      sessionId: text(source.reference.session_id),
+    } : {}),
     title: text(source.title) || '（这一枚没给标题）',
     detail: text(source.detail),
     createdAt: formatStamp(source.created_at),

@@ -688,7 +688,7 @@ unchanged and is still walked before a single one of these keys is read.
 | `sources`, `sources_present`, `scope_reason_code` | the same rows the synchronous lane puts on its canonical `sources` event, filtered by the same `DocumentRetrievalScope.allows`. This adds no visibility branch and loosens no check. |
 | `sources_error` | 「could not be computed at all」 (`principal_unavailable`, `sources_unavailable`, `answer_cache_without_manifest`) - a different claim from 「zero rows」. |
 | `usage` | prompt / completion / total tokens plus the call count, summed over the `model_calls` rows of this `request_id` in the same PostgreSQL the server writes them to. Nothing is estimated: `calls_missing_token_readout` counts the rows that reported no token and `token_readout_complete` is `false` whenever the ledger holds such a row. `total_tokens` is prompt + completion, an arithmetic result rather than a third reported number. `authoritative` is `true` only for `ledger: "postgres_model_calls"`; a box whose ledger cannot be read answers with nulls in the four number slots and **no** zero, because 「did not read」 and 「read zero」 are different facts. |
-| `approval` | what a human can act on, for `awaiting_approval` only: `session_id`, `pending_steps`, `labels`, the parked sentence as `notice` (a notice, never a result), and the addressable `decide_method` / `decide_path` / `decide_body` for `POST /api/v1/approve`. `ledger_status` is re-read from the pending-approval ledger at the time of the poll using the vocabulary the `HITL Pending Listing` section already names (`awaiting`, `resumed`, `refused`, `abandoned`, `stale`, `failed`), plus `absent` / `unavailable` / `owner_mismatch` / `no_session`. |
+| `approval` | The parked operation for `awaiting_approval`. Includes `session_id`, `approval_id`, `pending_steps`, `labels`, `notice`, and `decide_method` / `decide_path` / `decide_body` for `POST /api/v1/approve`. Polling re-reads `ledger_status` by approval ID. |
 | `terminal_note` | one human-readable sentence for the two states below; empty on a structured row. |
 
 The synchronous lane's legacy `event: done` frame carries the same readings under the same names, so one
@@ -706,12 +706,26 @@ end-of-stream signal are untouched (freeze rule 1); every key below it is additi
   "usage": {"prompt_tokens": 412, "completion_tokens": 0, "total_tokens": 412, "model_calls": 1,
             "calls_with_token_readout": 1, "calls_missing_token_readout": 0,
             "token_readout_complete": true, "authoritative": true, "ledger": "postgres_model_calls"},
-  "approval": {"session_id": "…", "pending_steps": ["export"], "labels": ["📋 导出报告"],
+  "approval": {"session_id": "…", "approval_id": "…", "pending_steps": ["export"], "labels": ["📋 导出报告"],
                "notice": "本轮在「📋 导出报告」前等待你确认，确认后才会执行，目前尚未产出回答内容。",
                "decide_method": "POST", "decide_path": "/api/v1/approve",
-               "decide_body": {"session_id": "…", "approved": true}, "decide_note": "…"}
+               "decide_body": {"session_id": "…", "approval_id": "…", "approved": true}, "decide_note": "…"}
 }
 ```
+
+### Approval identity
+
+The `hitl` event, the pending list, and the queue's approval payload expose the same
+opaque `approval_id` for a parked operation. Send it with `session_id` and `approved`
+in `POST /api/v1/approve`. Each operation can be claimed once. A missing or expired
+approval ID or an already claimed decision returns HTTP 409. An unknown ID returns
+HTTP 404. Refresh the pending list or restart the task if the old operation is gone.
+
+Use `GET /api/v1/hitl/decision/{session_id}?approval_id=…` to read the outcome of that
+approval when the response stream is interrupted. The status can be `processing`
+while the claimed operation runs, and `expired` once its action window closes.
+Approval notifications reference the same session and approval IDs and keep
+their own read and dismissal state.
 
 `sources_error` on this frame carries the one claim the synchronous lane can make and the queue lane
 cannot: an answer-cache entry written before per-turn source manifests existed, or whose manifest

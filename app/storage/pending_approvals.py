@@ -32,6 +32,10 @@ except ImportError:  # pragma: no cover
     dict_row = None
 
 TABLE = "pending_approvals"
+_COLUMNS = (
+    "session_id, owner_user_id, parked_steps, status, request_id, trace_id, task_id, "
+    "created_at, expires_at, decided_at, declared_lane, approval_id, claimed_request_id"
+)
 # 状态名在这里是具名常量而不是散落的字面量：库上生效的那枚 CHECK 钉着同一组词（0008 建五枚、
      # 0013 前滚到六枚），路由侧写错一个字母就会在真库上撞约束，而在内存后端里悄悄"成功"。
 AWAITING = "awaiting"
@@ -87,6 +91,8 @@ class PendingApprovalRecord:
     created_at: str = ""
     expires_at: str = ""
     decided_at: str | None = None
+    approval_id: str = ""
+    claimed_request_id: str = ""
 
 
 _MEM_ROWS: dict[int, PendingApprovalRecord] = {}
@@ -116,10 +122,10 @@ def _ttl_window() -> timedelta:
     return timedelta(hours=hours)
 
 
-def _is_open(record: PendingApprovalRecord, at: datetime) -> bool:
+def is_open(record: PendingApprovalRecord, at: datetime | None = None) -> bool:
     if record.status != AWAITING:
         return False
-    return _within_action_window(record, at)
+    return _within_action_window(record, at or _NOW())
 
 
 def _within_action_window(record: PendingApprovalRecord, at: datetime) -> bool:
@@ -175,6 +181,8 @@ def _record_from_row(row: dict) -> PendingApprovalRecord:
         created_at=str(row.get("created_at") or ""),
         expires_at=str(row.get("expires_at") or ""),
         decided_at=str(row["decided_at"]) if row.get("decided_at") else None,
+        approval_id=str(row.get("approval_id") or ""),
+        claimed_request_id=str(row.get("claimed_request_id") or ""),
     )
 
 
@@ -188,6 +196,7 @@ def record_awaiting(
     task_id: str = "",
     expires_at: str | None = None,
     declared_lane: str = "",
+    approval_id: str = "",
 ) -> PendingApprovalRecord:
     """为一次挂起开一行 awaiting；同一会话上未闭合的旧行先判 stale。
 
@@ -222,26 +231,42 @@ def record_awaiting(
         created_at=created_at,
         expires_at=until,
         declared_lane=str(declared_lane or ""),
+        approval_id=approval_id,
     )
 
     if not _database_available():
         with _LOCK:
+            if approval_id:
+                existing = next((row for row in _MEM_ROWS.values() if row.approval_id == approval_id), None)
+                if existing is not None:
+                    return existing
+            if any(row.session_id == session_id and row.status == AWAITING and row.claimed_request_id
+                   for row in _MEM_ROWS.values()):
+                raise RuntimeError("The current approval execution is still active")
             _supersede_open_in_memory(session_id)
             _MEM_ROWS[next(_MEM_SEQUENCE)] = record
         return record
 
     with _conn() as conn:
         _require_table(conn)
+        if approval_id:
+            conn.execute("SELECT pg_advisory_xact_lock(hashtextextended(%s, 0))",
+                         (f"pending_approval:{session_id}",))
+            existing = conn.execute(
+                f"SELECT {_COLUMNS} FROM pending_approvals WHERE approval_id = %s", (approval_id,)
+            ).fetchone()
+            if existing is not None:
+                return _record_from_row(existing)
         conn.execute(
             "UPDATE pending_approvals SET status = %s, decided_at = NOW() "
-            "WHERE session_id = %s AND status = %s",
+            "WHERE session_id = %s AND status = %s AND claimed_request_id IS NULL",
             (STALE, session_id, AWAITING),
         )
         conn.execute(
             "INSERT INTO pending_approvals "
             "(session_id, owner_user_id, parked_steps, status, request_id, trace_id, task_id, "
-            " created_at, expires_at, declared_lane) "
-            "VALUES (%s, %s, %s::jsonb, %s, %s, %s, %s, %s, %s, %s)",
+            " created_at, expires_at, declared_lane, approval_id) "
+            "VALUES (%s, %s, %s::jsonb, %s, %s, %s, %s, %s, %s, %s, %s)",
             (
                 record.session_id,
                 record.owner_user_id,
@@ -253,6 +278,7 @@ def record_awaiting(
                 created_at,
                 until,
                 record.declared_lane,
+                approval_id or None,
             ),
         )
     return record
@@ -260,60 +286,69 @@ def record_awaiting(
 
 def _supersede_open_in_memory(session_id: str) -> None:
     for record in _MEM_ROWS.values():
-        if record.session_id == session_id and record.status == AWAITING:
+        if record.session_id == session_id and record.status == AWAITING and not record.claimed_request_id:
             record.status = STALE
             record.decided_at = _NOW().isoformat()
 
 
-def mark_status(session_id: str, status: str) -> PendingApprovalRecord | None:
-    """把一个会话**当前未闭合**的挂起行改成终态；没有可改的行就返回 None。
-
-    只碰还在 awaiting 且没到期的行：过期的挂起不该还能被批准，那会写出一条
-    decided_at 晚于 expires_at 的自相矛盾记录。
-
-    ``FAILED`` 在两条腿上都写得进去了：``migrations/0013_pending_approvals_status_includes_failed.sql``
-    把生效的 ``pending_approvals_status_check`` 前滚到六枚之后，PG 分支与内存分支同一张脸。
-    在那之前它恰恰是唯一一枚 PG 写不进去的终态——撞约束、由调用方 ``_decide_pending_approval``
-    记 exception、那一行留在 awaiting。闭合的凭据是 migrations 脚本，不是在这里换用
-    refused/abandoned 顶数：那条裁定（R175）到今天仍然有效，由 tests/test_r175_failed_turn.py 钉住。
-    """
+def mark_status(
+    session_id: str, status: str, *, approval_id: str = "", claimed_request_id: str = "",
+) -> PendingApprovalRecord | None:
+    """Settle the named approval, guarded by its execution claim if it has one."""
     session_id = str(session_id or "").strip()
     if status not in ALL_STATUSES or status == AWAITING:
         raise ValueError(f"unsupported pending approval status: {status}")
 
     if not _database_available():
         with _LOCK:
-            open_row = _latest_open_in_memory(session_id)
-            if open_row is None:
-                return None
-            open_row.status = status
-            open_row.decided_at = _NOW().isoformat()
-            return open_row
+            now = _NOW()
+            for row in _MEM_ROWS.values():
+                if (row.session_id == session_id and row.approval_id == approval_id
+                        and row.claimed_request_id == claimed_request_id and row.status == AWAITING
+                        and (claimed_request_id or _within_action_window(row, now))):
+                    row.status = status
+                    row.decided_at = now.isoformat()
+                    return row
+        return None
 
     with _conn() as conn:
         _require_table(conn)
-        conn.execute(
-            "UPDATE pending_approvals SET status = %s, decided_at = NOW() "
-            "WHERE session_id = %s AND status = %s AND expires_at > NOW()",
-            (status, session_id, AWAITING),
-        )
         row = conn.execute(
-            "SELECT session_id, owner_user_id, parked_steps, status, request_id, trace_id, "
-            "task_id, created_at, expires_at, decided_at, declared_lane FROM pending_approvals "
-            "WHERE session_id = %s ORDER BY created_at DESC LIMIT 1",
-            (session_id,),
+            "UPDATE pending_approvals SET status = %s, decided_at = NOW() "
+            "WHERE session_id = %s AND status = %s AND approval_id IS NOT DISTINCT FROM %s "
+            "AND claimed_request_id IS NOT DISTINCT FROM %s AND (claimed_request_id IS NOT NULL OR expires_at > NOW()) "
+            f"RETURNING {_COLUMNS}",
+            (status, session_id, AWAITING, approval_id or None, claimed_request_id or None),
         ).fetchone()
     return _record_from_row(dict(row)) if row else None
 
 
-def _latest_open_in_memory(session_id: str) -> PendingApprovalRecord | None:
-    now = _NOW()
-    candidates = [
-        record
-        for record in _MEM_ROWS.values()
-        if record.session_id == session_id and _is_open(record, now)
-    ]
-    return max(candidates, key=lambda record: record.created_at) if candidates else None
+def claim_approval(
+    session_id: str, owner_user_id: str, approval_id: str, execution_request_id: str,
+) -> PendingApprovalRecord | None:
+    """Give exactly one execution the right to settle a live approval."""
+    if not approval_id or not execution_request_id:
+        return None
+    if not _database_available():
+        with _LOCK:
+            now = _NOW()
+            for row in _MEM_ROWS.values():
+                if (row.session_id == session_id and row.owner_user_id == owner_user_id
+                        and row.approval_id == approval_id and not row.claimed_request_id and is_open(row, now)):
+                    row.claimed_request_id = execution_request_id
+                    return row
+        return None
+
+    with _conn() as conn:
+        _require_table(conn)
+        row = conn.execute(
+            "UPDATE pending_approvals SET claimed_request_id = %s "
+            "WHERE session_id = %s AND owner_user_id = %s AND approval_id = %s "
+            "AND status = %s AND claimed_request_id IS NULL AND expires_at > NOW() "
+            f"RETURNING {_COLUMNS}",
+            (execution_request_id, session_id, owner_user_id, approval_id, AWAITING),
+        ).fetchone()
+    return _record_from_row(dict(row)) if row else None
 
 
 def _items_with_status(
@@ -321,6 +356,7 @@ def _items_with_status(
     *,
     owner_user_id: str | None = None,
     session_id: str | None = None,
+    approval_id: str | None = None,
     limit: int | None = None,
     offset: int = 0,
 ) -> list[PendingApprovalRecord]:
@@ -340,19 +376,25 @@ def _items_with_status(
                 record
                 for record in _MEM_ROWS.values()
                 if record.status == status
+                and (status != AWAITING or not record.claimed_request_id)
                 and _within_action_window(record, now)
                 and (owner_user_id is None or record.owner_user_id == str(owner_user_id))
                 and (session_id is None or record.session_id == str(session_id))
+                and (approval_id is None or record.approval_id == approval_id)
             ]
         ordered = sorted(records, key=lambda record: record.created_at, reverse=True)
         return ordered[start : (start + bounded) if bounded is not None else None]
 
     sql = (
-        "SELECT session_id, owner_user_id, parked_steps, status, request_id, trace_id, "
-        "task_id, created_at, expires_at, decided_at, declared_lane FROM pending_approvals "
+        f"SELECT {_COLUMNS} FROM pending_approvals "
         "WHERE status = %s AND expires_at > NOW()"
     )
     params: list[Any] = [status]
+    if status == AWAITING:
+        sql += " AND claimed_request_id IS NULL"
+    if approval_id is not None:
+        sql += " AND approval_id = %s"
+        params.append(approval_id)
     if owner_user_id is not None:
         sql += " AND owner_user_id = %s"
         params.append(str(owner_user_id))
@@ -377,6 +419,7 @@ def open_items(
     *,
     owner_user_id: str | None = None,
     session_id: str | None = None,
+    approval_id: str | None = None,
     limit: int | None = None,
     offset: int = 0,
 ) -> list[PendingApprovalRecord]:
@@ -391,6 +434,7 @@ def open_items(
         AWAITING,
         owner_user_id=owner_user_id,
         session_id=session_id,
+        approval_id=approval_id,
         limit=limit,
         offset=offset,
     )
@@ -428,12 +472,13 @@ def failed_items(
     )
 
 
-def get_row(session_id: str) -> PendingApprovalRecord | None:
+def get_row(session_id: str, *, approval_id: str | None = None) -> PendingApprovalRecord | None:
     """某个会话最近一行（含已闭合的），供复核与排障使用。"""
     session_id = str(session_id or "").strip()
     if not _database_available():
         with _LOCK:
-            candidates = [record for record in _MEM_ROWS.values() if record.session_id == session_id]
+            candidates = [record for record in _MEM_ROWS.values() if record.session_id == session_id
+                          and (approval_id is None or record.approval_id == approval_id)]
         if not candidates:
             return None
         return max(candidates, key=lambda record: record.created_at)
@@ -441,10 +486,10 @@ def get_row(session_id: str) -> PendingApprovalRecord | None:
     with _conn() as conn:
         _require_table(conn)
         row = conn.execute(
-            "SELECT session_id, owner_user_id, parked_steps, status, request_id, trace_id, "
-            "task_id, created_at, expires_at, decided_at, declared_lane FROM pending_approvals "
-            "WHERE session_id = %s ORDER BY created_at DESC LIMIT 1",
-            (session_id,),
+            f"SELECT {_COLUMNS} FROM pending_approvals "
+            "WHERE session_id = %s AND (%s::text IS NULL OR approval_id = %s) "
+            "ORDER BY created_at DESC, id DESC LIMIT 1",
+            (session_id, approval_id, approval_id),
         ).fetchone()
     return _record_from_row(dict(row)) if row else None
 

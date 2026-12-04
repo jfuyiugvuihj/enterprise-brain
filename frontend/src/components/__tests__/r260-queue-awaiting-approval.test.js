@@ -71,12 +71,13 @@ const MAX_POLLS = deadlineMs / pollMs
 /** 后端 R254 真交回来的那一格（键逐条照契约 Structured terminal readout 一节抄）。 */
 const APPROVAL_HANDLE = {
   session_id: SESSION_ID,
+  approval_id: 'park-queue-report',
   pending_steps: ['export'],
   labels: ['📋 导出报告'],
   notice: '本轮在「📋 导出报告」前等待你确认，确认后才会执行，目前尚未产出回答内容。',
   decide_method: 'POST',
   decide_path: '/api/v1/approve',
-  decide_body: { session_id: SESSION_ID, approved: true },
+  decide_body: { session_id: SESSION_ID, approval_id: 'park-queue-report', approved: true },
   ledger_status: 'awaiting',
 }
 
@@ -433,7 +434,7 @@ describe('丙 · 判据③ 挂起这一轮能从聊天面板走到既有的待�
       .toMatch(/@action="openApprovalTurn"/)
     mounted.state.openApprovalTurn(face.action)
     await settle()
-    expect(pushed, '落点只有一个：挂 HitlPendingPanel 的那一屏').toEqual([{ name: 'approval' }])
+    expect(pushed).toEqual([{ name: 'approval', query: { session: SESSION_ID, approval: 'park-queue-report' } }])
     expect(http.post, '前端不替后端把批准发出去：归属判定在服务端').not.toHaveBeenCalled()
   })
 
@@ -520,7 +521,7 @@ describe('丁 · 判据④ result:null 的真实走法（现取，不猜）', ()
     expect(read.approval.decide_path, '把手原样带下来：下一单要做就地批准从这儿接，不必改契约')
       .toBe('/api/v1/approve')
     expect(read.approval.decide_method).toBe('POST')
-    expect(read.approval.decide_body).toEqual({ session_id: SESSION_ID, approved: true })
+    expect(read.approval.decide_body).toEqual({ session_id: SESSION_ID, approval_id: 'park-queue-report', approved: true })
   })
 })
 

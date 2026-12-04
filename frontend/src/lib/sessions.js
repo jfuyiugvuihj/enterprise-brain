@@ -604,7 +604,9 @@ export function createStreamReducer(msg, state) {
         return { action: 'step' }
       }
       case 'hitl':
-        return { action: 'hitl', hitl: { pending: payload?.pending || [], labels: payload?.labels || [] } }
+        return { action: 'hitl', hitl: {
+          pending: payload?.pending || [], labels: payload?.labels || [], approvalId: payload?.approval_id || '',
+        } }
       case 'status': {
         const note = typeof payload?.content === 'string' ? payload.content : ''
         if (note) state.statusNote = note

@@ -2456,6 +2456,10 @@ def run_with_stream(
             return
 
 
+class ApprovalCheckpointChanged(RuntimeError):
+    """The named action is no longer the active interruption."""
+
+
 def run_interrupt_stream(
     thread_id: str,
     approved: bool,
@@ -2466,6 +2470,8 @@ def run_interrupt_stream(
     task_id: str | None = None,
     cancel_event=None,
     stream_piece_sink=None,
+    approval_id: str = "",
+    on_refused=None,
 ):
     """Resume a parked thread as the caller who owns it.
 
@@ -2502,6 +2508,12 @@ def run_interrupt_stream(
         # 两枚准入条件（``answer_leg_stream_target`` / ``_supervisor_answer_tap``）一字不改就认
         # 得出它——本单不放宽任何准入，也不给 ``ANSWER_LEG_STREAM_WORKERS`` 添名字。
         config["configurable"][STREAM_PIECE_SINK_KEY] = stream_piece_sink
+    interruption = check_interrupt(thread_id) if approval_id or not approved else None
+    if approval_id:
+        if (interruption or {}).get("approval_id") != approval_id:
+            raise ApprovalCheckpointChanged
+        config["configurable"]["checkpoint_id"] = approval_id
+        config["configurable"]["checkpoint_ns"] = ""
     if approved:
         if _is_cancelled(cancel_event):
             # 连 resume 都不发起：被批准的节点从未获得开工授权，checkpoint 里的 next
@@ -2524,7 +2536,7 @@ def run_interrupt_stream(
         # A refusal has to be recorded as that worker's result. Skipping the node alone
         # left it in the plan, so supervisor dispatched it again: the action the user
         # just declined ran anyway, and the turn parked a second time.
-        declined = [node for node in (check_interrupt(thread_id) or {}).get("pending") or []]
+        declined = list((interruption or {}).get("pending") or [])
         note = (
             "已拒绝，未执行：" + "、".join(_HITL_LABELS.get(node, node) for node in declined)
             if declined
@@ -2541,9 +2553,8 @@ def run_interrupt_stream(
         resumed_config = multi_agent_graph.update_state(
             config, update, as_node=declined[0] if declined else "supervisor"
         )
-        if declined:
-            from app.storage import pending_approvals
-            pending_approvals.mark_status(thread_id, pending_approvals.REFUSED)
+        if declined and on_refused:
+            on_refused()
         # 顺序不能反：refused 必须先落账（84af113 "拒绝必须真的拒绝"），此后的收尾流才
         # 允许被停止打断。把 update_state 挪到流后面，一次取消就会把 refused 变成
         # "什么都没发生"，supervisor 会把刚被拒绝的动作再派一次。
@@ -2582,5 +2593,6 @@ def check_interrupt(thread_id: str) -> dict | None:
             return {
                 "pending": pending,
                 "labels": [_HITL_LABELS.get(p, p) for p in pending],
+                "approval_id": str((state.config.get("configurable") or {}).get("checkpoint_id") or ""),
             }
     return None

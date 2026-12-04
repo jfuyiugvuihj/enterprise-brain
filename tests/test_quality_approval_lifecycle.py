@@ -39,12 +39,15 @@ def approval_graph(tmp_path):
 def test_refusal_does_not_execute_next_unapproved_action(monkeypatch, tmp_path):
     graph, sid = approval_graph(tmp_path)
     monkeypatch.setattr(orchestrator, "multi_agent_graph", graph)
-    assert orchestrator.check_interrupt(sid)["pending"] == ["chart"]
-    list(orchestrator.run_interrupt_stream(sid, approved=False))
+    chart = orchestrator.check_interrupt(sid)
+    assert chart["pending"] == ["chart"]
+    list(orchestrator.run_interrupt_stream(sid, approved=False, approval_id=chart["approval_id"]))
     assert not (tmp_path / "chart").exists()
     assert not (tmp_path / "export").exists(), "refusing chart must not execute unapproved export"
-    assert orchestrator.check_interrupt(sid)["pending"] == ["export"]
-    list(orchestrator.run_interrupt_stream(sid, approved=False))
+    report = orchestrator.check_interrupt(sid)
+    assert report["pending"] == ["export"]
+    assert report["approval_id"] != chart["approval_id"]
+    list(orchestrator.run_interrupt_stream(sid, approved=False, approval_id=report["approval_id"]))
     assert not (tmp_path / "export").exists()
     assert orchestrator.check_interrupt(sid) is None
 
@@ -52,7 +55,8 @@ def test_refusal_does_not_execute_next_unapproved_action(monkeypatch, tmp_path):
 def test_approval_executes_only_current_action(monkeypatch, tmp_path):
     graph, sid = approval_graph(tmp_path)
     monkeypatch.setattr(orchestrator, "multi_agent_graph", graph)
-    list(orchestrator.run_interrupt_stream(sid, approved=True))
+    approval = orchestrator.check_interrupt(sid)
+    list(orchestrator.run_interrupt_stream(sid, approved=True, approval_id=approval["approval_id"]))
     assert (tmp_path / "chart").exists()
     assert not (tmp_path / "export").exists()
     assert orchestrator.check_interrupt(sid)["pending"] == ["export"]

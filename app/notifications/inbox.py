@@ -40,6 +40,7 @@ from app.api.v1 import chat as chat_api
 from app.documents.index_policy import INDEX_STATUS_INDEXED
 from app.notifications import states as state_store
 from app.notifications.contracts import (
+    APPROVAL_SOURCE_PREFIX,
     NOTIFICATION_SOURCES,
     SOURCE_ALERT,
     SOURCE_APPROVAL,
@@ -182,7 +183,7 @@ async def build_inbox(
 async def can_address(principal, request, notification_id: str) -> bool:
     """这个人能不能对这一枚通知做动作 —— 全部由那本账的读路径回答，收件箱列表不参与。
 
-    三枚判定与三枚源**同源**：审批看 open_items(owner_user_id=..., session_id=...)，告警看
+    三枚判定与三枚源**同源**：审批看 open_items(owner_user_id=..., approval_id=...)，告警看
     GET /alerts/{id} 那个详情端点（它内部就是 _alert_scoped_select，行级归属谓词唯一的一份
     定义），文档看这份调用者自己的文档面板。所以「A 划不掉 B 的待办」「同部门不同密级的人划不
     掉他看不见的文档」这两件事都不是这里新写的规则，而是那三处本来就判出来的答案。
@@ -191,15 +192,10 @@ async def can_address(principal, request, notification_id: str) -> bool:
 
     if source_type == SOURCE_APPROVAL:
         owner = str(getattr(principal, 'user_id', '-') or '-')
-        try:
-            rows = pending_approvals.open_items(owner_user_id=owner, session_id=source_id)
-        except pending_approvals.PendingApprovalStoreMissing:
-            # R373：写侧与告警腿那枚 503 同一条口径 —— 「问不出」不是「这条已经不在了」。这里回
-            # False 会把一轮还挂着的审批画成已解决，那条待办就被静默吞掉，所以原样上抛，不在这
-            # 里替存储拒答换脸。出口今天只翻译生命周期台账那一枚缺表错（见 notifications.py 的
-            # NotificationStateStoreMissing 那两支），把这枚账本缺表错一起答成 503 是出口那一格
-            # 的活，不在本文件写域内，已具名上报总控。
-            raise
+        approval_id = source_id.removeprefix(APPROVAL_SOURCE_PREFIX)
+        if not approval_id or approval_id == source_id:
+            return False
+        rows = await run_in_threadpool(pending_approvals.open_items, owner_user_id=owner, approval_id=approval_id)
         return bool(rows)
 
     if source_type == SOURCE_ALERT:

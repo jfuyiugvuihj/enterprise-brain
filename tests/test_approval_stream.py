@@ -33,21 +33,30 @@ def _bind_session(chat_module, monkeypatch, tmp_path, session_id: str, username:
 
 def test_approve_stream_emits_worker_result_when_no_plain_ai_message(monkeypatch, tmp_path):
     from app.api.v1 import chat as chat_module
+    from app.storage import pending_approvals
 
     _bind_session(
         chat_module, monkeypatch, tmp_path, "approval-worker-result-test", "admin"
     )
+    from app.common.auth import get_user
+    from app.common.identity import Principal
+    pending_approvals.record_awaiting("approval-worker-result-test", Principal.from_user(get_user("admin")).user_id,
+                                     ["chart"], approval_id="worker-result-approval")
+    parked = {"approval_id": "worker-result-approval", "pending": ["chart"]}
+    monkeypatch.setattr("app.agents.orchestrator.check_interrupt", lambda _: parked or None)
 
     seen = {}
     answer = "图表已生成：/api/v1/artifacts/approval-chart/content"
 
     def fake_run_interrupt_stream(
         thread_id: str, approved: bool, user=None, cancel_event=None, stream_piece_sink=None,
-        *, request_id=None, trace_id=None, task_id=None,
+        *, request_id=None, trace_id=None, task_id=None, approval_id=None, on_refused=None,
     ):
         seen["thread_id"] = thread_id
         seen["user"] = user
         seen["turn_ids"] = (request_id, trace_id, task_id)
+        seen["approval_id"] = approval_id
+        parked.clear()
         # /approve 必须把取消标记交给编排，否则工作线程永远停不下来（R12）。
         seen["cancel_event"] = cancel_event
         # R524 差格 a：/approve 现在把续跑道的流式片段出口一并交下来。本假件一轮都不产片，
@@ -69,7 +78,8 @@ def test_approve_stream_emits_worker_result_when_no_plain_ai_message(monkeypatch
     response = client.post(
         "/api/v1/approve",
         headers={"Authorization": f"Bearer {create_token('admin')}"},
-        json={"session_id": "approval-worker-result-test", "approved": True},
+        json={"session_id": "approval-worker-result-test", "approved": True,
+              "approval_id": "worker-result-approval"},
     )
 
     assert response.status_code == 200
@@ -81,6 +91,7 @@ def test_approve_stream_emits_worker_result_when_no_plain_ai_message(monkeypatch
     # every tool then refuses with authorization_required.
     assert seen["thread_id"] == "approval-worker-result-test"
     assert all(seen["turn_ids"])
+    assert seen["approval_id"] == "worker-result-approval"
     assert isinstance(seen["cancel_event"], threading.Event)
     principal = seen["user"]["principal"]
     assert principal.username == "admin"

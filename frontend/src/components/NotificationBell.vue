@@ -431,6 +431,19 @@ function openAlert(row) {
   })
 }
 
+function openApproval(row) {
+  if (!router) return
+  const current = router.currentRoute.value
+  const sameApproval = current.name === 'approval' && current.query.approval === row.approvalId
+  closePanel()
+  return router.push({
+    name: 'approval',
+    query: { session: row.sessionId, approval: row.approvalId },
+    force: sameApproval,
+    replace: sameApproval,
+  })
+}
+
 async function togglePanel() {
   if (open.value) {
     closePanel()
@@ -728,6 +741,13 @@ defineExpose({
               size="sm"
               label="查看告警"
               @click="openAlert(row)"
+            />
+            <UiButton
+              v-if="row.sourceType === 'approval' && row.approvalId && row.sessionId"
+              variant="secondary"
+              size="sm"
+              label="查看待确认操作"
+              @click="openApproval(row)"
             />
             <UiButton
               v-if="!row.read"

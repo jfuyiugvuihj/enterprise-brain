@@ -569,7 +569,7 @@ def _blank_observation(session_id):
     不是那枚武装替换的 step、帧正文）。它只喂豁免判据，不参与上面任何一格的计数。
     """
     return {"answer": "", "evidence": [], "first_token_at": None, "steps": 0,
-            "hitl": False, "error_text": "", "queued": None, "cancelled": False,
+            "hitl": False, "approval_id": "", "error_text": "", "queued": None, "cancelled": False,
             "cached": False, "session_id": session_id,
             # R181：这一条流的 text 帧尺（cumulative 语义下的帧数与坏形数）
             "text_frames": 0, "prefix_breaks": 0, "first_break_at": 0,
@@ -663,6 +663,7 @@ def _consume(response, out):
             out["evidence"] = list((data.get("data") or {}).get("sources", []))  # chat.py:1403-1418
         elif name == "hitl":
             out["hitl"] = True  # chat.py:1379 —— 不抛：正文在 :1359-1365 已经发过了
+            out["approval_id"] = str(data.get("approval_id") or "")
         elif name == "error":
             text = str(data.get("content") or "")
             if text:
@@ -1259,7 +1260,7 @@ def _stream_once(question, session_id, idempotency_key, lane="", request_sent_at
         return observed
 
 
-def _approve_once(session_id):
+def _approve_once(session_id, approval_id):
     """R123 甲案：按契约批准这一题挂起的那一轮 —— 同一个 session_id、同一个 Bearer token。
 
     /approve 的归属判定与「读这条会话」用的是同一个谓词（app/api/v1/chat.py:1722 -> :377
@@ -1272,11 +1273,11 @@ def _approve_once(session_id):
     # 今天也不许为了一枚读数新读一次（同上：会把 105 题重放的时间轴推走）。所以这一条流
     # 的账老实退到「本流第一枚事件」，并把它退到了哪一侧写进 stream_clock.elapsed_base。
     # 读法：批准轮的毫秒数都是「相对本流第一枚事件」，不是相对 POST。
-    with _open(APPROVAL_PATH, {"session_id": session_id, "approved": True}) as resp:
+    with _open(APPROVAL_PATH, {"session_id": session_id, "approval_id": approval_id, "approved": True}) as resp:
         return _consume(resp, out)
 
 
-def _resolve_hitl(row_id, session_id, steps, frames=None, success_kind="approved_ok"):
+def _resolve_hitl(row_id, session_id, steps, frames=None, success_kind="approved_ok", *, approval_id=""):
     """R123 甲案：把挂起轮批准到终答（判据 1），拿不到终答就照实记 approval_failed（判据 3）。
 
     ``frames`` 是 R181 判据② 那一题的帧账本：恢复流的帧并进同一本账（不传就现造一本，
@@ -1300,9 +1301,12 @@ def _resolve_hitl(row_id, session_id, steps, frames=None, success_kind="approved
     http_status = None
     error = ""
     for _ in range(APPROVAL_ROUNDS):
+        if not approval_id:
+            error = "approval handle has no approval_id"
+            break
         rounds += 1
         try:
-            out = _approve_once(session_id)
+            out = _approve_once(session_id, approval_id)
         except urllib.error.HTTPError as exc:  # 非 2xx = 批准没被接受，不许静默当答完
             try:
                 detail = exc.read().decode("utf-8", "replace")[:200]
@@ -1322,6 +1326,7 @@ def _resolve_hitl(row_id, session_id, steps, frames=None, success_kind="approved
                 row_id + ": /approve 之后出现缓存命中 ⇒ 开窗纪律破了（P-18），停下重跑，不许估算")
         steps += out["steps"]  # tool_calls = 这一题全部 step（挂起轮 + 批准后的恢复轮）
         if out["hitl"]:
+            approval_id = out["approval_id"]
             continue  # 批准后图又停在下一个闸（chat.py:1891-1905）⇒ 再批一轮，有上限
         text = str(out["answer"] or "")
         if text.strip():
@@ -1464,7 +1469,7 @@ def _terminal_readout(body):
 #: 证据件：帧账的口径一直是「计数与指纹进账、客户正文不进账」（``last_frame_sha`` 同办）。
 #: 🔴 它不进 ``TERMINAL_SLOTS`` —— 那一格的键集是 R259 的形状账，一多一少都算改尺；它也不进
 #: sidecar 那一行（``tests/test_r123_hitl_approval.py:243`` 把除九键之外的键集钉成甲案七键子集）。
-TRANSPORT_ONLY_QUEUE_KEYS = ("sources_rows",)
+TRANSPORT_ONLY_QUEUE_KEYS = ("sources_rows", "approval_id")
 
 
 def _reportable_source_rows(body):
@@ -1641,6 +1646,9 @@ def _poll_queue(request_id):
             # ``queue.terminal.approval_*`` 读数里露脸，一个字都不许当正文交回评分器（R254 判据①）。
             # 批准轮在这一枚停表**之后**由 transport 走（R447 判据①），这一层一枚都不许多打。
             book["terminal"] = _terminal_readout(body)
+            approval = body.get("approval")
+            if isinstance(approval, dict):
+                book["approval_id"] = str(approval.get("approval_id") or "")
             return _stop("queued_awaiting_approval", "", "awaiting_approval", now)
         if status in ("cancelled", "dead", "expired", "failed"):
             # 后端自己宣布这一轮不会再有正文：读到就停（从前这两枚要烧到 deadline）。
@@ -1902,9 +1910,11 @@ def transport(row):
             # 🔴 队列道一枚都不写 ``pre_answer``：挂起的那一轮交回的是零字节，legacy 那一路
             # 交回的是那句挂起文案 —— 两者都没有「批准前那一帧原文」要留，把文案抄进侧车就是
             # R254 刚拆掉的那枚谎换个格子复发。旧口径那一列在队列道上读 ``kind`` 与 ``pre_kind``。
-            resolved = _resolve_hitl(row_id, out["session_id"], steps, frames,
-                                     success_kind=(QUEUED_APPROVED_KIND if pending_approval
-                                                   else "approved_ok"))
+            resolved = _resolve_hitl(
+                row_id, out["session_id"], steps, frames,
+                success_kind=QUEUED_APPROVED_KIND if pending_approval else "approved_ok",
+                approval_id=frames["queue"].get("approval_id", "") if pending_approval else out["approval_id"],
+            )
             answer = resolved["answer"]
             evidence = resolved["evidence"]
             steps = resolved["steps"]

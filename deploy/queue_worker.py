@@ -935,14 +935,15 @@ def _process_report_lane_turn(
         # 挂起记三笔账：审批面板一行待办、队列一个**非 done** 终态、会话历史一句话，缺一笔
         # 用户就找不到这一轮。归属人只认载荷里解析出的 user_id——上面没有 owner 就已经拒
         # 执行，这里更不许退回共享身份。
-        if not chat.record_hitl_awaiting(
+        recorded = chat.record_hitl_awaiting(
             session_id or thread_id,
             owner_id,
             parked,
             request_id=request_id,
             trace_id=trace_id,
             task_id=task_id,
-        ):
+        )
+        if not recorded:
             logger.error(
                 f"[QueueWorker] request_id={request_id} 待办没能开成 session={session_id}："
                 "审批面板看不见这一轮后台挂起"
@@ -967,7 +968,8 @@ def _process_report_lane_turn(
             claims=carried_claims or None,
             claims_error=claims_reason,
             approval=chat.hitl_approval_handle(
-                session_id=session_id or thread_id, parked=parked
+                session_id=session_id or thread_id,
+                parked=parked if recorded else {**parked, "approval_id": ""},
             ),
         )
         published = queue.complete(request_id, None, terminal=terminal)

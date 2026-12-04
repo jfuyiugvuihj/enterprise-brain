@@ -1368,9 +1368,9 @@ async function send(dataFilename = activeDataFilename.value) {
       onStatus: (status) => {
         turnStatus.value = { ...turnStatus.value, [turn]: status }
       },
-      onHitl: ({ pending, labels }) => {
+      onHitl: ({ pending, labels, approvalId }) => {
         // 挂起期间仍可中断，所以先结束 loading 再展示待确认卡。
-        hitl.value = { pending, labels, interrupted: false }
+        hitl.value = { pending, labels, approvalId, interrupted: false }
         endStream(signal)
       },
       onText: streamTick,
@@ -1543,11 +1543,13 @@ async function refreshPendingDecision() {
   const sessionId = activeId.value
   if (!pending) return ''
   try {
-    const response = await http.get(`/hitl/decision/${encodeURIComponent(sessionId)}`)
+    const response = await http.get(`/hitl/decision/${encodeURIComponent(sessionId)}`, {
+      params: { approval_id: pending.approvalId },
+    })
     if (activeId.value !== sessionId || hitl.value !== pending) return ''
     const status = response.data?.ledger_status || ''
     if (status === 'awaiting') hitl.value = { ...pending, decisionUnknown: false }
-    else if (['refused', 'resumed', 'failed', 'abandoned', 'stale', 'expired'].includes(status)) {
+    else if (['refused', 'resumed', 'failed', 'abandoned', 'stale', 'expired', 'absent'].includes(status)) {
       hitl.value = null
       if (status === 'refused') {
         const aiMsg = messages.value[messages.value.length - 1]
@@ -1558,6 +1560,8 @@ async function refreshPendingDecision() {
         if (step && !['completed', 'success'].includes(step.status)) step.status = 'rejected'
         messages.value = [...messages.value]
         note('服务端已记录拒绝，该动作不会执行。', 'info')
+      } else if (['stale', 'expired', 'absent'].includes(status)) {
+        note('这张确认卡已失效。请刷新待办或重新发起任务。', 'warn')
       } else note('服务端已结束本次待确认状态，请查看对话中的实际结果。', 'info')
     } else hitl.value = { ...pending, decisionUnknown: true }
     syncActive()
@@ -1574,7 +1578,7 @@ async function refreshPendingDecision() {
 async function approve(approved) {
   const pending = hitl.value
   const sessionId = activeId.value
-  if (!pending || deciding.value || pending.decisionUnknown || reportApprovalInProgress(sessionId)) return
+  if (!pending?.approvalId || deciding.value || pending.decisionUnknown || reportApprovalInProgress(sessionId)) return
   note('')
 
   const aiMsg = messages.value[messages.value.length - 1]
@@ -1597,7 +1601,7 @@ async function approve(approved) {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       signal,
-      body: JSON.stringify({ session_id: sessionId, approved }),
+      body: JSON.stringify({ session_id: sessionId, approval_id: pending.approvalId, approved }),
     })
 
     // 批准后这一轮的读数是第四态（resumed）：确认门把原始声明落在了门外面，界面照着说。
@@ -1607,8 +1611,8 @@ async function approve(approved) {
       onStatus: (status) => {
         turnStatus.value = { ...turnStatus.value, [turn]: status }
       },
-      onHitl: ({ pending: nextPending, labels }) => {
-        hitl.value = { pending: nextPending, labels, interrupted: false }
+      onHitl: ({ pending: nextPending, labels, approvalId }) => {
+        hitl.value = { pending: nextPending, labels, approvalId, interrupted: false }
         endStream(signal)
       },
       onText: streamTick,
@@ -2630,7 +2634,7 @@ function retryTurn(index) {
 function openApprovalTurn(action) {
   if (!action || action.kind !== 'hitl-pending') return
   if (!router) return
-  router.push({ name: 'approval' })
+  router.push({ name: 'approval', query: { session: action.sessionId, approval: action.approvalId } })
 }
 
 // ==================== Markdown ====================
@@ -3018,12 +3022,13 @@ function renderMd(raw) {
                 <div class="hitl-text">
                   <b>{{ hitl.interrupted ? '已中断，仍待操作确认' : '需要确认（操作确认）' }}</b>
                   <span v-if="hitl.interrupted" class="hitl-note">已停止接收回答并请求取消后续处理；这不等于拒绝，也不会撤销已完成动作。</span>
+                  <span v-if="!hitl.approvalId" class="hitl-note">这张确认卡已失效。请刷新待办或重新发起任务。</span>
                   <span v-if="hitl.decisionUnknown" class="hitl-note">决定结果未知，请先重新读取，避免重复操作。</span>
                   <span v-for="(lbl, li) in hitl.labels" :key="li">{{ lbl }}</span>
                 </div>
                 <div class="hitl-actions">
-                  <UiButton class="hitl-btn approve" variant="primary" :disabled="deciding || hitl.decisionUnknown || reportApprovalInProgress(activeId)" data-testid="hitl-approve-chat" @click="approve(true)">✅ 确认执行</UiButton>
-                  <UiButton class="hitl-btn cancel" variant="danger" :disabled="deciding || hitl.decisionUnknown || reportApprovalInProgress(activeId)" data-testid="hitl-reject" @click="approve(false)">✕ 拒绝这个动作</UiButton>
+                  <UiButton class="hitl-btn approve" variant="primary" :disabled="!hitl.approvalId || deciding || hitl.decisionUnknown || reportApprovalInProgress(activeId)" data-testid="hitl-approve-chat" @click="approve(true)">✅ 确认执行</UiButton>
+                  <UiButton class="hitl-btn cancel" variant="danger" :disabled="!hitl.approvalId || deciding || hitl.decisionUnknown || reportApprovalInProgress(activeId)" data-testid="hitl-reject" @click="approve(false)">✕ 拒绝这个动作</UiButton>
                   <UiButton v-if="hitl.decisionUnknown" variant="ghost" :disabled="deciding" @click="refreshPendingDecision">重新读取决定</UiButton>
                 </div>
               </div>

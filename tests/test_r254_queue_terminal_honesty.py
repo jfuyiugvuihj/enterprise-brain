@@ -290,6 +290,7 @@ def test_either_hitl_step_parks_with_a_readable_handle(monkeypatch, tmp_path, no
     assert approval["pending_steps"] == [node]
     assert approval["labels"] == [label]
     assert approval["session_id"] == session
+    assert approval["approval_id"]
     assert ledger.calls, "token 读数没去过台账"
 
 
@@ -313,7 +314,8 @@ def test_the_approval_handle_points_at_a_route_that_actually_exists(monkeypatch,
 
     approval = _poll(monkeypatch, ctx)["approval"]
     assert approval["decide_method"] == "POST"
-    assert approval["decide_body"] == {"session_id": approval["session_id"], "approved": True}
+    assert approval["decide_body"] == {"session_id": approval["session_id"],
+                                       "approval_id": approval["approval_id"], "approved": True}
     routes = {
         (route.path, method)
         for route in chat.router.routes
@@ -322,7 +324,7 @@ def test_the_approval_handle_points_at_a_route_that_actually_exists(monkeypatch,
     assert ("/approve", "POST") in routes, "把手指向了一条不存在的门"
     prefix = QUEUE_STATUS_PATH.rsplit("/queue/status/", 1)[0]
     assert approval["decide_path"] == prefix + "/approve"
-    assert approval["decide_body"].keys() == {"session_id", "approved"}
+    assert approval["decide_body"].keys() == {"session_id", "approval_id", "approved"}
 
 
 def test_the_poll_re_reads_the_ledger_so_a_decision_taken_elsewhere_shows_up(monkeypatch, tmp_path):
@@ -337,7 +339,8 @@ def test_the_poll_re_reads_the_ledger_so_a_decision_taken_elsewhere_shows_up(mon
 
     first = _poll(monkeypatch, ctx)["approval"]
     assert first["ledger_status"] == pending_approvals.AWAITING
-    assert pending_approvals.mark_status(first["session_id"], pending_approvals.RESUMED) is not None
+    assert pending_approvals.mark_status(first["session_id"], pending_approvals.RESUMED,
+                                        approval_id=first["approval_id"]) is not None
 
     assert _poll(monkeypatch, ctx)["approval"]["ledger_status"] == pending_approvals.RESUMED
     # 队列那一行不改口：这一轮对轮询是终态，对任务不是。
@@ -354,6 +357,7 @@ def test_the_parked_turn_still_opens_a_pending_row_for_its_owner(monkeypatch, tm
     row = pending_approvals.get_row(session)
     assert row is not None and row.status == pending_approvals.AWAITING
     assert row.owner_user_id == USER_ID
+    assert _poll(monkeypatch, ctx)["approval"]["approval_id"] == row.approval_id
     stranger = _poll_denies(monkeypatch, ctx)
     assert stranger == 403, "别人排在队列里的这一轮被另一个人读走了批准把手"
 

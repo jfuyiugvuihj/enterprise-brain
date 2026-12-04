@@ -201,7 +201,7 @@ describe('R169 Q1 · 发问的守门（跑真 send()）', () => {
     const b = await mountPanel()
     messages.value = []
     activeId.value = 'r169-q1c'
-    hitl.value = { pending: { action: 'export_report' }, labels: { 'export_report': '生成报告' }, interrupted: false }
+    hitl.value = { approvalId: 'park-chat', pending: { action: 'export_report' }, labels: { 'export_report': '生成报告' }, interrupted: false }
     b.input.value = '再问一句'
     await b.send('')
     await settled()
@@ -459,7 +459,7 @@ describe('R169 Q3 · 取消是两步，且四种结果四张脸（跑真 request
     const b = await mountPanel()
     messages.value = [{ role: 'assistant', content: '', mid: 'm7' }]
     activeId.value = 'r169-q3i'
-    hitl.value = { pending: { action: 'export_report' }, labels: { 'export_report': '生成报告' }, interrupted: false }
+    hitl.value = { approvalId: 'park-chat', pending: { action: 'export_report' }, labels: { 'export_report': '生成报告' }, interrupted: false }
     mockDecisionLookup('awaiting')
     authedFetch.mockResolvedValue(jsonResponse({ cancelled: true }))
     await b.confirmCancel()
@@ -475,7 +475,7 @@ describe('R169 Q3 · 取消是两步，且四种结果四张脸（跑真 request
     const b = await mountPanel()
     messages.value = [{ role: 'assistant', content: '', mid: 'm7-abandoned' }]
     activeId.value = 'r169-q3-abandoned'
-    hitl.value = { pending: { action: 'export_report' }, labels: { export_report: '生成报告' }, interrupted: false }
+    hitl.value = { approvalId: 'park-chat', pending: { action: 'export_report' }, labels: { export_report: '生成报告' }, interrupted: false }
     mockDecisionLookup('abandoned')
     authedFetch.mockResolvedValue(jsonResponse({ cancelled: true }))
     await b.confirmCancel()
@@ -489,7 +489,7 @@ describe('R169 Q3 · 取消是两步，且四种结果四张脸（跑真 request
     installDomStubs()
     const b = await mountPanel()
     activeId.value = 'r169-running-approval'
-    hitl.value = { pending: { action: 'export_report' }, labels: [] }
+    hitl.value = { approvalId: 'park-chat', pending: { action: 'export_report' }, labels: [] }
     b.deciding.value = true
     const signal = beginStream()
     mockDecisionLookup('awaiting')
@@ -535,13 +535,13 @@ describe('R169 Q4 · 报告那一腿的确认门（SSR 真产物 + 跑真 approv
     const b = await mountPanel()
     messages.value = [{ role: 'assistant', content: '', mid: 'm9' }]
     activeId.value = 'r169-r2'
-    hitl.value = { pending: { action: 'export_report' }, labels: {}, interrupted: false }
+    hitl.value = { approvalId: 'park-chat', pending: { action: 'export_report' }, labels: {}, interrupted: false }
     mockDecisionLookup('resumed')
     authedFetch.mockResolvedValue(sseResponse([sseText('报告已生成。')]))
     await b.approve(true)
     await settled()
     expect(authedFetch.mock.calls[0][0]).toBe('/approve')
-    expect(bodyOf(0)).toEqual({ session_id: 'r169-r2', approved: true })
+    expect(bodyOf(0)).toEqual({ session_id: 'r169-r2', approval_id: 'park-chat', approved: true })
     expect(hitl.value, '答完就把卡收掉，不留残影').toBe(null)
     expect(messages.value[0].content).toContain('报告已生成。')
     expect(loading.value).toBe(false)
@@ -552,7 +552,7 @@ describe('R169 Q4 · 报告那一腿的确认门（SSR 真产物 + 跑真 approv
     const b = await mountPanel()
     messages.value = [{ role: 'assistant', content: '', mid: 'm10' }]
     activeId.value = 'r169-r2b'
-    hitl.value = { pending: { action: 'export_report' }, labels: {}, interrupted: false }
+    hitl.value = { approvalId: 'park-chat', pending: { action: 'export_report' }, labels: {}, interrupted: false }
     mockDecisionLookup('refused')
     authedFetch.mockResolvedValue(sseResponse([sseFrame('done', {})]))
     await b.approve(false)
@@ -569,7 +569,7 @@ describe('R169 Q4 · 报告那一腿的确认门（SSR 真产物 + 跑真 approv
     const b = await mountPanel()
     messages.value = [{ role: 'assistant', content: '', mid: 'm10-unknown' }]
     activeId.value = 'r169-r2b-unknown'
-    hitl.value = { pending: { action: 'export_report' }, labels: {}, interrupted: false }
+    hitl.value = { approvalId: 'park-chat', pending: { action: 'export_report' }, labels: {}, interrupted: false }
     mockDecisionLookup('unrecognized')
     authedFetch.mockResolvedValue(sseResponse([sseFrame('done', {})]))
     await b.approve(approved)
@@ -583,7 +583,7 @@ describe('R169 Q4 · 报告那一腿的确认门（SSR 真产物 + 跑真 approv
     const b = await mountPanel()
     messages.value = [{ role: 'assistant', content: '前半段。', mid: 'm11' }]
     activeId.value = 'r169-r2c'
-    hitl.value = { pending: { action: 'export_report' }, labels: {}, interrupted: false }
+    hitl.value = { approvalId: 'park-chat', pending: { action: 'export_report' }, labels: {}, interrupted: false }
     mockDecisionLookup('awaiting')
     authedFetch.mockResolvedValue({ ok: false, status: 503, headers: { get: () => null }, clone() { return this }, async json() { return { detail: 'queue_unavailable' } }, body: null })
     await b.approve(true)
@@ -598,7 +598,7 @@ describe('R169 Q4 · 报告那一腿的确认门（SSR 真产物 + 跑真 approv
     const b = await mountPanel()
     messages.value = [{ role: 'assistant', content: '', mid: 'decision-offline' }]
     activeId.value = 'r169-decision-offline'
-    hitl.value = { pending: { action: 'export_report' }, labels: {}, interrupted: false }
+    hitl.value = { approvalId: 'park-chat', pending: { action: 'export_report' }, labels: {}, interrupted: false }
     http.get = vi.fn().mockRejectedValue(new Error('offline'))
     authedFetch.mockResolvedValue(sseResponse([sseFrame('done', { terminal_state: 'answered' })]))
     await b.approve(true)
@@ -615,7 +615,7 @@ describe('R169 Q4 · 报告那一腿的确认门（SSR 真产物 + 跑真 approv
       { tool: 'export', status: 'pending' },
     ] }]
     activeId.value = 'r169-chart-revoked'
-    hitl.value = { pending: ['chart'], labels: ['生成图表'] }
+    hitl.value = { approvalId: 'park-chat', pending: ['chart'], labels: ['生成图表'] }
     mockDecisionLookup('failed')
     authedFetch.mockResolvedValue(sseResponse([sseFrame('error', { error_code: 'permission_denied' })]))
     await b.approve(true)

@@ -321,6 +321,7 @@ def test_task0_left_the_migrations_directory_alone():
         "0022",
         "0023",
         "0024",
+        "0025",
     ], (
         "the only forward migrations past 0010 are R46's, R183/R184's, "
         "R190's, R251's, R256's, R299's, R509's, R523's and R46c's: "

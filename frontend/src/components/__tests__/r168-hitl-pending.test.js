@@ -71,6 +71,7 @@ const renderState = (component, bindings) => renderToString(h({ ...component, se
 function pendingRow(overrides) {
   return Object.assign({
     session_id: 'sess-1',
+    approval_id: 'park-sess-1',
     owner_user_id: 'u-1',
     parked_steps: ['chart'],
     labels: ['📈 生成图表'],
@@ -245,6 +246,7 @@ describe('R168 判据③ · 行只可能来自响应（反证甲的靶子）', (
     const mapped = mapPendingRow(pendingRow())
     expect(mapped).toEqual({
       sessionId: 'sess-1',
+      approvalId: 'park-sess-1',
       requestId: 'req-9f2c',
       traceId: 'tr-1',
       taskId: 'tk-1',

@@ -272,6 +272,8 @@ const LEDGER_STATE = {
   refused: 'closed',
   abandoned: 'closed',
   stale: 'closed',
+  expired: 'closed',
+  processing: 'closed',
   failed: 'closed',
   absent: 'closed',
   no_session: 'closed',
@@ -285,7 +287,9 @@ const LEDGER_VOICE = {
   resumed: '已批准，系统已继续处理本轮任务。',
   refused: '账本说这一步已经被驳回，它不会执行。',
   abandoned: '账本说这一轮被按了停止：停止不等于驳回，这一步既没执行也没被确认否决。',
-  stale: '账本说这次挂起已经不作数了（同一个会话后来另开过新的一笔确认）。',
+  stale: '这张确认卡已失效。请刷新待办或重新发起任务。',
+  expired: '这次操作已超过确认期限，可以回到对话重新发起。',
+  processing: '已经收到决定，正在处理本次操作。',
   failed: '账本说你批过板，而那一轮没能跑完。这里不猜它后来怎么样了，也不算你驳回。',
   absent: '挂起账本里没有这一条会话的记录。',
   no_session: '这一轮的读数没带会话号，界面无从在账本里对上这一笔。',
@@ -317,10 +321,12 @@ function parkedStepNames(approval) {
  */
 function awaitingApprovalFace(approval) {
   const handle = approval && typeof approval === 'object' ? approval : null
+  const approvalId = textOf(handle?.approval_id)
+  const sessionId = textOf(handle?.session_id)
   const raw = handle ? textOf(handle.ledger_status).trim().toLowerCase() : ''
   const known = Object.prototype.hasOwnProperty.call(LEDGER_STATE, raw)
   const state = known ? LEDGER_STATE[raw] : (raw ? 'unknown' : 'open')
-  const open = state !== 'closed'
+  const open = state !== 'closed' && Boolean(approvalId && sessionId)
   const voice = known ? LEDGER_VOICE[raw] : (raw ? LEDGER_UNKNOWN : '')
   const parked = handle ? parkedStepNames(handle) : ''
   const what = !handle
@@ -338,12 +344,13 @@ function awaitingApprovalFace(approval) {
     kind: open ? 'parked-approval' : 'approval-closed',
     headline: open
       ? '这一轮停在等你确认的那一步，不确认它就不会再动'
-      : (raw === 'resumed' ? '本轮审批已通过' : (raw === 'refused' ? '本轮审批已驳回' : '这次审批已无法继续')),
+      : (raw === 'resumed' ? '本轮审批已通过' : (raw === 'refused' ? '本轮审批已驳回'
+        : (raw === 'processing' ? '本轮确认正在处理' : '这次审批已无法继续'))),
     detail: `${what}${voice}${tail}`,
     tone: open ? 'warn' : 'muted',
     retryable: false,
     ahead: null,
-    action: open ? { kind: 'hitl-pending', label: '去批准或驳回这一步' } : null,
+    action: open ? { kind: 'hitl-pending', label: '去批准或驳回这一步', approvalId, sessionId } : null,
   }
 }
 

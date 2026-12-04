@@ -268,10 +268,11 @@ class Session:
                     name, data = None, None
         return events, queued
 
-    def approve(self, session_id: str, timeout: float) -> int:
+    def approve(self, session_id: str, approval_id: str, timeout: float) -> int:
         """批准自己挂起的那一轮：同一个 session_id、同一个 token，回 HTTP 状态码。"""
         request = urllib.request.Request(self.base + APPROVE_PATH,
                                          data=json.dumps({"session_id": session_id,
+                                                          "approval_id": approval_id,
                                                           "approved": True},
                                                          ensure_ascii=False).encode("utf-8"),
                                          headers=self._headers(), method="POST")
@@ -767,8 +768,13 @@ def run_window(args) -> tuple:
             break
         if status == PARK_STATUS:
             if args.max_approval_rounds and head["approval_rounds"] < args.max_approval_rounds:
+                approval = (body or {}).get("approval") or {}
+                approval_id = str(approval.get("approval_id") or "")
+                if not approval_id:
+                    head["final_kind"] = "approval_failed"
+                    break
                 head["approval_rounds"] += 1
-                code = session.approve(session_id, args.timeout)
+                code = session.approve(session_id, approval_id, args.timeout)
                 head["approval_http"].append(code)
                 if not 200 <= code < 300:
                     head["final_kind"] = "approval_failed"

@@ -144,8 +144,9 @@ def _ids(payload: dict) -> list[str]:
     return sorted(row["id"] for row in payload["notifications"])
 
 
-def _park(session_id: str, owner: str) -> None:
-    hitl_store.record_awaiting(session_id, owner, ["chart"], request_id="req-r299")
+def _park(session_id: str, owner: str, approval_id: str = ""):
+    return hitl_store.record_awaiting(session_id, owner, ["chart"], request_id="req-r299",
+                                    approval_id=approval_id or f"{session_id}-park")
 
 
 def _seed_alert(
@@ -186,13 +187,13 @@ def test_the_three_ledgers_arrive_as_one_inbox_with_stable_ids(client, document_
     """三枚源各出一枚，ID 由源那一侧的键拼出，读两次得到同一串。
 
     稳定 ID 的意义在这里被具体检查：读者状态要能挂得住，靠的不是本单生成的自增号，而是
-    「审批就是那一轮的 session_id、告警就是台账里的 id、文档就是 filename#v 版本」——三枚键
+    「审批就是那一轮的检查点、告警就是台账里的 id、文档就是 filename#v 版本」——三枚键
     都活在本单之外的账上。
     """
     _park("sess-r299-a", FINANCE_MANAGER)
     _seed_alert(701, DEPT_FINANCE)
     document_store("r299-plan.pdf", department=DEPT_FINANCE, owner=FINANCE_MANAGER)
-    expected = ["alert:701", "approval:sess-r299-a", "document:r299-plan.pdf#v1"]
+    expected = ["alert:701", "approval:checkpoint:sess-r299-a-park", "document:r299-plan.pdf#v1"]
 
     first = _inbox(client, FINANCE_MANAGER).json()
     second = _inbox(client, FINANCE_MANAGER).json()
@@ -229,13 +230,32 @@ def test_a_terminal_alert_leaves_the_inbox_because_the_inbox_keeps_no_copy(clien
 
 def test_a_decided_approval_todo_disappears_with_the_same_read(client):
     """同一件事在审批那一本账上成立：决定之后台账闭合，收件箱不许再挂着那一枚。"""
-    _park("sess-r299-b", FINANCE_MANAGER)
-    assert "approval:sess-r299-b" in _ids(_inbox(client, FINANCE_MANAGER).json())
+    parked = _park("sess-r299-b", FINANCE_MANAGER)
+    notification_id = f"approval:checkpoint:{parked.approval_id}"
+    assert notification_id in _ids(_inbox(client, FINANCE_MANAGER).json())
 
-    hitl_store.mark_status("sess-r299-b", hitl_store.RESUMED)
+    hitl_store.mark_status(parked.session_id, hitl_store.RESUMED, approval_id=parked.approval_id)
 
     body = _inbox(client, FINANCE_MANAGER).json()
-    assert "approval:sess-r299-b" not in _ids(body)
+    assert notification_id not in _ids(body)
+
+
+@pytest.mark.parametrize("action", ["read", "dismiss", None])
+def test_the_next_approval_has_its_own_unread_notification(client, action):
+    session_id = "finance-report"
+    first = _park(session_id, FINANCE_MANAGER, "draft-chart")
+    if action == "read":
+        _mark_read(client, FINANCE_MANAGER, f"approval:checkpoint:{first.approval_id}")
+    elif action == "dismiss":
+        _dismiss(client, FINANCE_MANAGER, f"approval:checkpoint:{first.approval_id}")
+    hitl_store.mark_status(session_id, hitl_store.RESUMED, approval_id=first.approval_id)
+    second = _park(session_id, FINANCE_MANAGER, "export-report")
+
+    items = _inbox(client, FINANCE_MANAGER).json()["notifications"]
+    approval, = [row for row in items if row["source_type"] == "approval"]
+    assert approval["id"] == f"approval:checkpoint:{second.approval_id}"
+    assert approval["state"] == "unread"
+    assert approval["reference"] == {"session_id": session_id, "approval_id": second.approval_id}
 
 
 def test_a_source_the_caller_has_no_right_to_read_is_omitted_with_a_reason(client):
@@ -273,11 +293,12 @@ def test_one_persons_approval_todo_never_lands_in_another_persons_inbox(client):
     """「A 看不到 B 的」那一枚硬门用例，连同「A 也替 B 划不掉它」。"""
     _park("sess-r299-owned", FINANCE_MANAGER)
 
-    assert "approval:sess-r299-owned" in _ids(_inbox(client, FINANCE_MANAGER).json())
-    assert "approval:sess-r299-owned" not in _ids(_inbox(client, HR_MANAGER).json())
-    assert "approval:sess-r299-owned" not in _ids(_inbox(client, ADMINISTRATOR).json())
+    notification_id = "approval:checkpoint:sess-r299-owned-park"
+    assert notification_id in _ids(_inbox(client, FINANCE_MANAGER).json())
+    assert notification_id not in _ids(_inbox(client, HR_MANAGER).json())
+    assert notification_id not in _ids(_inbox(client, ADMINISTRATOR).json())
 
-    refused = _dismiss(client, HR_MANAGER, "approval:sess-r299-owned").json()
+    refused = _dismiss(client, HR_MANAGER, notification_id).json()
 
     assert refused["requested"] == 1
     assert refused["changed"] == 0
@@ -286,7 +307,7 @@ def test_one_persons_approval_todo_never_lands_in_another_persons_inbox(client):
     # 越权写一行都没落下，而且真正的主人仍然看到一枚未读。
     assert state_store._ROWS == {}
     owner = _inbox(client, FINANCE_MANAGER).json()
-    rows = [row for row in owner["notifications"] if row["id"] == "approval:sess-r299-owned"]
+    rows = [row for row in owner["notifications"] if row["id"] == notification_id]
     assert [row["state"] for row in rows] == ["unread"]
     assert (owner["total"], owner["unread_total"]) == (1, 1)
 
@@ -299,7 +320,7 @@ def test_an_administrators_scope_does_not_reach_the_hitl_ledger(client):
     """
     _park("sess-r299-private", FINANCE_MANAGER)
 
-    assert "approval:sess-r299-private" not in _ids(_inbox(client, ADMINISTRATOR).json())
+    assert "approval:checkpoint:sess-r299-private-park" not in _ids(_inbox(client, ADMINISTRATOR).json())
 
 
 def test_the_same_department_with_a_lower_clearance_cannot_see_the_classified_document(

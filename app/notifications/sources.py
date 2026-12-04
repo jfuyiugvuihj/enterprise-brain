@@ -32,6 +32,7 @@ from app.api.v1 import chat as chat_api
 from app.documents.index_policy import INDEX_STATUS_INDEXED
 from app.notifications.contracts import (
     SOURCE_ALERT,
+    APPROVAL_SOURCE_PREFIX,
     SOURCE_APPROVAL,
     SOURCE_DOCUMENT,
     Notification,
@@ -133,19 +134,21 @@ async def approval_candidates(principal) -> SourceBundle:
         return _omitted(SOURCE_APPROVAL, STORAGE_UNAVAILABLE)
     items: list[Notification] = []
     for record in records:
-        session_id = str(getattr(record, 'session_id', '-') or '-')
-        if not session_id:
+        session_id = record.session_id
+        approval_id = record.approval_id
+        if not session_id or not approval_id:
             continue
+        source_id = APPROVAL_SOURCE_PREFIX + approval_id
         title, detail = _approval_detail(record)
         items.append(
             Notification(
-                id=make_notification_id(SOURCE_APPROVAL, session_id),
+                id=make_notification_id(SOURCE_APPROVAL, source_id),
                 source_type=SOURCE_APPROVAL,
-                source_id=session_id,
+                source_id=source_id,
                 title=title,
                 detail=detail,
                 created_at=str(getattr(record, 'created_at', '-') or '-'),
-                reference={'session_id': session_id},
+                reference={'session_id': session_id, 'approval_id': approval_id},
             )
         )
     windowed, truncated = _sorted_window(items)

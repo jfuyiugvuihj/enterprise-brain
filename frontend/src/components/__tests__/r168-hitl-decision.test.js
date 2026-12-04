@@ -58,6 +58,7 @@ const codeText = html => html.replace(/<!--[\s\S]*?-->/g, ' ').replace(/<[^>]*>/
 function pendingRow(overrides) {
   return Object.assign({
     session_id: 'sess-1',
+    approval_id: 'park-sess-1',
     owner_user_id: 'u-1',
     parked_steps: ['chart'],
     labels: ['📈 生成图表'],
@@ -194,7 +195,7 @@ describe('R168 判据② · 这一屏上批准与驳回都是活的', () => {
     expect(busy.filter(item => item.pressed).map(item => item.testid).sort()).toEqual(['hitl-approve', 'hitl-reject'])
   })
 
-  it('点下去打的就是 /approve，body 恰为 { session_id, approved }，一个字段不多', async () => {
+  it('批准和驳回都携带当前卡片的待办标识', async () => {
     http.get.mockResolvedValue({ data: pendingPage([pendingRow()]) })
     authedFetch.mockResolvedValue(completedStream())
     const bindings = await mountBindings(HitlPendingPanel)
@@ -204,10 +205,10 @@ describe('R168 判据② · 这一屏上批准与驳回都是活的', () => {
     expect(authedFetch.mock.calls[0][0]).toBe(APPROVE_PATH)
     expect(APPROVE_PATH).toBe('/approve')
     expect(authedFetch.mock.calls[0][1].method).toBe('POST')
-    expect(decideBody(0)).toEqual({ session_id: 'sess-1', approved: true })
+    expect(decideBody(0)).toEqual({ session_id: 'sess-1', approval_id: 'park-sess-1', approved: true })
 
     await bindings.decide({ row: rowOf(bindings), approved: false })
-    expect(decideBody(1)).toEqual({ session_id: 'sess-1', approved: false })
+    expect(decideBody(1)).toEqual({ session_id: 'sess-1', approval_id: 'park-sess-1', approved: false })
   })
 
   it('批准成功与批准失败回的话不同：一个说放行，一个说没生效', async () => {
@@ -327,7 +328,7 @@ describe('R168 判据② · 这一屏上批准与驳回都是活的', () => {
     expect(view.face).toBe('unknown')
     expect(view.title).toBe('驳回没能送到服务，结果未知')
     expect(http.get.mock.calls).toHaveLength(2)
-    expect(http.get.mock.calls[1][0]).toBe('/hitl/decision/sess-1')
+    expect(http.get.mock.calls[1]).toEqual(['/hitl/decision/sess-1', { params: { approval_id: 'park-sess-1' } }])
     expect(bindings.rows.value).toHaveLength(1)
   })
 

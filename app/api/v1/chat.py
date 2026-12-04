@@ -1232,15 +1232,32 @@ def _settled_history_steps(previous, steps, sources):
     return _steps_with_history_sources([*steps, *retained_sources], sources)
 
 
+def _approval_history_anchor(session_id: str):
+    """Identify the assistant message currently associated with the interruption."""
+    if not _session_database_available():
+        rows = _MEM_SESSION_MESSAGES.get(session_id, [])
+        if rows and rows[-1]["role"] == "assistant":
+            return rows[-1], str(rows[-1]["content"] or "")
+        return None, ""
+    with _sess_conn() as conn:
+        row = conn.execute(
+            "SELECT id, role, content FROM session_messages WHERE session_id = %s ORDER BY id DESC LIMIT 1",
+            (session_id,),
+        ).fetchone()
+    return (row["id"], str(row["content"] or "")) if row and row["role"] == "assistant" else (None, "")
+
+
 def _save_approval_answer(
     session_id: str, content: str | None, steps: list | None = None, *, replace_notice: str | None = None,
-    sources=None,
+    sources=None, anchor=None,
 ):
     """Refresh this turn's answer and retain the last text when only steps settled."""
     now = datetime.now(_tz).isoformat()
     if not _session_database_available():
         rows = _MEM_SESSION_MESSAGES.get(session_id, [])
         for row in reversed(rows):
+            if anchor is not None and row is not anchor:
+                continue
             if row["role"] == "user":
                 break
             if row["role"] == "assistant":
@@ -1252,15 +1269,16 @@ def _save_approval_answer(
                     row["steps"] = _settled_history_steps(row.get("steps"), steps, sources)
                 _MEM_SESSIONS[session_id]["updated_at"] = now
                 return
-        if replace_notice is None and content is not None:
+        if anchor is None and replace_notice is None and content is not None:
             _save_message(session_id, "assistant", content, steps, sources=sources)
         return
     with _sess_conn() as conn:
         # Lock the session so two approval completions cannot append competing answers.
         conn.execute("SELECT id FROM sessions WHERE id = %s FOR UPDATE", (session_id,))
         row = conn.execute(
-            "SELECT id, role, content, steps FROM session_messages WHERE session_id = %s ORDER BY id DESC LIMIT 1",
-            (session_id,),
+            "SELECT id, role, content, steps FROM session_messages WHERE session_id = %s "
+            "AND (%s::bigint IS NULL OR id = %s) ORDER BY id DESC LIMIT 1",
+            (session_id, anchor, anchor),
         ).fetchone()
         if replace_notice is not None and (
             not row or row["role"] != "assistant" or row["content"] != replace_notice
@@ -1277,7 +1295,7 @@ def _save_approval_answer(
                 settled = _settled_history_steps(old_steps, steps, sources)
                 conn.execute("UPDATE session_messages SET content = %s, steps = %s WHERE id = %s",
                     (content, json.dumps(settled, ensure_ascii=False), row["id"]))
-        elif content is not None:
+        elif anchor is None and content is not None:
             conn.execute(
                 "INSERT INTO session_messages (session_id, role, content, steps, created_at) VALUES (%s, %s, %s, %s, %s)",
                 (session_id, "assistant", content,
@@ -1757,7 +1775,7 @@ def _turn_lane_readout(question: str, declared: str, *, routed: bool = True) -> 
     return nodes.resolve_turn_lane(question, declared).as_dict()
 
 
-def _parked_declaration(session_id: str) -> str:
+def _parked_declaration(session_id: str, approval_id: str | None = None) -> str:
     """读回挂起那一轮声明的档位（R172）：它随 pending 账本的行跨过 HITL 那道门。
 
     回空串的四种情形都是实话，不是漏读：那一轮压根没声明、行写在 R172 之前（TTL 未到
@@ -1768,7 +1786,7 @@ def _parked_declaration(session_id: str) -> str:
     声明；取值不在闭集里的脏行同样退成空串，退向只能是"没有记录"，不能是"有人定过"。
     """
     try:
-        row = pending_approvals.get_row(session_id)
+        row = pending_approvals.get_row(session_id, approval_id=approval_id)
     except Exception:
         logger.exception(f"[R172][HITL] 续跑轮读不到挂起账本 session={session_id}，按无声明读数")
         return ""
@@ -1782,7 +1800,7 @@ def _parked_declaration(session_id: str) -> str:
     return declared
 
 
-def _resumed_lane_readout(session_id: str) -> dict:
+def _resumed_lane_readout(session_id: str, approval_id: str | None = None) -> dict:
     """批准后从挂起点续跑那一轮的读数：图在跑，档位是挂起前那一轮定的（R172 才读得回来）。
 
     读成 r42 会把"没人声明"与"声明丢了"混成一格，读成 not_routed 会把"图在跑"说成没跑，
@@ -1792,7 +1810,7 @@ def _resumed_lane_readout(session_id: str) -> dict:
     """
     from app.agents.nodes import resumed_lane
 
-    return resumed_lane(_parked_declaration(session_id)).as_dict()
+    return resumed_lane(_parked_declaration(session_id, approval_id)).as_dict()
 
 
 def _record_resumed_lane_trace(
@@ -2578,6 +2596,7 @@ def record_hitl_awaiting(
             trace_id=trace_id,
             task_id=task_id,
             declared_lane=declared_lane,
+            approval_id=str(intr.get("approval_id") or ""),
         )
     except Exception:
         logger.exception(
@@ -2757,20 +2776,22 @@ def hitl_approval_handle(*, session_id: str, parked: dict | None) -> dict:
     parked = parked or {}
     pending = [str(step) for step in (parked.get("pending") or [])]
     labels = [str(label) for label in (parked.get("labels") or [])]
+    approval_id = str(parked.get("approval_id") or "")
     return {
         "session_id": str(session_id or ""),
+        "approval_id": approval_id,
         "pending_steps": pending,
         "labels": labels,
         "notice": hitl_park_text({"labels": labels}),
         "decide_method": "POST",
         "decide_path": APPROVE_ROUTE_PATH,
-        "decide_body": {"session_id": str(session_id or ""), "approved": True},
+        "decide_body": {"session_id": str(session_id or ""), "approval_id": approval_id, "approved": True},
         "decide_note": "批准这一轮：把 decide_body POST 到 decide_path。无需重发本轮问题，"
                        "续跑出来的正文由那条流交回。",
     }
 
 
-def approval_ledger_state(session_id: str, owner_user_id: str) -> str:
+def approval_ledger_state(session_id: str, owner_user_id: str, approval_id: str) -> str:
     """问一次待办台账：这一轮还开着吗。读不到就明说读不到，不许猜。
 
     取值就是契约 `HITL Pending Listing` 已有的那套词（awaiting / resumed / refused /
@@ -2781,14 +2802,21 @@ def approval_ledger_state(session_id: str, owner_user_id: str) -> str:
     session_id = str(session_id or "").strip()
     if not session_id:
         return "no_session"
+    if not approval_id:
+        return pending_approvals.STALE
     try:
-        row = pending_approvals.get_row(session_id)
+        row = pending_approvals.get_row(session_id, approval_id=approval_id)
     except Exception:
         return "unavailable"
     if row is None:
         return "absent"
     if owner_user_id and str(row.owner_user_id or "") != str(owner_user_id):
         return "owner_mismatch"
+    if row.status == pending_approvals.AWAITING:
+        if row.claimed_request_id:
+            return "processing"
+        if not pending_approvals.is_open(row):
+            return "expired"
     return str(row.status)
 
 
@@ -3847,7 +3875,7 @@ async def ask(request: AskRequest, http_request: FastAPIRequest = None):
                 if intr:
                     # 与 SSE event: hitl 同一个地方写库：分了两处就会出现"事件发了、
                     # 表里没写"或反之，面板与流各说一套。
-                    _record_pending_approval(
+                    recorded = _record_pending_approval(
                         thread_id,
                         request_principal,
                         intr,
@@ -3856,7 +3884,9 @@ async def ask(request: AskRequest, http_request: FastAPIRequest = None):
                         task_id=task_id,
                         declared_lane=declared,
                     )
-                    yield f"event: hitl\ndata: {json.dumps({'type': 'hitl', 'pending': intr['pending'], 'labels': intr['labels']}, ensure_ascii=False)}\n\n"
+                    if not recorded:
+                        intr = {**intr, "approval_id": ""}
+                    yield _hitl_sse_frame(intr)
                     await asyncio.sleep(0)
 
                 yield canonical_sse_event(
@@ -4064,6 +4094,7 @@ async def ask(request: AskRequest, http_request: FastAPIRequest = None):
 class ApproveRequest(BaseModel):
     session_id: str
     approved: bool = True
+    approval_id: str = ""
 
 
 class DocumentVisibilityRequest(BaseModel):
@@ -4079,7 +4110,7 @@ def _record_pending_approval(
     trace_id: str = "",
     task_id: str = "",
     declared_lane: str = "",
-) -> None:
+) -> bool:
     """把一次挂起写成一行 awaiting。
 
     记账失败不许打断用户已经等到的回答流，所以这里吞异常；但也不许静默——面板少一条
@@ -4090,7 +4121,7 @@ def _record_pending_approval(
     """
     owner_user_id = str(getattr(principal, "user_id", "") or "")
     if not owner_user_id or not intr:
-        return
+        return False
     try:
         pending_approvals.record_awaiting(
             session_id,
@@ -4100,17 +4131,35 @@ def _record_pending_approval(
             trace_id=trace_id,
             task_id=task_id,
             declared_lane=declared_lane,
+            approval_id=str(intr.get("approval_id") or ""),
         )
     except Exception:
         logger.exception(
             f"[HITL] 挂起待办没能写入 session={session_id}，审批面板可能少一条待办"
         )
+        return False
+    return True
 
 
-def _decide_pending_approval(session_id: str, status: str) -> None:
+def _hitl_sse_frame(intr: dict) -> str:
+    return sse_event("hitl", {
+        "type": "hitl", "pending": intr["pending"], "labels": intr["labels"],
+        "approval_id": str(intr.get("approval_id") or ""),
+    })
+
+
+def _approval_matches(row: pending_approvals.PendingApprovalRecord, interruption: dict | None) -> bool:
+    interruption = interruption or {}
+    return bool(row.approval_id and row.approval_id == interruption.get("approval_id")
+                and set(row.parked_steps) == set(interruption.get("pending") or []))
+
+
+def _decide_pending_approval(
+    session_id: str, status: str, *, approval_id: str, claimed_request_id: str = "",
+) -> None:
     """把挂起行改成终态；同上，不许因为记账坏了而打断回答。"""
     try:
-        pending_approvals.mark_status(session_id, status)
+        pending_approvals.mark_status(session_id, status, approval_id=approval_id, claimed_request_id=claimed_request_id)
     except Exception:
         logger.exception(
             f"[HITL] 挂起待办没能改成 {status} session={session_id}，面板可能仍显示待批"
@@ -4134,6 +4183,7 @@ def _fail_pending_approval_turn(
     *,
     error_code: str,
     request_id: str = "",
+    approval_id: str,
 ) -> None:
     """把「员工批过板、而这一轮被系统跑挂了」记成一格 ``failed``，并沿既有通路落一笔审计。
 
@@ -4150,7 +4200,8 @@ def _fail_pending_approval_turn(
     写成收据就是把半条腿伪装成完整的。零正文：这一刻手里只有一个人读的错误串，把它灌进
     台账就是往审计里塞内容。
     """
-    _decide_pending_approval(session_id, pending_approvals.FAILED)
+    _decide_pending_approval(session_id, pending_approvals.FAILED,
+                             approval_id=approval_id, claimed_request_id=request_id)
     record_audit(
         principal,
         ACTION_APPROVE,
@@ -4158,6 +4209,7 @@ def _fail_pending_approval_turn(
         HITL_LEDGER_SURFACE,
         error_code,
         request_id=request_id or None,
+        after_summary={"approval_id": approval_id},
     )
 
 
@@ -4167,6 +4219,7 @@ async def hitl_pending(
     session_id: str = "",
     limit: int = DEFAULT_PENDING_LIMIT,
     offset: int = 0,
+    approval_id: str = "",
 ):
     """列出调用方自己的 HITL 挂起待办，并对每一行向图复核。
 
@@ -4185,6 +4238,8 @@ async def hitl_pending(
     stale（那是把"没看过"写成"已作废"）。
     """
     principal = _session_principal_or_error(http_request)
+    if approval_id and not session_id:
+        raise HTTPException(status_code=404, detail="resource_not_found")
     if session_id:
         _authorize_session_request(http_request, session_id)
 
@@ -4197,6 +4252,7 @@ async def hitl_pending(
         rows = pending_approvals.open_items(
             owner_user_id=str(principal.user_id or ""),
             session_id=session_id or None,
+            approval_id=approval_id or None,
             limit=applied_limit + 1,
             offset=applied_offset,
         )
@@ -4227,10 +4283,10 @@ async def hitl_pending(
         except Exception:
             logger.exception(f"[HITL] 复核挂起态失败，本次不列出 session={row.session_id}")
             continue
-        pending = [str(step) for step in ((confirmed or {}).get("pending") or [])]
-        if not pending or not set(row.parked_steps) <= set(pending):
-            _decide_pending_approval(row.session_id, pending_approvals.STALE)
+        if not _approval_matches(row, confirmed):
+            _decide_pending_approval(row.session_id, pending_approvals.STALE, approval_id=row.approval_id)
             continue
+        pending = [str(step) for step in confirmed["pending"]]
         graph_labels = [str(label) for label in ((confirmed or {}).get("labels") or [])]
         if len(graph_labels) == len(pending):
             wanted = set(row.parked_steps)
@@ -4240,6 +4296,7 @@ async def hitl_pending(
         items.append(
             {
                 "session_id": row.session_id,
+                "approval_id": row.approval_id,
                 "owner_user_id": row.owner_user_id,
                 "parked_steps": list(row.parked_steps),
                 "labels": labels,
@@ -4265,6 +4322,7 @@ async def hitl_pending(
         "failed_turns": [
             {
                 "session_id": row.session_id,
+                "approval_id": row.approval_id,
                 "owner_user_id": row.owner_user_id,
                 "parked_steps": list(row.parked_steps),
                 "status": row.status,
@@ -4285,14 +4343,12 @@ async def approve(request: ApproveRequest, http_request: FastAPIRequest):
     # /approve 会接管该会话的挂起轮次并把会话内容流式回传给调用方，
     # 因此它和读取会话必须是同一套归属判定，不能只校验"已登录"。
     principal = _authorize_session_request(http_request, request.session_id, ACTION_APPROVE)
-    ledger_at_request = approval_ledger_state(request.session_id, principal.user_id)
-    if ledger_at_request in pending_approvals.DECIDED_STATUSES or ledger_at_request == pending_approvals.STALE:
+    from app.agents.orchestrator import check_interrupt
+    from app.common.auth import principal_current_reason
+
+    approval_id = request.approval_id
+    if not approval_id:
         raise HTTPException(status_code=409, detail="conflict")
-    if ledger_at_request == "owner_mismatch":
-        raise HTTPException(status_code=404, detail="resource_not_found")
-    if ledger_at_request == "unavailable":
-        raise HTTPException(status_code=503, detail="storage_unavailable")
-    user_ctx = _agent_user_context(principal)
     # canonical 事件必须带 request_id/trace_id/task_id，而 /approve 此前整条流只有
     # legacy 事件、从来没有过这三个 id。生成方式与 /ask 里生成 request_id/trace_id/task_id
     # 那三行逐字相同，客户端
@@ -4300,15 +4356,45 @@ async def approve(request: ApproveRequest, http_request: FastAPIRequest):
     request_id = f"req-{uuid.uuid4().hex}"
     trace_id = f"trace-{uuid.uuid4().hex}"
     task_id = f"task-{uuid.uuid4().hex}"
+    reason = await asyncio.to_thread(principal_current_reason, principal)
+    if reason:
+        raise HTTPException(status_code=503 if reason == "storage_unavailable" else 403, detail=reason)
+    try:
+        parked = await asyncio.to_thread(pending_approvals.get_row, request.session_id, approval_id=approval_id)
+        if parked is None or parked.owner_user_id != str(principal.user_id):
+            raise HTTPException(status_code=404, detail="resource_not_found")
+        if parked.status != pending_approvals.AWAITING or parked.claimed_request_id:
+            raise HTTPException(status_code=409, detail="conflict")
+        interruption = await asyncio.to_thread(check_interrupt, request.session_id)
+        if not _approval_matches(parked, interruption):
+            _decide_pending_approval(request.session_id, pending_approvals.STALE, approval_id=approval_id)
+            raise HTTPException(status_code=409, detail="conflict")
+        history_anchor, screen_at_open = await asyncio.to_thread(_approval_history_anchor, request.session_id)
+        claimed = await asyncio.to_thread(pending_approvals.claim_approval,
+            request.session_id, str(principal.user_id), approval_id, request_id)
+    except pending_approvals.PendingApprovalStoreMissing as exc:
+        raise HTTPException(status_code=503, detail="storage_unavailable") from exc
+    if not claimed:
+        raise HTTPException(status_code=409, detail="conflict")
+    user_ctx = _agent_user_context(principal)
+
+    def settle_approval(status: str) -> None:
+        _decide_pending_approval(request.session_id, status, approval_id=approval_id, claimed_request_id=request_id)
+
+    def save_approval_answer(content, steps=None, *, replace_notice=None):
+        if history_anchor is not None:
+            _save_approval_answer(request.session_id, content, steps,
+                                  replace_notice=replace_notice, anchor=history_anchor)
 
     # R172：续跑轮的档位读数在这里算**一次**，下面三处出口（响应头 / request.started 帧 /
     # trace 载荷）发出去的是同一份对象。算两次就是留一道口子：哪天其中一处换了口径，
     # 同一轮的三处读数会各说一句话而没人报错 —— 判据② 要的是同一份数字，不是三个同形的数字。
     # 此刻挂起那行还是 awaiting（闭合在下面那条流的 done 分支里），声明读得回来。
-    lane_readout = _resumed_lane_readout(request.session_id)
+    lane_readout = _resumed_lane_readout(request.session_id, approval_id)
     record_audit(principal, ACTION_APPROVE, "confirmed" if request.approved else "rejected",
         request.session_id, "operation_confirmed" if request.approved else "operation_rejected",
-        request_id=request_id, after_summary={"trace_id": trace_id, "task_id": task_id})
+        request_id=request_id, after_summary={"trace_id": trace_id, "task_id": task_id,
+            "approval_id": approval_id, "parked_request_id": claimed.request_id})
 
     audited_terminal = False
     execution_audit_lock = threading.Lock()
@@ -4322,12 +4408,13 @@ async def approve(request: ApproveRequest, http_request: FastAPIRequest):
                 owner_id=str(getattr(principal, "user_id", "") or ""),
                 event_type=event_type, status=status, error_code=error_code)
             audited_terminal = True
-            ledger = approval_ledger_state(request.session_id, principal.user_id)
+            ledger = approval_ledger_state(request.session_id, principal.user_id, approval_id)
             outcome = ('rejected' if ledger == 'refused' else 'awaiting' if ledger == 'awaiting'
                        else status)
             record_audit(principal, ACTION_APPROVE, outcome, request.session_id,
                 'operation_execution_result', request_id=request_id,
                 after_summary={'trace_id': trace_id, 'task_id': task_id,
+                    'approval_id': approval_id, 'parked_request_id': claimed.request_id,
                     'decision': 'confirmed' if request.approved else 'rejected',
                     'execution_status': status, 'ledger_status': ledger, 'error_code': error_code})
 
@@ -4344,11 +4431,11 @@ async def approve(request: ApproveRequest, http_request: FastAPIRequest):
                     yield chunk
         finally:
             if not approve_worker_started.is_set():
+                settle_approval(pending_approvals.FAILED)
                 release_request(cancel_event)
 
     async def _approve_stream(cancel_event: CancelGeneration):
-        from app.agents.orchestrator import run_interrupt_stream
-        from app.common.auth import principal_current_reason
+        from app.agents.orchestrator import ApprovalCheckpointChanged, run_interrupt_stream
 
         budget = RequestBudget(float(os.getenv("CHAT_REQUEST_TIMEOUT", "300")))
         heartbeat_interval = float(os.getenv("SSE_HEARTBEAT_INTERVAL", "15"))
@@ -4369,7 +4456,8 @@ async def approve(request: ApproveRequest, http_request: FastAPIRequest):
                 if failure_recorded:
                     return
                 _fail_pending_approval_turn(
-                    request.session_id, principal, error_code=error_code, request_id=request_id
+                    request.session_id, principal, error_code=error_code, request_id=request_id,
+                    approval_id=approval_id,
                 )
                 failure_recorded = True
 
@@ -4391,17 +4479,25 @@ async def approve(request: ApproveRequest, http_request: FastAPIRequest):
             # app/rag/retrieval_pipeline.py 末节（本单唯一的产品道发射实现）。
             from app.rag.retrieval_pipeline import arm_retrieval_trace, reset_retrieval_trace
 
+            nonlocal authority_failure
             execution_state, worker_error = {}, ''
+            next_interruption = None
             trace_token = arm_retrieval_trace(
                 trace_id=trace_id, request_id=request_id, task_id=task_id
             )
             try:
+                authority_failure = verify_current_principal()
+                if authority_failure:
+                    result_queue.put(("authority", authority_failure))
+                    return
                 for event in run_interrupt_stream(
                     request.session_id,
                     approved=request.approved,
                     user=user_ctx,
                     request_id=request_id, trace_id=trace_id, task_id=task_id,
                     cancel_event=cancel_event,
+                    approval_id=approval_id,
+                    on_refused=lambda: settle_approval(pending_approvals.REFUSED),
                     # R31 差格 a 的注册点。摘掉这一行，续跑轮里那些字一个字都到不了收端
                     # （判据① 的凭据；判据④ 的"无人注册"那一支在 nodes 里，不在这条腿上）。
                     stream_piece_sink=_piece_sink,
@@ -4412,7 +4508,27 @@ async def approve(request: ApproveRequest, http_request: FastAPIRequest):
                     if cancel_event.is_set():
                         return
                     result_queue.put(("event", event))
-                result_queue.put(("done", None))
+                if not cancel_event.is_set() and not budget.expired() and not execution_state.get("error"):
+                    authority_failure = verify_current_principal()
+                    if authority_failure:
+                        result_queue.put(("authority", authority_failure))
+                        return
+                    next_interruption = check_interrupt(request.session_id)
+                    if (next_interruption or {}).get("approval_id") == approval_id:
+                        next_interruption = None
+                    if next_interruption:
+                        settle_approval(pending_approvals.RESUMED if request.approved else pending_approvals.REFUSED)
+                        recorded = _record_pending_approval(
+                            request.session_id, principal, next_interruption,
+                            request_id=request_id, trace_id=trace_id, task_id=task_id,
+                            declared_lane=str(lane_readout.get("declared_lane") or ""),
+                        )
+                        if not recorded:
+                            next_interruption = {**next_interruption, "approval_id": ""}
+                result_queue.put(("done", next_interruption))
+            except ApprovalCheckpointChanged:
+                worker_error = "approval_expired"
+                result_queue.put(("expired", None))
             except Exception as e:
                 worker_error = 'internal_error'
                 logger.exception(
@@ -4422,35 +4538,35 @@ async def approve(request: ApproveRequest, http_request: FastAPIRequest):
             finally:
                 try:
                     if authority_failure:
-                        # The response loop records the authorization failure before notifying the client.
-                        pass
+                        settle_approval(pending_approvals.FAILED)
+                        finish_trace('request.failed', 'failed', authority_failure)
                     elif budget.expired() and not cancel_event.is_set():
                         fail_once("task_timeout")
                         finish_trace('request.failed', 'failed', 'task_timeout')
                     elif cancel_event.is_set():
-                        _decide_pending_approval(request.session_id, pending_approvals.ABANDONED)
-                        prior = _round_screen_answer(request.session_id)
+                        settle_approval(pending_approvals.ABANDONED)
+                        prior = screen_at_open
                         notice = '本次操作已取消，未执行后续动作；已完成的动作不会撤销。'
-                        _save_approval_answer(request.session_id, notice if is_hitl_park_notice(prior)
+                        save_approval_answer(notice if is_hitl_park_notice(prior)
                             else '\n\n'.join(filter(None, [prior, notice])))
                         finish_trace('request.cancelled', 'cancelled')
+                    elif worker_error == "approval_expired":
+                        settle_approval(pending_approvals.STALE)
+                        finish_trace('request.failed', 'failed', 'conflict')
                     elif worker_error or execution_state.get('error'):
                         fail_once("internal_error")
                         finish_trace('request.failed', 'failed', 'internal_error')
                     else:
-                        from app.agents.orchestrator import check_interrupt
-                        intr = check_interrupt(request.session_id)
                         answer = _select_final_answer(final_answer=execution_state.get('final_answer', ''),
                             worker_results=execution_state.get('worker_results', {}), candidates=[])
                         settled = [{'tool': worker, 'label': worker, 'status': 'running'}
                                    for worker in execution_state.get('agent_results', {})]
                         _complete_pending_steps(settled, 0, execution_state.get('agent_results', {}))
                         if answer:
-                            _save_approval_answer(request.session_id, answer, settled)
-                        _decide_pending_approval(request.session_id,
-                            pending_approvals.RESUMED if request.approved else pending_approvals.REFUSED)
+                            save_approval_answer(answer, settled)
+                        settle_approval(pending_approvals.RESUMED if request.approved else pending_approvals.REFUSED)
                         finish_trace(*_request_verdict(
-                            execution_state.get('agent_results', {}), answer, bool(intr),
+                            execution_state.get('agent_results', {}), answer, bool(next_interruption),
                             approval_request_id=request_id,
                         ))
                 finally:
@@ -4480,11 +4596,11 @@ async def approve(request: ApproveRequest, http_request: FastAPIRequest):
             authority_failure = reason
             cancel_event.set()
             agent_future.cancel()
-            _decide_pending_approval(request.session_id, pending_approvals.FAILED)
+            settle_approval(pending_approvals.FAILED)
             if reason == "storage_unavailable" and screen_holds_notice:
                 try:
-                    _save_approval_answer(
-                        request.session_id, APPROVAL_IDENTITY_OUTAGE,
+                    save_approval_answer(
+                        APPROVAL_IDENTITY_OUTAGE,
                         [{"status": "failed", "error_code": reason}],
                         replace_notice=screen_at_open,
                     )
@@ -4519,7 +4635,6 @@ async def approve(request: ApproveRequest, http_request: FastAPIRequest):
         # （会话历史最后一条 assistant 行，与挂起轮收尾帧同源），本腿不再发它第二遍；
         # 真要换源就带 R210 那对 step 显式记账，而不是让客户把同一轮的答案读两遍。
         # 读账排在 _save_message 之前：这一轮自己那一行还不能当"屏上已有的正文"。
-        screen_at_open = _round_screen_answer(request.session_id)
         answer_stream = _ApprovedAnswerStream(screen_at_open)
         # R662：屏上此刻挂着的如果**只是**那句挂起说明（``hitl_park_text`` 现构造那一枚），本轮
         # 就还没有一份答复上过屏，批准续跑那一发是本轮第一枚终答流 —— 逐片帧一帧一帧上屏。
@@ -4578,7 +4693,7 @@ async def approve(request: ApproveRequest, http_request: FastAPIRequest):
                 agent_future.cancel()
                 # 停止 != 拒绝（裁定 ④甲）：账面写 abandoned，绝不写 refused。
                 # 这一行在 R12（826d318）之前是不敢写的——那时"停止"的会话其实跑完了。
-                _decide_pending_approval(request.session_id, pending_approvals.ABANDONED)
+                settle_approval(pending_approvals.ABANDONED)
                 finish_trace("request.cancelled", "cancelled")
                 # 先发 canonical、再发 legacy，与 /ask 的取消形状（request.cancelled 之后紧跟 legacy cancelled）一致：
                 # 事件名、status="cancelled"、data.session_id 全同。legacy 保留是给
@@ -4640,12 +4755,19 @@ async def approve(request: ApproveRequest, http_request: FastAPIRequest):
                 await asyncio.sleep(0.05)
                 continue
 
-            identity_reason = "" if identity_checked else verify_current_principal()
+            identity_reason = data if kind == "authority" else ("" if identity_checked else verify_current_principal())
             if identity_reason:
                 stop_for_authority_change(identity_reason)
                 yield canonical_sse_event('request.failed',request_id=request_id,trace_id=trace_id,
                     task_id=task_id,sequence=sequence,status='failed',data={'error_code':identity_reason})
                 yield sse_event('error',{'type':'error','content':(APPROVAL_IDENTITY_OUTAGE if identity_reason == 'storage_unavailable' else '账号状态或权限已变化，本次任务已停止。')})
+                break
+            if kind == "expired":
+                settle_approval(pending_approvals.STALE)
+                finish_trace("request.failed", "failed", "conflict")
+                yield canonical_sse_event("request.failed", request_id=request_id, trace_id=trace_id,
+                    task_id=task_id, sequence=sequence, status="failed", data={"error_code": "conflict"})
+                yield sse_event("error", {"type": "error", "content": "这张确认卡已失效。请刷新待办或重新发起任务。"})
                 break
             if kind == "piece":
                 # R31 差格 a 的收端那一支：片一到就折帧，不攒、不切、不等下一枚（与 /ask
@@ -4681,14 +4803,11 @@ async def approve(request: ApproveRequest, http_request: FastAPIRequest):
                     yield sse_event("step", {"type": "step", **step})
                 if full_text or settled_steps:
                     _collect_document_sources(latest_agent_results, source_rows)
-                    _save_approval_answer(request.session_id, full_text or None,
+                    save_approval_answer(full_text or None,
                                           _steps_with_history_sources(settled_steps, source_rows.values()))
                 # 批准与拒绝都要闭合账面，否则面板会一直显示一条其实已经处理过的待办。
                 # refused 这一支对应 84af113「拒绝必须真的拒绝」的账面部分。
-                _decide_pending_approval(
-                    request.session_id,
-                    pending_approvals.RESUMED if request.approved else pending_approvals.REFUSED,
-                )
+                settle_approval(pending_approvals.RESUMED if request.approved else pending_approvals.REFUSED)
                 # R464：拦下来的"第二枚流"必须说得出拦了谁、为什么，静默拦等于没拦。
                 if answer_stream.held:
                     logger.error(
@@ -4717,11 +4836,7 @@ async def approve(request: ApproveRequest, http_request: FastAPIRequest):
                 # R55 判据④：批准后图可能又停在下一个 HITL 节点。先问真实的挂起状态，再
                 # 决定这一轮算"完成（含新挂起）"还是"什么都没产出"——与 /ask 里读 check_interrupt 的那一支
                 # 用同一个 check_interrupt，不凭正文猜。
-                try:
-                    from app.agents.orchestrator import check_interrupt
-                    intr = check_interrupt(request.session_id)
-                except Exception:
-                    intr = None
+                intr = data
                 if not full_text and not intr:
                     # 图跑完了，既没有正文也没有新的等待确认：这是内部失败。报成
                     # request.completed 就是把"什么都没产出"伪装成"已回答"
@@ -4753,22 +4868,7 @@ async def approve(request: ApproveRequest, http_request: FastAPIRequest):
                     await asyncio.sleep(0)
                     break
                 if intr:
-                    # 原注释登记的那条长期缺口在本单补上：新挂起既当场发给客户端（legacy
-                    # hitl 与 /ask 那条 hitl 事件同一个 payload 形状），也记成新的 awaiting 行。写账
-                    # 必须排在上面的 _decide_pending_approval 之后，否则 mark_status 会去
-                    # 闭合刚写入的新行、把旧行留在待批里。
-                    # 图第二次挂起：本轮沿用的那份声明必须跟着续下一行账，否则第三次
-                    # 批准时就又只剩"没人定过"。抄的是同一份 lane_readout，不再问一次账本。
-                    _record_pending_approval(
-                        request.session_id,
-                        principal,
-                        intr,
-                        request_id=request_id,
-                        trace_id=trace_id,
-                        task_id=task_id,
-                        declared_lane=str(lane_readout.get("declared_lane") or ""),
-                    )
-                    yield f"event: hitl\ndata: {json.dumps({'type': 'hitl', 'pending': intr['pending'], 'labels': intr['labels']}, ensure_ascii=False)}\n\n"
+                    yield _hitl_sse_frame(intr)
                     await asyncio.sleep(0)
                 terminal_event, terminal_status, terminal_error = _request_verdict(
                     latest_agent_results, full_text, bool(intr), approval_request_id=request_id,
@@ -4912,9 +5012,9 @@ async def approve(request: ApproveRequest, http_request: FastAPIRequest):
 # ==================== 会话管理 API ====================
 
 @router.get('/hitl/decision/{session_id}')
-async def read_confirmation_decision(session_id: str, request: FastAPIRequest):
+async def read_confirmation_decision(session_id: str, request: FastAPIRequest, approval_id: str = ""):
     principal = _authorize_session_request(request, session_id)
-    return FastAPIResponse(content=json.dumps({'ledger_status': approval_ledger_state(session_id, principal.user_id)}),
+    return FastAPIResponse(content=json.dumps({'ledger_status': approval_ledger_state(session_id, principal.user_id, approval_id)}),
                            media_type='application/json', headers=dict(NO_STORE_HEADERS))
 
 # ==================== R295：会话历史回读时重过作用域闸门 ====================
@@ -6408,7 +6508,7 @@ def queue_terminal_readout(
     if approval is not None:
         approval = dict(approval)
         approval["ledger_status"] = approval_ledger_state(
-            str(approval.get("session_id") or ""), owner_id
+            str(approval.get("session_id") or ""), owner_id, str(approval.get("approval_id") or "")
         )
     readout.update(
         {
