@@ -43,6 +43,7 @@ TERMINAL_TEXT = "遗失发票的，原则上不予报销；如确属客观遗失
 TOKEN_VALUE = "eval-bearer-token"
 #: 批准端点的真路径：chat.router 挂在 /api/v1 上（app/main.py:80），没有 chat 那一段。
 APPROVAL_PATH = "/api/v1/approve"
+FIRST_APPROVAL_ID = "park-r123-1"
 
 
 def _load(name, path):
@@ -98,7 +99,7 @@ ASK_PARK = [
     ("status", {"type": "status", "content": "正在检索制度依据"}),
     ("step", {"type": "step", "name": "doc"}),
     ("text", {"type": "text", "content": PARK_TEXT}),
-    ("hitl", {"type": "hitl", "pending": ["chart"], "labels": ["生成图表"]}),
+    ("hitl", {"type": "hitl", "pending": ["chart"], "labels": ["生成图表"], "approval_id": FIRST_APPROVAL_ID}),
     ("sources", {"data": {"sources": [{"source_name": "口径登记表", "locator": "第1行"}],
                            "hit_count": 1}}),
     ("done", {"type": "done"}),
@@ -119,8 +120,12 @@ APPROVE_TEXT = [
                            "hit_count": 2}}),
     ("done", {"type": "done"}),
 ]
-APPROVE_PARK_AGAIN = [("hitl", {"type": "hitl", "pending": ["export"], "labels": ["导出报告"]}),
-                      ("done", {"type": "done"})]
+def approve_park_again(body):
+    current = int(body["approval_id"].rsplit("-", 1)[-1])
+    return [("hitl", {"type": "hitl", "pending": ["export"], "labels": ["导出报告"],
+                      "approval_id": f"park-r123-{current + 1}"}), ("done", {"type": "done"})]
+
+
 APPROVE_NO_ANSWER = [("error", {"type": "error", "content": "本轮未产出任何结论，请重试。"}),
                      ("done", {"type": "done"})]
 APPROVE_CACHED = [("text", {"type": "text", "content": TERMINAL_TEXT, "cached": True}),
@@ -150,6 +155,8 @@ class RecordingOpener:
             raise outcome
         if path == "/api/v1/login":
             return FakeResponse(body=json.dumps({"token": TOKEN_VALUE}).encode("utf-8"))
+        if callable(outcome):
+            outcome = outcome(json.loads(body))
         return FakeResponse(lines=sse(outcome or []))
 
     def paths(self):
@@ -195,7 +202,7 @@ def test_parked_question_is_approved_over_http_and_the_terminal_answer_is_scored
     assert approves[0]["method"] == "POST"
     assert approves[0]["path"] == APPROVAL_PATH
     assert approves[0]["payload"] == {"session_id": asks[0]["payload"]["session_id"],
-                                      "approved": True}
+                                      "approval_id": FIRST_APPROVAL_ID, "approved": True}
     assert approves[0]["authorization"] == "Bearer " + TOKEN_VALUE
     assert approves[0]["authorization"] == asks[0]["authorization"]
     # 交回采集器的是批准后的终答，不是「等待确认」那一帧
@@ -285,6 +292,17 @@ def test_approval_non_2xx_is_recorded_as_approval_failed_not_as_an_answer(adapte
     assert record["evidence_n"] == 0 and record["answer_chars"] == len(payload["answer"])
 
 
+def test_legacy_confirmation_without_an_id_skips_the_approval_request(adapter):
+    legacy = [(name, dict(data)) for name, data in ASK_PARK]
+    next(data for name, data in legacy if name == "hitl").pop("approval_id")
+
+    payload, opener, rows = drive(adapter, {"/api/v1/ask": legacy}, fixture_row("approval-05"))
+
+    assert payload["answer"] == adapter.APPROVAL_FAILED_SENTINEL
+    assert opener.only(APPROVAL_PATH) == []
+    assert rows[0]["approval_rounds"] == 0 and "no approval_id" in rows[0]["approval_error"]
+
+
 def test_approval_timeout_is_recorded_as_approval_failed(adapter):
     payload, _, rows = drive(
         adapter, {"/api/v1/ask": ASK_PARK, APPROVAL_PATH: socket.timeout("timed out")},
@@ -308,10 +326,12 @@ def test_approval_that_yields_no_terminal_answer_is_approval_failed(adapter):
 def test_still_parked_after_the_round_cap_is_approval_failed(adapter):
     adapter.APPROVAL_ROUNDS = 2
     _, opener, rows = drive(
-        adapter, {"/api/v1/ask": ASK_PARK, APPROVAL_PATH: APPROVE_PARK_AGAIN},
+        adapter, {"/api/v1/ask": ASK_PARK, APPROVAL_PATH: approve_park_again},
         fixture_row("approval-05"))
     record = rows[0]
-    assert len(opener.only(APPROVAL_PATH)) == 2  # 批到上限为止，不多打
+    assert [call["payload"]["approval_id"] for call in opener.only(APPROVAL_PATH)] == [
+        FIRST_APPROVAL_ID, "park-r123-2",
+    ]
     assert record["kind"] == "approval_failed" and record["approved"] is True
     assert record["approval_rounds"] == 2
     assert "EVAL_APPROVAL_ROUNDS" in record["approval_error"]

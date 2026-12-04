@@ -368,7 +368,7 @@ def test_hitl_frames_from_two_streams_fold_into_one_question(adapter):
     """挂起轮 + 批准轮：帧数与坏形按"这一题"合计，末帧取真正最后到达的那一条流。"""
     row = fixture_row("approval-05")
     script = {"/api/v1/ask": [("text", {"type": "text", "content": PARK_TEXT}),
-                              ("hitl", {"type": "hitl", "pending": ["chart"]}),
+                              ("hitl", {"type": "hitl", "pending": ["chart"], "approval_id": "park-chart"}),
                               ("done", {"type": "done"})],
               "/api/v1/approve": MULTI_FRAME}
     payload, opener, sidecar, frames = drive(adapter, script, row)
@@ -388,7 +388,7 @@ def test_an_approval_failure_keeps_the_sentinel_and_reports_the_divergence(adapt
     """批准失败：占位串口径一个字不许动，读数目击分叉（两枚数同时为正）。"""
     row = fixture_row("chart-01")
     script = {"/api/v1/ask": [("text", {"type": "text", "content": PARK_TEXT}),
-                              ("hitl", {"type": "hitl", "pending": ["chart"]}),
+                              ("hitl", {"type": "hitl", "pending": ["chart"], "approval_id": "park-chart"}),
                               ("done", {"type": "done"})],
               "/api/v1/approve": NO_FRAME}
     payload, _, sidecar, frames = drive(adapter, script, row)
@@ -438,7 +438,7 @@ def test_first_token_at_still_marks_the_first_non_blank_frame(adapter, monkeypat
 def test_the_payload_and_sidecar_contracts_are_untouched(adapter):
     row = fixture_row("approval-05")
     script = {"/api/v1/ask": [("text", {"type": "text", "content": PARK_TEXT}),
-                              ("hitl", {"type": "hitl", "pending": ["chart"]}),
+                              ("hitl", {"type": "hitl", "pending": ["chart"], "approval_id": "park-chart"}),
                               ("done", {"type": "done"})],
               "/api/v1/approve": MULTI_FRAME}
     payload, _, sidecar, frames = drive(adapter, script, row)
@@ -553,7 +553,7 @@ def _corpus(rows):
         text = terminal(row_id)
         if row_id in HITL18:
             scripts[row_id] = ({"/api/v1/ask": [("text", {"type": "text", "content": PARK_TEXT}),
-                                                ("hitl", {"type": "hitl", "pending": ["chart"]}),
+                                                ("hitl", {"type": "hitl", "pending": ["chart"], "approval_id": "park-chart"}),
                                                 ("done", {"type": "done"})],
                                 "/api/v1/approve": cumulative(text)}, text)
         elif row_id in ids[3:8]:

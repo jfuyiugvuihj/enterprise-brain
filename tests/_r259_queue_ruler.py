@@ -273,6 +273,9 @@ def answered_body(**over):
     return row
 
 
+PARKED_APPROVAL_ID = "park-test-report"
+
+
 def parked_body(**over):
     """R254 之后挂起在 HITL 闸前的那一轮：``result`` 是 null，可批准的东西在 ``approval`` 里。"""
     row = {"status": "awaiting_approval", "request_id": "req-1", "result": None,
@@ -285,10 +288,10 @@ def parked_body(**over):
                                   model_calls=1, calls_with_token_readout=1,
                                   calls_missing_token_readout=0,
                                   token_readout_complete=True),
-           "approval": {"session_id": "sess-1", "pending_steps": ["export"],
+           "approval": {"session_id": "sess-1", "approval_id": PARKED_APPROVAL_ID, "pending_steps": ["export"],
                         "labels": ["📋 导出报告"], "notice": PARK_NOTICE,
                         "decide_method": "POST", "decide_path": "/api/v1/approve",
-                        "decide_body": {"session_id": "sess-1", "approved": True},
+                        "decide_body": {"session_id": "sess-1", "approval_id": PARKED_APPROVAL_ID, "approved": True},
                         "decide_note": "批准这一轮才会继续跑", "ledger_status": "awaiting"},
            "terminal_note": ""}
     row.update(over)

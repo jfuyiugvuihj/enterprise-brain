@@ -282,10 +282,11 @@ def record_awaiting(
 
     with _conn() as conn:
         _require_table(conn)
-        _expire_claims(conn, session_id=session_id)
         if approval_id:
             conn.execute("SELECT pg_advisory_xact_lock(hashtextextended(%s, 0))",
                          (f"pending_approval:{session_id}",))
+        _expire_claims(conn, session_id=session_id)
+        if approval_id:
             existing = conn.execute(
                 f"SELECT {_COLUMNS} FROM pending_approvals WHERE approval_id = %s", (approval_id,)
             ).fetchone()

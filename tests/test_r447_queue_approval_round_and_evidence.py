@@ -43,6 +43,7 @@ R123_EXTRA_KEYS = Q.R123_EXTRA_KEYS
 PARK_NOTICE = Q.PARK_NOTICE
 #: 批准端点的真路径（与量具 ``APPROVAL_PATH`` 逐字对判；``chat.router`` 挂在 ``/api/v1`` 上）。
 APPROVAL_PATH = "/api/v1/approve"
+FIRST_APPROVAL_ID = Q.PARKED_APPROVAL_ID
 #: 既有十枚队列 kind（``_r259_queue_ruler`` 只有五枚 + 三枚没读到终局，这里补齐 R259 那一枚）。
 TEN_QUEUE_KINDS = ("queued_polled", "queued_done_no_bytes", Q.PARKED_KIND,
                    "queued_cancelled", "queued_dead", "queued_expired", "queued_failed",
@@ -59,9 +60,11 @@ APPROVE_STREAM = [("step", {"tool": "export", "status": "completed"}),
                   ("sources", {"data": {"sources": APPROVED_ROWS, "hit_count": 2}}),
                   ("done", {"type": "done"})]
 #: 批准之后图又停在下一个闸：那一帧正文就是挂起文案（chat.py 的 hitl_park_text 走 text 道）。
-APPROVE_PARK_AGAIN = [("text", {"content": PARK_NOTICE}),
-                      ("hitl", {"type": "hitl", "pending": ["export"], "labels": ["📋 导出报告"]}),
-                      ("done", {"type": "done"})]
+def approve_park_again(approval_id):
+    return [("text", {"content": PARK_NOTICE}),
+            ("hitl", {"type": "hitl", "pending": ["export"], "labels": ["📋 导出报告"],
+                      "approval_id": approval_id}),
+            ("done", {"type": "done"})]
 
 
 def load_collector():
@@ -142,11 +145,12 @@ def redact_sessions(line):
 
 # ==================== 判据① + ②：批准轮必须走，新 kind 不许混 ====================
 
-def assert_parked_turn_is_approved(module, tmp_path, approves=None, rounds=1):
+def assert_parked_turn_is_approved(module, tmp_path, approves=None, approval_ids=(FIRST_APPROVAL_ID,)):
     """挂起的那一轮：批准到终答并交回评分器（判据①），kind 自成一枚（判据②）。"""
     Q.configure(module, tmp_path, name="r447-approved")
     opener = QueueOpener(ask_events=Q.QUEUED_STREAM, statuses=[Q.parked_body()],
                          approves=list(approves if approves is not None else [APPROVE_STREAM]))
+    rounds = len(approval_ids)
     payload, sidecar, frames = drive(module, opener, {"id": "report-01", "question": "Q3 营收多少？",
                                                       "tier": "报告"})
     record, row = sidecar[0], frames[0]
@@ -173,9 +177,10 @@ def assert_parked_turn_is_approved(module, tmp_path, approves=None, rounds=1):
                                                            "thinking_chars", "tool_calls"}
     asks, approves_calls = opener.only("/api/v1/ask"), opener.only(APPROVAL_PATH)
     assert [call["method"] for call in approves_calls] == ["POST"] * rounds
-    assert approves_calls[0]["payload"] == {"session_id": asks[0]["payload"]["session_id"],
-                                            "approved": True}, (
-        "判据①：批准没按契约走（session_id 不是本题那一枚）")
+    assert [call["payload"] for call in approves_calls] == [
+        {"session_id": asks[0]["payload"]["session_id"], "approval_id": approval_id, "approved": True}
+        for approval_id in approval_ids
+    ]
     assert approves_calls[0]["authorization"] == asks[0]["authorization"] == (
         "Bearer " + Q.TOKEN_VALUE), "判据①：批准换了票 ⇒ 不是「跑分账号批自己挂起的那一轮」"
     assert len(approves_calls) == rounds and not opener.approves, "批准轮数与恢复流对不上"
@@ -201,7 +206,8 @@ def test_a_second_approval_round_is_walked_when_the_resume_stream_parks_again(ad
     """判据①：批准后图又停在下一个闸 ⇒ 再批一轮（上限 EVAL_APPROVAL_ROUNDS），文案仍旧不交回。"""
     assert_parked_turn_is_approved(
         adapter, tmp_path / "twice",
-        approves=[APPROVE_PARK_AGAIN, APPROVE_STREAM], rounds=2)
+        approves=[approve_park_again("park-r447-2"), APPROVE_STREAM],
+        approval_ids=(FIRST_APPROVAL_ID, "park-r447-2"))
 
 
 def test_a_parked_queue_turn_that_cannot_be_approved_is_approval_failed(adapter, tmp_path):
@@ -227,7 +233,7 @@ def test_the_approval_round_exhausting_its_rounds_still_never_delivers_the_notic
     """批到上限还挂着 ⇒ approval_failed，一句文案都不交回（R123 甲案口径分家不分家都一样）。"""
     Q.configure(adapter, tmp_path, name="r447-exhaust")
     opener = QueueOpener(ask_events=Q.QUEUED_STREAM, statuses=[Q.parked_body()],
-                         approves=[APPROVE_PARK_AGAIN] * 3)
+                         approves=[approve_park_again(f"park-r447-{number}") for number in (2, 3, 4)])
     payload, sidecar, _frames = drive(adapter, opener, {"id": "report-03", "question": "Q",
                                                         "tier": "报告"})
     assert sidecar[0]["kind"] == "approval_failed" and sidecar[0]["approval_rounds"] == 3
@@ -300,19 +306,20 @@ def test_a_legacy_row_never_launders_its_placeholder_sources(adapter, tmp_path):
 
 # ==================== 判据① 后半段：legacy 那一路的挂起文案 ====================
 
-def assert_notice_row_goes_to_the_approval_round(module, tmp_path):
-    """点名判据（判据① 后半段）：文案行不是终答，它进批准轮。"""
+def assert_legacy_notice_stops_before_approval(module, tmp_path):
+    """旧挂起文案缺少可批准的确认标识。"""
     Q.configure(module, tmp_path, name="r447-notice")
     opener = QueueOpener(ask_events=Q.QUEUED_STREAM,
-                         statuses=[Q.legacy_row_body(park_notice=True)],
-                         approves=[APPROVE_STREAM])
+                         statuses=[Q.legacy_row_body(park_notice=True)])
     payload, sidecar, frames = drive(module, opener, {"id": "report-05", "question": "Q",
                                                       "tier": "报告"})
     record = sidecar[0]
-    assert PARK_NOTICE not in payload["answer"] and payload["answer"] == APPROVED_TEXT, (
+    assert PARK_NOTICE not in payload["answer"] and payload["answer"] == module.APPROVAL_FAILED_SENTINEL, (
         "判据①：那句 37 字挂起文案又当正文交回评分器了")
-    assert record["kind"] == "queued_approved", (
+    assert record["kind"] == "approval_failed", (
         "判据①：文案行没被认成「还在等人批准」（读成 " + repr(record["kind"]) + "）")
+    assert record["approval_rounds"] == 0 and "no approval_id" in record["approval_error"]
+    assert opener.only(APPROVAL_PATH) == []
     assert record["pre_kind"] == "queued_polled", "停表读数照旧是取回了一份字，别的不许改写"
     assert record["pre_answer_chars"] == len(PARK_NOTICE) and "pre_answer" not in record
     assert frames[0]["queue"]["terminal"]["answer_is_park_notice"] is True
@@ -321,8 +328,8 @@ def assert_notice_row_goes_to_the_approval_round(module, tmp_path):
 
 
 def test_a_legacy_park_notice_row_is_not_scored_as_an_answer(adapter, tmp_path):
-    """result 逐字就是那句文案 ⇒ 「取回了一份字」不等于「取回了一份终答」，进批准轮。"""
-    assert_notice_row_goes_to_the_approval_round(adapter, tmp_path / "notice")
+    """缺确认标识的旧挂起记录只交失败标记。"""
+    assert_legacy_notice_stops_before_approval(adapter, tmp_path / "notice")
 
 
 # ==================== 判据⑤ 戊：dead / done_no_bytes 不许并进挂起族 ====================
@@ -479,7 +486,8 @@ SYNC_STREAMS = {
     "park": {"row": {"id": "report-01", "question": "Q", "tier": "报告"},
              "script": {"/api/v1/ask": [
                  ("text", {"type": "text", "content": PARK_NOTICE}),
-                 ("hitl", {"type": "hitl", "pending": ["export"], "labels": ["📋 导出报告"]}),
+                 ("hitl", {"type": "hitl", "pending": ["export"], "labels": ["📋 导出报告"],
+                           "approval_id": FIRST_APPROVAL_ID}),
                  ("done", {"type": "done"})],
                  APPROVAL_PATH: [
                      ("step", {"type": "step", "name": "export"}),
@@ -503,11 +511,11 @@ class SyncOpener:
 
     def __init__(self, script):
         self.script = script
-        self.calls = []
+        self.requests = {}
 
     def open(self, request, timeout=None):
         path = urlparse(request.full_url).path
-        self.calls.append(path)
+        self.requests[path] = json.loads(request.data) if request.data else None
         if path == "/api/v1/login":
             return Q.FakeResponse(body=json.dumps({"token": Q.TOKEN_VALUE}).encode("utf-8"))
         outcome = self.script.get(path)
@@ -528,6 +536,13 @@ def test_the_sync_lane_still_writes_the_base_revision_bytes(adapter, tmp_path, l
     assert side == case["sidecar"], "判据④：侧车那一行的字节漂了（" + label + "）"
     assert frame == case["frame"], "判据④：帧账那一行的字节漂了（" + label + "）"
     assert payload == case["payload"], "判据④：交回采集器的那一份漂了（" + label + "）"
+    if label == "park":
+        requests = adapter._OPENER.requests
+        assert requests[APPROVAL_PATH] == {
+            "session_id": requests["/api/v1/ask"]["session_id"],
+            "approval_id": FIRST_APPROVAL_ID,
+            "approved": True,
+        }
 
 
 # ==================== 判据⑥：判读件的两格 + 「取不到，不编数」 ====================
@@ -651,7 +666,7 @@ def test_counter_evidence_laundering_the_notice_goes_red_here(tmp_path):
     assert PARK_NOTICE in json.dumps(payload, ensure_ascii=False, default=str), (
         "反证乙是空的：文案没被交出去")
     with pytest.raises(AssertionError) as exc:
-        assert_notice_row_goes_to_the_approval_round(module, tmp_path / "mut-b-check")
+        assert_legacy_notice_stops_before_approval(module, tmp_path / "mut-b-check")
     assert "挂起文案又当正文交回评分器" in str(exc.value), str(exc.value)
 
 
