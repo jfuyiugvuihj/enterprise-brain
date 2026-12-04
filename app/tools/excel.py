@@ -264,9 +264,15 @@ def calendar_dates(values: pd.Series) -> pd.Series:
 
 
 def normalize_calendar_query(query: str) -> str:
-    return re.sub(
-        r"(?<!\d)(\d{4})\s*年\s*(\d{1,2})\s*月(?:\s*(\d{1,2})\s*[日号])?",
+    query = re.sub(
+        r"(?<!\d)(\d{4})\s*年\s*(\d+)\s*月(?:\s*(\d+)\s*[日号])?",
         lambda match: "-".join(part.zfill(2) for part in match.groups() if part is not None),
+        query,
+    )
+    return re.sub(
+        r"(?<![\d/-])((\d{4})[-/](\d{1,2})[-/]\d{1,2})(\s*(?:至|到|~|～)\s*)"
+        r"(?:(\d+)\s*月\s*)?(\d+)\s*[日号]",
+        lambda match: f"{match[1]}{match[4]}{match[2]}-{(match[5] or match[3]).zfill(2)}-{match[6].zfill(2)}",
         query,
     )
 
@@ -340,8 +346,11 @@ def filter_explicit_categories(
     period_pattern = rf"{token}(?:\s*(?:至|到|~|～)\s*{token})?"
     periods = list(re.finditer(period_pattern, query))
     # A malformed date must not make a scoped question an unfiltered calculation.
-    if re.search(r"(?<!\d)\d{4}[-/]\d{1,2}[-/](?!\d{1,2}(?![\d/-]))", query):
+    if re.search(r"(?<!\d)\d{4}[-/](?:\d{3,}|\d{1,2}[-/](?!\d{1,2}(?![\d/-])))", query):
         raise ValueError("日期范围无法确定，请填写有效起止日期。")
+    if any(not match[2] and re.match(r"\s*(?:至|到|~|～)\s*(?=\d|今|昨|本月|下月|次日|$)", query[match.end():])
+           for match in periods):
+        raise ValueError("请填写完整的统计起止日期或一个月份。")
     if len({match.groups() for match in periods}) > 1:
         raise ValueError("包含多段统计期间，请逐项明确口径。")
     if previous_period and not periods:

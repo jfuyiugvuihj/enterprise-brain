@@ -51,6 +51,8 @@ def test_distinct_months_and_range_must_not_be_combined_into_one_answer():
     ("2026-10-01金额合计", 10),
     ("2026年10月1日金额合计", 10),
     ("2026-10-01至2026-10-01金额合计", 10),
+    ("2026年10月1日至2日金额合计", 100),
+    ("2026年10月1日至10月2日金额合计", 100),
     ("2026-10金额合计", 100),
 ])
 def test_requested_calendar_day_includes_late_transactions(question, amount):
@@ -62,6 +64,8 @@ def test_requested_calendar_day_includes_late_transactions(question, amount):
 @pytest.mark.parametrize(("question", "match"), [
     ("2026-10-01金额合计", "明确字段"),
     ("按交易日期统计2026年2月30日金额合计", "有效起止日期"),
+    ("交易日期2026年10月100日金额合计", "有效起止日期"),
+    ("交易日期2026-10-01至10月金额合计", "完整的统计起止日期"),
     ("交易日期2026-10-01或2026-10-02金额合计", "多段统计期间"),
     ("月份2026-10-01金额合计", "月度精度"),
 ])
