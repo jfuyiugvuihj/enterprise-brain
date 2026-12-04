@@ -4,7 +4,7 @@ from langchain_core.messages import HumanMessage
 import pytest
 
 from app.agents.policy_deadlines import expense_date_question, expense_date_reply, expense_deadline_answer
-from app.agents.task_review import turn_clarification
+from app.agents.task_review import policy_deadline_documents, policy_identity, policy_review_text, turn_clarification
 
 
 def test_reimbursement_week_is_not_substituted_with_today():
@@ -57,6 +57,76 @@ def test_ambiguous_clause_or_working_day_calendar_does_not_supply_a_date():
     assert "2026年11月13日" not in expense_deadline_answer(date(2026, 11, 6), [working_days])
     conflict = {**working_days, "version_id": "2"}
     assert "无法确认" in expense_deadline_answer(date(2026, 11, 6), [working_days, conflict])
+
+
+@pytest.mark.parametrize("period,covered", [
+    ("2026-05-30", False), ("2026-06-01", True), ("2026-12-31", True),
+    ("2027-01-01", False), ("2026-07-16", False),
+])
+def test_effective_policy_respects_the_occurrence_window_and_exceptions(period, covered):
+    policy = {
+        "source_name": "差旅制度.txt", "version_id": "2",
+        "excerpt": "差旅制度。生效日：2026-01-01。适用日期：2026-06-01至2026-12-31。"
+                   "2026-07-15至2026-07-17发生的费用除外。\n"
+                   "一、费用发生后47个自然日内提交材料。",
+    }
+    assert bool(policy_identity([policy], period=period)) is covered
+    assert bool(policy_deadline_documents([policy], period)) is covered
+
+
+def test_deadline_uses_actual_effectiveness_when_scope_is_declared_separately():
+    policy = {
+        "source_name": "差旅制度.txt", "version_id": "3",
+        "excerpt": "差旅制度。自2026年6月15日起生效。\n适用日期：2026-06-01至2026-12-31。\n"
+                   "一、费用发生后10个自然日内提交材料。",
+    }
+    assert not policy_deadline_documents([policy], "2026-06-14")
+    assert policy_deadline_documents([policy], "2026-06-15")
+    text = policy_review_text([policy], period="发生日期2026-06-14，提交日期2026-06-18")
+    assert "无法判断" in text and "10个自然日" not in text
+    text = policy_review_text([policy], period="发生日期2026-06-15，提交日期2026-06-18")
+    assert "10个自然日" in text
+
+
+def test_one_review_names_the_distinct_versions_on_each_side_of_the_boundary():
+    policy = {"source_name": "差旅制度.txt"}
+    documents = [
+        {**policy, "version_id": "1", "excerpt": "差旅制度。生效日：2026-01-01。"
+            "适用日期：2026-01-01至2026-05-31。\n一、期限为15个自然日。"},
+        {**policy, "version_id": "2", "excerpt": "差旅制度。生效日：2026-01-01。"
+            "适用日期：2026-06-01至2026-12-31。\n一、期限为47个自然日。"},
+    ]
+    text = policy_review_text(documents, period="2026-05-31至2026-06-01")
+    assert text.index("知识库版本：1") < text.index("15个自然日") < text.index("2026-06-01")
+    assert text.index("2026-06-01") < text.index("知识库版本：2") < text.index("47个自然日")
+    assert {doc["version_id"] for doc in policy_identity(documents, period="2026-05-31至2026-06-01")} == {"1", "2"}
+
+
+def test_policy_declarations_and_deadline_can_be_in_separate_source_fragments():
+    version = {"source_name": "差旅制度.txt", "version_id": "2"}
+    documents = [
+        {**version, "excerpt": "差旅制度。生效日：2026-01-01。"},
+        {**version, "excerpt": "适用日期：2026-06-01至2026-12-31。"},
+        {**version, "excerpt": "一、费用发生后47个自然日内提交材料。"},
+    ]
+    assert not policy_identity(documents, period="2026-05-30")
+    assert not policy_deadline_documents(documents, "2026-05-30")
+    assert policy_identity(documents, period="2026-06")
+    row, = policy_deadline_documents(documents, "2026-06-01")
+    assert row["version_id"] == "2" and "47个自然日" in row["clause"]
+
+
+def test_review_distinguishes_gaps_from_overlapping_versions():
+    version = {"source_name": "差旅制度.txt"}
+    documents = [
+        {**version, "version_id": "1", "excerpt": "差旅制度。适用日期：2026-06-01至2026-06-10。"},
+        {**version, "version_id": "2", "excerpt": "差旅制度。适用日期：2026-06-10至2026-06-20。"},
+    ]
+    for period, notice in [
+        ("2026-06-10", "多个可见制度版本同时覆盖"), ("2026-06-21", "缺少覆盖该期间的有效制度版本"),
+    ]:
+        assert notice in policy_review_text(documents, period=period)
+        assert not policy_identity(documents, period=period)
 
 
 @pytest.mark.parametrize("allowed", [True, False])

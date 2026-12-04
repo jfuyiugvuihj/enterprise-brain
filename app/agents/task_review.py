@@ -4,6 +4,8 @@ from __future__ import annotations
 from datetime import date
 import re
 
+from app.agents.policy_deadlines import exact_date_bounds, policy_occurrence_bounds, policy_occurrence_windows
+
 
 DATE_RANGE = r'\d{4}[-/]\d{1,2}[-/]\d{1,2}\s*(?:至|到|~|～)\s*\d{4}[-/]\d{1,2}[-/]\d{1,2}'
 STATISTIC = r'合计|总额|总计|记录数|平均|均值|中位数|标准差|方差|分位|排序|排名|预算'
@@ -489,84 +491,85 @@ def review_context(question: str, filename: str, previous: dict, dataset: dict,
             "execution_question": question}, documents)
 
 
-def exact_date_bounds(text: str) -> tuple[date, date] | None:
-    """Resolve one explicit day or range, including dates with a shared month."""
-    day = r'(?<!\d)(\d{4})(?:[-/]|年\s*)(\d{1,2})(?:[-/]|月\s*)(\d{1,2})(?:日)?(?!\d)'
-    match = re.search(
-        rf'{day}(?:\s*(?:至|到|~|～)\s*(?:{day}|(\d{{1,2}})日))?', text
-    )
-    if not match or re.search(day, text[match.end():]) or re.match(r'\s*(?:至|到|~|～)\s*\d', text[match.end():]):
-        return None
-    try:
-        start = date(*map(int, match.group(1, 2, 3)))
-        end = (date(*map(int, match.group(4, 5, 6))) if match[4] else
-               start.replace(day=int(match[7])) if match[7] else start)
-        return (start, end) if start <= end else None
-    except ValueError:
-        return None
-
-
 def policy_deadline_documents(documents: list[dict], period: str) -> list[dict]:
     """Find deadline clauses in versions that explicitly cover the occurrence dates."""
     requested = exact_date_bounds(period)
     if requested is None:
         return []
     usable = []
-    for document in documents:
-        parts = re.split(r'[。！？；\n]+', str(document.get('excerpt') or ''))
-        applies = []
-        excludes = []
-        deadlines = []
-        for part in parts:
-            bounds = exact_date_bounds(part)
-            if bounds and re.search(r'不适用|除外|排除', part):
-                excludes.append(bounds)
-            elif bounds and re.search(r'适用(?:于|日期)|费用发生日期自', part):
-                applies.append(bounds)
-            elif bounds and re.search(r'生效日[：:]|(?:自|从).+起(?:生效|施行|执行)', part):
-                applies.append((bounds[0], date.max))
-            if (re.search(r'费用发生后\s*[\d一二三四五六七八九十百两]+\s*个?\s*(?:自然日|工作日|天)\s*(?:以内|内)', part)
-                    and re.search(r'(?:提交|递交|提供).*(?:材料|凭证)|(?:材料|凭证).*(?:提交|递交|提供)', part)
-                    and not re.search(r'退款|补交|例外|除外', part)):
-                deadlines.append(part.strip())
-        bounded = [bounds for bounds in applies if bounds[1] != date.max] or applies
-        if (len(set(deadlines)) == 1
-                and any(lo <= requested[0] <= requested[1] <= hi for lo, hi in bounded)
-                and not any(lo <= requested[1] and hi >= requested[0] for lo, hi in excludes)):
-            usable.append({**document, 'clause': deadlines[0]})
+    for excerpt, items in _policy_documents_by_version(documents).values():
+        windows = policy_occurrence_windows(excerpt)
+        if not any(lo <= requested[0] <= requested[1] <= hi for lo, hi in windows):
+            continue
+        deadlines = {}
+        for item in items:
+            for part in re.split(r'[。！？；\n]+', str(item.get('excerpt') or '')):
+                if (re.search(r'费用发生后\s*[\d一二三四五六七八九十百两]+\s*个?\s*(?:自然日|工作日|天)\s*(?:以内|内)', part)
+                        and re.search(r'(?:提交|递交|提供).*(?:材料|凭证)|(?:材料|凭证).*(?:提交|递交|提供)', part)
+                        and not re.search(r'退款|补交|例外|除外', part)):
+                    deadlines[part.strip()] = item
+        if len(deadlines) == 1:
+            clause, item = next(iter(deadlines.items()))
+            usable.append({**item, 'clause': clause})
     return usable
+
+
+_POLICY_IDENTITY_FIELDS = ("source_name", "version_id", "index_version_id")
+
+
+def _policy_documents_by_version(documents: list[dict]):
+    groups = {}
+    for item in documents:
+        if item.get("source_name"):
+            identity = tuple(str(item.get(field) or "") for field in _POLICY_IDENTITY_FIELDS)
+            groups.setdefault(identity, []).append(item)
+    return {key: ("\n".join(dict.fromkeys(str(item.get("excerpt") or "") for item in items)), items)
+            for key, items in groups.items()}
 
 
 def policy_identity(documents: list[dict], *, period: str = "") -> list[dict]:
     if period:
         documents = _applicable_policy_documents(documents, period)
-    identities = sorted({(str(d.get("source_name") or ""), str(d.get("version_id") or ""),
-        str(d.get("index_version_id") or "")) for d in documents
-        if d.get("source_name")})
-    return [dict(zip(("source_name", "version_id", "index_version_id"), values)) for values in identities]
+    identities = sorted({tuple(str(item.get(field) or "") for field in _POLICY_IDENTITY_FIELDS)
+                         for item in documents if item.get("source_name")})
+    return [dict(zip(_POLICY_IDENTITY_FIELDS, values)) for values in identities]
 
 
 def _applicable_policy_documents(documents: list[dict], period: str) -> list[dict]:
-    from calendar import monthrange
-    usable = []
-    dates = re.findall(r"\d{4}-\d{2}-\d{2}", period)
-    if not dates:
-        for year, month in re.findall(r'(?<!\d)(\d{4})[-/](\d{1,2})(?![\d/-])', period):
-            if 1 <= int(month) <= 12:
-                dates.extend([f'{int(year):04d}-{int(month):02d}-01',
-                    f'{int(year):04d}-{int(month):02d}-{monthrange(int(year),int(month))[1]}'])
-    for item in documents:
-        text = str(item.get("excerpt") or "")
-        if "制度" not in text and "提交期限" not in text:
+    return list({id(item): item for _, _, items, _ in _policy_review_segments(documents, period)
+                 for item in items}.values())
+
+
+def _policy_review_segments(documents: list[dict], period: str):
+    requested = policy_occurrence_bounds(period)
+    if requested is None:
+        return []
+    first, last = (value.toordinal() for value in requested)
+    boundaries = {first, last + 1}
+    windows = []
+    for identity, (excerpt, items) in _policy_documents_by_version(documents).items():
+        if not re.search(r"制度|提交期限|报销", excerpt):
             continue
-        starts = re.search(r"(?:生效日[：:]\s*|费用发生日期自)(\d{4}-\d{2}-\d{2})", text)
-        expires = re.search(r"适用日期[：:]\s*(\d{4}-\d{2}-\d{2})至(\d{4}-\d{2}-\d{2})", text)
-        if not dates or not starts:
-            continue
-        if min(dates) < starts.group(1) or (expires and max(dates) > expires.group(2)):
-            continue
-        usable.append(item)
-    return usable
+        for start, end in policy_occurrence_windows(excerpt):
+            left, right = max(first, start.toordinal()), min(last, end.toordinal())
+            if left <= right:
+                windows.append((left, right, identity, items))
+                boundaries.update((left, right + 1))
+    segments = []
+    boundaries = sorted(boundaries)
+    for start, next_start in zip(boundaries, boundaries[1:]):
+        versions = {identity: items for left, right, identity, items in windows if left <= start <= right}
+        if len(versions) == 1:
+            items, status = next(iter(versions.values())), ""
+        else:
+            items = []
+            status = "多个可见制度版本同时覆盖" if versions else "缺少覆盖该期间的有效制度版本"
+        end = date.fromordinal(next_start - 1)
+        if segments and segments[-1][2:] == (items, status):
+            segments[-1] = (segments[-1][0], end, items, status)
+        else:
+            segments.append((date.fromordinal(start), end, items, status))
+    return segments
 
 
 def policy_question_reviews(documents: list[dict], question: str) -> list[dict]:
@@ -582,22 +585,25 @@ def policy_review_text(documents: list[dict], *, period: str, unit_known: bool =
                        verified_rows: int | None = None) -> str:
     """Quote permitted policy clauses; missing business evidence stays unverified."""
     lines = ["### 制度依据与核查边界"]
-    usable = _applicable_policy_documents(documents, period)
-    # Distinct policies may conflict. Do not select the strictest amount or newest title.
-    sources = {item.get("source_name") for item in usable}
-    if len(sources) != 1:
+    segments = _policy_review_segments(documents, period)
+    if not segments:
         lines.append("未取得唯一且覆盖本次日期范围的制度依据；制度适用性无法判断，请明确制度文件及版本。")
-    else:
-        for item in usable:
-            business_version = re.search(r"版本[：:]\s*([^；;\n。]+)", item["excerpt"])
-            locator = item.get("locator") or {}
-            lines.append(f"依据：《{item['source_name']}》；制度版本：{business_version.group(1) if business_version else '原文未标注'}；"
-                         f"知识库版本：{item.get('version_id') or '未记录'}；定位：片段 {locator.get('chunk_index', '未记录')}。")
-            for clause in item["excerpt"].splitlines():
-                clause = clause.strip()
-                if re.match(r"[一二三四五六七八九十]+[、．.]", clause):
-                    lines.append(f"> {clause}")
-            lines.append("以上为制度原文；审批人金额分档不等于报销额度上限，批准状态不证明已经付款。")
+    for start, end, usable, limitation in segments:
+        if len(segments) > 1:
+            lines.append(f"#### {start.isoformat()} 至 {end.isoformat()}")
+        if limitation:
+            lines.append(f"{limitation}，制度适用性无法判断，请补充或核对对应制度版本。")
+            continue
+        source = usable[0]
+        excerpt = "\n".join(str(item.get("excerpt") or "") for item in usable)
+        business_version = re.search(r"版本[：:]\s*([^；;\n。]+)", excerpt)
+        locations = dict.fromkeys(str((item.get('locator') or {}).get('chunk_index', '未记录')) for item in usable)
+        lines.append(f"依据：《{source['source_name']}》；制度版本：{business_version.group(1) if business_version else '原文未标注'}；"
+                     f"知识库版本：{source.get('version_id') or '未记录'}；定位：片段 {'、'.join(locations)}。")
+        for clause in dict.fromkeys(line.strip() for line in excerpt.splitlines()):
+            if re.match(r"[一二三四五六七八九十]+[、．.]", clause):
+                lines.append(f"> {clause}")
+        lines.append("以上为制度原文；审批人金额分档不等于报销额度上限，批准状态不证明已经付款。")
     verification = ("数据事项请以本轮实际计算结果为准；本节仅列制度依据，不证明数据计算已经成功。"
         if verified_rows is None else "已核验：授权范围与筛选结果为0条；没有记录可核验状态或作分组比较。"
         if verified_rows == 0 else "已核验：本次授权数据中的状态、记录数、分组及合计，详见计算事实。")
