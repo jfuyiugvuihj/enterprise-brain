@@ -530,7 +530,7 @@ def _authorized_dataset_files(
     return permitted, None
 
 
-def _record_dataset_evidence(config, filename: str, df) -> None:
+def _record_dataset_evidence(config, filename: str, df, *, query_input: bool = False) -> None:
     """Attach the real dataset identity behind an analysis result."""
     from app.storage import datasets as dataset_storage
 
@@ -541,7 +541,7 @@ def _record_dataset_evidence(config, filename: str, df) -> None:
     question = str(((config or {}).get("configurable") or {}).get("data_question") or "")
     bag.setdefault("report_facts", []).append(_report_data_facts(
         filename, df, question, version_id=getattr(record, "version_id", ""),
-        sha256=getattr(record, "content_sha256", ""),
+        sha256=getattr(record, "content_sha256", ""), query_input=query_input,
     ))
     record_dataset(
         bag,
@@ -876,6 +876,12 @@ def _answer_query(
         return [metric_answer(result)]
     requested = _require_requested_metric(df, query)
     num_cols = [column for column in num_cols if not requested or column in requested]
+    from app.tools.excel import merged_value_ranges, require_unmerged_values
+
+    if merged_value_ranges(df):
+        named = [column for column in num_cols if str(column) in query]
+        num_cols = [] if _count_only_question(query) else named or num_cols
+        require_unmerged_values(df, num_cols)
     results = []
 
     q_lower = query.lower()
@@ -1930,7 +1936,7 @@ def _analyze_data(query: str, config: RunnableConfig) -> str:
                     df, _ = calculate_metric(df, binding, question or query,
                         dimension=_named_dimension_column(question or query, list(map(str, df.columns))))
                 else:
-                    _require_requested_metric(df, question or query)
+                    _requested_report_columns(df, question or query)
             except ValueError as exc:
                 _fail_calculation(calculation_id, "validation_error")
                 return _denial_text(config, tool="analyze_data", code="validation_error",
@@ -2162,7 +2168,7 @@ def _query_data(query: str, config: RunnableConfig, *, expression: str | None = 
         # A generated expression cannot replace the formula the user selected.
         return _analyze_data(query, config)
     from app.common.rbac import filter_dataframe_rows_with_scope
-    from app.tools.excel import compile_explicit_aggregate, load_excel, safe_query
+    from app.tools.excel import compile_explicit_aggregate, load_excel, require_unmerged_values_named_in, safe_query
     from app.tools.excel import filter_explicit_categories
     context = _tool_context(config)
     if context is None:
@@ -2219,9 +2225,10 @@ def _query_data(query: str, config: RunnableConfig, *, expression: str | None = 
         try:
             df = filter_explicit_categories(df, question or query, category_frame=category_frame,
                                             source_filename=fname)
+            require_unmerged_values_named_in(df, question or query)
         except ValueError as exc:
             _fail_calculation(calculation_id, "validation_error")
-            return f"查询未完成：{exc}"
+            return _denial_text(config, tool="query_data", code="validation_error", head=f"查询未完成：{exc}")
         if df.empty:
             access_error = _require_current_principal(
                 config, tool="query_data", calculation_id=calculation_id
@@ -2240,7 +2247,7 @@ def _query_data(query: str, config: RunnableConfig, *, expression: str | None = 
             else:
                 code = compile_explicit_aggregate(df, question or query) or _llm_pandas_code(df, query)
             res = safe_query(df, code)
-            if res.get('error') is not None and expression is None:
+            if res.get('error') is not None and expression is None and not res.get('ambiguous_excel_merge'):
                 access_error = _require_current_principal(
                     config, tool="query_data", calculation_id=calculation_id
                 )
@@ -2262,6 +2269,9 @@ def _query_data(query: str, config: RunnableConfig, *, expression: str | None = 
         )
         if access_error:
             return access_error
+        if res.get("ambiguous_excel_merge"):
+            _fail_calculation(calculation_id, "validation_error")
+            return _denial_text(config, tool="query_data", code="validation_error", head=f"查询未完成：{res['error']}")
         if res.get("error") is None:
             result = res["result"]
             access_error = _require_current_principal(
@@ -2295,7 +2305,7 @@ def _query_data(query: str, config: RunnableConfig, *, expression: str | None = 
                 # R112 复验第 2 条：整块都没送出去 ⇒ 证据袋什么都不记（模型一条都没读到）。
                 return _empty_pack_text("query", 1, fitted)
             # 同一读法：只有真进 prompt 的那一块，才算模型读过这个数据集。
-            _record_dataset_evidence(config, fname, df)
+            _record_dataset_evidence(config, fname, df, query_input=True)
             return fitted[0]
         _fail_calculation(calculation_id, "validation_error")
     # 三种终态各说各话（R62 判据①②）：查询确实没过 ≠ 无权看到行 ≠ 压根没有行可读。
@@ -2874,7 +2884,7 @@ def _require_requested_metric(df, question: str) -> list[str]:
 
 
 def _calculation_scope(df, question: str) -> dict:
-    facts = _report_data_facts('', df, question)
+    facts = _report_data_facts('', df, question, query_input=not question)
     requested = df.attrs.get('requested_period')
     binding = (df.attrs.get('metric_result') or {}).get('binding')
     return {'period': requested or '未限定期间；数据覆盖' + facts['observed_period'],
@@ -2885,15 +2895,40 @@ def _calculation_scope(df, question: str) -> dict:
                       [{'column': metric['column'], 'unit': metric['unit']} for metric in facts['metrics']])}
 
 
-def _report_data_facts(filename: str, df, question: str, *, version_id: str = "", sha256: str = "") -> dict:
+def _count_only_question(question: str) -> bool:
+    return bool(re.search(r'记录数|记录.*(?:几条|多少条)|几笔', question)
+                and not re.search(r'合计|总计|汇总|平均|均值|总额', question))
+
+
+def _requested_report_columns(df, question: str, *, query_input: bool = False) -> list:
+    from app.insights.alert_evidence import additive_metric
+    from app.tools.excel import merged_value_ranges, require_unmerged_values, require_unmerged_values_named_in
+
+    if df.attrs.get('metric_result'):
+        return []
+    numeric = [column for column in df.select_dtypes(include=['number']).columns if additive_metric(column)]
+    merged = {column for span in merged_value_ranges(df) for column in span["columns"]}
+    if merged and not query_input:
+        require_unmerged_values_named_in(df, question)
+    requested = _require_requested_metric(df, question) if not query_input else []
+    named = [column for column in numeric if str(column) in question]
+    columns = [column for column in (requested or named or numeric) if column in numeric]
+    if merged:
+        if query_input:
+            return [column for column in columns if column not in merged]
+        if _count_only_question(question):
+            return []
+        require_unmerged_values(df, columns)
+    return columns
+
+
+def _report_data_facts(filename: str, df, question: str, *, version_id: str = "", sha256: str = "",
+                       query_input: bool = False) -> dict:
     """Compute report claims directly from the authorized, filtered frame."""
     import pandas as pd
     from app.insights.alert_evidence import additive_metric, metric_unit
     from app.tools.excel import calendar_columns, calendar_dates
-    requested = _require_requested_metric(df, question) if not df.attrs.get('metric_result') else []
-    numeric = [column for column in df.select_dtypes(include=['number']).columns if additive_metric(column)]
-    named = [column for column in numeric if str(column) in question]
-    chosen = [column for column in (requested or named or numeric) if column in numeric]
+    chosen = _requested_report_columns(df, question, query_input=query_input)
     dimension = _named_dimension_column(question, [str(c) for c in df.columns])
     if not dimension:
         # A general report can use a real time column without asking the model
@@ -2993,8 +3028,7 @@ def _verified_data_answer(facts: list[dict], *, question: str = "", include_grou
         parts.append(f"当前授权范围内纳入 **{source['rows']} 条记录**。")
         if not source['rows']:
             parts.append("筛选后没有符合条件的记录。")
-        if (re.search(r'记录数|记录.*(?:几条|多少条)|几笔', question)
-                and not re.search(r'合计|总计|汇总|平均|均值|总额', question)):
+        if _count_only_question(question):
             parts.append(f"筛选：{source['filter'] or '未指定分类筛选'}\n\n期间：{source['period']}\n\n"
                          f"来源：{source['filename']}；工作表：{source['sheet'] or '单表'}；版本：{source['version_id'] or '未登记'}。")
             continue

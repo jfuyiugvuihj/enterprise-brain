@@ -85,6 +85,7 @@ def calculate_metric(df, binding: dict, question: str, *, dimension: str | None 
     import pandas as pd
     from app.agents.task_review import requires_query_calculation, output_constraints
     from app.insights.alert_evidence import metric_unit
+    from app.tools.excel import require_unmerged_values
 
     parsed = _formula_columns(binding["formula"])
     if not parsed:
@@ -111,8 +112,10 @@ def calculate_metric(df, binding: dict, question: str, *, dimension: str | None 
     for field, value in binding.get("filters", {}).items():
         if field not in frame.columns:
             raise ValueError(f"指标筛选字段不存在：{field}")
+        require_unmerged_values(frame, [field])
         frame = frame.loc[frame[field].eq(value)].copy()
         notes.append(f"{field}={value}")
+    require_unmerged_values(frame, [*columns, dimension])
     for field in columns:
         if field != "*" and field not in frame.columns:
             raise ValueError(f"指标公式字段不存在：{field}")

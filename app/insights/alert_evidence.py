@@ -8,7 +8,7 @@ from datetime import datetime, timezone
 import pandas as pd
 
 from app.common.rbac import filter_dataframe_rows_with_scope
-from app.tools.excel import filter_explicit_categories
+from app.tools.excel import filter_explicit_categories, require_unmerged_values
 
 
 def additive_metric(name):
@@ -41,6 +41,7 @@ def _comparison_contributions(selected, previous, metric, group):
 def _comparison(visible, selected, query, filename, metric, group, current):
     try:
         previous = filter_explicit_categories(visible, query, source_filename=filename, previous_period=True)
+        require_unmerged_values(previous, [metric])
     except ValueError as exc:
         return {'status': 'unavailable', 'reason': str(exc)}
     previous_values = previous[metric].dropna()
@@ -72,6 +73,7 @@ def calculate_finding(frame, rule, *, filename, dataset_id, version_id, sha256, 
     if selected.empty:
         raise ValueError('筛选后无记录，无法作阈值判断或确认异常恢复。')
     metric = rule['metric']
+    require_unmerged_values(selected, [metric])
     if not additive_metric(metric):
         raise ValueError('该指标不可直接求和，请改选可加指标或先准备正确聚合后的数据。')
     if metric not in selected or not pd.api.types.is_numeric_dtype(selected[metric]):

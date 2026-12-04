@@ -189,7 +189,10 @@ def filter_dataframe_rows(df, role: str, department: str):
     else:
         reason_code = "department_column_missing"
 
-    scoped = scoped.reset_index(drop=True)
+    from app.tools.excel import MERGED_VALUE_RANGES
+
+    # The worksheet index identifies covered rows even when the anchor is hidden.
+    scoped = scoped.copy() if df.attrs.get(MERGED_VALUE_RANGES) else scoped.reset_index(drop=True)
     scoped.attrs[ROW_SCOPE_ATTR] = _row_scope_info(
         role,
         dept,

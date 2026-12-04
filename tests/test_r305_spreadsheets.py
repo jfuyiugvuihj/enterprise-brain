@@ -472,6 +472,37 @@ def test_merged_cells_are_resolved_from_the_ranges_openpyxl_reports(tmp_path) ->
     assert f"合并单元格1处" in block.anchor()
 
 
+def test_vertical_invoice_amount_is_preserved_once_and_needs_allocation(tmp_path):
+    from app.agents.tools import _report_data_facts
+    from app.common.rbac import filter_dataframe_rows_with_scope
+    from app.tools.excel import filter_explicit_categories, load_excel, safe_query
+
+    path = r305_write_xlsx(tmp_path / "费用.xlsx", [
+        ("明细", [["发生日期", "部门", "发票金额（元）", "数量"],
+                  ["2026-10-01", "财务", 100, 1], ["2026-10-02", "销售", None, 2]], ["C2:C3"]),
+        ("按发票", [["发票编号", "发票金额（元）"], ["001", 100]], []),
+        ("独立发票", [["发票编号", "发票金额（元）"], ["001", 100], ["002", 100]], []),
+    ])
+    original = path.read_bytes()
+    frame = load_excel(str(path))
+    assert frame["发票金额（元）"].dropna().tolist() == [100]
+    for visible in (frame, filter_dataframe_rows_with_scope(frame, role="member", department="销售")[0]):
+        selected = filter_explicit_categories(visible, "2026-10-02发票金额（元）合计")
+        assert len(selected) == 1
+        with pytest.raises(ValueError, match="C2:C3"):
+            _report_data_facts(path.name, selected, "发票金额（元）合计")
+        assert safe_query(selected, 'df["数量"].sum()')["result"] == 2
+        assert "C2:C3" in safe_query(selected, 'df["发票金额（元）"].sum()')["error"]
+    for sheet, expected in [("按发票", 100), ("独立发票", 200)]:
+        separate = load_excel(str(path), query=f'读取「{sheet}」工作表')
+        assert _report_data_facts(path.name, separate, "发票金额（元）合计")["metrics"][0]["sum"] == expected
+    indexed = spreadsheets.load_xlsx(path).blocks[0]
+    assert indexed.rows[0][2].startswith("100")
+    assert "待复核" in indexed.rows[0][2] and "待复核" in indexed.rows[1][2]
+    assert "100" not in indexed.rows[1][2]
+    assert path.read_bytes() == original
+
+
 def test_a_genuinely_blank_cell_is_not_guessed_from_its_neighbour(tmp_path) -> None:
     """判据③禁的第②套渲染，反面就是 `tables._rectangular()` 那一条：None 一律当被覆盖。
 

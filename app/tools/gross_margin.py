@@ -33,6 +33,8 @@ def _calendar_day(value):
 
 
 def _period_rows(frame, amount_column, start_date, end_date):
+    from app.tools.excel import AmbiguousExcelMerge, require_unmerged_values
+
     required = [DATE_COLUMN, PRODUCT_COLUMN, amount_column]
     if missing := [name for name in required if name not in frame]:
         raise GrossMarginInputError(f'请补齐资料中的列「{"、".join(missing)}」。')
@@ -41,13 +43,17 @@ def _period_rows(frame, amount_column, start_date, end_date):
             for name in required + ([REFUND_DATE_COLUMN] if REFUND_DATE_COLUMN in frame else [])):
         raise GrossMarginInputError('资料存在重复列名，请保留唯一的日期列、商品编码和金额列。')
     sales = amount_column == SALES_COLUMN
+    occurred_dates = frame[DATE_COLUMN].map(_calendar_day)
+    if occurred_dates.isna().any():
+        raise GrossMarginInputError('发生日期须为完整日期（例如 2026-11-02），请补齐后核算。')
+    selected = frame.loc[occurred_dates.between(start_date, end_date)]
+    try:
+        require_unmerged_values(selected, [PRODUCT_COLUMN, amount_column, REFUND_DATE_COLUMN])
+    except AmbiguousExcelMerge as exc:
+        raise GrossMarginInputError(str(exc)) from exc
     rows = defaultdict(list)
-    for row in frame.to_dict('records'):
+    for row in selected.to_dict('records'):
         occurred = _calendar_day(row[DATE_COLUMN])
-        if not occurred:
-            raise GrossMarginInputError('发生日期须为完整日期（例如 2026-11-02），请补齐后核算。')
-        if not start_date <= occurred <= end_date:
-            continue
         code = row[PRODUCT_COLUMN]
         if not isinstance(code, str) or not code.strip():
             raise GrossMarginInputError('请把商品编码保存为非空文本，保留开头的零。')

@@ -172,40 +172,85 @@ def read_csv(file_path: str, *, text_columns: tuple[str, ...] = ()) -> pd.DataFr
 
 # ==================== 合并单元格填充 (#6) ====================
 
+MERGED_VALUE_RANGES = "merged_value_ranges"
+
+
+class AmbiguousExcelMerge(ValueError):
+    """A merged numeric value cannot be assigned to a selected detail row."""
+
+
+def excel_merge_can_repeat(header, first_row: int, *, single_column: bool) -> bool:
+    if first_row == 1:
+        return True
+    from app.common.rbac import ROW_CLASSIFICATION_COLUMNS, ROW_DEPARTMENT_COLUMNS
+
+    return single_column and str(header) in (*ROW_CLASSIFICATION_COLUMNS, *ROW_DEPARTMENT_COLUMNS,
+                          "状态", "分类", "类型", "类别", "区域", "门店", "产品", "项目",
+                          "商品编码", "发票编号", "凭证编号", "客户", "供应商")
+
+
+def excel_merge_needs_value_review(value, header) -> bool:
+    if value is None or isinstance(value, bool):
+        return False
+    return (isinstance(value, (int, float)) or bool(re.search(
+        r"金额|费用|成本|收入|利润|销量|数量|总额|单价|占比|预算|净额|税额|余额", str(header)
+    )) or bool(re.fullmatch(r"[-+]?\d[\d,.]*", str(value).strip())))
+
+
+def merged_value_ranges(frame: pd.DataFrame, columns=None) -> list[dict]:
+    ranges = frame.attrs.get(MERGED_VALUE_RANGES, ())
+    if frame.empty or not ranges:
+        return []
+    relevant = set(frame.columns if columns is None else columns)
+    return [span for span in ranges if relevant.intersection(span["columns"])
+            and ((frame.index >= span["start_index"]) & (frame.index <= span["end_index"])).any()]
+
+
+def require_unmerged_values(frame: pd.DataFrame, columns) -> None:
+    if ranges := merged_value_ranges(frame, columns):
+        regions = "、".join(span["range"] for span in ranges[:5])
+        raise AmbiguousExcelMerge(f"工作表「{frame.attrs.get('sheet_name', '')}」的合并数值区域 {regions} 归属待复核。"
+                                  "请按原始业务口径写明每条记录的金额，或提供一项金额一行的工作表后重新计算。")
+
+
+def require_unmerged_values_named_in(frame: pd.DataFrame, question: str) -> None:
+    affected = {column for span in merged_value_ranges(frame) for column in span["columns"]}
+    named = [column for column in affected if any(name and name in question for name in (
+        str(column), re.sub(r'[（(][^）)]+[）)]', '', str(column)).strip(),
+    ))]
+    require_unmerged_values(frame, named)
+
+
 def _fill_merged_cells(file_path: str, sheet_name: str | None = None) -> pd.DataFrame:
-    """
-    检测并填充合并单元格。
-    openpyxl 读取 → 原地展开合并区域的值 → 转为 DataFrame
-    """
+    """Expand headings and known categories, retaining numeric merge provenance."""
     wb = openpyxl.load_workbook(file_path, data_only=True)
-    ws = wb[sheet_name] if sheet_name else wb.worksheets[0]
-
-    merged_ranges = list(ws.merged_cells.ranges)
-    if not merged_ranges:
+    try:
+        ws = wb[sheet_name] if sheet_name else wb.worksheets[0]
+        merges = sorted(ws.merged_cells.ranges, key=lambda item: (item.min_row, item.min_col))
+        if not merges:
+            return None
+        data = [list(row) for row in ws.iter_rows(values_only=True)]
+    finally:
         wb.close()
-        return None  # 无合并单元格，走正常 pandas 读取
-
-    logger.info(f"检测到 {len(merged_ranges)} 个合并单元格区域，自动填充")
-
-    # 转为二维列表
-    data = [[ws.cell(row=r, column=c).value for c in range(1, ws.max_column + 1)]
-            for r in range(1, ws.max_row + 1)]
-
-    # 填充合并单元格：左上角值覆盖整个区域
-    for mr in merged_ranges:
-        val = ws.cell(row=mr.min_row, column=mr.min_col).value
-        for r in range(mr.min_row, mr.max_row + 1):
-            for c in range(mr.min_col, mr.max_col + 1):
-                data[r - 1][c - 1] = val
-
-    wb.close()
 
     if not data or not data[0]:
         return pd.DataFrame()
 
-    columns = data[0]
-    df = pd.DataFrame(data[1:], columns=columns)
-    df.dropna(how="all", inplace=True)
+    ranges = []
+    for merge in merges:
+        first_row, first_col = merge.min_row, merge.min_col
+        value, header = data[first_row - 1][first_col - 1], data[0][first_col - 1]
+        if excel_merge_can_repeat(header, first_row, single_column=first_col == merge.max_col):
+            last_row = 1 if first_row == 1 else merge.max_row
+            for row in data[first_row - 1:last_row]:
+                row[first_col - 1:merge.max_col] = [value] * (merge.max_col - first_col + 1)
+        elif excel_merge_needs_value_review(value, header):
+            ranges.append({"range": merge.coord, "anchor": merge.start_cell.coordinate,
+                           "columns": tuple(data[0][first_col - 1:merge.max_col]),
+                           "start_index": first_row - 2, "end_index": merge.max_row - 2})
+    df = pd.DataFrame(data[1:], columns=data[0])
+    if ranges:
+        df.attrs[MERGED_VALUE_RANGES] = tuple(ranges)
     return df
 
 # ==================== 文件加载 ====================
@@ -262,6 +307,7 @@ def _filter_numeric_conditions(df: pd.DataFrame, query: str):
         if len(candidates) != 1 or re.match(r'[\d.eE]|,\d|[万千亿%％]', tail):
             raise ValueError('数值筛选的字段或数值无法确定，请写明完整列名和数值，未改算全表。')
         column = candidates[0]
+        require_unmerged_values(selected, [column])
         unit = match.group(3) or ''
         declared = re.search(r'[（(]([^）)]+)[）)]', str(column))
         if unit and (not declared or unit != declared.group(1)):
@@ -474,7 +520,8 @@ def load_excel(file_path: str, *, query: str = "", text_columns: tuple[str, ...]
     # 清理：删全空行/列
     df.dropna(how="all", inplace=True)
     df.dropna(axis=1, how="all", inplace=True)
-    df.reset_index(drop=True, inplace=True)
+    if not df.attrs.get(MERGED_VALUE_RANGES):
+        df.reset_index(drop=True, inplace=True)
     df.attrs.update(sheet_name=sheet_name, sheet_names=sheet_names)
 
     return df
@@ -542,6 +589,7 @@ def profile_dataframe(df: pd.DataFrame) -> dict[str, Any]:
         "empty": row_count == 0,
     }
 
+    merged_columns = {column for span in merged_value_ranges(df) for column in span["columns"]}
     cols_info = []
     numeric_names: list[str] = []
     text_names: list[str] = []
@@ -574,7 +622,7 @@ def profile_dataframe(df: pd.DataFrame) -> dict[str, Any]:
             info["unique_values"] = 0
 
         # 数值列
-        elif is_numeric:
+        elif is_numeric and col not in merged_columns:
             info["min"] = _safe_float(series.min())
             info["max"] = _safe_float(series.max())
             info["mean"] = _safe_float(series.mean())
@@ -810,6 +858,36 @@ def compile_explicit_aggregate(df: pd.DataFrame, query: str) -> str | None:
     return expressions.pop() if len(expressions) == 1 else None
 
 
+def _query_input_columns(code: str):
+    """Return explicitly selected columns, or None for a whole-frame expression."""
+    tree = ast.parse(code, mode="eval")
+    references = {node for node in ast.walk(tree) if isinstance(node, ast.Name) and node.id == "df"}
+    columns = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Attribute) and node.attr in {"columns", "index", "shape", "dtypes"}:
+            references.discard(node.value)
+        if isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id == "len":
+            references.difference_update(node.args)
+        if not isinstance(node, ast.Subscript):
+            continue
+        source, column = node.value, node.slice
+        if isinstance(source, ast.Attribute) and source.attr == "loc":
+            if not isinstance(column, ast.Tuple) or len(column.elts) != 2:
+                continue
+            source, column = source.value, column.elts[1]
+        selected = [column]
+        if isinstance(source, ast.Call) and isinstance(source.func, ast.Attribute) and source.func.attr == "groupby":
+            if not source.args:
+                continue
+            selected.extend(source.args)
+            source = source.func.value
+        labels = [label for item in selected for label in (item.elts if isinstance(item, ast.List) else [item])]
+        if source in references and all(isinstance(item, ast.Constant) and isinstance(item.value, str) for item in labels):
+            references.remove(source)
+            columns.update(item.value for item in labels)
+    return None if references else columns
+
+
 def safe_query(df: pd.DataFrame, code: str, max_retries: int = 3) -> dict[str, Any]:
     """Execute a single pandas expression after AST allow-list validation."""
     if not isinstance(code, str) or not code.strip():
@@ -822,6 +900,12 @@ def safe_query(df: pd.DataFrame, code: str, max_retries: int = 3) -> dict[str, A
     last_error = _validate_query_ast(code)
     if last_error:
         return {"error": last_error, "result": None}
+
+    if df.attrs.get(MERGED_VALUE_RANGES):
+        try:
+            require_unmerged_values(df, _query_input_columns(code))
+        except AmbiguousExcelMerge as exc:
+            return {"error": str(exc), "result": None, "ambiguous_excel_merge": True}
 
     local_vars = {"df": df, "pd": pd}
     last_error = None

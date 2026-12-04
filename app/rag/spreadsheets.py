@@ -44,9 +44,8 @@ CSV 实测最长段 450 字（> 448）；修之后同一枚真件 38 段 / 最�
 * **合并单元格**：左上角交回值，其余被覆盖的位置交回 `None` —— 与 pdfplumber 同一枚信号，
   所以 `tables.py` docstring 里"None = 被覆盖"的实测口径对得上。但 openpyxl 还额外给了真话：
   `ws.merged_cells.ranges` 逐项列出区域，于是"被覆盖"与"本来就是空格"分得开。
-  本模块因此**不**走 `tables._rectangular()` 的"None 一律当被覆盖"（那一律会把一个真正的
-  空格按左邻/上一行猜出一个值），而是按 ranges 生成覆盖位图、值取左上角——与
-  `app/tools/excel.py:41` `_fill_merged_cells` 同一条"原地展开"口径。
+  本模块按 ranges 生成覆盖位图，在表头及分类标签沿用左上角。合并数值只记录在原格，并在
+  原格和续格注明合并区域及待复核状态，与 `app/tools/excel.py::_fill_merged_cells` 使用同一判断。
 * `read_only=True` **没有** `merged_cells`（实测 `AttributeError: 'ReadOnlyWorksheet' object
   has no attribute 'merged_cells'`）⇒ 流式读与"认得合并单元格"二选一，本单选后者，
   代价写在下面"上限"一节。
@@ -577,6 +576,8 @@ def _xlsx_grid(worksheet, *, label: str, max_rows: int, max_columns: int) -> _Gr
     左上角落在读取窗口之外的合并区域整块跳过（那部分内容本来就被行顶/列顶截掉了，
     在这里猜出来只会多一行假数据）。
     """
+    from app.tools.excel import excel_merge_can_repeat, excel_merge_needs_value_review
+
     raw: list[list[object]] = []
     truncated = ""
     for position, row in enumerate(worksheet.iter_rows(values_only=True), 1):
@@ -591,13 +592,21 @@ def _xlsx_grid(worksheet, *, label: str, max_rows: int, max_columns: int) -> _Gr
         if top_row > len(flags) or top_column > len(flags[top_row - 1]):
             continue
         top = values[top_row - 1][top_column - 1]
+        header = raw[0][top_column - 1]
+        repeat = excel_merge_can_repeat(header, top_row, single_column=top_column == merge.max_col)
+        review = not repeat and excel_merge_needs_value_review(raw[top_row - 1][top_column - 1], header)
+        if review:
+            values[top_row - 1][top_column - 1] = f"{top}（合并区域 {merge.coord}，归属待复核）"
         for row_index in range(top_row, min(merge.max_row, len(flags)) + 1):
             marks = flags[row_index - 1]
             for column in range(top_column, min(merge.max_col, len(marks)) + 1):
                 if row_index == top_row and column == top_column:
                     continue
                 marks[column - 1] = True
-                values[row_index - 1][column - 1] = top
+                if repeat and (top_row != 1 or row_index == 1):
+                    values[row_index - 1][column - 1] = top
+                elif review:
+                    values[row_index - 1][column - 1] = f"合并续格（{merge.coord}，归属待复核）"
     return _Grid(
         values=values,
         flags=flags,

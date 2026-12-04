@@ -68,6 +68,23 @@ def test_missing_required_currency_column_cannot_be_used():
         calculate_gross_margin(sale(), cost().rename(columns={'销售成本（元）': '销售成本（美元）'}), *DATES)
 
 
+def test_merged_sales_amount_requires_review_only_in_its_period(tmp_path):
+    path = tmp_path / 'sales.xlsx'
+    book = Workbook()
+    sheet = book.active
+    sheet.append(['发生日期', '商品编码', '净销售额（元）'])
+    sheet.append(['2026-11-02', '001', 100])
+    sheet.append(['2026-10-31', '001', 250])
+    sheet.append(['2026-11-01', '001', None])
+    sheet.merge_cells('C3:C4')
+    book.save(path)
+    sales = load_excel(str(path))
+    costs = cost(('2026-11-02', '001', '60'))
+    assert calculate_gross_margin(sales, costs, *DATES)['gross_profit'] == '40.00'
+    with pytest.raises(ValueError, match='C3:C4'):
+        calculate_gross_margin(sales, costs, date(2026, 11, 1), DATES[1])
+
+
 @pytest.mark.parametrize('extension', ['csv', 'xlsx'])
 def test_literal_codes_preserve_zeros_without_changing_scope_columns(tmp_path, extension):
     path = tmp_path / f'sales.{extension}'
