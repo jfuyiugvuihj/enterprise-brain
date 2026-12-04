@@ -167,6 +167,21 @@ def test_rewriting_one_statistic_does_not_remove_its_department_or_threshold():
     assert all(part in second for part in ('2026-04', '平均值', '部门为研发', '金额超过100', '已支付'))
 
 
+@pytest.mark.parametrize("refusal", ["", "别画图。", "别生成柱状图。", "别图表。"])
+def test_chart_dispatch_distinguishes_category_from_an_explicit_refusal(refusal):
+    from langchain_core.messages import AIMessage, HumanMessage
+    from app.agents.orchestrator import route_main
+
+    question = ("2026-11-09至2026-11-15，仅统计状态为已支付的记录，按费用类别汇总金额（元），"
+                "给出合计和记录数，生成费用类别柱状图。不生成报告。" + refusal)
+    state = {"messages": [HumanMessage(content=question), AIMessage(content="")],
+             "data_filename": "费用.csv", "plan": [{"worker": "data"}, {"worker": "chart"}],
+             "worker_results": {"data": "合计2600元"}}
+    routed = route_main(state, {"configurable": {"declared_lane": "analysis"}})
+    dispatched = [step.node for step in routed if hasattr(step, "node")]
+    assert dispatched == ([] if refusal else ["chart"])
+
+
 def test_explicit_mindmap_structure_without_lookup_does_not_run_a_speculative_analysis():
     from langchain_core.messages import AIMessage
     from app.agents.orchestrator import _initial_execution_state, route_main

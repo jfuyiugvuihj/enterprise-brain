@@ -773,7 +773,7 @@ def route_main(state: AgentState, config=None):
     preserving_report = bool((state.get('task_context') or state.get('data_context') or {}).get('report_body'))
     if preserving_report:
         execution_question = '导出PDF报告'
-    from app.agents.task_review import alert_task_question, output_constraints
+    from app.agents.task_review import BIE_OUTPUT_NEGATION, alert_task_question, output_constraints
     execution_question = alert_task_question(execution_question, state.get('data_context') or {})
     raw_intent_text = _intent_text(execution_question)
     intent_text, _ = output_constraints(raw_intent_text)
@@ -905,9 +905,9 @@ def route_main(state: AgentState, config=None):
     enforce_prohibition = not conditional_empty or empty_data
     # A condition in another clause must never disable an absolute refusal.
     prohibited.update(output_constraints(raw_intent_text, empty_data=empty_data)[1])
-    if enforce_prohibition and re.search(r"(?:不|不要|无需|别)(?:再)?(?:画|绘制|生成)(?:柱状|折线|饼)?图|不(?:要|需)?(?:生成)?图表", raw_intent_text):
+    if enforce_prohibition and re.search(rf"(?:不|不要|无需|{BIE_OUTPUT_NEGATION})(?:再)?(?:画|绘制|生成)(?:柱状|折线|饼)?图|不(?:要|需)?(?:生成)?图表", raw_intent_text):
         prohibited.add("chart")
-    if enforce_prohibition and re.search(r"(?:不|不要|无需|别)(?:再)?(?:(?:导出|下载)(?:PDF|pdf)?(?:报告)?|生成(?:PDF|pdf|报告))", raw_intent_text):
+    if enforce_prohibition and re.search(rf"(?:不|不要|无需|{BIE_OUTPUT_NEGATION})(?:再)?(?:(?:导出|下载)(?:PDF|pdf)?(?:报告)?|生成(?:PDF|pdf|报告))", raw_intent_text):
         prohibited.add("export")
     workers = [worker for worker in workers if worker not in prohibited]
     # Embedded multi-question report charts are built from each revalidated result

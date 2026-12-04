@@ -40,11 +40,19 @@ def quoted_receipt_deadline(question: str, filename: str, documents: list[dict])
     return f"依据《{filename}》的原文：\n\n> {next(iter(clauses))}"
 
 
+# A bare 别 needs a clause boundary or a preceding request word. An explicit
+# action can also follow it inline, unless 别 belongs to 类别、级别 or 分别.
+BIE_OUTPUT_NEGATION = (
+    r"(?:(?<!\w)|(?<=[请也并且先暂就都再]))别"
+    r"|(?<![类级分])别(?=(?:再)?(?:生成|制作|导出|下载|画|绘制|查询|检索))"
+)
+
+
 def output_constraints(question: str, *, empty_data: bool = False) -> tuple[str, set[str]]:
     """Remove explicit coordinated refusals from intent, retaining the refused actions."""
     output = r"(?:柱状图|折线图|饼图|图表|图|PDF(?:报告)?|报告|简报)"
     lookup = r"(?:查询|检索)(?:资料|文档|知识库)"
-    pattern = (rf"(?:不要|不必|不需要|不需|无需|无须|别|不)(?:再)?(?:{lookup}\s*(?:或者|以及|或|和|、|及|与)\s*)?(?:生成|制作|导出|下载|画|绘制)?\s*"
+    pattern = (rf"(?:不要|不必|不需要|不需|无需|无须|不|{BIE_OUTPUT_NEGATION})(?:再)?(?:{lookup}\s*(?:或者|以及|或|和|、|及|与)\s*)?(?:生成|制作|导出|下载|画|绘制)?\s*"
                rf"{output}(?:\s*(?:或者|以及|或|和|、|及|与)\s*{output})*")
     prohibited = set()
 
