@@ -8,7 +8,7 @@
  *     三枚计数在三枚不同的格子里（用三枚互不相同的数字证明它们没被合并成一句「共 N 条」）；
  *  ② order=newest_first 原话印出来，回执没交代就说「没交代」，不由界面猜一种；
  *  ③ 「这一发真用上了哪些条件」只认回执 echo 的那一格：表单里有字而回包 filters 为空，
- *     屏上说的就是「没有收到任何过滤条件」—— 界面不替操作员宣称自己筛过；
+ *     屏上说的就是「未使用筛选条件」—— 界面不替操作员宣称自己筛过；
  *  ④ 屏侧一枚空条件都不造：表单空着时那一发的查询参数整枚不存在，「清空条件」是一次真重读。
  *
  * 判据 D：五张失败脸（401 / 403 / 503 / 500 / 形状读不出）分开留名，且失败脸上不画任何计数。
@@ -132,7 +132,7 @@ describe('R505 判据 C · 六枚计数逐格说，一枚都不许合并', () =>
     expect(cellText(html, 'audit-event-count')).toBe('2 条')
     expect(cellText(html, 'audit-events-total')).toBe('9 条')
     expect(cellText(html, 'audit-recorded-total')).toBe('124 条')
-    expect(html).toContain('这一页装不下：按同一枚条件还能筛出更早的事件，它们没在这份清单里')
+    expect(html).toContain('近期窗口内还有符合条件的记录。')
   })
 
   it('上限那一族五格分开说：默认/最多/这次用了/请求里带的/有没有被夹', async () => {
@@ -143,7 +143,7 @@ describe('R505 判据 C · 六枚计数逐格说，一枚都不许合并', () =>
     const plain = await renderWith(report())
     expect(cellText(plain.html, 'audit-requested-limit')).toBe('这一发没带 limit')
     expect(cellText(plain.html, 'audit-clamped')).toBe('没夹')
-    expect(cellText(plain.html, 'audit-truncated')).toBe('这一页就是按这一发条件筛出来的全部事件')
+    expect(cellText(plain.html, 'audit-truncated')).toBe('已显示近期窗口内所有符合条件的记录。')
   })
 
   it('屏上没有第二本账：改回执里的数字，屏面逐格跟着改', async () => {
@@ -165,7 +165,7 @@ describe('R505 判据 C · 六枚计数逐格说，一枚都不许合并', () =>
     const { html } = await renderWith(report())
     expect(http.get).toHaveBeenCalledTimes(1)
     expect(http.get).toHaveBeenCalledWith(AUDIT_EVENTS_PATH, undefined)
-    expect(html).toContain('服务端这一发没有收到任何过滤条件：下面列的是全库最近的那些事件')
+    expect(html).toContain('未使用筛选条件，下方显示近期窗口内的记录。')
   })
 
   it('填了才发，而且只发非空的那几枚（空着的那两格整枚不出现在查询串里）', async () => {
@@ -193,7 +193,7 @@ describe('R505 判据 C · 六枚计数逐格说，一枚都不许合并', () =>
     expect(http.get).toHaveBeenLastCalledWith(AUDIT_EVENTS_PATH, undefined)
     expect(cellText(html, 'audit-event-count')).toBe('1 条')
     expect(cellText(html, 'audit-recorded-total')).toBe('12 条')
-    expect(html).toContain('服务端这一发没有收到任何过滤条件')
+    expect(html).toContain('未使用筛选条件')
   })
 
   it('「这次真用上的条件」只认回执 echo：表单里有字而回包 filters 为空，屏上就说没收到的那句', async () => {
@@ -203,10 +203,10 @@ describe('R505 判据 C · 六枚计数逐格说，一枚都不许合并', () =>
       await bindings.loadIntoView()
     })
     expect(count(html, 'audit-filter-pair')).toBe(0)
-    expect(html).toContain('服务端这一发没有收到任何过滤条件')
+    expect(html).toContain('未使用筛选条件')
     // 操作员打的字不藏（表单里那一格还写着 ghost），但「这一发用上了什么」只按回执 echo 说。
     expect(html).toContain('ghost')
-    expect(cellText(html, 'audit-filters-note')).toContain('没有收到任何过滤条件')
+    expect(cellText(html, 'audit-filters-note')).toContain('未使用筛选条件')
   })
 
   it('回执 echo 了条件就逐枚列出来，那一句话也跟着换口径', async () => {
@@ -240,7 +240,7 @@ describe('R505 判据 C 的另一半 · 三种「空」各自一张脸，谁也�
   it('回执自己打脸（全库有记录却没带条件却交回空清单）：走形状脸，不挑一句听着顺耳的说', async () => {
     const { html } = await renderWith(report({ events: [], event_count: 0, events_total: 0, recorded_total: 12 }))
     expect(html).toContain('data-face="' + AUDIT_FACE_MALFORMED + '"')
-    expect(html).toContain('这两格互相打脸')
+    expect(html).toContain('近期窗口记录数和返回的列表不一致')
     expect(html).not.toContain(AUDIT_EMPTY_FILTERED_DESCRIPTION)
     expect(html).not.toContain(AUDIT_EMPTY_RECORDED_DESCRIPTION)
   })
@@ -312,8 +312,8 @@ describe('R505 交付卫生 · 这一屏不自造第二套真源', () => {
   it('零枚裸 <button>：三枚动作全是 ui 原语，且没有一枚写着运行/执行/写入', () => {
     const source = panelSource()
     expect(countNativeButtons(source)).toBe(0)
-    expect(buttonLabels(source)).toEqual(['重新读取', '查询', '重置筛选'])
-    expect(source).not.toMatch(/label="[^"]*(运行|执行|跑一轮|开始|触发|提交|写入|补记)/)
+    expect(buttonLabels(source)).toEqual(['刷新', '查询', '重置筛选'])
+    for (const label of buttonLabels(source)) expect(label).not.toMatch(/运行|执行|跑一轮|开始|触发|提交|写入|补记/)
     expect(source).not.toMatch(/<form\b/i)
   })
 

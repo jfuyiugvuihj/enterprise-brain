@@ -623,6 +623,11 @@ def record_resource_denials(principal, action: str, denials: list[tuple[str, str
         _record_events([_new_event(principal, action, "denied", resource, reason) for resource, reason in denials])
 
 
+def audit_event_time(event: Mapping[str, Any]) -> datetime | None:
+    """Return the recorded event instant, including legacy timestamp-only rows."""
+    return _parse_iso(event.get("created_at")) or _parse_iso(event.get("timestamp"))
+
+
 def get_audit_events(
     *,
     username: str | None = None,

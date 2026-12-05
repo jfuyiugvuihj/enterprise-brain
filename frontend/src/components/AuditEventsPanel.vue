@@ -7,7 +7,7 @@
 
   🔴 这一屏的判据是 C：不许把截断藏起来。回包把「这一页到底是全部还是头一段」拆成六格交出来，
   屏上逐格印：filters（服务端真正用上的那几枚，空的条件它不留）、event_count（这一页几枚）、
-  events_total（按同一条件共几枚）、recorded_total（全库几枚）、truncated（还有没有没列出来的）、
+  events_total（按同一条件共几枚）、recorded_total（近期窗口几枚）、truncated（还有没有没列出来的）、
   limits（默认与上限与这次实际用的）。order=newest_first 那一句也原话印出来 ——
   「先看最近这些」是服务端交代的事实，不该由界面猜，也不该在页面上悄悄翻成「这就是全部」。
 
@@ -50,8 +50,8 @@ let auditToken = 0
 
 const view = ref(auditBlankView())
 const busy = ref(false)
-/** 三枚过滤条件加一枚上限，逐枚对后端那条出口的四个形参；空着的就是不发。 */
-const form = reactive({ username: '', action: '', outcome: '', limit: '' })
+/** 查询只提交非空筛选条件。 */
+const form = reactive({ username: '', action: '', outcome: '', resource: '', from: '', to: '', limit: '' })
 
 const loading = computed(() => view.value.face === AUDIT_FACE_LOADING)
 const ready = computed(() => view.value.face === AUDIT_FACE_READY)
@@ -91,6 +91,9 @@ function clearFilters() {
   form.username = ''
   form.action = ''
   form.outcome = ''
+  form.resource = ''
+  form.from = ''
+  form.to = ''
   form.limit = ''
   loadIntoView()
 }
@@ -117,16 +120,18 @@ function textOrUnrecorded(value) {
       />
     </header>
 
-    <!-- 过滤条件：四格逐枚对后端那四个形参，空着的那几枚整枚不发。 -->
     <section class="panel-card" data-testid="audit-filters-form">
       <div class="section-head">
         <span class="eyebrow">筛选记录</span>
-        <span class="demo-note">筛选条件按完整字段精确匹配，可留空。</span>
+        <span class="demo-note">资源按完整名称或标识匹配。时间使用浏览器时区。</span>
       </div>
       <div class="audit-filter-grid">
         <UiField v-model="form.username" label="用户名" placeholder="留空则不限" />
         <UiField v-model="form.action" label="操作类型（系统标识）" placeholder="留空则不限" />
         <UiField v-model="form.outcome" label="处理结果（系统标识）" placeholder="留空则不限" />
+        <UiField v-model="form.resource" label="资源" placeholder="留空则不限" />
+        <UiField v-model="form.from" label="开始时间（含）" type="datetime-local" />
+        <UiField v-model="form.to" label="结束时间（不含）" type="datetime-local" />
         <UiField v-model="form.limit" label="最多读几条" type="number" placeholder="留空就用服务端的默认" />
       </div>
       <div class="audit-filter-actions">
@@ -149,7 +154,7 @@ function textOrUnrecorded(value) {
     />
 
     <!--
-      空清单也要把六枚计数摆在屏上（判据 C）：「这一页零条」与「全库零条」是两句话，
+      空清单也要把六枚计数摆在屏上（判据 C）：「这一页零条」与「近期窗口零条」是两句话，
       而它们只有在那三枚计数并排时才分得清 —— 摘掉计数只留一句空态，就是把这件事藏起来。
     -->
     <template v-else>
@@ -161,14 +166,15 @@ function textOrUnrecorded(value) {
         </div>
         <dl class="audit-facts">
           <div><dt>当前页记录数</dt><dd data-testid="audit-event-count">{{ textOrUnrecorded(counts.eventCount) }}</dd></div>
-          <div><dt>匹配记录数</dt><dd data-testid="audit-events-total">{{ textOrUnrecorded(counts.eventsTotal) }}</dd></div>
-          <div><dt>全部记录数</dt><dd data-testid="audit-recorded-total">{{ textOrUnrecorded(counts.recordedTotal) }}</dd></div>
-          <div><dt>是否还有更多记录</dt><dd data-testid="audit-truncated">{{ textOrUnrecorded(counts.truncatedText) }}</dd></div>
+          <div><dt>窗口内匹配数</dt><dd data-testid="audit-events-total">{{ textOrUnrecorded(counts.eventsTotal) }}</dd></div>
+          <div><dt>近期窗口记录数</dt><dd data-testid="audit-recorded-total">{{ textOrUnrecorded(counts.recordedTotal) }}</dd></div>
+          <div><dt>窗口内是否还有更多记录</dt><dd data-testid="audit-truncated">{{ textOrUnrecorded(counts.truncatedText) }}</dd></div>
           <div><dt>实际显示上限</dt><dd>{{ textOrUnrecorded(limits.appliedLimit) }}</dd></div>
           <div><dt>请求的显示上限</dt><dd data-testid="audit-requested-limit">{{ textOrUnrecorded(limits.requestedLimit) }}</dd></div>
           <div><dt>是否达到上限</dt><dd data-testid="audit-clamped">{{ textOrUnrecorded(limits.clampedText) }}</dd></div>
           <div><dt>默认与最多</dt><dd>{{ textOrUnrecorded(limits.defaultLimit) }} / {{ textOrUnrecorded(limits.maxLimit) }}</dd></div>
         </dl>
+        <p class="demo-note" data-testid="audit-window">{{ counts.windowText }}</p>
         <p class="demo-note">
           事件读自{{ textOrUnrecorded(counts.source) }}；查看账号：{{ textOrUnrecorded(counts.requestedBy) }}。
         </p>
@@ -208,6 +214,10 @@ function textOrUnrecorded(value) {
 </template>
 
 <style scoped>
+.panel-shell {
+  grid-template-columns: minmax(0, 1fr);
+}
+
 .audit-filter-grid {
   display: grid;
   gap: 12px;
@@ -231,5 +241,10 @@ function textOrUnrecorded(value) {
   gap: 4px;
   margin: 8px 0 0;
   padding-left: 20px;
+}
+@media (max-width: 600px) {
+  .audit-filter-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
 }
 </style>

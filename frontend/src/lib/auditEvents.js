@@ -7,13 +7,13 @@
  *
  * 🔴 这一屏存在的全部意义是判据 C：不许把截断藏起来。回包把这件事拆成六格交出来，本层逐格转达：
  *   filters（app/api/v1/observability.py:1657-1661 构造，空串那一档后端自己剔掉了）、event_count（app/api/v1/observability.py:1674 这一页几枚）、
- *   events_total（app/api/v1/observability.py:1675 过滤后共几枚）、recorded_total（app/api/v1/observability.py:1676 过滤前全库几枚）、
+ *   events_total（app/api/v1/observability.py:1675 过滤后共几枚）、recorded_total（app/api/v1/observability.py:1676 过滤前近期窗口几枚）、
  *   truncated（app/api/v1/observability.py:1677 这一页装不下剩下的那些）、limits（app/api/v1/observability.py:1679-1685 默认与上限与这次实际用的）。
  *   order = newest_first 是 app/api/v1/observability.py:1678 写死的字面量，屏上原话印出来 —— 「先看最近这些」这件事不该由界面猜。
  *
  * 另两格要紧的：
  *  · 空结果分三种脸，谁都不许冒充谁：过滤条件把每一条都筛掉了（filters 非空、events_total 为 0）、
- *    这台服务一条都没记过（recorded_total 为 0）、这一页没有但更早还有（truncated 为真）。
+ *    近期窗口没有记录（recorded_total 为 0）、窗口内还有匹配记录（truncated 为真）。
  *  · 界面上绝不自己造过滤条件：后端把空串剔了，屏侧就把空串那一格整个不发出去（auditQuery 交回的
  *    params 里不许出现值为空串的键），否则「filters 里写着 username=""」就成了界面撒的谎。
  *
@@ -62,8 +62,8 @@ export const AUDIT_LOADING_TEXT = '正在读这台服务记下的审计事件'
 export const AUDIT_TITLES = {
   [AUDIT_FACE_LOADING]: '正在读审计事件',
   [AUDIT_FACE_READY]: '',
-  [AUDIT_FACE_EMPTY_FILTERED]: '这几枚过滤条件把每一条都筛掉了',
-  [AUDIT_FACE_EMPTY_RECORDED]: '这台服务到今天一条审计事件都没记下',
+  [AUDIT_FACE_EMPTY_FILTERED]: '近期窗口内没有匹配的审计记录',
+  [AUDIT_FACE_EMPTY_RECORDED]: '近期窗口内暂无审计记录',
   [AUDIT_FACE_UNAUTHORIZED]: '审计事件要重新登录才读得到',
   [AUDIT_FACE_DENIED]: '审计事件不向你开放',
   [AUDIT_FACE_STORAGE]: '审计账落不到这台机器上：存储不可用',
@@ -72,12 +72,8 @@ export const AUDIT_TITLES = {
 }
 
 /** 三种「空」各自一张脸：把筛掉了画成没记过，就是审计屏最不能犯的一种谎。 */
-export const AUDIT_EMPTY_FILTERED_DESCRIPTION =
-  '服务端这一发回的事件清单是空的，但它同时告诉我们：过滤条件之前全库是有记录的。'
-  + '也就是说这里说的不是「公司没发生过什么」，而是「按上面那几枚条件没筛中」。'
-export const AUDIT_EMPTY_RECORDED_DESCRIPTION =
-  '服务端说这台进程今天一条审计事件都没记下：这既不是过滤筛掉的，也不是读失败。'
-  + '刚装好的机器上这是一种正常状态，别把它读成「审计功能坏了」，也别把它读成「没人动过系统」。'
+export const AUDIT_EMPTY_FILTERED_DESCRIPTION = '可调整筛选条件后重新查询。结果仅覆盖近期窗口。'
+export const AUDIT_EMPTY_RECORDED_DESCRIPTION = '本次读取的近期窗口中没有可显示的记录。'
 
 export const AUDIT_DENIED_WHERE =
   '这一屏读的出口过的是审计那一项权限，它只登记在管理员与审计人员名下；员工与部门负责人账号打进来'
@@ -130,8 +126,8 @@ export function auditBoolText(value, yes, no) {
 
 // ==================== 过滤条件（判据 C 的第一格） ====================
 
-/** 界面能发出去的四格，逐枚对应 observability.py:1201-1204 那四个形参。 */
-export const AUDIT_FILTER_FIELDS = ['username', 'action', 'outcome']
+/** 与审计接口一致的精确匹配字段。 */
+export const AUDIT_FILTER_FIELDS = ['username', 'action', 'outcome', 'resource']
 
 /**
  * 查询参数构造器：空串与只含空白的格子整枚不发。
@@ -144,6 +140,12 @@ export function auditQuery(form = {}) {
     const raw = form[field]
     const value = typeof raw === 'string' ? raw.trim() : ''
     if (value) params[field] = value
+  }
+  for (const field of ['from', 'to']) {
+    const value = textOf(form[field])
+    if (!value) continue
+    const date = new Date(value)
+    params[field] = Number.isNaN(date.getTime()) ? value : date.toISOString()
   }
   const limit = numberOrNull(form.limit)
   if (limit !== null) params.limit = Math.trunc(limit)
@@ -171,7 +173,7 @@ export function auditFilterPairs(filters) {
 export function auditFiltersNote(filters) {
   return auditFilterPairs(filters).length
     ? '上面这几枚条件就是服务端这一发真正用上的过滤（回执里给的，空的条件后端不会留下）'
-    : '服务端这一发没有收到任何过滤条件：下面列的是全库最近的那些事件'
+    : '未使用筛选条件，下方显示近期窗口内的记录。'
 }
 
 // ==================== 行模型（键名逐枚对 app/common/audit.py:537-562） ====================
@@ -216,7 +218,16 @@ export function auditLimitsView(limits) {
   }
 }
 
-/** 三枚计数 + 那一枚 truncated：判据 C 要求逐格如实，这里一格都不合并。 */
+/** 说明当前收录的近期窗口和记录时间。 */
+function auditWindowText(window) {
+  const maximum = numberOrNull(window?.max_events)
+  if (maximum === null) return '本页查询近期已载入的审计记录。'
+  const earliest = formatStamp(window.earliest_at)
+  const latest = formatStamp(window.latest_at)
+  const capacity = `近期窗口最多包含 ${maximum.toLocaleString("zh-CN")} 条已载入记录。`
+  return earliest && latest ? `${capacity}本次窗口：${earliest} 至 ${latest}（UTC）。` : capacity
+}
+
 export function auditCountsView(report) {
   const source = isRecord(report) ? report : {}
   const truncated = typeof source.truncated === 'boolean' ? source.truncated : null
@@ -225,12 +236,13 @@ export function auditCountsView(report) {
     eventCount: countText(source.event_count, '条'),
     eventsTotal: countText(source.events_total, '条'),
     recordedTotal: countText(source.recorded_total, '条'),
+    windowText: auditWindowText(source.window),
     truncated,
     truncatedText: truncated === null
       ? UNRECORDED
       : (truncated
-        ? '这一页装不下：按同一枚条件还能筛出更早的事件，它们没在这份清单里'
-        : '这一页就是按这一发条件筛出来的全部事件'),
+        ? '近期窗口内还有符合条件的记录。'
+        : '已显示近期窗口内所有符合条件的记录。'),
     order,
     orderText: order === AUDIT_ORDER_NEWEST_FIRST ? AUDIT_ORDER_TEXT : AUDIT_ORDER_UNKNOWN,
     source: textOf(source.source),
@@ -282,19 +294,18 @@ export function auditViewFromResponse(payload) {
     return {
       ...auditBlankView(AUDIT_FACE_MALFORMED),
       title: AUDIT_TITLES[AUDIT_FACE_MALFORMED],
-      description: '回执说全库是有记录的，却又在没带过滤条件的情况下交回一张空清单：'
-        + '这两格互相打脸，屏上不替它挑一种说法，请连同下面那三枚计数一起报给运维。',
+      description: '近期窗口记录数和返回的列表不一致。请重新加载。',
     }
   }
   const face = empty
     ? (filtered && recorded !== null && recorded > 0 ? AUDIT_FACE_EMPTY_FILTERED : AUDIT_FACE_EMPTY_RECORDED)
     : AUDIT_FACE_READY
+  const beforeWindow = empty && source.window?.before_window === true
+  const emptyDescription = face === AUDIT_FACE_EMPTY_FILTERED ? AUDIT_EMPTY_FILTERED_DESCRIPTION : AUDIT_EMPTY_RECORDED_DESCRIPTION
   return {
     face,
-    title: empty ? AUDIT_TITLES[face] : '',
-    description: empty
-      ? (face === AUDIT_FACE_EMPTY_FILTERED ? AUDIT_EMPTY_FILTERED_DESCRIPTION : AUDIT_EMPTY_RECORDED_DESCRIPTION)
-      : '',
+    title: beforeWindow ? '所选时间早于当前窗口' : (empty ? AUDIT_TITLES[face] : ''),
+    description: beforeWindow ? '本页只能查询近期窗口内的审计记录，请调整时间范围。' : (empty ? emptyDescription : ''),
     codeLabel: '',
     rows: rows.map(auditEventRow),
     counts,

@@ -77,7 +77,7 @@ function gitShow(path) {
     throw new Error('读不到真源 ' + REPO_REF + ':' + path + '（git show 失败：' + cause.message + '）。对账不许降级成 skip。')
   }
 }
-const observability = () => gitShow('app/api/v1/observability.py')
+const observability = () => read('../../../../app/api/v1/observability.py')
 const auditModule = () => gitShow('app/common/audit.py')
 
 /** 那条出口自己写出来的响应键（:1223-1239 那一段 return）。 */
@@ -143,8 +143,8 @@ describe('R505 甲 · 对账（读 git show ' + REPO_REF + ':app/**）', () => {
 
   it('那一屏读的每一个顶层键名都真在那条出口的 return 里，一枚不多一枚不少', () => {
     const keys = responseKeys()
-    expect(keys).toEqual(expect.arrayContaining(['requested_by', 'source', 'filters', 'events', 'event_count', 'events_total', 'recorded_total', 'truncated', 'order', 'limits']))
-    for (const key of ['requested_by', 'source', 'filters', 'events', 'event_count', 'events_total', 'recorded_total', 'truncated', 'order', 'limits']) {
+    expect(keys).toEqual(expect.arrayContaining(['requested_by', 'source', 'filters', 'events', 'event_count', 'events_total', 'recorded_total', 'window', 'truncated', 'order', 'limits']))
+    for (const key of ['requested_by', 'source', 'filters', 'events', 'event_count', 'events_total', 'recorded_total', 'window', 'truncated', 'order', 'limits']) {
       expect(keys, '那条出口不交这一格：' + key).toContain(key)
     }
     for (const key of ['default_limit', 'max_limit', 'applied_limit', 'requested_limit', 'clamped']) {
@@ -206,11 +206,13 @@ describe('R505 判据 C 之① · 空条件一枚都不许是界面自己造的'
   })
 
   it('界面能发的过滤格就是那条出口的形参，一枚不许多一枚不许少', () => {
-    const params = /\(\s*request: Request,\s*([\s\S]*?)\)\s*->\s*dict/.exec(handlerBody())
+    const params = /\(\s*request: Request,\s*response: Response,\s*([\s\S]*?)\)\s*->\s*dict/.exec(handlerBody())
     expect(params, '读不到那条出口的形参').toBeTruthy()
     const names = [...params[1].matchAll(/^\s*(\w+):/gm)].map(match => match[1])
-    expect(names).toEqual(['username', 'action', 'outcome', 'limit'])
-    expect(AUDIT_FILTER_FIELDS).toEqual(names.slice(0, 3))
+    expect(names).toEqual(['username', 'action', 'outcome', 'limit', 'resource', 'from_time', 'to_time'])
+    expect(AUDIT_FILTER_FIELDS).toEqual(names.filter(name => !['limit', 'from_time', 'to_time'].includes(name)))
+    expect(params[1]).toContain('Query(alias="from")')
+    expect(params[1]).toContain('Query(alias="to")')
   })
 
   it('limit 那一格：写了才发，只取整数；非数字整枚不发而不是发一枚 NaN', () => {
@@ -233,7 +235,7 @@ describe('R505 判据 C 之① · 空条件一枚都不许是界面自己造的'
     expect(auditFilterPairs([{ key: '', value: 'x' }, 'nope', null])).toEqual([])
     expect(auditFiltersNote([{ key: 'username', value: 'lishan' }])).toContain('真正用上')
     expect(auditFiltersNote({ username: 'lishan' })).toContain('真正用上')
-    expect(auditFiltersNote({})).toContain('没有收到任何过滤条件')
+    expect(auditFiltersNote({})).toContain('未使用筛选条件')
     expect(auditFiltersNote({})).not.toBe(auditFiltersNote({ username: 'x' }))
   })
 
@@ -268,8 +270,8 @@ describe('R505 判据 C 之② · 三枚计数与那枚截断逐格如实，本�
     const yes = auditCountsView({ ...REPORT, truncated: true }).truncatedText
     const no = auditCountsView({ ...REPORT, truncated: false }).truncatedText
     expect(yes).not.toBe(no)
-    expect(yes).toContain('这一页装不下')
-    expect(no).toContain('全部')
+    expect(yes).toContain('近期窗口内还有符合条件的记录')
+    expect(no).toContain('已显示近期窗口内所有符合条件的记录')
   })
 
   it('limits 五格分开说，含「这一发没带 limit」那一句', () => {
@@ -311,7 +313,7 @@ describe('R505 判据 C 之③ · 三种「空」各自一张脸，谁都不许�
   it('回执自己打脸（全库有记录、没带条件却交回空清单）走形状脸，不许被并进前两种空', () => {
     const view = auditViewFromResponse({ ...REPORT, events: [], event_count: 0, recorded_total: 12, filters: {} })
     expect(view.face).toBe(AUDIT_FACE_MALFORMED)
-    expect(view.description).toContain('打脸')
+    expect(view.description).toContain('近期窗口记录数和返回的列表不一致')
   })
 
   it('有事件就是正常脸：标题留空，让账自己说话', () => {

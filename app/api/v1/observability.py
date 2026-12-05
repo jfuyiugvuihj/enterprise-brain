@@ -19,15 +19,16 @@ import os
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Mapping, NoReturn, Sequence
+from typing import Annotated, Any, Mapping, NoReturn, Sequence
 from uuid import uuid4
 
-from fastapi import APIRouter, HTTPException, Request
+from fastapi import APIRouter, HTTPException, Query, Request, Response
 from pydantic import BaseModel
 
 from app.agents.contracts import ErrorEnvelope, Principal
 from app.common import audit as audit_log
 from app.common.authorization import principal_from_request
+from app.common.no_store import NO_STORE_HEADERS
 from app.common.permissions import ACTION_AUDIT, ACTION_VIEW
 from app.common.policy import authorization_decision
 #: 两把尺的出口读数面由判分器自己派生（键名不在这抄第二份清单，见 R438 判据⑨）。
@@ -1893,30 +1894,63 @@ async def read_evaluations(request: Request, limit: int | None = None) -> dict[s
     }
 
 
+def _audit_time_bound(value: str, field: str) -> datetime | None:
+    value = value.strip()
+    if not value:
+        return None
+    try:
+        moment = datetime.fromisoformat(value)
+        if moment.tzinfo is not None:
+            return moment.astimezone(timezone.utc)
+    except (ValueError, OverflowError):
+        pass
+    _fail(422, "validation_error", "Audit timestamps must include a time zone.", details={"field": field})
+
+
 @router.get("/audit/events", responses=_ERROR_RESPONSES)
 async def read_audit_events(
     request: Request,
+    response: Response,
     username: str = "",
     action: str = "",
     outcome: str = "",
     limit: int | None = None,
+    resource: str = "",
+    from_time: Annotated[str, Query(alias="from")] = "",
+    to_time: Annotated[str, Query(alias="to")] = "",
 ) -> dict[str, Any]:
-    """Read the audit trail newest-first; this route never writes an allowed event."""
+    """Read the recent process view newest-first without adding an allowed audit event."""
     principal = _require_action(request, ACTION_AUDIT, "audit/events")
+    response.headers.update(NO_STORE_HEADERS)
+    start = _audit_time_bound(from_time, "from")
+    end = _audit_time_bound(to_time, "to")
+    if start is not None and end is not None and start >= end:
+        _fail(422, "validation_error", "Audit start time must precede end time.", details={"field": "to"})
     applied_limit, limit_clamped = _clamped(
         limit, default=DEFAULT_AUDIT_EVENTS, maximum=MAX_AUDIT_EVENTS
     )
-    filters = {
+    text_filters = {
         key: str(value or "").strip()
-        for key, value in (("username", username), ("action", action), ("outcome", outcome))
+        for key, value in (("username", username), ("action", action), ("outcome", outcome), ("resource", resource))
         if str(value or "").strip()
     }
     events = list(audit_log.get_audit_events() or [])
+    dated_events = [(event, audit_log.audit_event_time(event or {})) for event in events]
+    times = [stamp for _, stamp in dated_events if stamp is not None]
+    earliest = min(times, default=None)
+    latest = max(times, default=None)
     matching = [
         event
-        for event in events
-        if all(str((event or {}).get(key) or "") == value for key, value in filters.items())
+        for event, stamp in dated_events
+        if all(str((event or {}).get(key) or "") == value for key, value in text_filters.items())
+        and (start is None or stamp is not None and stamp >= start)
+        and (end is None or stamp is not None and stamp < end)
     ]
+    filters = {**text_filters}
+    if start is not None:
+        filters["from"] = start.isoformat()
+    if end is not None:
+        filters["to"] = end.isoformat()
     page = list(reversed(matching))[:applied_limit]
     return {
         "requested_by": _principal_summary(principal),
@@ -1926,6 +1960,12 @@ async def read_audit_events(
         "event_count": len(page),
         "events_total": len(matching),
         "recorded_total": len(events),
+        "window": {
+            "max_events": audit_log.MAX_VIEW_EVENTS,
+            "earliest_at": earliest.astimezone(timezone.utc).isoformat() if earliest is not None else None,
+            "latest_at": latest.astimezone(timezone.utc).isoformat() if latest is not None else None,
+            "before_window": earliest is not None and end is not None and end <= earliest,
+        },
         "truncated": len(matching) > len(page),
         "order": "newest_first",
         "limits": {

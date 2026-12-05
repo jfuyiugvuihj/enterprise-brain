@@ -519,6 +519,48 @@ def test_audit_events_are_newest_first_filterable_and_limited(app_client, users,
     assert small["truncated"] is True
 
 
+def test_recent_audit_filters_resource_and_half_open_time_before_page_limit(app_client, users, audit_source):
+    auditor = users("recent-audit-reader", "auditor")
+    audit_source["events"] = [
+        {"event_id": "untimed", "resource": "report/42"},
+        {"event_id": "before", "resource": "report/42", "created_at": "2026-12-04T00:59:59+00:00"},
+        {"event_id": "start", "resource": "report/42", "timestamp": "2026-12-04T01:00:00Z"},
+        {"event_id": "inside", "resource": "report/42", "created_at": "2026-12-04T01:30:00+00:00"},
+        {"event_id": "other", "resource": "report/420", "created_at": "2026-12-04T01:45:00+00:00"},
+        {"event_id": "end", "resource": "report/42", "created_at": "2026-12-04T02:00:00+00:00"},
+    ]
+    response = app_client.get(AUDIT_PATH, headers=_headers(auditor), params={
+        "resource": "report/42", "from": "2026-12-04T09:00:00+08:00",
+        "to": "2026-12-04T10:00:00+08:00", "limit": 1,
+    })
+    assert response.status_code == 200
+    report = response.json()
+    assert [row["event_id"] for row in report["events"]] == ["inside"]
+    assert report["event_count"] == 1 and report["events_total"] == 2
+    assert report["recorded_total"] == 6 and report["truncated"]
+    assert report["filters"]["resource"] == "report/42"
+    assert report["window"] == {
+        "max_events": 20000, "earliest_at": "2026-12-04T00:59:59+00:00",
+        "latest_at": "2026-12-04T02:00:00+00:00", "before_window": False,
+    }
+    older = app_client.get(AUDIT_PATH, headers=_headers(auditor), params={"to": "2026-12-04T00:59:59Z"}).json()
+    assert older["events"] == [] and older["window"]["before_window"] is True
+
+
+def test_recent_audit_rejects_bad_time_bounds_without_expanding_access(app_client, users, audit_source):
+    auditor = users("recent-audit-allowed", "auditor")
+    manager = users("recent-audit-denied", "manager")
+    invalid = {"from": "2026-12-04T01:00:00", "resource": "report/42"}
+    refused = app_client.get(AUDIT_PATH, headers=_headers(manager), params=invalid)
+    assert refused.status_code == 403
+    response = app_client.get(AUDIT_PATH, headers=_headers(auditor), params=invalid)
+    assert response.status_code == 422 and _envelope(response)["code"] == "validation_error"
+    reversed_bounds = app_client.get(AUDIT_PATH, headers=_headers(auditor), params={
+        "from": "2026-12-04T02:00:00Z", "to": "2026-12-04T01:00:00Z",
+    })
+    assert reversed_bounds.status_code == 422
+
+
 # ---------------------------------------------------------------- evaluations
 
 

@@ -1377,6 +1377,13 @@ or removed, and no legacy SSE event changed.
   was not widened - and an anonymous call gets `401 authentication_required` rather than an admin
   fallback. `POST /api/v1/apps` (open-platform registration) is now a route too: admin-only and
   audited.
+- **Audit event queries cover the recent process view.** Auditors and administrators can query
+  `GET /api/v1/audit/events` using exact `username`, `action`, `outcome`, and `resource` matches.
+  Optional ISO 8601 `from` and `to` timestamps must include a UTC offset. The interval includes
+  `from` and excludes `to`. The reply reports the number returned, the number matching within
+  the recent view, and the size of that view. The `window` object reports its record limit and
+  earliest/latest known timestamps. `before_window` indicates that the chosen range ends at or
+  before the earliest known timestamp. Durable records outside this view may still exist.
 - **Answer-cache keys carry a caller scope.** `app/common/cache.py` accepts a `scope` argument
   (`answer_cache_scope(principal, username=...)`) and `/ask` now passes it on both the read and the
   write, so a permission-shaped answer cannot be replayed to a different user. An empty scope keeps
