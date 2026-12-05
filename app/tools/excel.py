@@ -206,6 +206,21 @@ def merged_value_ranges(frame: pd.DataFrame, columns=None) -> list[dict]:
             and ((frame.index >= span["start_index"]) & (frame.index <= span["end_index"])).any()]
 
 
+def merged_values_for_preview(visible: pd.DataFrame, ranges: list[dict], *, rows_limited: bool):
+    """Explain unallocated cells without disclosing hidden rows or their ranges."""
+    if not ranges:
+        return visible, []
+    if not rows_limited:
+        regions = "、".join(span["range"] for span in ranges[:5])
+        suffix = f"等 {len(ranges)} 处" if len(ranges) > 5 else ""
+        return visible, [f"合并续格无独立数值。合并区域 {regions}{suffix} 的数值归属待复核。"]
+    visible = visible.copy()
+    for span in ranges:
+        indexes = visible.index.to_series().between(span["start_index"], span["end_index"])
+        visible.loc[indexes, visible.columns.intersection(span["columns"])] = None
+    return visible, ["合并续格无独立数值。部分数值归属待复核，暂不展示。"]
+
+
 def require_unmerged_values(frame: pd.DataFrame, columns) -> None:
     if ranges := merged_value_ranges(frame, columns):
         regions = "、".join(span["range"] for span in ranges[:5])

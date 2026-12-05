@@ -70,6 +70,7 @@ let metricRequestController = null
 const tableColumns = ref([])
 const tableRows = ref([])
 const tableTruncated = ref(false)
+const tableMergeNotice = shallowRef('')
 const previewOpen = ref(false)
 const previewLoading = ref(false)
 const previewError = ref('')
@@ -151,6 +152,7 @@ function applyDataPreview(data) {
   tableColumns.value = data.columns || []
   tableRows.value = data.rows || []
   tableTruncated.value = Boolean(data.truncated)
+  tableMergeNotice.value = typeof data.merge_notice === 'string' ? data.merge_notice : ''
   rowScope.value = data.row_scope || null
 }
 
@@ -239,6 +241,7 @@ async function selectDataFile(filename) {
   profile.value = null
   tableColumns.value = []
   tableRows.value = []
+  tableMergeNotice.value = ''
   tableTruncated.value = false
   rowScope.value = null
   try {
@@ -307,6 +310,7 @@ function clearTableState() {
   profile.value = null
   tableColumns.value = []
   tableRows.value = []
+  tableMergeNotice.value = ''
   tableTruncated.value = false
   rowScope.value = null
   dataFile.value = ''
@@ -754,6 +758,7 @@ onUnmounted(() => {
       :rows="tableRows"
       :loading="previewLoading"
       :truncated="tableTruncated"
+      :table-notice="tableMergeNotice"
       :error="previewModalError"
       :row-scope="rowScope"
       @close="closeDataPreview"

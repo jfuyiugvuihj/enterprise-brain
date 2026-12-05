@@ -85,6 +85,22 @@ def test_dataframe_preview_contains_rows_columns_and_profile():
     assert result["profile"]["column_count"] == 2
 
 
+def test_table_preview_explains_merged_amounts_without_revealing_restricted_cells():
+    from app.api.v1.data import build_dataframe_preview
+    from app.tools.excel import MERGED_VALUE_RANGES
+
+    table = pd.DataFrame({'金额': [100, None], '明细': ['甲', '乙']})
+    table.attrs[MERGED_VALUE_RANGES] = (
+        {'range': 'A2:A3', 'columns': ('金额',), 'start_index': 0, 'end_index': 1},
+    )
+    full = build_dataframe_preview(table, '费用.xlsx')
+    assert 'A2:A3' in full['merge_notice'] and '待复核' in full['merge_notice']
+    assert [row['金额'] for row in full['rows']] == [100, None]
+    scoped = build_dataframe_preview(table.head(1), '费用.xlsx', rows_limited=True)
+    assert '待复核' in scoped['merge_notice'] and 'A2:A3' not in scoped['merge_notice']
+    assert scoped['rows'] == [{'金额': None, '明细': '甲'}]
+
+
 def test_document_preview_ui_supports_text_and_pdf():
     source = (ROOT / "frontend" / "src" / "components" / "DocumentPreviewModal.vue").read_text(
         encoding="utf-8"

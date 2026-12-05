@@ -20,6 +20,8 @@ from app.tools.excel import (
     accepted_data_file_extensions,
     ensure_data_file_readable,
     load_excel,
+    merged_value_ranges,
+    merged_values_for_preview,
     profile_dataframe,
 )
 from app.tools.chart import bar_chart, line_chart, pie_chart, radar_chart
@@ -356,7 +358,8 @@ def _json_value(value):
     return value
 
 
-def build_dataframe_preview(df: pd.DataFrame, filename: str, limit: int = 100) -> dict:
+def build_dataframe_preview(df: pd.DataFrame, filename: str, limit: int = 100, *, rows_limited: bool = False) -> dict:
+    df, merge_notes = merged_values_for_preview(df, merged_value_ranges(df), rows_limited=rows_limited)
     sample = df.head(limit)
     rows = [
         {str(key): _json_value(value) for key, value in row.items()}
@@ -368,6 +371,7 @@ def build_dataframe_preview(df: pd.DataFrame, filename: str, limit: int = 100) -
         "rows": rows,
         "profile": profile_dataframe(df),
         "truncated": len(df) > limit,
+        **({"merge_notice": " ".join(merge_notes)} if merge_notes else {}),
     }
 
 
@@ -647,7 +651,7 @@ async def preview_data_file(filename: str, request: Request, response: Response)
             record_audit(
                 principal, ACTION_VIEW, "denied", record.dataset_id, ROW_SCOPE_DENIED
             )
-        preview = build_dataframe_preview(scoped_df, record.filename)
+        preview = build_dataframe_preview(scoped_df, record.filename, rows_limited=len(scoped_df) < len(df))
         preview["row_scope"] = row_scope
         # R337: the preview names its owner with the same single reader the catalogue row above uses,
         # over the record already in hand -- no second lookup, no second permission chain.

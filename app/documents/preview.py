@@ -30,7 +30,7 @@ def build_document_preview(
     if extension in {'.csv', '.xlsx'} and principal is not None:
         import pandas as pd
         from app.common.rbac import filter_dataframe_rows_with_scope
-        from app.tools.excel import load_excel, merged_value_ranges, merged_worksheet_frame
+        from app.tools.excel import load_excel, merged_value_ranges, merged_values_for_preview, merged_worksheet_frame
         from app.api.v1.data import _row_scope_status
 
         if extension == '.xlsx':
@@ -55,13 +55,7 @@ def build_document_preview(
                 spans = merged_value_ranges(merged.loc[merged.index.intersection(visible.index)])
                 if len(visible) == len(frame):
                     visible = merged.loc[visible.index]
-                    notes += [f'合并续格无独立数值。合并区域 {span["range"]} 的数值归属待复核。' for span in spans]
-                elif spans:
-                    visible = visible.copy()
-                    for span in spans:
-                        indexes = visible.index.to_series().between(span['start_index'], span['end_index'])
-                        visible.loc[indexes, visible.columns.intersection(span['columns'])] = None
-                    notes.append('合并续格无独立数值。部分数值归属待复核，暂不展示。')
+                visible, notes = merged_values_for_preview(visible, spans, rows_limited=len(visible) < len(frame))
             pieces.append('\n'.join(['工作表：' + name, visible.to_csv(index=False), *notes]))
         text = '\n\n'.join(pieces)
         return {'filename': display_name, 'kind': 'text', 'text': text[:max_chars],

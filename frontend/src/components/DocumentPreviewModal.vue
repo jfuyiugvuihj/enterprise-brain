@@ -488,6 +488,10 @@ const props = defineProps({
     default: ''
   },
   truncated: Boolean,
+  tableNotice: {
+    type: String,
+    default: ''
+  },
   // R191：后端 preview.row_scope 的原样载荷（rows_in / rows_visible / code / reason_code）。
   // 缺席（null）= 这一份响应没有行级判定可说，弹窗照旧一个字都不插。
   rowScope: {
@@ -694,6 +698,7 @@ onMounted(() => {
                 <span>{{ rows.length }} 行预览{{ rowScopeSuffix }}</span>
                 <span v-if="truncated">仅显示前 100 行</span>
               </div>
+              <p v-if="tableNotice" class="table-notice" role="status">{{ tableNotice }}</p>
               <div v-if="!rows.length" class="preview-state">暂无数据</div>
               <div v-else class="table-scroll">
                 <table>
@@ -961,6 +966,12 @@ onMounted(() => {
   overflow: auto;
   border: 1px solid color-mix(in srgb, var(--legacy-steel) 16%, transparent);
   background: var(--legacy-night-4);
+}
+
+.table-notice {
+  margin: 0 0 10px;
+  color: var(--legacy-ink-steel);
+  font-size: 13px;
 }
 
 table {
