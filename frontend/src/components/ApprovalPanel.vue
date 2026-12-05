@@ -245,11 +245,12 @@ watch(() => props.mode, mode => { if (mode === 'selfcheck') submitCheck() })
           <label><span>费用类型</span><input v-model="form.expense_type" /></label>
           <label><span>费用发生日期</span><input v-model="form.expense_date" type="date" /></label>
         </div>
-        <fieldset class="form-grid">
+        <fieldset class="material-checklist">
           <legend>已备齐的通用材料</legend>
           <p>具体材料要求请查看适用制度。</p>
           <label v-for="(label, key) in expenseMaterials" :key="key">
-            <span><input v-model="form.materials" type="checkbox" :value="key" /> {{ label }}</span>
+            <input v-model="form.materials" type="checkbox" :value="key" />
+            <span>{{ label }}</span>
           </label>
         </fieldset>
         <p class="source-hint" data-testid="approval-standard-source-hint">
@@ -353,6 +354,38 @@ label {
   gap: 6px;
   color: var(--muted);
   font-size: 12px;
+}
+
+.material-checklist {
+  margin: var(--s-3) 0 0;
+  min-inline-size: 0;
+  padding: var(--s-2);
+}
+
+.material-checklist p {
+  margin: 0;
+  font-size: var(--t-xs);
+}
+
+.material-checklist label {
+  display: flex;
+  align-items: center;
+  min-height: 44px;
+  cursor: pointer;
+}
+
+.material-checklist input[type='checkbox'] {
+  flex: none;
+  width: 18px;
+  height: 18px;
+  min-height: 0;
+  margin: 0;
+  padding: 0;
+}
+
+.material-checklist input[type='checkbox']:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 3px;
 }
 
 .source-hint,
