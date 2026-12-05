@@ -875,16 +875,19 @@ export function backendSessionMessages(payload) {
       ? message.steps.find(step => step?.type === 'queue_receipt' && textOf(step.request_id)) : null
     if (!receipt) return [message]
     const requestId = textOf(receipt.request_id)
+    const mid = `backend-queue-${requestId}`
     const next = messages[index + 1]
     if (next?.role === 'assistant') {
       const isApprovalNotice = /^本轮在「.+」前等待你确认，确认后才会执行，目前尚未产出回答内容。$/.test(next.content)
       if (isApprovalNotice && !next.answer_withheld && messages[index + 2]?.role !== 'assistant') {
-        messages[index + 1] = { ...next, content: '', queue: { requestId, status: 'awaiting_approval' } }
+        turnIds = true
+        messages[index + 1] = { ...next, content: '', requestId: next.requestId || requestId, mid,
+          queue: { requestId, status: 'awaiting_approval' } }
       }
       return [message]
     }
-    return [message, { role: 'assistant', content: '', steps: [],
-      mid: `backend-queue-${requestId}`,
+    turnIds = true
+    return [message, { role: 'assistant', content: '', steps: [], requestId, mid,
       queue: { requestId, status: 'queued' } }]
   })
   return { ok: true, messages: restored, turnIds }

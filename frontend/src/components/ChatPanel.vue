@@ -435,16 +435,16 @@ function deepOpening() {
 const deepLink = ref(deepOpening())
 
 /** 本地定不下来时才发那一枪；结论回来后换掉 'reading'，再滚到点中的那一行。 */
-function applyDeepLink() {
+async function applyDeepLink() {
   deepLink.value = deepOpening()
   const opening = deepLink.value
-  if (opening && opening.state === 'reading') {
-    return resolveDeepLinkWith(deepDeps).then(result => {
-      deepLink.value = result
-      return revealDeepTurn(result)
-    })
+  const result = opening?.state === 'reading' ? await resolveDeepLinkWith(deepDeps) : opening
+  deepLink.value = result
+  if ((result?.state === 'session' || result?.state === 'turn')
+    && result.session === activeId.value && result.session === deepLinkFromQuery(route?.query)?.session) {
+    restoreQueuedTurns({ refresh: true })
   }
-  return revealDeepTurn(opening)
+  return revealDeepTurn(result)
 }
 
 const deepFace = computed(() => {

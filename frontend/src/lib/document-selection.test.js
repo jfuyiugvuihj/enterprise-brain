@@ -9,11 +9,14 @@ describe('selected document scope', () => {
     expect(pending).toHaveLength(2)
     expect(pending[1]).toMatchObject({ role: 'assistant', content: '', queue: { requestId: 'queued-task' } })
     const notice = { role: 'assistant', content: '本轮在「📋 导出报告」前等待你确认，确认后才会执行，目前尚未产出回答内容。' }
-    const restored = backendSessionMessages({ messages: [question, notice] }).messages
-    expect(restored).toHaveLength(2)
-    expect(restored[1]).toMatchObject({
-      role: 'assistant', content: '', queue: { requestId: 'queued-task', status: 'awaiting_approval' },
+    const restored = backendSessionMessages({ messages: [question, notice] })
+    expect(restored.turnIds).toBe(true)
+    expect(restored.messages).toHaveLength(2)
+    expect(restored.messages[1]).toMatchObject({
+      role: 'assistant', content: '', requestId: 'queued-task', mid: 'backend-queue-queued-task',
+      queue: { requestId: 'queued-task', status: 'awaiting_approval' },
     })
+    expect(backendSessionMessages({ messages: [notice] }).turnIds).toBe(false)
     const completed = backendSessionMessages({
       messages: [question, notice, { role: 'assistant', content: '实际结果' }],
     }).messages
