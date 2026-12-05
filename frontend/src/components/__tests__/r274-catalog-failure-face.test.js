@@ -170,7 +170,8 @@ describe('R274③ · 源码形状：失败就地归脸，不冒泡', () => {
     const s = panelSource()
     expect(s).toMatch(/async function loadDocumentRows\(\) \{[\s\S]*?api\.get\('\/documents\/catalog'\)[\s\S]*?\} catch \(err\) \{[\s\S]*?documentsFailure\.value = documentsFailureView\(err\)/)
     expect(s).toMatch(/async function loadOverviewCards\(\) \{\s*\n\s*await loadDocumentRows\(\)/)
-    expect(s).toMatch(/v-if="documentsFailure"[\s\S]*?v-else-if="documents\.length"/)
+    expect(s).toMatch(/v-else-if="documentsFailure"/)
+    expect(s).toMatch(/v-else-if="!documentsFailure && !documentsLoading"/)
     // 权限判定仍然只有两处：这一格的脸归在 lib，面板里不许再长第三处。
     expect(s.match(/isPermissionDenied\(err\)/g)).toHaveLength(2)
   })

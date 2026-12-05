@@ -49,6 +49,7 @@ const metricContext = ref(null)
 const metricEvidence = ref(null)
 const metricQueried = ref(false)
 const documents = ref([])
+const documentsLoading = ref(false)
 // R274（X-6）：文档目录那一发只归这一格的脸。它和整屏的 error 是两个变量——
 // 改前它冒到 loadDashboard 的 catch，于是「最新文档没读到」会把四个数字和异常卡一起拖走。
 const documentsFailure = ref(null)
@@ -66,7 +67,6 @@ let trendToken = 0
 const RISK_ROW_LIMIT = 4
 const RISK_DENIED_TITLE = '这个账号看不到告警账本'
 const RISK_FAILED_TITLE = '异常与风险没加载出来'
-const RISK_ROWS_NOTE = '显示最近 4 条。更多记录见「异常提醒」。'
 const EVIDENCE_HINT_IDLE = '输入一个指标词，看它的口径由谁登记、有没有和制度文件核对过。'
 const EVIDENCE_HINT_NO_MATCH = '这个问题没有匹配到已登记的指标口径，所以这里没有出处可显示。'
 
@@ -85,8 +85,8 @@ const trendLoading = computed(() => trendView.value.face === TREND_FACE_LOADING)
 // 卡头那一句跟着真实状态走：取到了就说服务端回的那几期，没取到就只说这一格要什么数，
 // 不替服务端预支一个窗口长度。
 const trendHeadNote = computed(() => (trendReal.value
-  ? `${trendView.value.windowLabel}的新增条目数，不是金额`
-  : '按期间汇总的新增条目数，不是金额'))
+  ? `${trendView.value.windowLabel}按可见范围统计新增条目数`
+  : '按月或周统计可见范围内的新增条目数'))
 // R14-A1：标签、数值、副文案与口径提示全部来自聚合响应，这里只补图标、配色与点击落点。
 // 原先每张卡还自带一条画死的迷你折线与柱状装饰：那不是数据，是假的趋势暗示，一并删掉。
 const tileLooks = {
@@ -169,7 +169,7 @@ const evidenceSourceText = computed(() => {
 const evidenceHintText = computed(() => (metricQueried.value ? EVIDENCE_HINT_NO_MATCH : EVIDENCE_HINT_IDLE))
 
 function documentName(item) {
-  return typeof item === 'string' ? item : item.filename
+  return typeof item === 'string' ? item : item?.filename
 }
 
 async function loadDashboard() {
@@ -212,13 +212,26 @@ async function loadOverviewCards() {
  * 🚫 这一格不许因为「反正列表空着也是空着」回落成空态：读不到与没有是两句话。
  */
 async function loadDocumentRows() {
+  documentsLoading.value = true
   documentsFailure.value = null
   try {
     const docsResponse = await api.get('/documents/catalog')
-    documents.value = docsResponse.data.documents || []
+    const rows = docsResponse?.data?.documents
+    const readable = Array.isArray(rows) ? rows.filter(item => textOf(documentName(item))) : []
+    documents.value = readable
+    if (!Array.isArray(rows) || readable.length !== rows.length) {
+      const failure = documentsFailureView()
+      documentsFailure.value = {
+        ...failure,
+        title: readable.length ? '部分最近文档未能显示' : failure.title,
+        description: readable.length ? '部分记录缺少文件名。请重新加载。' : '文档目录数据不完整，请重新加载。',
+      }
+    }
   } catch (err) {
     documents.value = []
     documentsFailure.value = documentsFailureView(err)
+  } finally {
+    documentsLoading.value = false
   }
 }
 
@@ -365,7 +378,7 @@ onMounted(async () => {
         <article class="reference-card trend-card" data-testid="dashboard-trend-card">
           <header class="reference-card-head">
             <div>
-              <h2>数据趋势</h2>
+              <h2 id="dashboard-trend-title">资料与告警趋势</h2>
               <p>{{ trendHeadNote }}</p>
             </div>
             <UiButton size="sm" variant="ghost" label="去上传数据 ›" @click="emit('goto', 'data')" />
@@ -407,7 +420,7 @@ onMounted(async () => {
           </div>
           <p v-else-if="!trendReal" class="demo-note" data-testid="dashboard-trend-empty">{{ trendView.text }}</p>
           <div v-else class="trend-body" data-testid="dashboard-trend-ready">
-            <div class="trend-scroll">
+            <div class="trend-scroll" role="region" aria-labelledby="dashboard-trend-title" tabindex="0">
               <table class="trend-table" data-testid="dashboard-trend-table">
                 <caption class="trend-caption">
                   新增数量 · {{ trendView.windowLabel }} · 时区 {{ trendView.timeZone }}
@@ -488,7 +501,7 @@ onMounted(async () => {
               <span class="risk-copy"><strong>{{ item.message }}</strong></span>
               <span class="risk-time">{{ item.createdAt }}</span>
             </UiButton>
-            <p class="demo-note">{{ RISK_ROWS_NOTE }}</p>
+            <p class="demo-note">显示最近 {{ alertRows.length }} 条。更多记录见「异常提醒」。</p>
           </div>
           <UiEmptyState v-else title="当前没有异常线索" :description="ALERTS_EMPTY_DESCRIPTION" dense />
         </article>
@@ -507,8 +520,9 @@ onMounted(async () => {
               @click="emit('goto', 'docs')"
             />
           </header>
+          <UiLoadingState v-if="documentsLoading" label="正在加载最近文档…" size="sm" dense />
           <UiErrorState
-            v-if="documentsFailure"
+            v-else-if="documentsFailure"
             :title="documentsFailure.title"
             :description="documentsFailure.description"
             :retryable="!documentsFailure.denied"
@@ -516,7 +530,7 @@ onMounted(async () => {
             dense
             @retry="loadDocumentRows"
           />
-          <div v-else-if="documents.length" class="reference-list">
+          <div v-if="documents.length" class="reference-list">
             <UiButton
               v-for="item in documents.slice(0, 3)"
               :key="documentName(item)"
@@ -536,7 +550,7 @@ onMounted(async () => {
               <span class="chip" data-testid="dashboard-doc-parse">{{ parseStatusText(item) }}</span>
             </UiButton>
           </div>
-          <UiEmptyState v-else title="上传制度或业务文档后显示在这里" dense />
+          <UiEmptyState v-else-if="!documentsFailure && !documentsLoading" title="上传制度或业务文档后显示在这里" dense />
         </article>
 
         <article class="reference-card list-card evidence-card">
@@ -702,5 +716,30 @@ onMounted(async () => {
 .reference-card-head .ui-button[data-testid^="dashboard-goto"]:focus-visible {
   outline: 2px solid var(--cyan);
   outline-offset: 3px;
+}
+@media (max-width: 760px) {
+  .trend-scroll {
+    overflow: auto;
+  }
+
+  .trend-table th:first-child {
+    position: sticky;
+    left: 0;
+    background: var(--surface-1);
+  }
+
+  .risk-item {
+    grid-template-columns: 24px minmax(0, 1fr);
+  }
+
+  .risk-time {
+    grid-column: 2;
+  }
+
+  .risk-copy strong,
+  .reference-list-row strong {
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
 }
 </style>
