@@ -185,7 +185,7 @@ def excel_merge_can_repeat(header, first_row: int, *, single_column: bool) -> bo
     from app.common.rbac import ROW_CLASSIFICATION_COLUMNS, ROW_DEPARTMENT_COLUMNS
 
     return single_column and str(header) in (*ROW_CLASSIFICATION_COLUMNS, *ROW_DEPARTMENT_COLUMNS,
-                          "状态", "分类", "类型", "类别", "区域", "门店", "产品", "项目",
+                          "状态", "分类", "类型", "类别", "费用类别", "区域", "门店", "产品", "项目",
                           "商品编码", "发票编号", "凭证编号", "客户", "供应商")
 
 

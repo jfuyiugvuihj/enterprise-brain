@@ -478,14 +478,16 @@ def test_vertical_invoice_amount_is_preserved_once_and_needs_allocation(tmp_path
     from app.tools.excel import filter_explicit_categories, load_excel, safe_query
 
     path = r305_write_xlsx(tmp_path / "费用.xlsx", [
-        ("明细", [["发生日期", "部门", "发票金额（元）", "数量"],
-                  ["2026-10-01", "财务", 100, 1], ["2026-10-02", "销售", None, 2]], ["C2:C3"]),
+        ("明细", [["发生日期", "部门", "发票金额（元）", "数量", "费用类别"],
+                  ["2026-10-01", "财务", 100, 1, "差旅"], ["2026-10-02", "销售", None, 2, None]], ["C2:C3", "E2:E3"]),
         ("按发票", [["发票编号", "发票金额（元）"], ["001", 100]], []),
         ("独立发票", [["发票编号", "发票金额（元）"], ["001", 100], ["002", 100]], []),
     ])
     original = path.read_bytes()
     frame = load_excel(str(path))
     assert frame["发票金额（元）"].dropna().tolist() == [100]
+    assert frame["费用类别"].tolist() == ["差旅", "差旅"]
+    assert [row[-1] for row in spreadsheets.load_xlsx(path).blocks[0].rows] == ["差旅", "差旅"]
     for visible in (frame, filter_dataframe_rows_with_scope(frame, role="member", department="销售")[0]):
         selected = filter_explicit_categories(visible, "2026-10-02发票金额（元）合计")
         assert len(selected) == 1
