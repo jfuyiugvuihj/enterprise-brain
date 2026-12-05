@@ -63,6 +63,7 @@ const toast = shallowRef(null)
 // 这枚 import 刻意落在 27 行之后：App.vue:27 是在册坐标（r420 L-6 现读对账钉着它），本单不许
 // 把它顶下去；<script setup> 的 import 由编译器提到模块顶层，位置不改变语义。
 import { fetchRuntimeHealth, modelState, modelStatusText, runtimeFaces } from './lib/health.js'
+import { userRoleLabel } from './lib/users'
 
 const BANNER_NO_READING = '暂未获取服务状态'
 const BANNER_NO_READING_NEXT = '若持续出现，请联系管理员。'
@@ -94,7 +95,7 @@ const activeMeta = computed(() => route.meta || {})
 // （feed-tabs.js 的 needsUserRole 那一列）决定，这里只认屏名，不认面板，也不写 'docs' 字面量。
 // 其余屏不该收到多余属性。
 const screenProps = computed(() => (route.name === FEED_SCREEN ? { userRole: userRole.value } : {}))
-const roleLabel = computed(() => userRole.value === 'admin' ? '管理员' : '普通用户')
+const roleLabel = computed(() => userRoleLabel(userRole.value))
 
 /**
  * R278 · G16 · 顶栏不留死控件（改造前：两枚 button 挂着但没有 @click，按下去什么都不发生）

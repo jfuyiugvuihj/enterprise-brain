@@ -1,5 +1,6 @@
 <script setup>
 import { computed, onMounted, ref } from 'vue'
+import { useRouter } from 'vue-router'
 import { api } from '../lib/api'
 import {
   canReadAlerts,
@@ -29,6 +30,12 @@ import { UiButton, UiEmptyState, UiErrorState, UiLoadingState, UiSelect } from '
 //       那几期真的零新增就摆一串服务端说出来的 0 —— 三张脸谁也不许顶替谁，也不画假线。
 //   三、「异常与风险」读服务端告警账本，行本身不做二次加工，也不按等级自己造优先级。
 const emit = defineEmits(['goto'])
+const router = useRouter()
+
+function openRecentAlert(alert) {
+  if (!alert.addressable) return emit('goto', 'insights')
+  return router.push({ name: 'insights', query: { alert: alert.id } })
+}
 const loading = ref(true)
 const error = ref('')
 const errorTitle = ref('')
@@ -491,7 +498,7 @@ onMounted(async () => {
               variant="secondary"
               class="risk-item"
               data-testid="dashboard-risk-row"
-              @click="emit('goto', 'insights')"
+              @click="openRecentAlert(item)"
             >
               <span class="risk-icon">
                 <svg viewBox="0 0 24 24" aria-hidden="true">
