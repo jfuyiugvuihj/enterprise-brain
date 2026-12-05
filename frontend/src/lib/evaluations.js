@@ -68,9 +68,7 @@ export const EVAL_TITLES = {
   [EVAL_FACE_FAILED]: '评测报告没读回来',
 }
 export const EVAL_EMPTY_DESCRIPTION =
-  '这一屏只按服务端这一发的回执说话：它回的是 status = ' + EVAL_STATUS_NO_REPORTS +
-  '，也就是评测报告目录里一份能读的都没有。这不是零分，也不是「评测一切正常」——' +
-  '评测要有人在命令行上真跑一轮才会留下文件，这一屏不替它跑。'
+  '在服务器上运行评测并保存结果后，可在这里查看报告。'
 
 /** 403 那句要说清是哪道闸：这一屏过的是管理员角色加评测读权，与审计那一项不是同一道。 */
 export const EVAL_DENIED_WHERE =
@@ -149,21 +147,42 @@ export function evalBoolText(value, yes, no) {
 
 // ==================== 行模型 ====================
 
-/**
- * 一栏指标：键名一律用后端那一格自己的名字（:419 的 _report_metrics 说得很清楚，
- * 派生出来的键名不在这抄第二份清单），屏上给的是「键名 + 原样读数」。
- * 数值只收成可读位数；非数值（点名的题号清单之类）转成文本原样端出来。
- */
+const metricLabels = {
+  total: ['总题数', '题'],
+  answer_correctness: ['回答正确率', '%'],
+  evidence_coverage: ['证据覆盖率', '%'],
+  unsupported_claim_rate: ['无证据支持的回答占比', '%'],
+  latency_count: ['耗时测量样本数', '次'],
+  latency_average: ['平均耗时', '毫秒'],
+  latency_p95: ['第 95 百分位耗时', '毫秒'],
+  answer_correctness_scorable_subset: ['可判分题正确率', '%'],
+  scorable_subset_total_rows: ['可判分统计总题数', '题'],
+  scorable_subset_deducted_n: ['排除题数', '题'],
+  scorable_subset_denominator_rows: ['参与判分题数', '题'],
+  scorable_subset_correct_n: ['答对题数', '题'],
+  scorable_subset_deducted_ids: ['排除的题号'],
+  overall_pass_rate: ['总体通过率', '%'],
+  failed_case_ids: ['未通过的题号'],
+}
+const percent = new Intl.NumberFormat('zh-CN', { style: 'percent', maximumFractionDigits: 2 })
+const milliseconds = new Intl.NumberFormat('zh-CN', { maximumFractionDigits: 2, useGrouping: false })
+
 export function evalMetricPairs(metrics) {
   if (!isRecord(metrics)) return []
-  return Object.keys(metrics).map(key => {
+  return Object.keys(metrics).filter(key => Object.hasOwn(metricLabels, key)).map(key => {
     const raw = metrics[key]
-    const num = numberOrNull(raw)
+    const [label, unit] = metricLabels[key]
+    const num = typeof raw === 'number' || typeof raw === 'string' ? numberOrNull(raw) : null
+    let valueText = UNRECORDED
+    if (unit === '%' && num !== null && num >= 0 && num <= 1) valueText = percent.format(num)
+    if (unit && unit !== '%' && num !== null) {
+      valueText = countText(unit === '毫秒' ? milliseconds.format(num) : num, unit)
+    }
+    if (!unit && Array.isArray(raw)) valueText = raw.map(textOf).filter(Boolean).join('、') || UNRECORDED
     return {
       key,
-      valueText: num !== null ? String(Math.round(num * 10000) / 10000) : textOf(raw) || UNRECORDED,
-      isList: Array.isArray(raw),
-      listText: Array.isArray(raw) ? raw.map(item => textOf(item)).join('、') : '',
+      label,
+      valueText,
     }
   })
 }
@@ -173,8 +192,8 @@ export function evalReportRow(row) {
   const source = isRecord(row) ? row : {}
   const metrics = evalMetricPairs(source.metrics)
   return {
-    id: textOf(source.id) || textOf(source.path) || UNRECORDED,
-    path: textOf(source.path),
+    id: textOf(source.id) || UNRECORDED,
+    versionText: textOf(source.report_version) || textOf(source.version) || UNRECORDED,
     sourceRaw: textOf(source.source),
     sourceText: evalReportSourceLabel(source.source),
     statusRaw: textOf(source.status),
@@ -192,8 +211,7 @@ export function evalReportRow(row) {
 export function evalSuiteRow(row) {
   const source = isRecord(row) ? row : {}
   return {
-    id: textOf(source.id) || textOf(source.path) || UNRECORDED,
-    path: textOf(source.path),
+    id: textOf(source.id) || UNRECORDED,
     exists: typeof source.exists === 'boolean' ? source.exists : null,
     existsText: evalBoolText(source.exists, '这台机器上有这份文件', '这台机器上没有这份文件'),
     caseCountText: countText(source.case_count, '题'),
@@ -220,8 +238,11 @@ export function evalLimitsView(limits) {
 /** 顶栏那一行：状态、时间、总数与是否截断，全部原样转达。 */
 export function evalHeadView(report) {
   const source = isRecord(report) ? report : {}
+  const status = textOf(source.status)
   return {
-    status: textOf(source.status),
+    status,
+    statusText: status === EVAL_STATUS_REPORTS ? '有可查看的报告'
+      : status === EVAL_STATUS_NO_REPORTS ? '暂无报告' : UNRECORDED,
     generatedText: formatStamp(source.generated_at),
     reportsTotal: countText(source.reports_total, '份'),
     truncated: typeof source.truncated === 'boolean' ? source.truncated : null,

@@ -62,6 +62,7 @@ const head = computed(() => view.value.head || {})
 
 const reportColumns = [
   { key: 'id', label: '报告名称' },
+  { key: 'versionText', label: '报告版本' },
   { key: 'sourceText', label: '报告来源' },
   { key: 'statusText', label: '文件状态' },
   { key: 'sizeText', label: '文件大小' },
@@ -92,17 +93,16 @@ onUnmounted(() => { evaluationsToken += 1 })
 
 function textOrUnrecorded(value) {
   const raw = typeof value === 'string' ? value.trim() : ''
-  return ({ no_reports: '暂无报告', ready: '已加载', 'An evaluation executes the full retrieval and model stack over every case, so it cannot run inside a read-only management request.': '评测会运行检索和模型，需要在服务器上执行。本页面仅查看已保存的结果。' })[raw] || raw || '未记录'
+  return raw || '未记录'
 }
 
 function memberText(list) {
   return Array.isArray(list) && list.length ? list.join('、') : '未记录分类'
 }
 
-/** 指标那一栏：键名就是后端那一格自己的名字，这里不翻译、不重排、不四舍五入成另一位数。 */
 function metricText(metrics) {
-  if (!Array.isArray(metrics) || !metrics.length) return '该报告未包含指标'
-  return metrics.map(item => item.key + ' = ' + (item.isList ? item.listText : item.valueText)).join('；')
+  if (!metrics.length) return '该报告没有可显示的指标'
+  return metrics.map(item => `${item.label} ${item.valueText}`).join('；')
 }
 </script>
 
@@ -150,12 +150,11 @@ function metricText(metrics) {
           <span class="eyebrow">如何运行评测</span>
           <span class="demo-note" data-testid="eval-runs">{{ textOrUnrecorded(execution.runsText) }}</span>
         </div>
-        <p data-testid="eval-reason">{{ textOrUnrecorded(execution.reason) }}</p>
-        <p class="demo-note">请在服务器上执行以下命令：</p>
-        <code class="eval-command" data-testid="eval-command">{{ textOrUnrecorded(execution.commandTemplate) }}</code>
-        <p class="demo-note" data-testid="eval-report-module">
-          报告生成模块：{{ textOrUnrecorded(execution.reportModule) }}
-        </p>
+        <p v-if="execution.runs === false" data-testid="eval-reason">评测会运行检索和模型，需要在服务器上执行。</p>
+        <details v-if="execution.commandTemplate">
+          <summary>服务器运行命令</summary>
+          <code class="eval-command" data-testid="eval-command">{{ execution.commandTemplate }}</code>
+        </details>
       </section>
 
       <!-- 这份回执读了什么：状态、时间、总数与是不是把清单截短了，四格分开说。 -->
@@ -165,7 +164,7 @@ function metricText(metrics) {
           <span class="demo-note" data-testid="eval-truncated">{{ textOrUnrecorded(head.truncatedText) }}</span>
         </div>
         <dl class="eval-facts">
-          <div><dt>状态</dt><dd data-testid="eval-status">{{ textOrUnrecorded(head.status) }}</dd></div>
+          <div><dt>状态</dt><dd data-testid="eval-status">{{ head.statusText }}</dd></div>
           <div><dt>生成于</dt><dd>{{ textOrUnrecorded(head.generatedText) }}</dd></div>
           <div><dt>报告目录里共有</dt><dd data-testid="eval-total">{{ textOrUnrecorded(head.reportsTotal) }}</dd></div>
           <div><dt>当前账号</dt><dd>{{ textOrUnrecorded(head.requestedBy) }}</dd></div>
@@ -199,7 +198,6 @@ function metricText(metrics) {
         <ul v-if="!isEmpty" class="eval-metrics">
           <li v-for="report in rows" :key="'metrics-' + report.id" data-testid="eval-report-metrics">
             <span>{{ report.id }}</span>
-            <span class="demo-note">{{ report.path }}</span>
             <p>{{ metricText(report.metrics) }}</p>
           </li>
         </ul>

@@ -126,7 +126,7 @@ describe('R505 判据 B · 这一屏说的是「读」，不是一枚能按的�
     const { html } = await renderWith(PAYLOAD)
     expect(count(html, 'evaluations-execution')).toBe(1)
     expect(html).toContain(EVAL_RUNS_NO)
-    expect(html).toContain(EXECUTION.reason)
+    expect(html).toContain('评测会运行检索和模型')
   })
 
   it('命令只在 <code> 里：只读展示，屏上没有任何一处 form/action 能把它发出去', async () => {
@@ -135,7 +135,26 @@ describe('R505 判据 B · 这一屏说的是「读」，不是一枚能按的�
     // 取的是回包里那一格的键名 command_template —— view 层才叫它 commandTemplate。
     expect(html).toMatch(codeChip(EXECUTION.command_template))
     expect(html).not.toMatch(/<form\b|action=|method=/i)
-    expect(html).toContain(EXECUTION.report_module)
+    expect(html).toMatch(/<details[^>]*>[\s\S]*<summary[^>]*>服务器运行命令<\/summary>/)
+    expect(html).not.toContain(EXECUTION.report_module)
+  })
+
+  it('报告状态、指标和版本显示用户可读的名称和单位', async () => {
+    const report = {
+      ...REPORT_ROW,
+      path: '/srv/private/evaluations/current.json',
+      metrics: { total: 105, answer_correctness: 0.9175, latency_p95: 965.4, internal_debug: 2 },
+    }
+    const { html } = await renderWith({
+      ...PAYLOAD,
+      reports: [report, { ...report, id: 'newer', report_version: '2.0' }],
+    })
+    for (const label of ['有可查看的报告', '总题数 105 题', '回答正确率 91.75%', '第 95 百分位耗时 965.4 毫秒', '报告版本', '未记录', '2.0']) {
+      expect(html).toContain(label)
+    }
+    for (const internal of [report.path, EVAL_STATUS_REPORTS, 'answer_correctness', 'latency_p95', 'internal_debug']) {
+      expect(html).not.toContain(internal)
+    }
   })
 
   it('零枚运行按钮：渲染出的 HTML 上只有「重新读取」，壳的源码里也没有第二枚按钮文案', async () => {

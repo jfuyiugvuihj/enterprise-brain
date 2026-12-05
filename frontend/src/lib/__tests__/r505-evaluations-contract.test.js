@@ -253,12 +253,13 @@ describe('R505 判据 B 之③ · 一行的读数面：文件读不出就直说'
     expect(partial.categoryText).toBe(UNRECORDED)
   })
 
-  it('指标键名用后端那一格自己的名字，值只收成可读位数', () => {
+  it('已知指标显示中文名称、百分比与原题号', () => {
     const pairs = evalMetricPairs(REPORT_ROW.metrics)
     expect(pairs.map(item => item.key)).toEqual(['overall_pass_rate', 'failed_case_ids'])
-    expect(pairs[0].valueText).toBe('0.9123')
-    expect(pairs[1].isList).toBe(true)
-    expect(pairs[1].listText).toBe('c-1、c-7')
+    expect(pairs.map(item => [item.label, item.valueText])).toEqual([
+      ['总体通过率', '91.23%'],
+      ['未通过的题号', 'c-1、c-7'],
+    ])
     expect(evalMetricPairs(null)).toEqual([])
   })
 
