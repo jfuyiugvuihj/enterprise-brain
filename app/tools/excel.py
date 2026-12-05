@@ -221,18 +221,20 @@ def require_unmerged_values_named_in(frame: pd.DataFrame, question: str) -> None
     require_unmerged_values(frame, named)
 
 
-def _fill_merged_cells(file_path: str, sheet_name: str | None = None) -> pd.DataFrame:
+def _fill_merged_cells(file_path: str, sheet_name: str | None = None) -> pd.DataFrame | None:
     """Expand headings and known categories, retaining numeric merge provenance."""
     wb = openpyxl.load_workbook(file_path, data_only=True)
     try:
-        ws = wb[sheet_name] if sheet_name else wb.worksheets[0]
-        merges = sorted(ws.merged_cells.ranges, key=lambda item: (item.min_row, item.min_col))
-        if not merges:
-            return None
-        data = [list(row) for row in ws.iter_rows(values_only=True)]
+        return merged_worksheet_frame(wb[sheet_name] if sheet_name else wb.worksheets[0])
     finally:
         wb.close()
 
+
+def merged_worksheet_frame(ws) -> pd.DataFrame | None:
+    merges = sorted(ws.merged_cells.ranges, key=lambda item: (item.min_row, item.min_col))
+    if not merges:
+        return None
+    data = [list(row) for row in ws.iter_rows(values_only=True)]
     if not data or not data[0]:
         return pd.DataFrame()
 
