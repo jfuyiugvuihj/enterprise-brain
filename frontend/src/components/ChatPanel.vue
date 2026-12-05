@@ -1667,8 +1667,9 @@ async function approve(approved) {
     await scrollBottom()
   } catch (err) {
     if (err?.name !== 'AbortError' && !signal.aborted) {
-      aiMsg.content = `${aiMsg.content}\n[网络错误] ${err.message}`
-      note('与服务器的连接中断，待确认动作状态未知。', 'error')
+      const message = '连接已中断，暂时无法确认执行结果。请刷新查看本次任务。'
+      aiMsg.content = [aiMsg.content, message].filter(Boolean).join('\n\n')
+      note(message, 'error')
     }
     if (hitl.value === pending) await refreshPendingDecision()
     syncActive()
