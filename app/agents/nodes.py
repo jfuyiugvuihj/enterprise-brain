@@ -1790,6 +1790,7 @@ def _route_rules(text: str) -> RouteDecision:
 #: 逐字相同（见 app/agents/orchestrator.py::run_with_stream 那段注释）：state 要被
 #: checkpointer 序列化，PG 路径下多塞一个键就是把面扩到别人的写域里去了。
 DECLARED_LANE_KEY = "declared_lane"
+SAVED_ANALYSIS_REPORT_KEY = "saved_analysis_report"
 
 #: ``lane_source`` 读数取值的全集（判据②：四态两两可分辨，而"未知值"**不在**这张表里 ——
 #: 它在 HTTP 边界上被 _require_valid_lane 400，在图内被 normalize_declared_lane 当场炸）。
@@ -2134,6 +2135,8 @@ def plan(state, config=None) -> dict:
     """
     # R688（判据①·生产发点）：这一腿里模型调用不带 config（在册 identityless 钉守着，本单不碰它），所以今天连 model 跨度都不发；这一段的时间由下面这枚 stage 件交出。config 只用于取记账身份，不参与路由，也不参与 R42 的零模型判据。
     with _stage_account(config, stage="classify", tier="plan", summary={"node": "plan"}):
+        if ((config or {}).get("configurable") or {}).get(SAVED_ANALYSIS_REPORT_KEY):
+            return {"plan": []}
         q = _last_user(state)
         deterministic_plan = build_task_plan(q)
         if deterministic_plan:

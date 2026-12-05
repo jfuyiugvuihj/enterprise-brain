@@ -3580,8 +3580,9 @@ async def ask(request: AskRequest, http_request: FastAPIRequest = None):
                 reset_retrieval_trace(trace_token)
 
         waiting = _ASK_TURN_GATE.locked()
+        preparing_report = "正在准备报告，请稍候。确认后才会生成文件。"
         initial_status = ("⏳ 前方有分析任务，正在排队等待..." if waiting
-                          else "🔍 正在分析您的问题...")
+                          else preparing_report if completed_report else "🔍 正在分析您的问题...")
         yield f"event: status\ndata: {json.dumps({'type': 'status', 'content': initial_status}, ensure_ascii=False)}\n\n"
         await asyncio.sleep(0)
         last_queue_heartbeat = time.monotonic()
@@ -3611,7 +3612,7 @@ async def ask(request: AskRequest, http_request: FastAPIRequest = None):
             raise
         _reap_agent_worker(agent_future, session_id=thread_id, stage="ask")
         if waiting:
-            yield sse_event("status", {"type": "status", "content": "🔍 开始分析您的问题..."})
+            yield sse_event("status", {"type": "status", "content": preparing_report if completed_report else "🔍 开始分析您的问题..."})
 
         start_time = time.time()
         last_emit = time.monotonic()

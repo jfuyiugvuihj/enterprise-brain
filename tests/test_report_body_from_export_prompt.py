@@ -74,6 +74,25 @@ def test_data_only_previous_turn_still_passes_the_answer_into_the_report(tmp_pat
     assert graph.state["task_context"] == {}
 
 
+def test_saved_analysis_report_skips_model_dispatch_but_still_goes_to_export(monkeypatch):
+    from langchain_core.messages import HumanMessage
+    from app.agents import nodes
+
+    def unnecessary_model(*args, **kwargs):
+        raise AssertionError('A saved analysis report should reach approval without model planning')
+
+    monkeypatch.setattr(orchestrator.main_model, 'invoke', unnecessary_model)
+    monkeypatch.setattr(nodes, '_make_model', unnecessary_model)
+    messages = [HumanMessage(content=_prompt() + '同时保留各部门的核验依据。')]
+    config = {'configurable': {'declared_lane': 'report', 'saved_analysis_report': True}}
+    state = {'messages': messages, 'data_filename': 'finance.csv',
+             'data_context': {'report_body': ANALYSIS}}
+    assert nodes.plan(state, config) == {'plan': []}
+    decision = orchestrator.main_agent_node(state, config)
+    path = orchestrator.route_main({**state, 'messages': messages + decision['messages']}, config)
+    assert [item.node for item in path if hasattr(item, 'node')] == ['export']
+
+
 def test_the_rendered_pdf_contains_the_answer_paragraph():
     path = generate_pdf_report("费用分析报告", _analysis_body_sections(ANALYSIS))
     text = "".join(page.extract_text() for page in PdfReader(path).pages)

@@ -54,6 +54,7 @@ from app.agents.nodes import (
     LANE_ANALYSIS,
     LANE_QA,
     LANE_REPORT,
+    SAVED_ANALYSIS_REPORT_KEY,
     STREAM_PIECE_SINK_KEY,
     _AnswerPieceTap, _config_with_tap,
     _make_model, classify_intent, classify_route, decide_workers, declared_lane_from_config,
@@ -533,6 +534,12 @@ def main_agent_node(state: AgentState, config=None) -> dict:
     clarification = turn_clarification(state)
     if clarification:
         return {'messages': [AIMessage(content=clarification)], 'final_answer': clarification}
+    conf = (config or {}).get('configurable') or {}
+    if conf.get(SAVED_ANALYSIS_REPORT_KEY) and not state.get('worker_results') and not state.get('redo'):
+        logger.info("[Supervisor] 已完成的分析直接进入报告确认")
+        return {"messages": [AIMessage(content="", tool_calls=[{
+            "name": "dispatch", "args": {"workers": ["export"]}, "id": f"saved-report-{uuid4().hex}",
+        }])]}
     question, _ = _current_turn(state)
     if not state.get('data_filename') and expense_date_question(question)[0]:
         return {"messages": [AIMessage(content="", tool_calls=[{
@@ -2371,6 +2378,11 @@ def run_with_stream(
             initial_state["task_context"]["report_body"] = exported_body
         if initial_state.get("data_context"):
             initial_state["data_context"]["report_body"] = exported_body
+        # The report worker already rechecks permissions, inputs and the saved
+        # calculation after approval. Only skip deciding which worker to call.
+        if (declared == LANE_REPORT and owner_id and preserving_previous and previous.get("final_answer")
+                and (initial_state.get("task_context") or initial_state.get("data_context"))):
+            config["configurable"][SAVED_ANALYSIS_REPORT_KEY] = True
     # 本轮档位读数：与图内 plan()/route_main 读的是同一份规则本体（resolve_turn_lane 不打
     # [R42] 锚点，频次一字不动），user_message 就是 plan() 拿到的那枚文本 ⇒ 读数与生效路径同源。
     turn = resolve_turn_lane(user_message, declared)
