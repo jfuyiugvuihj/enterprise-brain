@@ -362,13 +362,23 @@ watch(() => route.name, async () => {
   focusScreenMain(workspaceEl.value)
 })
 
+const keyboardOccludesViewport = shallowRef(false)
+function updateKeyboardOcclusion() {
+  const viewport = window.visualViewport
+  keyboardOccludesViewport.value = Boolean(viewport && Math.abs(viewport.scale - 1) < 0.01
+    && window.innerHeight - viewport.height >= 120)
+}
+
 onMounted(() => {
   unsubscribeAuth = subscribeAuth(onAuthEvent)
+  window.visualViewport?.addEventListener('resize', updateKeyboardOcclusion)
+  updateKeyboardOcclusion()
   checkAuth()
 })
 
 onUnmounted(() => {
   unsubscribeAuth?.()
+  window.visualViewport?.removeEventListener('resize', updateKeyboardOcclusion)
   stopExpiryWatch?.()
   clearTimeout(toastTimer)
 })
@@ -522,7 +532,8 @@ onUnmounted(() => {
         </section>
       </div>
     </main>
-    <div v-else class="workbench-shell reference-workbench" data-testid="workbench">
+    <div v-else class="workbench-shell reference-workbench" data-testid="workbench"
+      :data-keyboard-occlusion="keyboardOccludesViewport ? 'active' : undefined">
       <!-- R148 背景四层（L0 基底 / L1 美术 / L2 网格 / L3 遮罩）：纯装饰，aria-hidden +
            pointer-events: none，不放噪点层。参数全部在 theme.css 的 .app-bg* 里。 -->
       <div class="app-bg" aria-hidden="true">

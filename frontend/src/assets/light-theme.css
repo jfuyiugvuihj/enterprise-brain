@@ -504,5 +504,5 @@ body { background: var(--surface-0); }
   .mobile-profile-menu button:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
   .mobile-profile-menu a:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
   .app-root .reference-workbench .notif__panel { position: fixed; top: 70px; right: 12px; left: 12px; width: auto; max-width: none; max-height: calc(100dvh - 146px); overflow-y: auto; }
-  .reference-workbench:has(.chat-input-bar:focus-within) .mobile-bottom-nav { display: none; }
+  .reference-workbench[data-keyboard-occlusion="active"]:has(.chat-input-bar:focus-within) .mobile-bottom-nav { display: none; }
 }
