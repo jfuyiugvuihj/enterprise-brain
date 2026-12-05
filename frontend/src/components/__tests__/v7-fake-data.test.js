@@ -30,10 +30,11 @@ const PANELS = [
 ]
 
 describe('V7-1 · 知识图谱的关系只可能是库里的真关系', () => {
-  it('读取路径唯一：api.get 在整个面板里只出现一次，就是 relations', () => {
+  it('列表和按 ID 复核各有真实读取路径', () => {
     const s = source('GraphPanel.vue')
-    expect(s.match(/api\.get\(/g)).toHaveLength(1)
+    expect(s.match(/api\.get\(/g)).toHaveLength(2)
     expect(s).toContain("api.get('/knowledge-graph/relations')")
+    expect(s).toContain('api.get(verificationPath(reviewId.value.trim()))')
   })
 
   it('relations 的每一次赋值要么是接口数组、要么是空数组，没有第三条路', () => {

@@ -66,7 +66,8 @@ describe('GraphPanel · V7-1 不变量 + A-3-1 接线', () => {
   it('整个面板只剩 UiErrorState 一条错误出口，没有第二套手搓错误样式', () => {
     const s = source('GraphPanel.vue')
     expect(s).not.toContain('inline-error')
-    expect(s.match(/<UiErrorState/g)).toHaveLength(2)
+    expect(s.match(/<UiErrorState/g)).toHaveLength(3)
+    expect(s).toMatch(/<UiErrorState v-if="reviewError"/)
     expect(s).toMatch(/:title="saveDenied \? '没有权限登记关系' : '这条关系没能保存'"/)
     expect(s).toMatch(/:retryable="!saveDenied"/)
     expect(s).toContain('retry-text="再试一次"')

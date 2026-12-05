@@ -19,6 +19,79 @@ const loadError = ref('')
 // 无权限与「服务坏了 / 空列表」是三种不同的脸（R1c）：判据只认稳定码 permission_denied。
 const loadDenied = ref(false)
 const saveDenied = ref(false)
+const reviewId = ref('')
+const reviewInput = ref(null)
+const review = ref(null)
+const reviewDocument = ref('')
+const reviewSection = ref('')
+const reviewNote = ref('')
+const reviewBusy = ref(false)
+const reviewError = ref('')
+
+const reviewStatuses = {
+  unverified: '待复核',
+  verified: '已核实',
+  rejected: '已驳回',
+}
+
+function verificationPath(relationId) {
+  return `/knowledge-graph/relations/${encodeURIComponent(relationId)}/verification`
+}
+
+function clearReview() {
+  review.value = null
+  reviewError.value = ''
+  reviewDocument.value = ''
+  reviewSection.value = ''
+  reviewNote.value = ''
+}
+
+function showReview(data) {
+  review.value = data
+  reviewDocument.value = data.verified_document
+  reviewSection.value = data.verified_section
+  reviewNote.value = data.verification_note
+}
+
+async function openReview() {
+  if (!reviewId.value.trim() || reviewBusy.value) return
+  clearReview()
+  reviewBusy.value = true
+  try {
+    const { data } = await api.get(verificationPath(reviewId.value.trim()))
+    showReview(data)
+  } catch (err) {
+    reviewError.value = errorDetail(err, '无法打开这条关系')
+  } finally {
+    reviewBusy.value = false
+  }
+}
+
+function reviewListedRelation(relationId) {
+  reviewId.value = relationId
+  reviewInput.value?.focus()
+  return openReview()
+}
+
+async function saveReview(outcome) {
+  if (!review.value || reviewBusy.value) return
+  reviewBusy.value = true
+  reviewError.value = ''
+  try {
+    const { data } = await api.post(verificationPath(review.value.relation_id), {
+      outcome,
+      document: reviewDocument.value,
+      section: reviewSection.value,
+      note: reviewNote.value,
+    })
+    showReview(data)
+    await loadRelations()
+  } catch (err) {
+    reviewError.value = errorDetail(err, '复核结果保存失败')
+  } finally {
+    reviewBusy.value = false
+  }
+}
 
 // 关系列表的唯一来源是 GET /api/v1/knowledge-graph/relations；后端按 Principal
 // 收窄部门与密级（app/api/v1/intelligence.py:133）。取不到就摆失败态，
@@ -132,7 +205,38 @@ onMounted(loadRelations)
               <span>{{ item.source }}</span>
               <span :class="['state', item.status]">{{ item.status }}</span>
             </div>
+            <div class="relation-meta">
+              <span class="relation-id">关系 ID {{ item.relation_id }}</span>
+              <span>{{ reviewStatuses[item.verification_state] }}</span>
+              <UiButton variant="ghost" size="sm" label="复核" :disabled="reviewBusy" @click="reviewListedRelation(item.relation_id)" />
+            </div>
           </article>
+        </div>
+      </section>
+
+      <section class="panel-card">
+        <div class="section-head"><h4>人工复核</h4></div>
+        <form class="form-grid" @submit.prevent="openReview">
+          <label>
+            <span>关系 ID</span>
+            <input ref="reviewInput" v-model="reviewId" :disabled="reviewBusy" required @input="clearReview" />
+          </label>
+          <UiButton type="submit" variant="secondary" label="打开关系" :loading="reviewBusy" />
+        </form>
+        <UiErrorState v-if="reviewError" title="复核操作失败" :description="reviewError" dense />
+        <div v-if="review" class="review-record">
+          <p>{{ review.source_entity }} · {{ review.relation }} · {{ review.target }}</p>
+          <p>来源 {{ review.source }}</p>
+          <p role="status">{{ reviewStatuses[review.verification_state] }}</p>
+          <div class="form-grid">
+            <label><span>核实文档</span><input v-model="reviewDocument" :disabled="reviewBusy" /></label>
+            <label><span>文档章节或页码</span><input v-model="reviewSection" :disabled="reviewBusy" /></label>
+            <label><span>复核备注</span><textarea v-model="reviewNote" :disabled="reviewBusy" /></label>
+          </div>
+          <div class="actions">
+            <UiButton variant="primary" label="核实" :disabled="reviewBusy || !reviewDocument.trim() || !reviewSection.trim()" @click="saveReview('verified')" />
+            <UiButton variant="secondary" label="驳回" :disabled="reviewBusy" @click="saveReview('rejected')" />
+          </div>
         </div>
       </section>
     </div>
@@ -180,6 +284,14 @@ label {
   display: flex;
   align-items: center;
   gap: 10px;
+}
+
+.review-record {
+  margin-top: 16px;
+}
+
+.relation-id {
+  overflow-wrap: anywhere;
 }
 
 .relation-main {

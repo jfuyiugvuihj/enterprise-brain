@@ -25,7 +25,7 @@ absence of a consumer:
   that dies with the worker.
 """
 import os
-from dataclasses import asdict, dataclass, field, fields
+from dataclasses import asdict, dataclass, field, fields, replace
 from datetime import datetime, timezone
 from pathlib import Path
 from threading import RLock
@@ -458,11 +458,8 @@ class KnowledgeGraph:
         if outcome not in VERIFICATION_OUTCOMES:
             raise ValueError("relation_verification_outcome")
         with self._lock:
-            record = self._look_up(relation_id)
-            # Authenticate and authorise the action first, then the data scope: an
-            # anonymous or unauthorised caller learns about the permission they lack, and
-            # only a legitimate reviewer learns whether this record is out of scope.
             verifier = self._require_approval(principal)
+            record = self._look_up(relation_id)
             if not self.can_read(record, principal):
                 raise PermissionError("permission_denied")
             if record.owner_id and record.owner_id == verifier:
@@ -472,6 +469,7 @@ class KnowledgeGraph:
             if outcome == VERIFIED and not (checked_document and checked_section):
                 raise ValueError("relation_verification_evidence_required")
             self._reject_in_memory_write()
+            record = replace(record)
             record.verification_state = outcome
             record.verified_by = verifier
             record.verified_at = datetime.now(timezone.utc).isoformat()
@@ -486,6 +484,7 @@ class KnowledgeGraph:
                 record.status = STATUS_CONFIRMED
             record.version += 1
             self._persist(record)
+            self._relations[record.relation_id] = record
             return record
 
     def record_promotion(

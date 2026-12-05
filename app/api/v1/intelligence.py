@@ -25,7 +25,7 @@ from app.approval.assistant import (
 from app.common.audit import record_audit
 from app.common.monitoring import ProductionReadOnlyProtection
 from app.common.authorization import principal_from_request, verify_department_self_report
-from app.common.permissions import ACTION_ANALYZE, ACTION_UPLOAD, ACTION_VIEW
+from app.common.permissions import ACTION_ANALYZE, ACTION_APPROVE, ACTION_UPLOAD, ACTION_VIEW
 from app.common.policy import authorization_decision
 from app.common.logger import logger
 from app.dashboard.service import build_dashboard
@@ -72,6 +72,13 @@ class RelationRequest(BaseModel):
     relation: str
     target: str
     source: str
+
+
+class RelationVerificationRequest(BaseModel):
+    outcome: str
+    document: str = ""
+    section: str = ""
+    note: str = ""
 
 
 class ProvenanceRequest(BaseModel):
@@ -270,6 +277,50 @@ async def list_relations(
     """
     principal = _authorized(request, ACTION_VIEW, "knowledge_graph_relation")
     return {"relations": _graph.browse(source_entity, relation, document=document, principal=principal)}
+
+
+@router.get("/knowledge-graph/relations/{relation_id}/verification")
+def get_relation_for_verification(relation_id: str, request: Request):
+    principal = _authorized(request, ACTION_APPROVE, relation_id)
+    record = _graph.get(relation_id, principal=principal)
+    if record is None:
+        raise HTTPException(status_code=404, detail="resource_not_found")
+    if record.owner_id == principal.user_id:
+        raise HTTPException(
+            status_code=403,
+            detail={"code": "self_verification_refused", "message": "请由另一位有审批权限的同事复核这条关系。"},
+        )
+    return record.to_dict()
+
+
+@router.post("/knowledge-graph/relations/{relation_id}/verification")
+def verify_relation(relation_id: str, data: RelationVerificationRequest, request: Request):
+    principal = _authorized(request, ACTION_APPROVE, relation_id)
+    try:
+        record = _graph.record_verification(relation_id, principal=principal, **data.model_dump())
+    except LookupError as exc:
+        raise HTTPException(status_code=404, detail="resource_not_found") from exc
+    except ValueError as exc:
+        messages = {
+            "relation_verification_evidence_required": "核实关系时请填写核实文档和章节或页码。",
+            "relation_verification_outcome": "请选择核实或驳回。",
+        }
+        raise HTTPException(status_code=400, detail={"code": str(exc), "message": messages[str(exc)]}) from exc
+    except PermissionError as exc:
+        reason = str(exc)
+        record_audit(principal, ACTION_APPROVE, "denied", relation_id, reason)
+        if reason == "permission_denied":
+            raise HTTPException(status_code=404, detail="resource_not_found") from exc
+        raise HTTPException(
+            status_code=403,
+            detail={"code": reason, "message": "请由另一位有审批权限的同事复核这条关系。"},
+        ) from exc
+    except ProductionReadOnlyProtection as exc:
+        reason = _relation_refusal_reason()
+        record_audit(principal, ACTION_APPROVE, "denied", relation_id, reason)
+        raise HTTPException(status_code=409 if reason == REASON_UNCONFIGURED else 503, detail=reason) from exc
+    record_audit(principal, ACTION_APPROVE, "allowed", record.relation_id, f"relation_{record.verification_state}")
+    return record.to_dict()
 
 
 @router.post("/provenance/summary")
