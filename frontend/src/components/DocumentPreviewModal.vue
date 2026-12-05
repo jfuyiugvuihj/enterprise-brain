@@ -462,6 +462,10 @@ const props = defineProps({
     type: String,
     default: ''
   },
+  documentVersion: {
+    type: String,
+    default: null
+  },
   kind: {
     type: String,
     default: 'text'
@@ -610,7 +614,7 @@ function readRelatedDocs() {
 // 关掉即清空（重开先回到「未加载」），换文档时 store 里的 token 会把迟到的回包丢掉。
 // 两枚源分开写：watch 一个每次新建的数组等于每次都算「变了」，预览的 loading/text 一变就重发一发。
 // R343：父组件换文档或关掉弹窗，就地换的那一层与名单一起作废 —— 陈的结论一个字节都不留。
-watch([() => props.open, () => props.filename], ([open, filename]) => {
+watch([() => props.open, () => props.filename, () => props.documentVersion], ([open, filename]) => {
   previewNav.reset()
   documentNames.reset()
   if (!open) {
@@ -644,6 +648,7 @@ onMounted(() => {
           <header class="preview-header">
             <div class="preview-heading">
               <strong>{{ filename }}</strong>
+              <span v-if="!navActive && documentVersion">版本 {{ documentVersion }}</span>
               <span v-if="navActive && !navReady">对端那一篇</span>
               <span v-else-if="kind === 'pdf'">PDF 阅读</span>
               <span v-else-if="kind === 'table'">数据预览</span>

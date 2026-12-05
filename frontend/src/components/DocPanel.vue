@@ -334,6 +334,7 @@ export function pdfExtractionLines(cell) {
 <script setup>
 const emit = defineEmits(['ask'])
 import { computed, onDeactivated, onMounted, onUnmounted, reactive, ref, watch } from 'vue'
+import { useRoute, useRouter } from 'vue-router'
 import { http, errorDetail } from '../lib/http'
 import { documentQuestion } from '../lib/document-selection'
 import DocumentPreviewModal from './DocumentPreviewModal.vue'
@@ -464,6 +465,7 @@ const restrictedNotice = computed(() => {
 const preview = reactive({
   open: false,
   filename: '',
+  version: null,
   kind: 'text',
   text: '',
   blobUrl: '',
@@ -471,6 +473,9 @@ const preview = reactive({
   error: '',
   truncated: false
 })
+const route = useRoute()
+const router = useRouter()
+let previewRequest = 0
 
 function startProgressTimer(item) {
   item.progress = Math.max(item.progress, 5)
@@ -603,21 +608,20 @@ async function loadDocs() {
   }
 }
 
-async function fetchDocumentBlob(filename, inline = false) {
+async function fetchDocumentBlob(filename, inline = false, version = null) {
   const res = await http.get(`/documents/${encodeURIComponent(filename)}/file`, {
     responseType: 'blob',
-    params: { inline, _ts: Date.now() }
+    params: { inline, version_number: version, _ts: Date.now() }
   })
   return res.data
 }
 
-async function openDocument(filename) {
-  if (preview.blobUrl) {
-    URL.revokeObjectURL(preview.blobUrl)
-    preview.blobUrl = ''
-  }
+async function openDocument(filename, version = null) {
+  resetDocumentPreview()
+  const request = previewRequest
   preview.open = true
   preview.filename = filename
+  preview.version = version
   preview.kind = 'text'
   preview.text = ''
   preview.loading = true
@@ -625,23 +629,26 @@ async function openDocument(filename) {
   preview.truncated = false
   try {
     const res = await http.get(`/documents/${encodeURIComponent(filename)}/preview`, {
-      params: { _ts: Date.now() }
+      params: { version_number: version, _ts: Date.now() }
     })
+    if (request !== previewRequest) return
     preview.kind = res.data.kind || 'text'
     preview.text = res.data.text || ''
     preview.truncated = Boolean(res.data.truncated)
     if (preview.kind === 'pdf') {
-      const blob = await fetchDocumentBlob(filename, true)
+      const blob = await fetchDocumentBlob(filename, true, version)
+      if (request !== previewRequest) return
       preview.blobUrl = URL.createObjectURL(blob)
     }
   } catch (err) {
-    preview.error = errorDetail(err, '文件预览失败')
+    if (request === previewRequest) preview.error = errorDetail(err, '文件预览失败')
   } finally {
-    preview.loading = false
+    if (request === previewRequest) preview.loading = false
   }
 }
 
-function closeDocumentPreview() {
+function resetDocumentPreview() {
+  previewRequest += 1
   preview.open = false
   if (preview.blobUrl) {
     URL.revokeObjectURL(preview.blobUrl)
@@ -649,9 +656,28 @@ function closeDocumentPreview() {
   }
 }
 
-async function downloadDocument(filename) {
+function closeDocumentPreview() {
+  resetDocumentPreview()
+  if (route?.query.document !== preview.filename || preview.version === null) return
+  const query = { ...route.query }
+  delete query.document
+  delete query.version
+  router.replace({ query, hash: route.hash })
+}
+
+watch([() => route?.query.document, () => route?.query.version], ([filename, version]) => {
+  // A malformed version link must never open the latest version of the document.
+  if (typeof filename === 'string' && filename.trim() && typeof version === 'string'
+      && /^[1-9]\d*$/.test(version) && Number.isSafeInteger(Number(version))) {
+    openDocument(filename, version)
+  } else if (preview.version !== null) {
+    resetDocumentPreview()
+  }
+}, { immediate: true })
+
+async function downloadDocument(filename, version = null) {
   try {
-    const blob = await fetchDocumentBlob(filename, false)
+    const blob = await fetchDocumentBlob(filename, false, version)
     const url = URL.createObjectURL(blob)
     const link = document.createElement('a')
     link.href = url
@@ -1016,6 +1042,7 @@ function clearUploads() {
 // 上传之后的有限轮询只由「刚上传」那个动作打开（见 armUploadPoll）。
 onMounted(loadDocs)
 onUnmounted(() => {
+  resetDocumentPreview()
   uploads.value.forEach(stopProgressTimer)
   stopUploadPoll()
 })
@@ -1400,6 +1427,7 @@ onDeactivated(stopUploadPoll)
     <DocumentPreviewModal
       :open="preview.open"
       :filename="preview.filename"
+      :document-version="preview.version"
       :kind="preview.kind"
       :text="preview.text"
       :blob-url="preview.blobUrl"
@@ -1407,7 +1435,7 @@ onDeactivated(stopUploadPoll)
       :error="preview.error"
       :truncated="preview.truncated"
       @close="closeDocumentPreview"
-      @download="downloadDocument(preview.filename)"
+      @download="downloadDocument(preview.filename, preview.version)"
     />
   </div>
 </template>

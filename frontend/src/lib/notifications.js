@@ -86,6 +86,7 @@ export function countOrUnknown(value) {
 export function mapRow(row) {
   const source = row && typeof row === 'object' ? row : {}
   const state = text(source.state)
+  const { filename, version } = source.reference || {}
   return {
     id: text(source.id),
     sourceType: text(source.source_type),
@@ -94,6 +95,8 @@ export function mapRow(row) {
       approvalId: text(source.reference.approval_id),
       sessionId: text(source.reference.session_id),
     } : {}),
+    ...(source.source_type === 'document' && typeof filename === 'string' && filename.trim()
+      && Number.isSafeInteger(version) && version > 0 ? { documentReference: { filename, version } } : {}),
     title: text(source.title) || '（这一枚没给标题）',
     detail: text(source.detail),
     createdAt: formatStamp(source.created_at),

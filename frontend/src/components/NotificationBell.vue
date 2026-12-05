@@ -444,6 +444,12 @@ function openApproval(row) {
   })
 }
 
+function openDocumentVersion({ filename, version }) {
+  if (!router) return
+  closePanel()
+  return router.push({ name: 'docs', query: { document: filename, version: String(version) } })
+}
+
 async function togglePanel() {
   if (open.value) {
     closePanel()
@@ -748,6 +754,13 @@ defineExpose({
               size="sm"
               label="查看待确认操作"
               @click="openApproval(row)"
+            />
+            <UiButton
+              v-if="row.documentReference"
+              variant="secondary"
+              size="sm"
+              :label="`查看文档版本 ${row.documentReference.version}`"
+              @click="openDocumentVersion(row.documentReference)"
             />
             <UiButton
               v-if="!row.read"
