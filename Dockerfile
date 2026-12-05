@@ -121,6 +121,7 @@ COPY --chown=10001:10001 migrations ./migrations
 COPY --chown=10001:10001 scripts ./scripts
 COPY --chown=10001:10001 deploy ./deploy
 COPY --chown=10001:10001 app ./app
+COPY --chown=10001:10001 tests/fixtures/business_evaluation_30.jsonl ./tests/fixtures/business_evaluation_30.jsonl
 
 # Provenance, declared last on purpose: an ARG or LABEL placed above the layers would
 # re-key them on every commit and throw away the caching this file just bought.
