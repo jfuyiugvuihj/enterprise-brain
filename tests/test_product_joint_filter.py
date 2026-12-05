@@ -158,3 +158,11 @@ def test_arabic_numbered_questions_keep_shared_department_scope():
     totals = [filter_explicit_categories(frame, prefix + item)["报销金额"].sum()
               for _, item in items]
     assert totals == [100, 200, 300]
+
+
+def test_separate_reports_omit_delivery_instructions_from_the_last_question():
+    last_question = "2026-11-09至2026-11-15，只统计状态为已支付的金额（元）合计"
+    prompt = ("1. 2026-11-02至2026-11-08，只统计状态为已支付的金额（元）合计。\n"
+              f"2. {last_question}。\n"
+              "按每题分别导出一份 PDF，每份只写该题的统计期间、合计和来源版本，不生成图表。")
+    assert independent_period_questions(prompt)[-1] == ("2.", last_question)

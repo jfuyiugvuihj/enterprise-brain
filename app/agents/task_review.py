@@ -142,10 +142,13 @@ def report_delivery(question: str) -> str:
 
 def _output_tail(text: str) -> bool:
     tail = output_constraints(REPORT_TITLE.sub("", text))[0].strip(' \n，,。；;：:')
+    field = r'(?:统计期间|期间|合计|记录数|数据来源|来源版本|来源|明细)'
     return not tail or bool(re.fullmatch(
         r'(?:请)?(?:(?:把|将)(?:以上|上述)(?:[一二两三四五六七八九十\d]+项)?'
-        r'(?:结果|问题)(?:合并|汇总)(?:成|为)|(?:分别|各自|逐题)?(?:生成|导出))'
-        r'(?:[一二两三四五六七八九十\d]+份)?(?:含图|带图)?\s*PDF(?:\s*(?:报告|简报))?', tail, re.I))
+        r'(?:结果|问题)(?:合并|汇总)(?:成|为)|(?:按每(?:题|项|问)\s*)?(?:分别|各自|逐题)?(?:生成|导出))'
+        r'(?:[一二两三四五六七八九十\d]+份)?(?:含图|带图)?\s*PDF(?:\s*(?:报告|简报))?'
+        rf'(?:[，,]\s*每份(?:只|仅)?(?:写|列出|展示|包含|保留)(?:[该本]题的?)?'
+        rf'{field}(?:\s*(?:、|和|及|以及)\s*{field})*)?', tail, re.I))
 
 
 def _without_output_tail(item: str) -> str:
