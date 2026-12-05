@@ -58,6 +58,19 @@ def test_selected_policy_date_question_checks_scope_before_answering(monkeypatch
         else:
             assert "无法确认" in answer and "47个自然日" not in answer and name not in answer
 
+    revision = tmp_path / 'revised' / name
+    revision.parent.mkdir()
+    revision.write_text('差旅报销制度。适用日期：2026-06-01至2026-08-31。'
+                        '员工须在费用发生后10个自然日内提交原始凭证。', encoding='utf-8')
+    catalog.record_local_document_version(name, 1, 'finance', str(revision), 2, parse_status='ready')
+    question = selected + '差旅费用发生于2026-06-10。在几个自然日内提交原始凭证？没有实际提交日期，能证明已按时提交吗？'
+    state = _initial_execution_state(question, thread_id='deadline-overlap', user={}, request_id='', trace_id='', task_id='')
+    state['document_selection'] = {'requested_documents': [{'filename': name, 'version_id': '2'}]}
+    result = _make_worker_wrapper(None, 'doc')(state, {'configurable': {'principal': principal}})
+    answer = _select_final_answer(worker_results=result['worker_results'])
+    assert '多个制度版本同时覆盖' in answer and '提交日期或提交记录' in answer
+    assert '47个自然日' not in answer and '10个自然日' not in answer
+
 
 def test_natural_day_deadline_cites_the_selected_clause_and_version():
     answer = expense_deadline_answer(date(2026, 11, 6), [{

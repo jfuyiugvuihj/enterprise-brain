@@ -1163,15 +1163,20 @@ def _answer_policy_periods(question, periods, child_conf, *, occurrence=None, re
 
     answers = []
     matched = False
+    check_submission = bool(re.search(r'台账|按时|按期|及时提交', question))
+    submission_note = '核验是否按时提交，需要可核实的提交日期或提交记录。已支付状态本身无法证明提交时间。'
     for period in periods:
         applicable = policy_deadline_documents(documents, period)
         matches = {(doc['source_name'], doc['version_id'], doc['clause']): doc for doc in applicable}
         if len(matches) != 1:
             if require_verified:
                 raise ValueError('无法确认每个发生期间适用的制度依据，请回到分析重新核对。')
+            if len(matches) > 1:
+                answers.append(f'{period}：多个制度版本同时覆盖这个期间，无法确定唯一适用的提交时限。请向财务负责人确认适用版本。')
             if occurrence:
                 break
-            answers.append(f'{period}：当前可核验材料无法确定唯一适用的提交时限。')
+            if len(matches) == 0:
+                answers.append(f'{period}：当前可核验材料无法确定唯一适用的提交时限。')
             continue
         (name, version, clause), doc = next(iter(matches.items()))
         matched = True
@@ -1186,14 +1191,15 @@ def _answer_policy_periods(question, periods, child_conf, *, occurrence=None, re
             }])
             bag['documents'][-1]['source_id'] = f'{name}#version={version}'
         if occurrence:
-            return expense_deadline_answer(occurrence, [{**doc, 'excerpt': clause}])
+            answer = expense_deadline_answer(occurrence, [{**doc, 'excerpt': clause}])
+            return f'{answer}\n\n{submission_note}' if check_submission else answer
         answers.append(f'{period}：依据《{name}》版本 {version}，原文“{clause}”。')
     if not matched:
         record_tool_status(bag, tool='search_docs', status='partial')
-    if occurrence:
-        return expense_deadline_answer(occurrence, [])
-    if re.search(r'台账|按时|按期|及时提交', question):
-        answers.append('核验是否按时提交，需要可核实的提交日期或提交记录。已支付状态本身无法证明提交时间。')
+    if occurrence and not answers:
+        answers.append(expense_deadline_answer(occurrence, []))
+    if check_submission:
+        answers.append(submission_note)
     return '\n\n'.join(answers)
 
 
