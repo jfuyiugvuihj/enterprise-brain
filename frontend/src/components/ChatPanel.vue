@@ -249,6 +249,7 @@ import ChartViewer from './ChartViewer.vue'
 import DocumentPreviewModal from './DocumentPreviewModal.vue'
 import QueueFace from './QueueFace.vue'
 import SourceCard from './SourceCard.vue'
+import { feedbackTurnKey } from '../lib/feedback.js'
 import { fetchRuntimeHealth, modelState, modelStatusText, runtimeFaces } from '../lib/health.js'
 // R268 · G15：删会话那一步不再问浏览器。状态机不新建第三套 —— 取的是产物列表里那份既有实现
 // （advanceDelete：第一次点击只把按钮改成确认文案，同一目标第二次点击才真的 execute），
@@ -2974,7 +2975,7 @@ function renderMd(raw) {
                     v-if="sourceFaceOf(msg, i)"
                     :face="sourceFaceOf(msg, i)"
                     :key="`source-${turnKey(msg, i)}`"
-                    :thread-id="turnKey(msg, i)"
+                    :thread-id="feedbackTurnKey(activeId, turnIdOf(msg), i)"
                     @preview="openSourcePreview"
                   />
                   <!-- 「实时算」也是必须说出口的一态（不是留白），但它只对当场看到的轮次说。 -->

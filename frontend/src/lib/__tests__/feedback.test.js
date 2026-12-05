@@ -21,10 +21,12 @@ import {
   PHASE_UNCERTAIN,
   SIGNALS,
   canSendSignal,
+  ENGAGEMENT_PATH,
   feedbackAriaLabel,
   feedbackButtonProps,
   feedbackNotice,
   feedbackRequestBody,
+  feedbackTurnKey,
   filenameTooLong,
   initialFeedbackState,
   receiptView,
@@ -33,6 +35,7 @@ import {
   rowFilename,
   rowMarkable,
   sendDocumentSignal,
+  sendEngagementEvent,
   settleFeedback,
   signalFailureView,
   signalLabel,
@@ -58,6 +61,32 @@ const networkDown = () => ({ code: 'ERR_NETWORK', request: {}, message: 'Network
 const timedOut = () => ({ code: 'ECONNABORTED', request: {}, message: 'timeout of 30000ms exceeded' })
 
 const recorded = signal => settleFeedback(requestFeedback(initialFeedbackState(), signal), receiptView(okReceipt(signal), { filename: NAME, signal }))
+
+it('keeps a stable turn key across history reloads and distinguishes legacy turns', () => {
+  expect(feedbackTurnKey('session', 'request', 5)).toBe('session#request')
+  expect(feedbackTurnKey('session', 'request', 8)).toBe('session#request')
+  expect(feedbackTurnKey('other-session', 'request', 5)).toBe('other-session#request')
+  expect(feedbackTurnKey('session', '', 5)).toBe('session#5')
+  expect(feedbackTurnKey('session', '', 6)).toBe('session#6')
+})
+
+it('sends the turn key separately and displays the first rating after a duplicate', async () => {
+  const post = vi.fn().mockResolvedValue({ data: okReceipt('accepted', { deduplicated: true }) })
+  const pending = requestFeedback(initialFeedbackState(), 'rejected')
+  const threadId = feedbackTurnKey('session', 'request', 5)
+  const outcome = await sendDocumentSignal(NAME, 'rejected', { post }, threadId)
+  expect(post).toHaveBeenCalledWith(FEEDBACK_PATH, { filename: NAME, signal: 'rejected' }, {
+    headers: { 'Idempotency-Key': 'session#request' },
+  })
+  const state = settleFeedback(pending, outcome)
+  expect(feedbackButtonProps(state, 'accepted').pressed).toBe(true)
+  expect(feedbackButtonProps(state, 'rejected').pressed).toBe(false)
+  expect(feedbackNotice(state).headline).toContain('有用')
+  await sendEngagementEvent({ filename: NAME, event: 'click', rank: 1, threadId }, { post })
+  expect(post).toHaveBeenLastCalledWith(ENGAGEMENT_PATH, {
+    filename: NAME, event: 'click', rank: 1, thread_id: 'session#request',
+  })
+})
 
 describe('R195 判据① · 契约形状', () => {
   it('路径、两枚键、两枚值都是后端那一套，一字不多', () => {

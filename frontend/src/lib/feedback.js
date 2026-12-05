@@ -259,7 +259,7 @@ export function signalFailureView(err) {
 }
 
 /**
- * 200 回执的认法：status 与 signal 两格都得对上号才敢点亮按钮。
+ * 重复提交以回执中的原评价为准；首次提交的回执仍须和本次信号一致。
  * 计数原样带回去但不画进卡片——那两个数是这份资料的全站累计，不是「你点了几次」，
  * 摆在个人评价旁边会被读成后者，那是另一句假话。
  */
@@ -267,7 +267,8 @@ export function receiptView(data, { filename = '', signal = '' } = {}) {
   const body = data && typeof data === 'object' ? data : null
   if (!body) return unconfirmedView()
   const sent = isSignal(signal) ? text(signal) : ''
-  if (String(body.status || '') !== 'ok' || !sent || String(body.signal || '') !== sent) {
+  const recorded = isSignal(body.signal) ? text(body.signal) : ''
+  if (body.status !== 'ok' || !sent || !recorded || (body.deduplicated !== true && recorded !== sent)) {
     return unconfirmedView()
   }
   const named = text(body.filename)
@@ -275,7 +276,7 @@ export function receiptView(data, { filename = '', signal = '' } = {}) {
   return {
     kind: 'recorded',
     face: 'recorded',
-    signal: sent,
+    signal: recorded,
     acceptedCount: countOf(body.accepted_count),
     rejectedCount: countOf(body.rejected_count),
   }
@@ -315,18 +316,28 @@ export function feedbackRequestBody(filename, signal) {
  * 发一枚信号。永远走 lib/http.js 那一个实例（Bearer 由它的请求拦截器挂上），
  * 这里不写第二份网络出口；返回的是【视图】而不是抛异常，组件拿到的形状与后端真回执同构。
  */
-export async function sendDocumentSignal(filename, signal, client = http) {
+export async function sendDocumentSignal(filename, signal, client = http, threadId = '') {
   const name = text(filename)
   if (!name || hasControlLine(name)) return refusalView(name ? 'unknown_signal' : 'no_filename')
   if (name.length > MAX_FILENAME_CHARS) return refusalView('too_long')
   if (!isSignal(signal)) return refusalView('unknown_signal')
   const body = feedbackRequestBody(name, signal)
   if (!body) return refusalView('no_filename')
+  const key = engagementThreadId(threadId)
+  const config = key ? { headers: { 'Idempotency-Key': key } } : undefined
   try {
-    const response = await client.post(FEEDBACK_PATH, body)
-    return receiptView(response && response.data, { filename: name, signal })
+    const response = await client.post(FEEDBACK_PATH, body, config)
+    const receipt = receiptView(response && response.data, { filename: name, signal })
+    if (key && receipt.kind === 'uncertain') {
+      return { ...receipt, detail: '回执无法确认这次评价。' }
+    }
+    return receipt
   } catch (err) {
-    return signalFailureView(err)
+    const failure = signalFailureView(err)
+    if (key && (failure.face === FACE_OFFLINE || failure.face === FACE_TIMEOUT)) {
+      return { ...failure, detail: '还未收到评价回执，可以重新提交。已保存的评价会原样返回。' }
+    }
+    return failure
   }
 }
 
@@ -416,13 +427,21 @@ export function isEngagementEvent(value) {
 }
 
 /**
- * 题号：前端能给的只有「哪一轮」，也就是 ChatPanel 里那枚 turnKey（m<mid> 或 <会话>#<序号>）。
+ * 题号由会话 ID 与请求 ID 组成，旧消息用同一会话里的消息位次。
  * 读不成一律空串——空题号不发事件，因为「不知道是哪一道题的点击」进不了任何派生，
  * 而硬凑一个（"unknown"）会把不同轮次的账并成一本，那是更坏的一种假。
  */
 export function engagementThreadId(value) {
   const raw = engagementText(value)
   return raw && THREAD_ID_SHAPE.test(raw) ? raw : ''
+}
+
+export function feedbackTurnKey(sessionId, requestId, messageIndex) {
+  const session = engagementText(sessionId)
+  if (!session) return ''
+  const request = engagementText(requestId)
+  if (!request && (!Number.isInteger(messageIndex) || messageIndex < 0)) return ''
+  return engagementThreadId(`${session}#${request || messageIndex}`)
 }
 
 /**

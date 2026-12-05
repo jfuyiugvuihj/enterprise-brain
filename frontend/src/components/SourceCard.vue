@@ -55,8 +55,7 @@ const props = defineProps({
     default: null,
   },
   /**
-   * 这一轮提问的轮次标识（ChatPanel::turnKey 那一族：m<mid> 或 <会话>#<序号>）。
-   * 点击账要能说「是哪一道题里点的」，而这一格只有父级知道；缺它这一路一发都不发。
+   * 评价与互动共用轮次标识，由会话 ID 和请求 ID 或历史消息位次组成。
    */
   threadId: {
     type: String,
@@ -142,7 +141,7 @@ async function markSignal(row, signal) {
   const next = requestFeedback(markOf(row), signal)
   if (!key || !next) return null
   marks[key] = next
-  marks[key] = settleFeedback(next, await sendDocumentSignal(key, signal))
+  marks[key] = settleFeedback(next, await sendDocumentSignal(key, signal, undefined, props.threadId))
   return marks[key]
 }
 
