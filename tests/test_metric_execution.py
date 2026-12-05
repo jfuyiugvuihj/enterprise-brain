@@ -111,6 +111,24 @@ def test_checked_ratio_uses_aggregated_columns_and_explains_missing_and_zero_den
     assert _report_chart_metric(facts) == (None, [], "")
 
 
+def test_partial_bound_ratio_charts_use_only_known_groups_and_keep_zero():
+    from app.agents.tools import _answer_query, _report_chart_metric
+
+    values = [('有效', 20), ('零分母', None), ('真实零', 0), ('负值', -10), ('缺值', None)]
+    frame = pd.DataFrame()
+    result = {'groups': values, 'operation': 'RATIO', 'dimension': '部门', 'value': 5,
+              'rows': 5, 'non_null': 4, 'missing': 1, 'notes': [],
+              'binding': {**binding(metric_name='利润率', unit='%'), 'definition': '比率'}}
+    frame.attrs['metric_result'] = result
+    series = []
+    _answer_query(frame, '按部门画图', [], [], series_out=series)
+    assert list(zip(series[0]['labels'], series[0]['values'])) == [('有效', 20), ('真实零', 0), ('负值', -10)]
+    assert series[0]['omitted_groups'] == 2
+    metric, report_groups, _ = _report_chart_metric([{'metric_result': result}])
+    assert report_groups == list(zip(series[0]['labels'], series[0]['values']))
+    assert metric['omitted_groups'] == 2
+
+
 def test_checked_ratio_refuses_incompatible_source_units_and_other_formula_shapes():
     formula = "SUM(利润（元）) / SUM(收入（万元）)"
     frame = pd.DataFrame({"状态": ["有效"], "利润（元）": [1.], "收入（万元）": [2.]})

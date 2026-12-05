@@ -859,6 +859,17 @@ def _record_series(
         series_out.append(row)
 
 
+def _metric_chart_groups(result: dict) -> tuple[list, int]:
+    groups = result['groups']
+    drawable = [(label, value) for label, value in groups if value is not None]
+    return drawable, len(groups) - len(drawable)
+
+
+def _chart_omission_note(series: dict) -> str:
+    count = series.get('omitted_groups', 0)
+    return f'未绘制 {count} 个无法计算的分组' if count else ''
+
+
 def _answer_query(
     df, query: str, num_cols: list[str], txt_cols: list[str], series_out: list | None = None
 ) -> list[str]:
@@ -867,12 +878,13 @@ def _answer_query(
     if df.attrs.get('metric_result'):
         from app.semantics.execution import metric_answer
         result = df.attrs['metric_result']
-        if series_out is not None and result['groups'] and all(value is not None for _, value in result['groups']):
+        groups, omitted = _metric_chart_groups(result)
+        if series_out is not None and groups:
             series_out.append({'kind': 'group', 'operation': result['operation'],
                 'metric_definition_id': result['binding']['definition_id'],
                 'dimension': result['dimension'], 'column': result['binding']['metric_name'],
-                'labels': [label for label, _ in result['groups']],
-                'values': [value for _, value in result['groups']], 'unit': result['binding']['unit']})
+                'labels': [label for label, _ in groups], 'omitted_groups': omitted,
+                'values': [value for _, value in groups], 'unit': result['binding']['unit']})
         return [metric_answer(result)]
     requested = _require_requested_metric(df, query)
     num_cols = [column for column in num_cols if not requested or column in requested]
@@ -2691,9 +2703,12 @@ def _generate_chart(
         if not requested or chart_type == 'radar' or len({json.dumps(row.get('values')) for row in authoritative}) > 1:
             return _denial_text(config, tool='generate_chart', code='validation_error',
                 head='当前没有唯一可核对的指标分组结果，请明确分组维度或逐题生成图表；未使用模型提供的数值。')
-        if chart_type == 'pie' and requested.get('operation') == 'MEAN':
+        if requested.get('omitted_groups') and chart_type != 'bar':
             return _denial_text(config, tool='generate_chart', code='validation_error',
-                head='均值不能相加作为构成占比，请改用柱状图比较各组均值。')
+                head='部分分组无法计算。请使用柱状图比较可计算的分组，并在明细中核对缺项。')
+        if chart_type == 'pie' and requested.get('operation') in ('MEAN', 'RATIO'):
+            return _denial_text(config, tool='generate_chart', code='validation_error',
+                head='均值或比率不能相加作为构成占比，请改用柱状图比较各组数值。')
     if requested and chart_type in ("bar", "line", "pie"):
         labels, values = list(requested["labels"]), list(requested["values"])
         if chart_type == "bar" and re.search(r"PDF|报告|导出", str(((config or {}).get("configurable") or {}).get("data_question") or ""), re.I):
@@ -2737,8 +2752,9 @@ def _generate_chart(
     if not series_row and chart_type in ("bar", "line", "pie"):
         series_row = _best_series_row(bag_from_config(config), labels, title)
     title, xlabel, ylabel = _chart_face_labels(title, series_row)
+    omission = _chart_omission_note(series_row)
     chart_funcs = {
-        "bar": lambda: bar_chart(labels or [], values or [], title=title,
+        "bar": lambda: bar_chart(labels or [], values or [], title=f'{title}\n{omission}' if omission else title,
                                  xlabel=xlabel, ylabel=ylabel),
         "line": lambda: line_chart(labels or [], datasets or {"数据": values or []}, title=title,
                                    xlabel=xlabel, ylabel=ylabel),
@@ -2792,7 +2808,8 @@ def _generate_chart(
         url, _ = urls
         if path.lower().endswith(".html"):
             return f"图表已生成: [{title}]({url})"
-        return f"图表已生成: ![{title}]({url})"
+        caption = f"\n\n{omission}，具体分组见分析明细。" if omission else ""
+        return f"图表已生成: ![{title}]({url}){caption}"
     except Exception as exc:  # noqa: BLE001 - 失败要说得出口，内部原句不许替它说话
         logger.warning(f"[Tool] chart generation failed: {type(exc).__name__}: {exc}")
         return _denial_text(
@@ -3184,9 +3201,11 @@ def _report_chart_metric(facts: list[dict], question: str = ''):
     from app.agents.task_review import requires_query_calculation
     for source in facts:
         result = source.get('metric_result')
-        if result and 2 <= len(result['groups']) <= 50 and all(value is not None for _, value in result['groups']):
-            return {'column': result['binding']['metric_name'], 'unit': result['binding']['unit'],
-                    'dimension': result['dimension']}, result['groups'], ''
+        if result:
+            groups, omitted = _metric_chart_groups(result)
+            if 2 <= len(groups) <= 50:
+                return {'column': result['binding']['metric_name'], 'unit': result['binding']['unit'],
+                        'dimension': result['dimension'], 'omitted_groups': omitted}, groups, ''
     if any(source.get('metric_result') for source in facts) or requires_query_calculation(question):
         return None, [], ''
     mean = bool(re.search(r'平均|均值',question) and not re.search(r'合计|总计|总额|求和|汇总',question))
@@ -3208,6 +3227,8 @@ def _report_chart_from_facts(facts: list[dict], question: str = '') -> str:
         labels = [label for label, _ in groups]
         values = [value for _, value in groups]
         title = f"{metric['column']}{operation}（按{metric['dimension']}）"
+        if omission := _chart_omission_note(metric):
+            title += f'\n{omission}'
         ylabel = _column_with_unit(metric['column'], metric['unit'])
         if metric.get("time_dimension"):
             return line_chart(labels, {metric["column"]: values}, title=title,
@@ -3236,7 +3257,7 @@ def _report_charts_from_queries(records: list[dict], question: str, facts: list[
             scoped = [source for source in (facts or []) if source.get('question', '').strip() == query]
             metric, groups, operation = _report_chart_metric(scoped, query)
             series = {'labels': [label for label, _ in groups], 'values': [value for _, value in groups],
-                'dimension': metric['dimension']} if metric else None
+                'dimension': metric['dimension'], 'omitted_groups': metric.get('omitted_groups', 0)} if metric else None
             ylabel = _column_with_unit(metric['column'], metric['unit']) + operation if metric else ''
         if not series:
             return []
@@ -3246,6 +3267,8 @@ def _report_charts_from_queries(records: list[dict], question: str, facts: list[
         title = '\n'.join(textwrap.wrap(query, 28)[:3])
         if len(query) > 84:
             title += '…'
+        if omission := _chart_omission_note(series):
+            title += f'\n{omission}'
         charts.append(bar_chart(series['labels'], series['values'], title='查询结果：' + title,
             xlabel=series['dimension'], ylabel=ylabel))
     return charts
