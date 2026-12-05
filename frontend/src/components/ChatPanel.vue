@@ -1619,7 +1619,12 @@ async function approve(approved) {
       onBatch: streamTick,
     })
 
-    if (!result.ok) {
+    if (!result.ok && result.status === 409) {
+      const status = await refreshPendingDecision()
+      if (status === 'awaiting' || status === 'processing') {
+        note('确认状态没有更新，请重新读取后再操作。', 'warn')
+      }
+    } else if (!result.ok) {
       aiMsg.content = aiMsg.content
         ? `${aiMsg.content}\n[请求错误] ${result.error}`
         : `[请求错误] ${result.error}`
