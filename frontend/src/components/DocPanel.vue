@@ -323,6 +323,15 @@ export function pdfExtractionLines(cell) {
     entries: sources,
   })
 
+  if (scannedPages > 0) {
+    lines.push({
+      key: 'scan-table-limit',
+      tone: 'info',
+      lead: '扫描页仅提取文字。核对表格行列和金额时，请打开 PDF 原件或上传原始 Excel 文件。',
+      entries: [],
+    })
+  }
+
   const note = typeof cell.degradation_note === 'string' ? cell.degradation_note : ''
   if (note.trim()) {
     lines.push({ key: 'degradation', tone: 'warn', lead: note, entries: [] })

@@ -153,6 +153,12 @@ const READOUT = 'upload-pdf-readout'
 const countOf = (haystack, needle) => haystack.split(needle).length - 1
 const lineOf = (cell, key) => pdfExtractionLines(cell).find(line => line.key === key)
 
+it('explains how to verify tables on scanned pages', () => {
+  const scans = { page_count: 2, scanned_pages: 2, source_counts: { ocr: 2 } }
+  expect(lineOf(scans, 'scan-table-limit')?.lead).toContain('上传原始 Excel')
+  expect(lineOf({ ...scans, scanned_pages: 0 }, 'scan-table-limit')).toBeUndefined()
+})
+
 /** 一次完整上传：回执里带不带读数由入参决定，其余与今天这一屏实际发生的一模一样。 */
 async function runUpload(pdf, extra = {}) {
   // 一次运行一本账：判据⑥比的是【这一发上传】打了哪些请求，不清空就会把上一发的账记到这一发头上。
