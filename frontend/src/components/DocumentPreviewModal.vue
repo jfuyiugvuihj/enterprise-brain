@@ -936,7 +936,6 @@ onMounted(() => {
 .preview-body :deep(.pdf-pages) {
   width: 100%;
   height: 100%;
-  overflow-y: auto;
 }
 
 .text-preview {

@@ -117,22 +117,25 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <div ref="root" class="pdf-pages" :class="{ 'is-zoomed': zoom > 1 }" data-testid="pdf-pages">
+  <div class="pdf-pages" :class="{ 'is-zoomed': zoom > 1 }" data-testid="pdf-pages">
     <div class="pdf-toolbar" role="toolbar" aria-label="PDF 缩放">
       <button type="button" aria-label="缩小" :disabled="zoom <= 1" @click="changeZoom(-0.25)">缩小</button>
       <span class="pdf-zoom-level" aria-live="polite">{{ Math.round(zoom * 100) }}%</span>
       <button type="button" aria-label="放大" :disabled="zoom >= 3" @click="changeZoom(0.25)">放大</button>
       <button type="button" aria-label="适合宽度" @click="fitWidth">适合宽度</button>
     </div>
-    <p v-if="loading" role="status">正在打开 PDF…</p>
-    <p v-if="error" role="alert">{{ error }}</p>
-    <canvas v-for="number in pages" :key="number" :data-pdf-page="number" :aria-label="`PDF 第 ${number} 页`"></canvas>
+    <div ref="root" class="pdf-sheet-scroll" data-testid="pdf-sheet-scroll">
+      <p v-if="loading" role="status">正在打开 PDF…</p>
+      <p v-if="error" role="alert">{{ error }}</p>
+      <canvas v-for="number in pages" :key="number" :data-pdf-page="number" :aria-label="`PDF 第 ${number} 页`"></canvas>
+    </div>
   </div>
 </template>
 
 <style scoped>
-.pdf-pages { width: 100%; min-width: 0; overflow: auto; padding: 8px; background: var(--surface-3); }
-.pdf-toolbar { position: sticky; top: 0; left: 0; z-index: 2; display: flex; align-items: center; gap: 6px; width: max-content; max-width: 100%; padding: 4px; margin: 0 auto 8px 0; border-radius: 8px; background: var(--surface-1); box-shadow: var(--shadow-1); }
+.pdf-pages { display: flex; flex-direction: column; width: 100%; min-width: 0; overflow: hidden; background: var(--surface-3); }
+.pdf-sheet-scroll { flex: 1; min-height: 0; overflow: auto; padding: 8px; touch-action: pan-x pan-y; }
+.pdf-toolbar { flex: none; display: flex; flex-wrap: wrap; align-items: center; gap: 6px; padding: 4px 8px; background: var(--surface-1); border-bottom: 1px solid var(--border-1); }
 .pdf-toolbar button { min-width: 44px; min-height: 44px; padding: 0 8px; border: 1px solid var(--border-1); border-radius: 6px; background: var(--surface-1); color: var(--text-1); font: inherit; cursor: pointer; touch-action: manipulation; white-space: nowrap; }
 .pdf-toolbar button:disabled { opacity: 0.5; cursor: default; }
 .pdf-zoom-level { min-width: 42px; text-align: center; font-size: 13px; }
