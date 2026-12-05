@@ -466,8 +466,11 @@ def filter_explicit_categories(
                 for column in named:
                     raw = raw.replace(str(column), "", 1)
                 raw = re.sub(r"^(?:为|是|等于|中|的|[:：=])+", "", raw).strip()
-                raw = re.sub(r"(?:的)?(?:记录|数据|费用|订单|金额)$", "", raw).strip()
                 known = {str(v) for c in (named or columns) for v in domain[c].dropna().unique()}
+                if raw not in known:
+                    raw = re.sub(r"的\s*(?:金额|费用|总额)\s*(?:[（(][^）)]+[）)])?\s*"
+                                 r"(?:的\s*)?(?:合计|总计|求和|平均值|均值|平均)?$", "", raw).strip()
+                raw = re.sub(r"(?:的)?(?:记录|数据|费用|订单|金额)$", "", raw).strip()
                 values = [raw] if raw in known else [v.strip() for v in re.split(r"或者|以及|或|和|与|、", raw)]
                 # “仅统计金额” is an operation, not a categorical condition.
                 if not named and not any(v in known for v in values):

@@ -74,3 +74,9 @@ def test_valid_status_absent_from_own_rows_is_still_a_valid_filter(expenses):
 def test_unknown_unquoted_category_is_not_ignored(expenses):
     with pytest.raises(ValueError):
         filter_explicit_categories(expenses, "仅统计已撤销")
+
+
+def test_status_filter_keeps_the_statistical_suffix_out_of_the_status(expenses):
+    renamed = expenses.rename(columns={"金额": "金额（元）"})
+    paid = filter_explicit_categories(renamed, "只统计状态为已支付的金额（元）合计。")
+    assert paid["金额（元）"].sum() == 690 and set(paid["状态"]) == {"已支付"}
