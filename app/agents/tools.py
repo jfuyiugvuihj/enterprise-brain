@@ -3139,6 +3139,12 @@ def _analysis_body_sections(body: str) -> list[dict]:
                 index += 1
             sections.append({'type': 'table', 'headers': headers, 'rows': rows, 'align': 'LEFT'})
             continue
+        elif line.lstrip('> ').startswith('来源：') and '；版本：' in line:
+            source, _, version = line.rpartition('；版本：')
+            # Keep the source and version together as one paragraph, with
+            # enough room to read the full version ID on its own line.
+            paragraph.append(source.lstrip('> '))
+            paragraph.append('版本：' + version)
         elif not line.strip() or re.fullmatch(r'图表已生成\s*[:：]\s*', line.strip()):
             flush()
         else:

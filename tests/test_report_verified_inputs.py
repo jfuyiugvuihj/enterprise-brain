@@ -253,6 +253,23 @@ def test_short_recommendation_table_keeps_all_its_rows_with_its_heading():
     assert '单位口径' not in recommendations
 
 
+def test_pdf_keeps_the_source_version_readable_below_the_filename(tmp_path, monkeypatch):
+    from pypdf import PdfReader
+    from app.agents.tools import _report_sections
+    from app.tools import export
+
+    monkeypatch.setattr(export, "EXPORT_DIR", str(tmp_path))
+    filename = "合成双期费用b164d6418b.csv"
+    version = "5bd78e167a5b478e8b3d00f4f6664534:v1"
+    body = f"来源：{filename}；工作表：单表；版本：{version}。"
+    sections = _report_sections([{"period": "2026-11-09 至 2026-11-15"}], "", body)
+    pdf = PdfReader(export.generate_pdf_report("经营分析简报", sections))
+
+    text = pdf.pages[0].extract_text()
+    assert f"版本：{version}。" in text
+    assert filename in text
+
+
 def test_report_empty_and_negative_rows_do_not_claim_positive_shares():
     import pandas as pd
     from app.agents.tools import _report_data_facts, _verified_report_sections
