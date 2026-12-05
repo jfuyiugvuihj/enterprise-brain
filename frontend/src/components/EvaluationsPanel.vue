@@ -165,7 +165,7 @@ function metricText(metrics) {
         </div>
         <dl class="eval-facts">
           <div><dt>状态</dt><dd data-testid="eval-status">{{ head.statusText }}</dd></div>
-          <div><dt>生成于</dt><dd>{{ textOrUnrecorded(head.generatedText) }}</dd></div>
+          <div><dt>读取时间</dt><dd>{{ textOrUnrecorded(head.generatedText) }}</dd></div>
           <div><dt>报告目录里共有</dt><dd data-testid="eval-total">{{ textOrUnrecorded(head.reportsTotal) }}</dd></div>
           <div><dt>当前账号</dt><dd>{{ textOrUnrecorded(head.requestedBy) }}</dd></div>
           <div><dt>实际显示上限</dt><dd>{{ textOrUnrecorded(limits.appliedLimit) }}</dd></div>

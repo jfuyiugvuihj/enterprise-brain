@@ -202,13 +202,13 @@ describe('R505 判据 B · 这一屏说的是「读」，不是一枚能按的�
       limits: { max_reports: 20, applied_limit: 11, requested_limit: 11, clamped: false },
     })
     expect(html).toContain('11 份')
-    expect(html).toContain('这一发把回执认得的报告都列出来了')
-    expect(html).not.toContain('这一发只交出前若干份')
+    expect(html).toContain('已显示本次查询的全部报告')
+    expect(html).not.toContain('当前仅显示部分报告')
     expect(html).toContain('请求的显示上限')
-    expect(html).toContain('没夹')
+    expect(html).toContain('未达到上限')
     const first = await renderWith(PAYLOAD)
-    expect(first.html).toContain('这一发只交出前若干份，报告目录里还有更早的没列出')
-    expect(first.html).toContain('这一发没带 limit')
+    expect(first.html).toContain('当前仅显示部分报告，可调整显示数量查看')
+    expect(first.html).toContain('使用默认显示数量')
   })
 
   it('limit 那一格真带得出去：表单里填了才有查询参数，空着就一枚不带', async () => {

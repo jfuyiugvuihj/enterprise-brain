@@ -648,7 +648,7 @@ onMounted(() => {
           <header class="preview-header">
             <div class="preview-heading">
               <strong>{{ filename }}</strong>
-              <span v-if="!navActive && documentVersion">版本 {{ documentVersion }}</span>
+              <span v-if="!navActive && documentVersion" class="preview-version">版本 {{ documentVersion }}</span>
               <span v-if="navActive && !navReady">对端那一篇</span>
               <span v-else-if="kind === 'pdf'">PDF 阅读</span>
               <span v-else-if="kind === 'table'">数据预览</span>
@@ -1134,7 +1134,7 @@ tr:hover td {
   .preview-overlay { padding: 8px; }
   .preview-container { width: 100%; height: calc(100vh - 16px); height: calc(100dvh - 16px); }
   .preview-header { padding: 10px; gap: 8px; }
-  .preview-heading span { display: none; }
+  .preview-heading span:not(.preview-version) { display: none; }
   .preview-actions { flex-shrink: 0; }
 }
 </style>
