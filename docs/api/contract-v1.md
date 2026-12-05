@@ -1377,6 +1377,11 @@ or removed, and no legacy SSE event changed.
   was not widened - and an anonymous call gets `401 authentication_required` rather than an admin
   fallback. `POST /api/v1/apps` (open-platform registration) is now a route too: admin-only and
   audited.
+- **Application revocation.** Administrators can revoke a registered application with
+  `DELETE /api/v1/apps/{app_id}`. The response contains `app_id` and `enabled: false`.
+  Repeating the request succeeds. `GET /api/v1/apps` retains the disabled entry without
+  exposing its secret. Subsequent signed calls receive `401`, including after a restart.
+  Signed requests receive `503` if the configured registry cannot be read.
 - **Audit event queries cover the recent process view.** Auditors and administrators can query
   `GET /api/v1/audit/events` using exact `username`, `action`, `outcome`, and `resource` matches.
   Optional ISO 8601 `from` and `to` timestamps must include a UTC offset. The interval includes

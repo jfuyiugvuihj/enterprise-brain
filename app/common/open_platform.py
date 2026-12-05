@@ -1,4 +1,4 @@
-from dataclasses import dataclass, asdict
+from dataclasses import dataclass, asdict, replace
 import hashlib
 import hmac
 import json
@@ -14,6 +14,7 @@ from app.common.audit import record_audit
 from app.common.authorization import DEPARTMENT_SELF_REPORT_DENIED
 from app.common.identity import Principal
 from app.common.monitoring import ProductionReadOnlyProtection
+from app.storage.persistence import PersistenceWriteError
 
 
 @dataclass
@@ -223,7 +224,7 @@ def _record_from_payload(payload: Any) -> OpenApplication | None:
         allowed_actions=tuple(str(item) for item in (payload.get("allowed_actions") or ())),
         allowed_departments=tuple(str(item) for item in (payload.get("allowed_departments") or ())),
         max_clearance=max(1, max_clearance),
-        enabled=bool(payload.get("enabled", True)),
+        enabled=payload.get("enabled", True) is True,
         description=str(payload.get("description") or ""),
     )
 
@@ -469,6 +470,37 @@ def build_request_signature(app_id: str, secret: str, body: str, timestamp: str)
     return hmac.new(secret.encode("utf-8"), payload, hashlib.sha256).hexdigest()
 
 
+def _application_for_access(app_id: str, store) -> OpenApplication | None:
+    if store is None:
+        if _STORE["path"] or _is_production_environment():
+            raise ProductionReadOnlyProtection("open_platform_registry_unavailable")
+        return _APP_REGISTRY.get(app_id)
+    try:
+        return _record_from_payload(store.get(_STORE_COLLECTION, app_id))
+    except (PersistenceWriteError, OSError, ValueError, AttributeError) as exc:
+        _STORE["error"] = f"application store read failed: {type(exc).__name__}"
+        raise ProductionReadOnlyProtection("open_platform_registry_unavailable") from exc
+
+
+def revoke_application(app_id: str) -> None:
+    """Keep the application record and reject subsequent signed requests."""
+    store = _current_store()
+    with _LOCK:
+        record = _application_for_access(app_id, store)
+        if record is None:
+            raise LookupError("application_not_found")
+        if not record.enabled:
+            return
+        disabled = replace(record, enabled=False)
+        if store is not None:
+            try:
+                store.upsert(_STORE_COLLECTION, app_id, asdict(disabled))
+            except (PersistenceWriteError, OSError, ValueError) as exc:
+                _STORE["error"] = f"application store write failed: {type(exc).__name__}"
+                raise ProductionReadOnlyProtection("open_platform_store_write_failed") from exc
+        _APP_REGISTRY[app_id] = disabled
+
+
 def _normalize_headers(headers: dict[str, Any]) -> dict[str, str]:
     return {str(key).lower(): str(value) for key, value in (headers or {}).items()}
 
@@ -625,8 +657,11 @@ def verify_open_request(headers: dict[str, Any], body: str, required_action: str
     if not app_id or not timestamp or not signature:
         raise HTTPException(status_code=401, detail="开放平台身份校验失败")
 
-    _refresh_from_store()
-    record = _APP_REGISTRY.get(app_id)
+    # Revocation takes effect across workers as soon as the durable write commits.
+    try:
+        record = _application_for_access(app_id, _current_store())
+    except ProductionReadOnlyProtection as exc:
+        raise HTTPException(status_code=503, detail="开放平台暂不可用，请联系管理员") from exc
     if not record or not record.enabled:
         raise HTTPException(status_code=401, detail="未注册应用")
     if required_action not in record.allowed_actions:

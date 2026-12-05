@@ -104,3 +104,33 @@ def test_open_approval_preview_requires_action_permission():
     response = client.post("/api/v1/open/approval/preview", content=body, headers=_signed_headers(app_info, body, "approval"))
 
     assert response.status_code == 403
+
+
+def test_revoked_application_stays_disabled_after_registry_reload(tmp_path, monkeypatch):
+    from app.common.open_platform import list_applications, revoke_application
+
+    monkeypatch.setenv("OPEN_PLATFORM_APP_STORE_PATH", str(tmp_path / "applications.json"))
+    issued = register_application("synthetic report reader", allowed_actions=["query"], allowed_departments=["market"])
+    body = '{"results":[]}'
+    path = "/api/v1/open/provenance/summary"
+    assert client.post(path, content=body, headers=_signed_headers(issued, body, "query")).status_code == 200
+
+    revoke_application(issued["app_id"])
+    revoke_application(issued["app_id"])
+    clear_app_registry()
+    row, = list_applications()
+    assert row["enabled"] is False
+    assert "secret" not in row
+    assert client.post(path, content=body, headers=_signed_headers(issued, body, "query")).status_code == 401
+
+
+def test_signed_requests_fail_closed_if_the_configured_registry_is_unreadable(tmp_path, monkeypatch):
+    store_path = tmp_path / "applications.json"
+    monkeypatch.setenv("OPEN_PLATFORM_APP_STORE_PATH", str(store_path))
+    issued = register_application("synthetic report reader", allowed_actions=["query"], allowed_departments=["market"])
+    body = '{"results":[]}'
+    path = "/api/v1/open/provenance/summary"
+    assert client.post(path, content=body, headers=_signed_headers(issued, body, "query")).status_code == 200
+
+    store_path.write_text("{", encoding="utf-8")
+    assert client.post(path, content=body, headers=_signed_headers(issued, body, "query")).status_code == 503

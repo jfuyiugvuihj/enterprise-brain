@@ -25,6 +25,7 @@ from app.common.open_platform import (
     list_applications,
     open_audit_principal,
     register_application,
+    revoke_application,
     verify_open_request,
 )
 from app.common.permissions import ACTION_MANAGE_USERS, ACTION_VIEW
@@ -428,3 +429,20 @@ async def list_open_applications(request: Request):
     """
     _require_admin(request, "open_platform_application")
     return {"applications": list_applications(), "storage": app_registry_storage_state()}
+
+
+@apps_router.delete("/apps/{app_id}")
+async def revoke_open_application(app_id: str, request: Request):
+    principal = _require_admin(request, "open_platform_application")
+    action = "open_platform:app_revoke"
+    try:
+        revoke_application(app_id)
+    except LookupError as exc:
+        record_audit(principal, action, "denied", app_id, "application_not_found")
+        raise HTTPException(status_code=404, detail="application_not_found") from exc
+    except ProductionReadOnlyProtection as exc:
+        reason = _registration_refusal_reason()
+        record_audit(principal, action, "denied", app_id, reason)
+        raise HTTPException(status_code=409 if reason == STORAGE_REFUSAL_UNCONFIGURED else 503, detail=reason) from exc
+    record_audit(principal, action, "allowed", app_id)
+    return {"app_id": app_id, "enabled": False}
