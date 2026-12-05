@@ -205,13 +205,14 @@ def test_opening_a_cited_version_rechecks_access_to_the_exact_version(monkeypatc
     assert stale.value.status_code == 409
 
 
-def test_history_only_restores_historical_sources_if_the_cited_version_is_visible(monkeypatch):
+@pytest.mark.parametrize('source_id', ['制度.txt#version=1', 'ordinary-search-result'])
+def test_history_only_restores_a_source_if_the_cited_version_is_visible(monkeypatch, source_id):
     from types import SimpleNamespace
 
     from app.api.v1 import chat
 
     steps = chat._steps_with_history_sources([], [{
-        "source": "制度.txt", "source_id": "制度.txt#version=1", "document_version_id": 1,
+        "source": "制度.txt", "source_id": source_id, "document_version_id": 1,
     }])
     monkeypatch.setattr(chat, "list_document_versions", lambda name: [{"version": 1}, {"version": 3}])
     assert chat._history_version_sources(steps, SimpleNamespace(allows=lambda row: True)) == [{

@@ -1155,9 +1155,10 @@ def _ensure_session(session_id: str, user_id: str = "") -> dict:
 
 
 _HISTORY_SOURCE_STEP = "history_document_source"
+_HISTORY_REQUEST_STEP = "history_answer_request"
 
 
-def _steps_with_history_sources(steps, sources):
+def _steps_with_history_sources(steps, sources, *, request_id: str = ""):
     stored = list(steps or [])
     for source in sources or ():
         filename = str(source.get("source") or "").strip()
@@ -1170,6 +1171,8 @@ def _steps_with_history_sources(steps, sources):
             reference["historical"] = True
         if reference not in stored:
             stored.append(reference)
+    if request_id:
+        stored.append({"type": _HISTORY_REQUEST_STEP, "request_id": request_id})
     return stored
 
 
@@ -3424,7 +3427,7 @@ async def ask(request: AskRequest, http_request: FastAPIRequest = None):
     if cached:
         # 命中的答案同样落进会话历史，这一步与未命中路径的存档动作保持一致。
         _save_message(thread_id, "assistant", cached, _steps_with_history_sources(
-            None, manifest.values() if manifest else (),
+            None, manifest.values() if manifest else (), request_id=request_id,
         ))
         # 命中不是这一轮算出来的：响应体要带得下这个事实，还要说得出它是几点生成的，
         # 不许伪装成实时答案。UI 用下面三个字段画"缓存结果"那张脸，后端只出字段不做样式。
@@ -3848,7 +3851,7 @@ async def ask(request: AskRequest, http_request: FastAPIRequest = None):
                 terminal_event, terminal_status, terminal_error = _request_verdict(latest_agent_results, full_text, bool(intr))
                 _collect_document_sources(latest_agent_results, source_rows)
                 _save_message(thread_id, "assistant", full_text,
-                              _steps_with_history_sources(steps_log, source_rows.values()))
+                              _steps_with_history_sources(steps_log, source_rows.values(), request_id=request_id))
                 saved = True
                 if full_text:
                     from app.common.cache import cache_answer
@@ -5119,18 +5122,23 @@ def _legacy_hidden_row_totals(content, principal) -> bool:
     ))
 
 
-def _history_version_sources(steps, scope):
+def _history_version_sources(steps, scope, version_rows=None):
+    versions = {} if version_rows is None else version_rows
     sources = []
     for step in steps:
-        if not isinstance(step, dict) or step.get("type") != _HISTORY_SOURCE_STEP or not step.get("historical"):
+        if not isinstance(step, dict) or step.get("type") != _HISTORY_SOURCE_STEP:
             continue
         name, number = step.get("filename"), step.get("document_version_id")
+        if not step.get("historical") and not re.fullmatch(r"[1-9][0-9]*", str(number or "")):
+            continue
         if not name or not number or scope is None:
             return None
-        try:
-            item = next((row for row in list_document_versions(name) if str(row.get("version")) == str(number)), None)
-        except Exception:
-            return None
+        if name not in versions:
+            try:
+                versions[name] = {str(row.get("version")): row for row in list_document_versions(name)}
+            except Exception:
+                return None
+        item = versions[name].get(str(number))
         if item is None or not scope.allows(item):
             return None
         sources.append({"source": name, "source_id": f"{name}#version={number}", "document_version_id": number})
@@ -5168,15 +5176,19 @@ def _history_scope_face(messages, principal, session_id: str) -> tuple[list[dict
         # 闸门连作用域都给不出：任何一条引用都判不可见（fail-closed），成因就是它自己那枚码。
         scope_code = scope_error.code
     readout: list[dict] = []
+    version_rows = {}
     withheld = 0
     for message in messages:
         row = dict(message)
         steps = row.get("steps") or []
+        answer_request = None
         if row.get("role") == "assistant":
             named = {str(step["filename"]) for step in steps if isinstance(step, dict)
                      and step.get("type") == _HISTORY_SOURCE_STEP and step.get("filename")}
+            answer_request = next((step.get("request_id") for step in steps if isinstance(step, dict)
+                                   and step.get("type") == _HISTORY_REQUEST_STEP), None)
             row["steps"] = [step for step in steps if not isinstance(step, dict)
-                            or step.get("type") != _HISTORY_SOURCE_STEP]
+                            or step.get("type") not in {_HISTORY_SOURCE_STEP, _HISTORY_REQUEST_STEP}]
             cited = _cited_document_rows(row.get("content"), catalog)
             cited.extend(item for item in catalog if item.get("filename") in named and item not in cited)
         else:
@@ -5191,8 +5203,10 @@ def _history_scope_face(messages, principal, session_id: str) -> tuple[list[dict
             data_denied or _legacy_hidden_row_totals(row.get("content"), principal)
         )
         if not blocked and not missing_source and not protected_data:
-            historical = _history_version_sources(steps, scope) if row.get("role") == "assistant" else []
+            historical = _history_version_sources(steps, scope, version_rows) if row.get("role") == "assistant" else []
             if historical is not None:
+                if row.get("role") == "assistant" and answer_request:
+                    row["request_id"] = answer_request
                 if historical:
                     row["sources"] = historical
                 readout.append(row)
@@ -5242,7 +5256,7 @@ async def list_sessions(request: FastAPIRequest):
 def _attach_current_request(messages: list[dict], saved: dict, principal, *, pending_request_id: str = '') -> list[dict]:
     """Correlate an owned settled answer, or its independently verified pending calculation."""
     from app.agents.orchestrator import _owner_id_from
-    if (not messages or messages[-1].get('role') != 'assistant'
+    if (not messages or messages[-1].get('role') != 'assistant' or messages[-1].get('request_id')
             or _owner_id_from({'principal': saved.get('principal')}) != principal.user_id
             or not saved.get('request_id')):
         return messages

@@ -399,15 +399,15 @@ def test_the_approval_ledger_is_asked_with_the_consumption_owner(client, queue, 
             answer_present=False,
             approval=chat.hitl_approval_handle(
                 session_id="r295-session",
-                parked={"pending": ["export"], "labels": ["R295 导出报告"]},
+                parked={"pending": ["export"], "labels": ["R295 导出报告"], "approval_id": "r295-approval"},
             ),
         ),
     )
 
     asked = []
 
-    def _spy(session_id, owner_user_id):
-        asked.append((session_id, owner_user_id))
+    def _spy(session_id, owner_user_id, approval_id):
+        asked.append((session_id, owner_user_id, approval_id))
         return "absent"
 
     monkeypatch.setattr(chat, "approval_ledger_state", _spy)
@@ -416,7 +416,7 @@ def test_the_approval_ledger_is_asked_with_the_consumption_owner(client, queue, 
 
     assert response.status_code == 200, response.text
     assert response.json()["status"] == reliable_queue.AWAITING_APPROVAL
-    assert asked == [("r295-session", LIVE_ID)], "台账那一格拿的必须是现取归属：" + _blob(asked)
+    assert asked == [("r295-session", LIVE_ID, "r295-approval")], _blob(asked)
 
 
 def test_no_department_or_clearance_value_leaves_the_queue_leg(client, queue, audit_rows, caplog):
