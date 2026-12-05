@@ -371,11 +371,15 @@ def test_the_catalog_gains_exactly_one_version_and_the_loader_accepts_it():
         "0020",
         "0021",
         "0022",
+        "0023",
+        "0024",
+        "0025",
         CATALOG_TAIL_VERSION,
     ], (
         "0012 之后只许站着被指名的前滚迁移（R190 的 0013、R251 的 0014、"
         "R256 的 0015、R299 的 0016、R509 的 0017、R523 的 0018、R46c 的 0019），"
-        "以及 0020 告警观测、0021 文档共享、0022 凭据和最新账号状态迁移：" + str(versions)
+        "以及 0020 告警观测、0021 文档共享、0022 凭据、0023 账号状态、"
+        "0024 告警关闭说明、0025 确认实例与当前资料评价回执：" + str(versions)
     )
     assert NEW_FILENAME in on_disk
     assert discover_migrations() == MIGRATIONS, "清单校验不过的目录不该被 loader 认下来"
