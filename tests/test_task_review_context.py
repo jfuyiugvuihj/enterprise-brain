@@ -577,6 +577,10 @@ def test_date_followup_replaces_single_day_without_dropping_status_or_group():
         question = context["analysis_question"]
         assert "按费用类别汇总金额" in question
         assert filter_explicit_categories(fee_rows, question)["金额（元）"].tolist() == expected
+    repeated_scope = review_context('2026-12-03，仅统计状态为已支付的记录，按费用类别汇总金额',
+                                    '费用.csv', context, version)['analysis_question']
+    assert repeated_scope.count('仅统计') == 1
+    assert filter_explicit_categories(fee_rows, repeated_scope)['金额（元）'].tolist() == [220]
 
 
 def test_date_followup_preserves_dates_in_selected_filename_and_report_title():
@@ -649,12 +653,14 @@ def test_policy_review_quotes_original_and_never_calls_approval_tiers_a_limit():
 
 
 def test_explicit_status_change_replaces_prior_status_equals_phrase():
-    from app.agents.task_review import review_context
+    from app.agents.task_review import _revise_question_item, review_context
     prior = review_context('2026-10-02至2026-10-05，状态为已批准，按部门汇总', '费用.csv', {}, {'version_id': 'v1'})
     revised = review_context('改为仅计算已支付记录', '费用.csv', prior, {'version_id': 'v2'})
     assert '状态为已批准' not in revised['analysis_question']
     assert '仅计算已支付记录' in revised['analysis_question']
     assert '2026-10-02至2026-10-05' in revised['analysis_question']
+    numbered = _revise_question_item('仅统计状态为已批准的记录，按部门汇总', '仅统计状态为已支付的记录')
+    assert numbered == '仅统计状态为已支付的记录，按部门汇总'
 
 
 def test_policy_evidence_keeps_actual_hit_version():

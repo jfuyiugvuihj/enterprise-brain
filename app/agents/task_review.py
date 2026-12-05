@@ -12,6 +12,7 @@ STATISTIC = r'合计|总额|总计|记录数|平均|均值|中位数|标准差|�
 POLICY_INTENT = r'制度|规定|凭证|审批要求|提交(?:期限|时限)|政策'
 EXPLANATION_INTENT = r'为什么|原因|解释.*(?:增长|变化|下降)'
 TARGETED_EDIT = re.compile(r'第?([一二两三四五六七八九十\d]+)(?:题|项|问)[^。；;\n]*?(?:改为|改成|修改为)(.+)')
+_BARE_PAYMENT_STATUS = r'状态(?:为|是|仅包含|包含)(?:已批准|已支付|待审批|已驳回)(?:或(?:已批准|已支付|待审批|已驳回))*(?:的?记录)?'
 REPORT_TITLE = re.compile(r'标题\s*(?:为|是|[:：])?\s*[「《“"]([^」》”"\r\n]{1,80})[」》”"]')
 
 
@@ -385,8 +386,7 @@ def _revise_question_item(original: str, replacement: str) -> str:
             return original[:match.start()] + replacement + original[match.end():]
         return ''
     if re.fullmatch(status, replacement):
-        prior = re.sub(status, replacement, original)
-        prior = re.sub(r'状态(?:为|是|仅包含|包含)(?:已批准|已支付|待审批|已驳回)(?:或(?:已批准|已支付|待审批|已驳回))*(?:的?记录)?', replacement, prior)
+        prior = re.sub(rf'{status}|{_BARE_PAYMENT_STATUS}', lambda _: replacement, original)
         return prior if prior != original or replacement in prior else prior + '，' + replacement
     # A scoped edit may name a table value without knowing its exact column label.
     # The data tool resolves the quoted value to one actual column or rejects it.
@@ -511,8 +511,8 @@ def review_context(question: str, filename: str, previous: dict, dataset: dict,
             statuses = r"已批准|已支付|待审批|已驳回"
             prior = saved["analysis_question"]
             if re.search(statuses, clause):
-                prior = re.sub(status_clause, lambda m: clause if re.search(statuses, m.group()) else m.group(), prior)
-                prior = re.sub(r"状态(?:为|是|仅包含|包含)(?:已批准|已支付|待审批|已驳回)(?:或(?:已批准|已支付|待审批|已驳回))*(?:记录)?", clause, prior)
+                prior = re.sub(rf'{status_clause}|{_BARE_PAYMENT_STATUS}',
+                               lambda match: clause if re.search(statuses, match[0]) else match[0], prior)
             if clause not in prior:
                 prior += "，" + clause
             saved["analysis_question"] = prior
