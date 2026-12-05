@@ -21,6 +21,7 @@ import {
 } from '../lib/dashboard'
 import { errorDetail, isPermissionDenied } from '../lib/http'
 import { alertsNotOpenView, ALERTS_EMPTY_DESCRIPTION, fetchAlerts, mapAlertRow, readFailureView, shapeFailureView } from '../lib/alerts'
+import { readBackendSessionList, SESSION_READ } from '../lib/sessions'
 import { UiButton, UiEmptyState, UiErrorState, UiLoadingState, UiSelect } from './ui'
 
 // R267：这一屏的输入全部来自服务端。
@@ -31,6 +32,36 @@ import { UiButton, UiEmptyState, UiErrorState, UiLoadingState, UiSelect } from '
 //   三、「异常与风险」读服务端告警账本，行本身不做二次加工，也不按等级自己造优先级。
 const emit = defineEmits(['goto'])
 const router = useRouter()
+const resuming = ref(false)
+const resumeMessage = ref('')
+
+async function resumeLatestSession() {
+  if (resuming.value) return
+  resuming.value = true
+  resumeMessage.value = ''
+  try {
+    const { outcome, rows } = await readBackendSessionList()
+    if (outcome !== SESSION_READ.found) {
+      resumeMessage.value = '没能读取历史对话，请重试。'
+      return
+    }
+    const latest = rows[0]
+    if (!latest) {
+      resumeMessage.value = '还没有可继续的对话'
+      return
+    }
+    await router.push({ name: 'chat', query: { session: latest.id } })
+  } finally {
+    resuming.value = false
+  }
+}
+
+const myAlerts = computed(() => {
+  const assignee = summary.value?.generatedFor?.trim()
+  return assignee && canReadAlerts(summary.value)
+    ? { name: 'insights', query: { assignee, unresolved: 'true' } }
+    : null
+})
 
 function openRecentAlert(alert) {
   if (!alert.addressable) return emit('goto', 'insights')
@@ -356,6 +387,12 @@ onMounted(async () => {
         <span class="demo-flag">暂无趋势数据</span>
       </aside>
 
+      <div class="workbench-shortcuts">
+        <UiButton size="sm" variant="secondary" label="继续上次对话" data-testid="dashboard-resume" :loading="resuming" @click="resumeLatestSession" />
+        <UiButton v-if="myAlerts" size="sm" variant="secondary" label="待我处理" data-testid="dashboard-my-alerts" @click="router.push(myAlerts)" />
+        <span v-if="resumeMessage" class="demo-note" role="status">{{ resumeMessage }}</span>
+      </div>
+
       <section class="kpi-grid" data-testid="dashboard-kpis" aria-describedby="dashboard-scope-note">
         <UiButton
           v-for="item in kpis"
@@ -629,6 +666,14 @@ onMounted(async () => {
 </template>
 
 <style scoped>
+.workbench-shortcuts {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 12px;
+}
+
 /* 口径提示贴在数字下面：只看数字的人也要看得见它是按谁的范围算出来的。 */
 .kpi-scope {
   margin-top: -8px;

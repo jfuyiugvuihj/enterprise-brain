@@ -114,6 +114,18 @@ def test_a_conclusion_without_any_department_is_filed_under_the_caller_s_own():
     assert result["approved"] is False
 
 
+@pytest.mark.parametrize("versions", [({}, {}), ({"index_version_id": "old"}, {"index_version_id": "new"})])
+def test_dated_expense_precheck_cannot_combine_date_and_amount_across_unproven_versions(monkeypatch, versions):
+    _install(monkeypatch, [
+        {"content": "适用日期：2026-06-01至2026-07-31。", "source": "同名制度.txt", **versions[0]},
+        {"content": "住宿费每晚上限 913 元。", "source": "同名制度.txt", **versions[1]},
+    ])
+    result = _precheck(_body(standard_source=STANDARD_SOURCE_AUTO, expense_date="2026-06-10"),
+                       _principal("staff-cross-version"))
+    assert result["policy_date_status"] == "no_applicable_policy"
+    assert result["standard"] is None
+
+
 def test_repeating_your_own_department_keeps_working_and_answers_with_the_server_value():
     from app.common.authorization import verify_department_self_report
 
@@ -346,3 +358,22 @@ def test_match_expense_type_recognises_the_alias_table_only():
     assert assistant.match_expense_type("高铁票") == "交通费"
     assert assistant.match_expense_type("") == ""
     assert assistant.match_expense_type("培训") == ""
+
+@pytest.mark.parametrize("date,standard,date_status", [
+    ("2026-06-10", "637", "matched"),
+    ("2026-07-10", None, "overlapping"),
+    ("2026-10-10", None, "no_applicable_policy"),
+])
+def test_dated_expense_precheck_keeps_amount_and_missing_materials_separate(monkeypatch, date, standard, date_status):
+    _install(monkeypatch, [
+        {"content": "适用日期：2026-06-01至2026-07-31。住宿费每晚上限 637 元。", "source": "六月制度.txt"},
+        {"content": "适用日期：2026-07-01至2026-08-31。住宿费每晚上限 913 元。", "source": "八月制度.txt"},
+    ])
+    result = _precheck(_body(standard_source=STANDARD_SOURCE_AUTO, expense_date=date, materials=["receipt"]),
+                       _principal("staff-dated"))
+    assert result["expense_date"] == date
+    assert result["policy_date_status"] == date_status
+    assert result["missing_materials"] == ["business_purpose", "approval"]
+    assert result["standard"] == standard
+    assert result["excess_amount"] == ("43.00" if standard else None)
+    assert result["approved"] is False

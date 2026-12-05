@@ -751,6 +751,8 @@ async function uploadSingleFile(file) {
   form.append('classification', String(item.classification))
   try {
     const res = await http.post('/upload', form, {
+      // Server-side OCR and indexing finish before the upload receipt. Match the API proxy window.
+      timeout: 15 * 60 * 1000,
       onUploadProgress: (event) => {
         if (event.total) {
           const uploaded = event.loaded / event.total

@@ -35,7 +35,7 @@ export default { name: 'InsightPanel' }
 
 <script setup>
 import { computed, nextTick, onMounted, ref, watch } from 'vue'
-import { RouterLink, useRoute } from 'vue-router'
+import { RouterLink, useRoute, useRouter } from 'vue-router'
 import { http } from '../lib/http'
 import { useChatArtifactDownload } from '../composables/useChatArtifactDownload'
 import { loading as analysisLoading, hitl } from '../lib/sessions'
@@ -76,6 +76,7 @@ import AlertPeriodComparison from './AlertPeriodComparison.vue'
 
 const emit = defineEmits(['ask'])
 const route = useRoute()
+const router = useRouter()
 const alertQuery = computed(() => route?.query?.alert)
 const hasAlertTarget = computed(() => alertQuery.value !== undefined)
 const analysisBusy = computed(() => analysisLoading.value || Boolean(hitl.value))
@@ -102,8 +103,15 @@ const alertsLoading = ref(true)
 const alertsFailure = ref(null)
 const alertHeading = ref(null)
 let alertReadVersion = 0
-const alertFilterDraft = ref({ assignee: '', unresolved: false })
-const alertFilters = ref({})
+function filtersFromRoute(query) {
+  return {
+    assignee: typeof query?.assignee === 'string' ? query.assignee.trim() : '',
+    unresolved: query?.unresolved === 'true',
+  }
+}
+
+const alertFilterDraft = ref(filtersFromRoute(route?.query))
+const alertFilters = ref({ ...alertFilterDraft.value })
 const alertFiltersActive = computed(() => !hasAlertTarget.value && Boolean(alertFilters.value.assignee || alertFilters.value.unresolved))
 const alertStatusFilters = [
   { label: '全部状态', value: false },
@@ -231,7 +239,17 @@ async function loadAlerts() {
 }
 
 async function applyAlertFilters() {
-  alertFilters.value = { ...alertFilterDraft.value, assignee: alertFilterDraft.value.assignee.trim() }
+  const next = { ...alertFilterDraft.value, assignee: alertFilterDraft.value.assignee.trim() }
+  if (route?.query?.assignee !== undefined || route?.query?.unresolved !== undefined) {
+    const current = filtersFromRoute(route.query)
+    if (current.assignee !== next.assignee || current.unresolved !== next.unresolved) {
+      await router.replace({ query: {
+        ...route.query, assignee: next.assignee || undefined, unresolved: next.unresolved ? 'true' : undefined,
+      } })
+      return
+    }
+  }
+  alertFilters.value = next
   await loadAlerts()
 }
 
@@ -586,7 +604,13 @@ onMounted(() => {
   focusAlertHeading()
 })
 watch(() => route?.query, (query, previous) => {
-  if (route?.name !== 'insights' || (query?.alert === undefined && previous?.alert === undefined)) return
+  if (route?.name !== 'insights') return
+  const changedFilters = query?.assignee !== previous?.assignee || query?.unresolved !== previous?.unresolved
+  if (changedFilters) {
+    alertFilterDraft.value = filtersFromRoute(query)
+    alertFilters.value = { ...alertFilterDraft.value }
+  }
+  if (!changedFilters && query?.alert === previous?.alert) return
   loadAlerts()
   focusAlertHeading()
 })

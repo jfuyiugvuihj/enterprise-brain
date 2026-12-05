@@ -55,7 +55,12 @@ function ownDepartment() {
     return ''
   }
 }
-const form = ref({ ...demoForm, department: ownDepartment() })
+const expenseMaterials = {
+  receipt: '原始凭证',
+  business_purpose: '业务用途说明',
+  approval: '批准材料',
+}
+const form = ref({ ...demoForm, department: ownDepartment(), expense_date: '', materials: [] })
 const result = ref(null)
 const loading = ref(false)
 const error = ref('')
@@ -87,6 +92,11 @@ const standardLabel = computed(() => {
   if (!standardFromServer.value) return '服务端没回取用口径'
   return standardGiven.value ? result.value.standard : '服务端未给出'
 })
+const dateStatusText = computed(() => ({
+  matched: '已按费用发生日期核对制度适用范围。',
+  no_applicable_policy: '未找到适用于该日期的费用标准。',
+  overlapping: '多份费用制度同时覆盖该日期，请核对适用版本。',
+})[result.value?.policy_date_status] || '未填写费用发生日期，尚未核对制度适用范围。')
 
 // 失败那一张脸的说法：部门被拒 / 无权限 / 降级 / 真失败各说各的，全部是人话，不带码名。
 const failureTitle = computed(() => {
@@ -142,8 +152,9 @@ function applyReusedReading(hit) {
 }
 
 async function submitCheck(force = false) {
-  const payload = { ...form.value, standard_source: STANDARD_SOURCE_AUTO }
-  const signature = [payload.amount, payload.department, payload.expense_type].join('|')
+  const payload = { ...form.value, expense_date: form.value.expense_date || null,
+    materials: [...form.value.materials].sort(), standard_source: STANDARD_SOURCE_AUTO }
+  const signature = JSON.stringify(payload)
   if (force !== true) {
     const hit = memoBucket()?.get(signature)
     if (hit) {
@@ -232,7 +243,15 @@ watch(() => props.mode, mode => { if (mode === 'selfcheck') submitCheck() })
           <label><span>金额</span><input v-model.number="form.amount" type="number" /></label>
           <label><span>部门</span><input v-model="form.department" /></label>
           <label><span>费用类型</span><input v-model="form.expense_type" /></label>
+          <label><span>费用发生日期</span><input v-model="form.expense_date" type="date" /></label>
         </div>
+        <fieldset class="form-grid">
+          <legend>已备齐的通用材料</legend>
+          <p>具体材料要求请查看适用制度。</p>
+          <label v-for="(label, key) in expenseMaterials" :key="key">
+            <span><input v-model="form.materials" type="checkbox" :value="key" /> {{ label }}</span>
+          </label>
+        </fieldset>
         <p class="source-hint" data-testid="approval-standard-source-hint">
           报销标准与依据由系统从知识库查询，无法在此手动修改。
         </p>
@@ -275,6 +294,14 @@ watch(() => props.mode, mode => { if (mode === 'selfcheck') submitCheck() })
           <div v-if="standardEvidence.length" class="chips" data-testid="approval-standard-evidence">
             <span v-for="item in standardEvidence" :key="item" class="chip">{{ item }}</span>
           </div>
+          <p data-testid="approval-policy-date">
+            <span v-if="result.expense_date">费用发生日期 {{ result.expense_date }}。 </span>{{ dateStatusText }}
+          </p>
+          <p v-if="Array.isArray(result.missing_materials)" data-testid="approval-missing-materials">
+            {{ result.missing_materials.length
+              ? '按勾选仍需补齐：' + result.missing_materials.map(key => expenseMaterials[key]).join('、')
+              : '已勾选全部自查材料，内容仍需核对。' }}
+          </p>
           <p class="recommendation">{{ result.recommendation }}</p>
         </div>
       </section>

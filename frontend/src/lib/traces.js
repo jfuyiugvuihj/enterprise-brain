@@ -31,7 +31,7 @@
  *     只说「未登记」，既不回显后端原串，也不猜一个中文 —— 与 lib/users.js::userRoleLabel 同一口径。
  */
 import { faceOf, failureRetryable, formatStamp, listRows, UNRECORDED } from './alerts'
-import { errorCodeLabel, errorCodeOf, errorText } from './errcodes'
+import { ERROR_CODES, errorCodeLabel, errorCodeOf, errorText } from './errcodes'
 import { errorDetail, http, PERMISSION_DENIED } from './http'
 
 /**
@@ -280,6 +280,10 @@ export function mapRunRow(traceId, entry) {
 /** 一条已记录的事件 -> 屏上一行。序号与时序原样带走，这里不排序、不补号、不数条。 */
 export function mapTraceEvent(event) {
   const source = isRecord(event) ? event : {}
+  const payload = isRecord(source.payload) ? source.payload : {}
+  const failed = source.status === 'failed'
+  const toolLabel = Object.hasOwn(failedTraceTools, payload.tool_name) ? failedTraceTools[payload.tool_name] : ''
+  const failureReason = Object.hasOwn(ERROR_CODES, payload.error_code) ? errorText(payload.error_code) : ''
   return {
     sequence: textOf(source.sequence),
     stampText: formatStamp(source.timestamp),
@@ -287,7 +291,15 @@ export function mapTraceEvent(event) {
     statusLabel: traceStatusLabel(source.status),
     eventRaw: textOf(source.event_type),
     statusRaw: textOf(source.status),
+    failureDetail: failed ? [toolLabel, failureReason].filter(Boolean).join(' · ') : '',
   }
+}
+
+const failedTraceTools = {
+  search_docs: '检索资料',
+  analyze_data: '分析数据',
+  generate_chart: '生成图表',
+  export_report: '导出报告',
 }
 
 /** stages 那一格里的一段 -> 屏上一行；数字全部原样取自服务端，这里只挑要展示的格。 */

@@ -35,6 +35,22 @@ describe('selected document scope', () => {
     expect(activeDataFilename.value).toBe('费用.csv')
     expect(referenceDocuments.value).toEqual(['制度.pdf'])
   })
+  it('keeps a withheld document out of the next turn in new and returning browsers', () => {
+    const question = { role: 'user', content: documentQuestion('制度是什么？', ['旧制度.pdf']) }
+    const withheld = backendSessionMessages({ messages: [question, {
+      role: 'assistant', content: '回答已不在你当前的可见范围内', answer_withheld: true,
+    }] }).messages
+    resetSessions()
+    adoptBackendSession('returning-browser', [question])
+    expect(referenceDocuments.value).toEqual(['旧制度.pdf'])
+    adoptBackendSession('returning-browser', withheld)
+    expect(referenceDocuments.value).toEqual([])
+    restoreActive('returning-browser')
+    expect(referenceDocuments.value).toEqual([])
+    resetSessions()
+    adoptBackendSession('new-browser', withheld)
+    expect(referenceDocuments.value).toEqual([])
+  })
   it('keeps every selected file in an exclusive question and restores it from server history', () => {
     const names = ['制度.pdf', '明细.csv']
     const question = documentQuestion('比较两份资料', names)

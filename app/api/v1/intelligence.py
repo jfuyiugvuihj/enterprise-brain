@@ -5,7 +5,9 @@ the same default-deny policy used by the resource routes, and writes an audit re
 Nothing here infers an identity from a client-supplied field, and the approval
 pre-check reports the caller's own department rather than a claimed one.
 """
+from datetime import date
 from decimal import Decimal
+from typing import Literal
 
 from fastapi import APIRouter, HTTPException, Request
 from fastapi.concurrency import run_in_threadpool
@@ -51,6 +53,10 @@ class InsightsRequest(BaseModel):
     rows: list[dict] = []
 
 
+ExpenseMaterial = Literal["receipt", "business_purpose", "approval"]
+_EXPENSE_MATERIALS = ("receipt", "business_purpose", "approval")
+
+
 class ApprovalRequest(BaseModel):
     """One expense pre-check request.
 
@@ -65,6 +71,8 @@ class ApprovalRequest(BaseModel):
     expense_type: str
     evidence: list[str] = Field(default_factory=list)
     standard_source: str = STANDARD_SOURCE_EXPLICIT
+    expense_date: date | None = None
+    materials: list[ExpenseMaterial] | None = None
 
 
 class RelationRequest(BaseModel):
@@ -157,14 +165,16 @@ async def approval_precheck(data: ApprovalRequest, request: Request):
     standard = data.standard
     evidence = data.evidence
     standard_evidence: list[str] = []
+    policy_date_status = "not_checked"
     if requested_source == STANDARD_SOURCE_AUTO:
         # Retrieved or nothing: both the figure and its provenance are overwritten from
         # the search result below, unconditionally, so a knowledge base that states no
         # limit leaves an unverifiable conclusion rather than the number that happened to
         # be in the request.
         try:
+            date_options = {"expense_date": data.expense_date} if data.expense_date is not None else {}
             resolved = await run_in_threadpool(
-                resolve_standard_from_knowledge_base, data.expense_type, principal
+                resolve_standard_from_knowledge_base, data.expense_type, principal, **date_options
             )
         except Exception as exc:
             logger.warning(f"[Intelligence] approval standard retrieval failed: {type(exc).__name__}: {exc}")
@@ -177,6 +187,8 @@ async def approval_precheck(data: ApprovalRequest, request: Request):
             ) from exc
         standard = resolved["standard"]
         evidence = standard_evidence = resolved["evidence"]
+        if data.expense_date is not None:
+            policy_date_status = resolved.get("policy_date_status", "no_applicable_policy")
 
     try:
         result = build_precheck(
@@ -196,6 +208,11 @@ async def approval_precheck(data: ApprovalRequest, request: Request):
     # in explicit mode because no retrieved passage stood behind that number.
     payload["standard_evidence"] = standard_evidence
     payload["matched_expense_type"] = match_expense_type(data.expense_type)
+    if data.expense_date is not None:
+        payload["expense_date"] = data.expense_date.isoformat()
+        payload["policy_date_status"] = policy_date_status
+    if data.materials is not None:
+        payload["missing_materials"] = [item for item in _EXPENSE_MATERIALS if item not in data.materials]
     return payload
 
 

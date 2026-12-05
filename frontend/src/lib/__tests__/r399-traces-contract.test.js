@@ -410,6 +410,16 @@ describe('R399 丙 · 乙丙两格各自归脸', () => {
     expect(row.eventRaw).toBe('quantum.leap')
     expect(row.eventLabel).not.toContain('quantum')
   })
+
+  it('失败回放标出已知环节与中文原因，未知来源字段不回显', () => {
+    const failed = mapTraceEvent(traceEvent({ status: 'failed', payload: {
+      tool_name: 'export_report', error_code: 'validation_error', arguments: '内部原文',
+    } }))
+    expect(failed.failureDetail).toBe('导出报告 · 提交的内容有不合规之处，请检查后重试。')
+    expect(mapTraceEvent(traceEvent({ status: 'failed', payload: {
+      tool_name: '内部名称', error_code: '内部原文',
+    } })).failureDetail).toBe('')
+  })
 })
 
 // ==================== 丁 · 零前端算术 ====================

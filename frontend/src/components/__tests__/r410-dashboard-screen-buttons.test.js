@@ -50,6 +50,7 @@ import { fileURLToPath } from 'node:url'
 import { describe, expect, it, vi } from 'vitest'
 import { compile, createRenderer, getCurrentInstance, h, nextTick } from 'vue'
 import { renderToString } from '@vue/server-renderer'
+import { routerKey } from 'vue-router'
 
 vi.mock('../../lib/http', async (importOriginal) => {
   const actual = await importOriginal()
@@ -111,6 +112,7 @@ const MATCH = {
 
 function stubRoutes() {
   http.get.mockImplementation(async (url) => {
+    if (url === '/sessions') return { status: 200, data: { sessions: [] } }
     if (url === SUMMARY_PATH) return { status: 200, data: SUMMARY }
     if (url === '/documents/catalog') return { status: 200, data: { documents: CATALOG } }
     if (url === '/alerts') return { status: 200, data: { alerts: ALERTS } }
@@ -135,6 +137,8 @@ function stubRoutes() {
  * disabled: 改前改后都必须是没有 disabled 属性（这一屏这八枚一枚都不绑 :disabled）。
  */
 const EXPECTED = [
+  { own: 'resume-chat', primitive: 'was', kls: 'ui-button ui-button--secondary ui-button--sm', testid: 'dashboard-resume', type: 'button', disabled: false, text: '继续上次对话', goto: null },
+  { own: 'my-alerts', primitive: 'was', kls: 'ui-button ui-button--secondary ui-button--sm', testid: 'dashboard-my-alerts', type: 'button', disabled: false, text: '待我处理', goto: null },
   { own: 'kpi', primitive: 'slot', variant: 'secondary', size: 'md', theme: 'reference-kpi tone-blue', testid: 'dashboard-kpi-documents', type: 'button', disabled: false, text: '文档总量3已解析篇数未记录', target: 'docs', goto: 'docs' },
   { own: 'kpi', primitive: 'slot', variant: 'secondary', size: 'md', theme: 'reference-kpi tone-cyan', testid: 'dashboard-kpi-datasets', type: 'button', disabled: false, text: '数据表2可分析', target: 'data', goto: 'data' },
   { own: 'kpi', primitive: 'slot', variant: 'secondary', size: 'md', theme: 'reference-kpi tone-green', testid: 'dashboard-kpi-pendingApprovals', type: 'button', disabled: false, text: '待我确认1等你处理', target: 'approval', goto: 'approval' },
@@ -144,8 +148,8 @@ const EXPECTED = [
   { own: 'trend-week', primitive: 'was', kls: 'ui-button ui-button--ghost ui-button--sm', testid: 'ui-button', type: 'button', disabled: false, text: '按周', goto: null, ariaPressed: 'false' },
   { own: 'trend-buckets', primitive: 'was', kls: 'ui-select__trigger', testid: 'ui-select-trigger', type: 'button', disabled: false, text: '近 12 期', goto: null, role: 'combobox' },
   { own: 'goto-insights', primitive: 'slot', variant: 'ghost', size: 'sm', theme: '', testid: 'dashboard-goto-insights', type: 'button', disabled: false, text: '查看全部 ›', goto: 'insights' },
-  { own: 'risk-row', primitive: 'slot', variant: 'secondary', size: 'md', theme: 'risk-item', testid: 'dashboard-risk-row', type: 'button', disabled: false, text: '差旅报销单超 3 日未审批2026-09-25 09:12', goto: 'insights' },
-  { own: 'risk-row', primitive: 'slot', variant: 'secondary', size: 'md', theme: 'risk-item', testid: 'dashboard-risk-row', type: 'button', disabled: false, text: '库存周转天数 42 大于阈值 302026-09-26 02:40', goto: 'insights' },
+  { own: 'risk-row', primitive: 'slot', variant: 'secondary', size: 'md', theme: 'risk-item', testid: 'dashboard-risk-row', type: 'button', disabled: false, text: '差旅报销单超 3 日未审批2026-09-25 09:12', goto: null },
+  { own: 'risk-row', primitive: 'slot', variant: 'secondary', size: 'md', theme: 'risk-item', testid: 'dashboard-risk-row', type: 'button', disabled: false, text: '库存周转天数 42 大于阈值 302026-09-26 02:40', goto: null },
   { own: 'goto-docs', primitive: 'slot', variant: 'ghost', size: 'sm', theme: '', testid: 'dashboard-goto-docs', type: 'button', disabled: false, text: '查看全部 ›', goto: 'docs' },
   { own: 'doc-row', primitive: 'slot', variant: 'secondary', size: 'md', theme: 'reference-list-row', testid: 'dashboard-doc-row', type: 'button', disabled: false, text: 'a.pdf已入检索索引已解析', goto: 'docs' },
   { own: 'doc-row', primitive: 'slot', variant: 'secondary', size: 'md', theme: 'reference-list-row', testid: 'dashboard-doc-row', type: 'button', disabled: false, text: 'b.pdf未索引正在解析', goto: 'docs' },
@@ -220,8 +224,8 @@ function renderedButtons(html) {
   return items
 }
 
-describe('R410 甲 · 屏上 21 枚逐枚对照（SSR 真产物，枚数与每一格脸谱）', () => {
-  it('屏上真的 <button> 恰为 21 枚，DOM 顺序与对照表逐行对齐', async () => {
+describe('R410 甲 · 工作台按钮逐枚对照（SSR 真产物）', () => {
+  it('按钮的 DOM 顺序与对照表逐行对齐', async () => {
     const { html } = await ssrPanel()
     const items = renderedButtons(html)
     expect(items.map(item => item.testid + ' | ' + item.classes.join(' ')),
@@ -256,9 +260,8 @@ describe('R410 甲 · 屏上 21 枚逐枚对照（SSR 真产物，枚数与每�
     const flat = html.replace(/<!--[\s\S]*?-->/g, '')
     const labelled = [...flat.matchAll(/<span class="ui-button__label">/g)]
     const fromPrimitive = row => row.primitive === 'slot' || row.kls.startsWith('ui-button')
-    // 21 枚 <button> 里 20 枚出自 UiButton（每一枚套一层 label），另外那一枚是 UiSelect 的触发件。
-    expect(EXPECTED.filter(fromPrimitive), '对照表里出自 UiButton 的枚数不是 20').toHaveLength(20)
-    expect(labelled, '屏上 ui-button__label 层数不等于渲染出的 UiButton 枚数').toHaveLength(20)
+    expect(labelled, '屏上 ui-button__label 层数不等于渲染出的 UiButton 枚数')
+      .toHaveLength(EXPECTED.filter(fromPrimitive).length)
     expect(flat).toContain('<span class="ui-button__label">查看全部 ›</span>')
     expect(flat).toContain('<span class="ui-button__label">查询</span>')
     expect(flat).toContain('<span class="ui-button__label"><span class="kpi-icon"')
@@ -424,15 +427,17 @@ async function mountPanel() {
   globalThis.document = globalThis.document || { addEventListener() {}, removeEventListener() {}, visibilityState: 'visible' }
   const root = vnodeNode('#root')
   const got = []
+  const routes = []
   const app = createApp(CPanel, { onGoto: (...args) => got.push(args) })
   app.provide(Symbol.for('v-scx'), {})
+  app.provide(routerKey, { push: (location) => routes.push(location) })
   app.mount(root)
   for (let i = 0; i < 16; i++) { await nextTick(); await Promise.resolve() }
-  return { buttons: walk(root).filter(node => node.tag === 'button'), got }
+  return { buttons: walk(root).filter(node => node.tag === 'button'), got, routes }
 }
 
 describe('R410 丙 · 挂一次真壳层：这八枚槽位逐枚按下去，落点一枚不换', () => {
-  it('挂载量具不是空的：屏上真的 button 节点 21 枚，与 SSR 腿同一张表', async () => {
+  it('挂载的按钮节点与 SSR 腿同一张表', async () => {
     const { buttons } = await mountPanel()
     expect(buttons.map(node => classOf(node)), '挂载腿数到的枚数/顺序与对照表不一致：\n' + buttons.map(node => classOf(node)).join('\n'))
       .toHaveLength(EXPECTED.length)
@@ -466,8 +471,9 @@ describe('R410 丙 · 挂一次真壳层：这八枚槽位逐枚按下去，落�
     // onGoto 这个 prop 只在 emit('goto', ?) 时才会被叫到：按得动而 got 没长，就是这一枚不落 goto。
     expect(landed, '逐枚按下去的落点与改前对不上（下标 = 屏上 DOM 顺序）')
       .toEqual(EXPECTED.map(row => (row.goto === null ? '' : row.goto)))
-    expect(landed.filter(Boolean).join(','), '落 goto 的那 17 枚参数序列漂了')
-      .toBe('docs,data,approval,insights,data,insights,insights,insights,docs,docs,docs,docs,chat,docs,data,insights,approval')
+    expect(box.routes).toContainEqual({ name: 'insights', query: { assignee: 'boss', unresolved: 'true' } })
+    expect(box.routes).toContainEqual({ name: 'insights', query: { alert: '7' } })
+    expect(box.routes).toContainEqual({ name: 'insights', query: { alert: '8' } })
   })
 
   it('禁用态逐枚对账：改前一枚都不绑 :disabled，改后屏上也没有一枚被原语禁用', async () => {
@@ -520,9 +526,9 @@ describe('R410 丁 · 基线复位块：名单齐、零裸色值、插槽那一�
 // ==================== 戊腿：量具地基 ====================
 
 describe('R410 戊 · 地基：模板接的是 ./ui 那份真原语，桩件不算绿', () => {
-  it('DashboardPanel 从 ./ui 引 UiButton，模板里 <UiButton 开标签 11 枚（八枚本单 + 三枚 R341 已有）', () => {
+  it('DashboardPanel 从 ./ui 引 UiButton，使用现行组件操作入口', () => {
     expect(panelSource).toMatch(/import\s*\{[^}]*\bUiButton\b[^}]*\}\s*from\s*'\.\/ui'/)
-    expect((panelCode.match(/<UiButton\b/g) || []).length).toBe(11)
+    expect((panelCode.match(/<UiButton\b/g) || []).length).toBe(13)
     expect((panelCode.match(/<\/UiButton>/g) || []).length).toBe(4)
     expect(panelCode).not.toMatch(/<button[\s/>]/)
   })

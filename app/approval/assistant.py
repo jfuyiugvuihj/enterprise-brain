@@ -3,6 +3,7 @@
 Amounts are decimal values end to end; a missing policy standard stays missing
 instead of being replaced by an invented threshold.
 """
+from datetime import date
 from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 import os
 import re
@@ -263,6 +264,7 @@ def resolve_standard_from_knowledge_base(
     *,
     search=None,
     top_k: int = 3,
+    expense_date: date | None = None,
 ) -> dict:
     """Read the binding standard out of the knowledge base instead of out of the request.
 
@@ -281,12 +283,31 @@ def resolve_standard_from_knowledge_base(
     )
     reader = search or retrieve_expense_hits
     query = f"{expense} {_STANDARD_QUERY_SUFFIX}"
-    hits = reader(query, principal, top_k=top_k) or []
+    hits = reader(query, principal, top_k=top_k if expense_date is None else max(top_k, 12)) or []
+    rows = [hit if isinstance(hit, dict) else {"content": str(hit)} for hit in hits]
+    date_status = None
+    if expense_date is not None:
+        from app.agents.policy_deadlines import policy_occurrence_windows
+
+        versions = {}
+        for position, row in enumerate(rows):
+            if row.get("source"):
+                version = row.get("index_version_id") or row.get("document_version_id")
+                identity = (row["source"], version or position)
+                versions.setdefault(identity, []).append(row)
+        matches = [
+            chunks for chunks in versions.values()
+            if any(_standard_amounts(str(chunk.get("content") or ""), terms) for chunk in chunks)
+            and any(start <= expense_date <= end for start, end in policy_occurrence_windows(
+                "\n".join(str(chunk.get("content") or "") for chunk in chunks)
+            ))
+        ]
+        date_status = {0: "no_applicable_policy", 1: "matched"}.get(len(matches), "overlapping")
+        rows = matches[0] if len(matches) == 1 else []
 
     candidates: set[Decimal] = set()
     evidence: list[str] = []
-    for hit in hits:
-        row = hit if isinstance(hit, dict) else {"content": str(hit)}
+    for row in rows:
         amounts = _standard_amounts(str(row.get("content") or ""), terms)
         if not amounts:
             continue
@@ -302,4 +323,5 @@ def resolve_standard_from_knowledge_base(
         "standard": next(iter(candidates)) if len(candidates) == 1 else None,
         "evidence": evidence,
         "matched_expense_type": match_expense_type(expense_type),
+        **({"policy_date_status": date_status} if date_status else {}),
     }

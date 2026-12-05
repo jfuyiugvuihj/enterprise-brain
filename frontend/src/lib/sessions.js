@@ -144,6 +144,7 @@ export function restoreActive(id) {
   referenceDocuments.value = Array.isArray(entry?.documentFilenames)
     ? normalizeDocumentNames(entry.documentFilenames)
     : documentNamesFromQuestion(messages.value.findLast(message => message.role === 'user')?.content)
+  restoreRestrictedTaskSelection()
   scrollOffset.value = readNumber(entry?.scrollTop)
 }
 
@@ -936,6 +937,14 @@ export function hasLocalSession(id) {
   return Boolean(sessionId) && sessions.value.some(item => String(item.id) === sessionId)
 }
 
+function restoreRestrictedTaskSelection() {
+  if (!messages.value.some(message => message.answer_withheld)) return
+  // A historical question and the browser cache can still name a revoked file.
+  const selection = messages.value.findLast(message => message.taskSelection)?.taskSelection
+  activeDataFilename.value = selection?.dataFilename || ''
+  referenceDocuments.value = normalizeDocumentNames(selection?.documentFilenames)
+}
+
 /**
  * 后端读到的正文交回【同一份】store：切过去、落盘、以后就当普通历史看。
  * 走的是既有的 syncActive()，不另开第二份消息表；也不顺手新建会话 —— 只有真读到正文才谈得上交回。
@@ -952,6 +961,7 @@ export function adoptBackendSession(id, list = []) {
     ? normalizeDocumentNames(local.documentFilenames)
     : Array.isArray(selection?.documentFilenames) ? normalizeDocumentNames(selection.documentFilenames)
       : documentNamesFromQuestion(messages.value.findLast(message => message.role === 'user')?.content)
+  restoreRestrictedTaskSelection()
   hitl.value = null
   scrollOffset.value = 0
   syncActive()
@@ -1086,6 +1096,7 @@ export async function pullBackendMessages(id) {
   }
   if (activeId.value === sessionId) {
     messages.value = [...(read.messages || [])]
+    restoreRestrictedTaskSelection()
     scrollOffset.value = 0
   }
   persist()

@@ -70,7 +70,7 @@ import {
   traceIdleView,
   verdictText,
 } from '../lib/traces'
-import { UiButton, UiEmptyState, UiErrorState, UiLoadingState, UiSelect, UiTable } from './ui'
+import { UiButton, UiEmptyState, UiErrorState, UiField, UiLoadingState, UiSelect, UiTable } from './ui'
 import CalculationRuns from './CalculationRuns.vue'
 
 /**
@@ -93,6 +93,7 @@ const eventCell = ref(traceIdleView())
 const ledgerCell = ref(ledgerIdleView())
 
 const picked = ref(traceIdFromAddress())
+const traceInput = ref(picked.value)
 
 let rosterToken = 0
 let detailToken = 0
@@ -173,6 +174,7 @@ watch(() => route?.query?.trace, () => {
   const next = traceIdFromAddress()
   if (next === picked.value) return
   picked.value = next
+  traceInput.value = next
   loadDetail(next)
 })
 
@@ -187,6 +189,7 @@ watch(() => route?.query?.trace, () => {
 function adoptRun(traceId) {
   const next = typeof traceId === 'string' ? traceId.trim() : ''
   picked.value = next
+  traceInput.value = next
   if (next && traceIdFromAddress() !== next) {
     router?.replace({ query: { ...route?.query, trace: next } })
   }
@@ -222,6 +225,11 @@ onUnmounted(() => {
         />
       </div>
     </header>
+
+    <form class="panel-card trace-lookup" @submit.prevent="adoptRun(traceInput)">
+      <UiField v-model="traceInput" label="运行编号" maxlength="200" required />
+      <UiButton type="submit" label="查看运行" variant="secondary" />
+    </form>
 
     <!-- 甲 · 清单格：有哪几枚运行由服务端那一格说；这里只画它给的行。 -->
     <section class="panel-card" data-testid="runs-cell" :data-face="roster.face">
@@ -304,7 +312,9 @@ onUnmounted(() => {
           data-testid="events-table"
         >
           <template #cell-eventLabel="{ value, row }">
-            <span :data-event-type="row.eventRaw" :data-event-status="row.statusRaw">{{ value }}</span>
+            <span :data-event-type="row.eventRaw" :data-event-status="row.statusRaw">
+              {{ value }}<template v-if="row.failureDetail"> · {{ row.failureDetail }}</template>
+            </span>
           </template>
         </UiTable>
       </template>
@@ -354,3 +364,12 @@ onUnmounted(() => {
     </section>
   </div>
 </template>
+
+<style scoped>
+.trace-lookup {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: end;
+}
+</style>

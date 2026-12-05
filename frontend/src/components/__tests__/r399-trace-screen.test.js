@@ -133,12 +133,11 @@ describe('R399 乙 · 壳不取数、不判码、不自造句子', () => {
   })
 })
 
-describe('R399 丙 · 判据① 后半：编号不许是手输框', () => {
-  it('模板里没有输入控件，也没有可输文本的槽位', () => {
+describe('R399 丙 · 从清单选择或按运行编号查询', () => {
+  it('手输编号沿用清单的查询入口', () => {
     const tpl = shellTemplate()
-    for (const needle of ['<input', '<textarea', 'UiField', 'contenteditable', 'type="text"', 'v-model.trim']) {
-      expect(tpl, '屏上多了一枚手输编号的地方：' + needle).not.toContain(needle)
-    }
+    expect(tpl).toContain('@submit.prevent="adoptRun(traceInput)"')
+    expect(tpl).toContain('<UiField v-model="traceInput" label="运行编号"')
   })
 
   it('取号那格是 UiSelect：选项由服务端清单派生，屏壳不排号也不补号', () => {
@@ -176,9 +175,8 @@ describe('R399 丁 · 判据⑤ 三条硬约束的源码级那两条', () => {
     expect(block).toMatch(/import \{[^}]*\bUiButton\b[^}]*\} from '\.\/ui'/)
   })
 
-  it('一枚新色值都不加：屏壳没有 <style>，也没有 hex / rgba() / hsl()', () => {
+  it('屏壳不定义颜色值', () => {
     const text = shellSource()
-    expect(text).not.toMatch(/<style/)
     expect(text).not.toMatch(/#[0-9a-fA-F]{3,8}\b/)
     expect(text).not.toMatch(/rgba?\(|hsla?\(/)
   })
