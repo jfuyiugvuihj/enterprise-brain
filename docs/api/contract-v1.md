@@ -1843,8 +1843,10 @@ advertise a value that nothing writes yet.
 
 A third key is refused with 422, and only the **field name** reaches the log, never the value - a body
 carrying a free-text `note` key is precisely how a user question would end up stored in a second place.
-That is why 判据③ (counts, not content) is structural rather than a promise: the only INSERT in the
-module takes `(filename, 1, 0)` or `(filename, 0, 1)`.
+The aggregate record contains the filename and counters. Clients can send `Idempotency-Key` with
+the stable answer identifier. For a given account, answer and document, the first signal wins.
+The server adds `deduplicated` to keyed replies and returns the first `signal` on retries, even when
+the retry asks for the opposite signal. The receipt table stores a keyed digest and the signal.
 
 `200` returns `{status, filename, signal, accepted_count, rejected_count}`; the two counts are the totals
 for that filename *after* this write.
@@ -1854,8 +1856,8 @@ for that filename *after* this write.
 | 401 | `authentication_required` | no principal on the request |
 | 403 | `permission_denied`, or the `RetrievalScopeError.code` | the document exists but this principal may not see it |
 | 404 | `resource_not_found` | the filename is not in the catalog |
-| 422 | `validation_error` | body is not a JSON object, carries an extra key, or fails the shape |
-| 503 | `storage_unavailable` | PostgreSQL is unreachable, or 0011 has not been applied |
+| 422 | `validation_error` | invalid body or malformed `Idempotency-Key` |
+| 503 | `storage_unavailable` | PostgreSQL or the relevant feedback migration is unavailable |
 
 Signals for documents that are not in the catalog are refused (404) instead of counted: an unregistered
 key would turn the table into somewhere anyone can write, and the ranking would then read a prior with

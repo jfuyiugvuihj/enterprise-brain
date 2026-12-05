@@ -1,10 +1,8 @@
 """R46 · 活动信号出口：把「采纳 / 驳回」记成文档粒度的计数，供检索排序当先验。
 
 跟进单 §21 给 R46 立的三条判据里有两条半落在这个文件：③「只存计数不存内容」与禁止项
-「不得把用户问题原文写进新表」，还有④「未授权者不能给别人的文档打分」。所以本文件的
-写路径只有一条 INSERT，参数只有 ``(filename, 1, 0)`` 与 ``(filename, 0, 1)`` 两型——
-**没有任何一条路径把请求体里的文本交给 SQL**。判据③靠的因此不是"记得清洗"，而是
-"内容进不来"：
+「不得把用户问题原文写进新表」，还有④「未授权者不能给别人的文档打分」。活动表仍只记录
+文件名和计数。带答复编号的提交同时登记带密钥的摘要和首个评价，避免重开回答后重复累计：
 
 - 请求体只认 ``filename`` 与 ``signal`` 两个键，多一个键整条拒（422）；自由文本、备注、
   问题原文、答案摘录全在这一类里。拒的时候只把**字段名**写进日志，值不写——那个值
@@ -23,6 +21,8 @@
 不挤进同一枚枚举——「这篇有用」与「这篇被点开过」是两件不同的事，记进同一列就再也分不开是谁
 说的，而排序读的恰恰是"谁说的"。
 """
+import hmac
+import json
 import os
 import re
 from typing import Any, Literal
@@ -31,6 +31,7 @@ from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel, ConfigDict, StrictInt, ValidationError
 
 from app.common.audit import record_audit
+from app.common.auth import _jwt_secret
 from app.common.authorization import principal_from_request
 from app.common.logger import logger
 from app.common.permissions import ACTION_VIEW
@@ -50,8 +51,7 @@ MAX_FILENAME_CHARS = 512
 #: 主体而不是请求体，出口仍然自己拦一道：账本的形状不该依赖"没人会乱给身份"。
 MAX_USERNAME_CHARS = 64
 
-#: 本文件唯一一处写库的语句。列清单与 0011 的列清单同生死：表里没有文本列，
-#: 这条语句也就没有能装下文本的位置。
+#: 活动表只接收文件名和计数。
 _UPSERT_SQL = """
 INSERT INTO document_activity_signals AS s
     (filename, accepted_count, rejected_count, first_signal_at, last_signal_at)
@@ -60,6 +60,11 @@ ON CONFLICT (filename) DO UPDATE SET
     accepted_count = s.accepted_count + EXCLUDED.accepted_count,
     rejected_count = s.rejected_count + EXCLUDED.rejected_count,
     last_signal_at = NOW()
+"""
+
+_INSERT_FEEDBACK_RECEIPT_SQL = """
+INSERT INTO document_feedback_receipts (receipt_key, signal)
+VALUES (%s, %s) ON CONFLICT (receipt_key) DO NOTHING RETURNING signal
 """
 
 #: 测试注入口：置成 callable 后本模块不再真连库（判据③④的用例都从这里进）。
@@ -151,17 +156,21 @@ def _visibility_decision(principal, filename: str, row: dict):
     return True, "document_visible"
 
 
-def record_document_signal(*, filename: str, accepted: int, rejected: int) -> tuple[int, int]:
-    """把一枚计数写进 0011 那张表，返回写后的 (accepted, rejected)。
-
-    🔴 参数三元组 ``(filename, accepted, rejected)`` 是本文件唯一的写内容，两个计数恒为
-    0/1。任何想带文本出去的做法都要新写一条 SQL，而那条 SQL 会先被
-    ``tests/test_r46_activity_signals.py`` 的列名清单拦下。
-    """
-    statement_params = (filename, accepted, rejected)
+def record_document_signal(*, filename: str, signal: str, receipt_key: bytes | None = None) -> tuple[int, int, str, bool]:
+    """Commit the first vote and its aggregate count together."""
+    deduplicated = False
     try:
         with _connect() as connection:
-            connection.execute(_UPSERT_SQL, statement_params)
+            if receipt_key is not None:
+                inserted = connection.execute(_INSERT_FEEDBACK_RECEIPT_SQL, (receipt_key, signal)).fetchone()
+                if inserted is None:
+                    existing = connection.execute(
+                        "SELECT signal FROM document_feedback_receipts WHERE receipt_key = %s", (receipt_key,)
+                    ).fetchone()
+                    signal = str(existing[0])
+                    deduplicated = True
+            if not deduplicated:
+                connection.execute(_UPSERT_SQL, (filename, int(signal == SIGNAL_ACCEPTED), int(signal == SIGNAL_REJECTED)))
             row = connection.execute(
                 "SELECT accepted_count, rejected_count FROM document_activity_signals WHERE filename = %s",
                 (filename,),
@@ -180,9 +189,10 @@ def record_document_signal(*, filename: str, accepted: int, rejected: int) -> tu
     # 而且写成功本身就证明库连得上，顺带清掉读失败那一侧的退避窗口也是应该的。
     from app.rag.retriever import reset_activity_priors
 
-    reset_activity_priors()
+    if not deduplicated:
+        reset_activity_priors()
 
-    return int(row[0]), int(row[1])
+    return int(row[0]), int(row[1]), signal, deduplicated
 
 
 @router.post("/feedback/document")
@@ -209,24 +219,29 @@ async def submit_document_feedback(request: Request) -> dict:
         raise HTTPException(status_code=403, detail=reason_code)
     record_audit(principal, ACTION_VIEW, "success", resource=filename, reason=reason_code)
 
-    accepted, rejected = record_document_signal(
-        filename=filename,
-        accepted=1 if signal == SIGNAL_ACCEPTED else 0,
-        rejected=1 if signal == SIGNAL_REJECTED else 0,
-    )
-    logger.info(
-        "[R46] 活动信号入账: filename=%s signal=%s accepted=%d rejected=%d",
-        filename,
-        signal,
-        accepted,
-        rejected,
-    )
+    receipt_key = None
+    idempotency_key = request.headers.get("Idempotency-Key")
+    if idempotency_key is not None:
+        turn_id = _clean_thread_id(idempotency_key)
+        identity = str(principal.user_id or _principal_username(principal))
+        key_data = json.dumps(["document-feedback-v1", identity, turn_id, filename], ensure_ascii=False).encode()
+        receipt_key = hmac.digest(_jwt_secret().encode(), key_data, "sha256")
+    accepted, rejected, signal, deduplicated = record_document_signal(filename=filename, signal=signal, receipt_key=receipt_key)
+    if not deduplicated:
+        logger.info(
+            "[R46] 活动信号入账: filename=%s signal=%s accepted=%d rejected=%d",
+            filename,
+            signal,
+            accepted,
+            rejected,
+        )
     return {
         "status": "ok",
         "filename": filename,
         "signal": signal,
         "accepted_count": accepted,
         "rejected_count": rejected,
+        **({"deduplicated": deduplicated} if receipt_key is not None else {}),
     }
 
 
@@ -354,7 +369,7 @@ def _clean_thread_id(value: Any) -> str:
     更坏——所以只有整条拒绝这一支。
     """
     thread_id = str(value or "")
-    if len(thread_id) > MAX_THREAD_ID_CHARS or not _THREAD_ID_SHAPE.match(thread_id):
+    if len(thread_id) > MAX_THREAD_ID_CHARS or not _THREAD_ID_SHAPE.fullmatch(thread_id):
         raise HTTPException(status_code=422, detail="validation_error")
     return thread_id
 

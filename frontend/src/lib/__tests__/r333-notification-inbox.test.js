@@ -98,12 +98,14 @@ it('retains only explicit, valid version references on document notifications', 
   const reference = { filename: '费用 # 制度.pdf', version: 2 }
   const page = normalizeInbox(inboxPage({ notifications: [
     { ...row('document:old'), reference },
+    { ...row('document:live'), reference: { ...reference, version: '2' } },
     { ...row('document:missing'), reference: { filename: reference.filename } },
     { ...row('document:invalid'), reference: { ...reference, version: 0 } },
     { ...row('alert:other'), reference },
   ] }))
   expect(page.rows[0].documentReference).toEqual(reference)
-  expect(page.rows.slice(1).every(item => !item.documentReference)).toBe(true)
+  expect(page.rows[1].documentReference).toEqual(reference)
+  expect(page.rows.slice(2).every(item => !item.documentReference)).toBe(true)
 })
 
 /** 一次写的回执：results 逐枚带 state / changed / reason（后端 _apply 的形状）。 */

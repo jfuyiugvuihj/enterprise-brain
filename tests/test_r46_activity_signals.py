@@ -356,6 +356,28 @@ class _RecordingConnection:
         self.committed += 1
 
 
+def test_replayed_answer_feedback_returns_first_vote_without_writing_another(monkeypatch):
+    class ReceiptStore(_RecordingConnection):
+        def fetchone(self):
+            statement, _ = self.calls[-1]
+            if statement.lstrip().startswith('INSERT INTO document_feedback_receipts'):
+                return None
+            if statement.startswith('SELECT signal FROM document_feedback_receipts'):
+                return ('accepted',)
+            return (1, 0)
+
+    store = ReceiptStore()
+    client = _staff_client(monkeypatch, USERS, {DOC_ROW['filename']: DOC_ROW}, store)
+    response = client.post('/api/v1/feedback/document',
+                           headers={'Authorization': 'Bearer ' + create_token('alice'),
+                                    'Idempotency-Key': 'session-id#request-id'},
+                           json={'filename': DOC_ROW['filename'], 'signal': 'rejected'})
+    assert response.status_code == 200
+    assert response.json()['deduplicated'] is True
+    assert response.json()['signal'] == 'accepted'
+    assert not any('INSERT INTO document_activity_signals' in statement for statement, _ in store.calls)
+
+
 USERS = {
     "alice": {"username": "alice", "role": "staff", "department": "finance"},
     "mallory": {"username": "mallory", "role": "staff", "department": "hr"},

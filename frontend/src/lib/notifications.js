@@ -86,7 +86,8 @@ export function countOrUnknown(value) {
 export function mapRow(row) {
   const source = row && typeof row === 'object' ? row : {}
   const state = text(source.state)
-  const { filename, version } = source.reference || {}
+  const { filename, version: rawVersion } = source.reference || {}
+  const version = typeof rawVersion === 'string' && /^[1-9]\d*$/.test(rawVersion) ? Number(rawVersion) : rawVersion
   return {
     id: text(source.id),
     sourceType: text(source.source_type),
