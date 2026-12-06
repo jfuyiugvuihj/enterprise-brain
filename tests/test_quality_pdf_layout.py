@@ -95,6 +95,27 @@ def test_report_resolves_the_named_amount_before_a_presentation_instruction(repo
     assert '400.00' in ''.join(page.extract_text() for page in pages)
 
 
+def test_report_uses_the_requested_group_instead_of_the_date_filter(report_output):
+    import pandas as pd
+    from app.agents.tools import _report_chart_metric, _report_data_facts, _verified_report_sections
+
+    frame = pd.DataFrame({
+        '发生日期': ['2026-01-05', '2026-03-05', '2026-05-05'],
+        '费用类别': ['差旅', '办公', '差旅'],
+        '金额（元）': [1000, 1500, 2100],
+    })
+    question = ('按发生日期筛选 2026-01-01 至 2026-06-30，按费用类别汇总金额（元）并列出合计；'
+                '导出含图 PDF 报告，附各费用类别的柱状图。')
+    facts = _report_data_facts('费用.csv', frame, question)
+    metric, groups, _ = _report_chart_metric([facts], question)
+    assert metric['dimension'] == '费用类别' and not metric['time_dimension']
+    assert dict(groups) == {'差旅': 3100, '办公': 1500}
+    assert facts['date_extremes']['column'] == '发生日期'
+    pages = PdfReader(export.generate_pdf_report('费用分析简报', _verified_report_sections([facts], ''))).pages
+    text = ''.join(page.extract_text() for page in pages)
+    assert all(value in text for value in ('费用类别', '3,100.00', '1,500.00', '4,600.00'))
+
+
 def test_short_verified_answer_pdf_keeps_content_without_a_separate_cover(report_output):
     from app.agents.tools import _report_sections
     sections = _report_sections([{'period': '2026-01 至 2026-02'}], '', '金额合计35元，原分析内容。')

@@ -716,6 +716,7 @@ _MAX_GROUP_ROWS = 12
 _DIMENSION_CANDIDATE_RE = re.compile(
     "[" + _DIMENSION_MARKERS + r"]\s*([0-9A-Za-z_一-鿿]{1," + str(_DIMENSION_WINDOW) + r"})"
 )
+_DIMENSION_FILTER_RE = re.compile(r"([0-9A-Za-z_一-鿿]{1," + str(_DIMENSION_WINDOW) + r"}?)\s*(?:筛选|过滤)")
 
 
 def _named_dimension_column(query: str, txt_cols: list[str]) -> str | None:
@@ -728,7 +729,13 @@ def _named_dimension_column(query: str, txt_cols: list[str]) -> str | None:
     单字候选只认等值：「分析金额」里「析」是"分析"的尾巴，若允许包含匹配，
     任何列名带「析」的表都会被判成"客户要按那一列分组"。
     """
-    for match in _DIMENSION_CANDIDATE_RE.finditer(query or ""):
+    query = query or ""
+    for match in _DIMENSION_CANDIDATE_RE.finditer(query):
+        filter_match = _DIMENSION_FILTER_RE.match(query, match.start(1))
+        if filter_match:
+            field = filter_match.group(1)
+            if any(field == column or len(field) >= 2 and field in column for column in txt_cols):
+                continue
         token = match.group(1)
         for size in range(len(token), 0, -1):
             candidate = token[:size]
