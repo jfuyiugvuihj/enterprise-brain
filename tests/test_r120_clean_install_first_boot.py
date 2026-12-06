@@ -304,7 +304,7 @@ def test_task0_left_the_migrations_directory_alone():
     # 0020（alert_observation_evidence：告警观测的证据与观察序列，落在 alerts 行上供恢复与再触发读取）。
     # 0021（document_visibility：文档、版本与向量片段的 private/enterprise_shared 共享范围）。
     # 0022 增加账号凭据状态，0023 增加账号启用和停用状态。
-    # 本单没加前滚迁移；别人加了就必须回到这里指名——枚数与名字一起点，静默多一枚就不是"别人加了"而是"没人看过"。
+    # 0024 保留告警关闭说明，0025 区分审批实例，0026 保存文档评价回执。
     forward = [item for item in mig.MIGRATIONS if item.version > "0010"]
     assert [item.version for item in forward] == [
         "0011",
@@ -322,11 +322,8 @@ def test_task0_left_the_migrations_directory_alone():
         "0023",
         "0024",
         "0025",
-    ], (
-        "the only forward migrations past 0010 are R46's, R183/R184's, "
-        "R190's, R251's, R256's, R299's, R509's, R523's and R46c's: "
-        + str([item.version for item in forward])
-    )
+        "0026",
+    ]
     assert forward[0].name == "document_activity_signals", forward[0].name
     assert forward[1].name == "alert_and_pending_approval_attribution_columns", forward[1].name
     assert forward[2].name == "pending_approvals_status_includes_failed", forward[2].name
@@ -340,6 +337,9 @@ def test_task0_left_the_migrations_directory_alone():
     assert forward[10].name == "document_visibility", forward[10].name
     assert forward[11].name == "account_credentials", forward[11].name
     assert forward[12].name == "account_status", forward[12].name
+    assert forward[13].name == "alert_close_note", forward[13].name
+    assert forward[14].name == "pending_approval_instances", forward[14].name
+    assert forward[15].name == "document_feedback_receipts", forward[15].name
     path_0011 = MIGRATIONS_DIR / "0011_document_activity_signals.sql"
     on_disk_0011 = path_0011.read_text(encoding="utf-8")
     registered_0011 = forward[0].checksum

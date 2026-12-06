@@ -2870,8 +2870,13 @@ def _require_requested_metric(df, question: str) -> list[str]:
     columns = [str(column) for column in df.select_dtypes(include=['number']).columns]
     requested = []
     generic = {'全部', '所有', '总', '本月', '当月', '上月', '记录', '数据', '各月', '各部门'}
+    presentation_verb = r'(?:写出|列出|注明|附上|展示|标注|给出|写明)'
+    conjunction = r'(?:并且|并|再|同时|另外)'
     for phrase in re.findall(r'([\u4e00-\u9fffA-Za-z_（）()%]+?)(?:合计|总计|均值|平均值)', question):
         phrase = re.split(r'统计|计算|汇总|查看|请|仅|只|的', phrase)[-1].strip()
+        # A follow-up instruction can separate the named metric from its aggregation.
+        if phrase and not any(phrase in column for column in columns):
+            phrase = re.sub(rf'{conjunction}{presentation_verb}$', '', phrase)
         # Strip instructions about where to present the result, retaining any metric that follows.
         if not any(phrase in column for column in columns):
             phrase = re.sub(r'^(?:并|再|同时)?(?:(?:在|于)(?:报告|简报|PDF)(?:中|里|内)'
@@ -2882,8 +2887,7 @@ def _require_requested_metric(df, question: str) -> list[str]:
             phrase = re.sub(r'^(?:这份|这张|该|当前|所选|本次)?(?:经营)?(?:数据表|数据|表格|表)(?:中|里|内)',
                             '', phrase).strip()
         if phrase and not any(phrase in column for column in columns):
-            phrase = re.sub(r'^(?:并且|并|再|同时|另外)?(?:写出|列出|注明|附上|展示|标注|给出|写明)',
-                            '', phrase).strip()
+            phrase = re.sub(rf'^{conjunction}?{presentation_verb}', '', phrase).strip()
         names = [phrase] if any(phrase in column for column in columns) else re.split(r'以及|和|与|及', phrase)
         for name in names:
             if name.startswith('按') and name[1:] in df.columns:

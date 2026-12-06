@@ -80,6 +80,21 @@ def test_all_missing_amount_does_not_display_a_zero_total(report_output):
     assert all('合计 0.00' not in str(item) for item in sections)
 
 
+def test_report_resolves_the_named_amount_before_a_presentation_instruction(report_output):
+    import pandas as pd
+    from app.agents.tools import _report_data_facts, _verified_report_sections
+
+    frame = pd.DataFrame({'部门': ['财务', '运营'], '金额（元）': [100, 300], '预算（元）': [900, 900]})
+    question = '按部门汇总金额（元）并列出合计，生成一份PDF报告。'
+    facts = _report_data_facts('费用.csv', frame, question)
+    assert [metric['column'] for metric in facts['metrics']] == ['金额（元）']
+    with pytest.raises(ValueError, match='利润（元）'):
+        _report_data_facts('费用.csv', frame, question.replace('金额（元）', '利润（元）'))
+
+    pages = PdfReader(export.generate_pdf_report('费用分析简报', _verified_report_sections([facts], ''))).pages
+    assert '400.00' in ''.join(page.extract_text() for page in pages)
+
+
 def test_short_verified_answer_pdf_keeps_content_without_a_separate_cover(report_output):
     from app.agents.tools import _report_sections
     sections = _report_sections([{'period': '2026-01 至 2026-02'}], '', '金额合计35元，原分析内容。')
