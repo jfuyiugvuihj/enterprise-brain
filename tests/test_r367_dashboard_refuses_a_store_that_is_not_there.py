@@ -440,7 +440,7 @@ def test_the_missing_ledger_table_still_refuses_through_the_pre_existing_catch(m
     response = machine.client.get(SUMMARY, headers=_headers(MANAGER))
 
     assert response.status_code == 503, response.text
-    assert response.json() == {"detail": STORAGE_CODE}
+    assert response.json() == {"detail": "storage_schema_missing"}
     assert machine.read_ledger.calls == 1, (
         "open_items 没被调用：新闸抢了既有捕获那条路，两条路就冒充成一枚了"
     )
@@ -471,7 +471,7 @@ def test_the_two_ledger_refusals_are_two_different_doors(machine, door):
         dashboard._pending_count(SimpleNamespace(user_id=MANAGER))
 
     error = caught.value
-    assert (error.status_code, error.detail) == (503, STORAGE_CODE)
+    assert (error.status_code, error.detail) == (503, STORAGE_CODE if door == "no_store" else "storage_schema_missing")
     if door == "no_store":
         assert machine.read_ledger.calls == 0, "新闸之后还去读了账本，两条路就并成一条了"
         assert error.__cause__ is None, "无库这一支不许由缺表那个因引起"

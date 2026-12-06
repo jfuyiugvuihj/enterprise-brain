@@ -486,7 +486,9 @@ def test_the_new_exits_reuse_the_existing_code_verbatim():
                         if extra.arg == "detail" and isinstance(extra.value, ast.Constant):
                             details.setdefault(scope.name, []).append(extra.value.value)
 
-    for name in ("ask", "hitl_pending", "list_sessions", "_read_session"):
+    for name in ("ask", "hitl_pending"):
+        assert details[name] == ["storage_schema_missing"], (name, details.get(name))
+    for name in ("list_sessions", "_read_session"):
         assert details[name] == [STORAGE_CODE], (name, details.get(name))
 
 

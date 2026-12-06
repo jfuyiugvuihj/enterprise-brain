@@ -217,6 +217,11 @@ def offline(monkeypatch, tmp_path):
     principal = finance_principal()
     registry.bind(SESSION_ID, principal)
     monkeypatch.setattr(chat, "session_registry", registry)
+    def current_interruption(session_id):
+        row = approval_store.get_row(session_id)
+        return {"pending": row.parked_steps, "approval_id": row.approval_id} if row else None
+
+    monkeypatch.setattr(orchestrator, "check_interrupt", current_interruption)
 
     ctx = {"monkeypatch": monkeypatch, "principal": principal, "rows": chat._MEM_SESSION_MESSAGES}
     yield ctx
@@ -243,9 +248,15 @@ def _drain(response) -> str:
 
 
 def _approve(*, approved: bool = True) -> str:
+    from uuid import uuid4
+
+    principal = finance_principal()
+    approval = approval_store.record_awaiting(
+        SESSION_ID, str(principal.user_id), ["chart"], approval_id=uuid4().hex,
+    )
     return _drain(asyncio.run(chat.approve(
-        chat.ApproveRequest(session_id=SESSION_ID, approved=approved),
-        http_request=_http_request(finance_principal()),
+        chat.ApproveRequest(session_id=SESSION_ID, approved=approved, approval_id=approval.approval_id),
+        http_request=_http_request(principal),
     )))
 
 
@@ -301,7 +312,7 @@ def test_the_approve_endpoint_hands_its_own_sink_to_the_resume_runway():
     assert "stream_piece_sink=_piece_sink," in resume, "审批道的注册点没了"
     assert 'result_queue.put(("piece", piece))' in resume, "审批道没有把片送进同一条队列的入口"
     assert sorted(set(re.findall(r'result_queue\.put\(\("(\w+)"', resume))) == [
-        "done", "error", "event", "piece"
+        "authority", "done", "error", "event", "expired", "piece"
     ], "审批道的队列词汇表与这条钉的前提不符，重审"
 
 
@@ -403,6 +414,7 @@ def assert_no_replay_on_screen(seen, frames, alarms):
 
 
 def test_the_resume_runway_streams_progressive_frames_when_the_screen_holds_nothing(offline):
+    _seed_screen("")
     seen, _calls = _stub_resume(offline)
     frames = _text_bodies(_approve())
     delivered = [r["content"] for r in offline["rows"][SESSION_ID] if r["role"] == "assistant"][-1]

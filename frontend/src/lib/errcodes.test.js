@@ -300,6 +300,15 @@ describe('形状 1：detail 是字符串稳定码', () => {
     expect(errorCodeLabel(result)).toBe('')
   })
 
+  it.each([
+    [404, 'application_not_found', 'application_not_found', 'resource_not_found', '找不到要撤销的应用。请刷新应用列表，再选择有效的应用。'],
+    [400, 'invalid_date_range', 'invalid_date_range', 'validation_error', '开始日期不能晚于结束日期。请调整日期范围后重新查询。'],
+    [403, { code: 'self_verification_refused', message: 'Existing server message' }, 'self_verification_refused', 'permission_denied', '请由另一位有审批权限的同事复核这条关系。'],
+  ])('为 HTTP %i 的业务拒绝提供可执行提示', (status, detail, rawCode, code, message) => {
+    const result = normalizeError({ response: { status, data: { detail } } })
+    expect(result).toMatchObject({ rawCode, code, message, retryable: false })
+  })
+
   it('未知码走兜底句：code 留空、原码进 rawCode 并可报告', () => {
     const err = axiosError(500, 'brand_new_backend_code')
     const result = normalizeError(err)

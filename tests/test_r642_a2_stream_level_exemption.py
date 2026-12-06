@@ -274,7 +274,7 @@ def test_the_frame_row_key_set_did_not_move_and_the_gate_still_flips(tmp_path):
     Q.configure(module, tmp_path, name="r642-a2")
     module._open = Q.Transport(
         ask_events=[_text(HALF_A), _text(HALF_B), _arm(), _text(PARK),
-                    ("hitl", {"type": "hitl", "pending": ["export"]}),
+                    ("hitl", {"type": "hitl", "pending": ["export"], "approval_id": "r642-export-approval"}),
                     ("done", {"type": "done"})],
         statuses=[],
         approvals=[[_text(FINAL), ("done", {"type": "done"})]])

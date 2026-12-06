@@ -160,7 +160,7 @@ def _seed_alert(alert_id: int, department: str, *, minute: int = 0, status: str 
 
 
 def _park(session_id: str, owner: str) -> None:
-    hitl_store.record_awaiting(session_id, owner, ["chart"], request_id="req-" + session_id)
+    hitl_store.record_awaiting(session_id, owner, ["chart"], request_id="req-" + session_id, approval_id=session_id + "-checkpoint")
 
 
 def _contract_text() -> str:
@@ -377,7 +377,7 @@ def test_the_contract_names_both_window_constants_with_their_live_values():
 # ------------------------------------------------------------ 判据③：部分成功不许退化成整批
 
 OWN_ALERT_ID = "alert:1800"
-OTHER_APPROVAL_ID = "approval:sess-r303-hr"
+OTHER_APPROVAL_ID = "approval:checkpoint:sess-r303-hr-checkpoint"
 GHOST_ALERT_ID = "alert:9998"
 OWN_DOCUMENT_ID = "document:r303-note.pdf#v1"
 UNADDRESSABLE = (OTHER_APPROVAL_ID, GHOST_ALERT_ID)

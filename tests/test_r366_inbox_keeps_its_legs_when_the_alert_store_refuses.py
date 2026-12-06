@@ -75,7 +75,8 @@ ALERT_ID = 7366
 ALERT_NOTIFICATION_ID = f"alert:{ALERT_ID}"
 GONE_ALERT_ID = "alert:999999"
 SESSION_ID = "sess-r366-a"
-APPROVAL_NOTIFICATION_ID = f"approval:{SESSION_ID}"
+APPROVAL_ID = "r366-checkpoint-a"
+APPROVAL_NOTIFICATION_ID = f"approval:checkpoint:{APPROVAL_ID}"
 DOCUMENT_NAME = "r366-plan.pdf"
 DOCUMENT_NOTIFICATION_ID = f"document:{DOCUMENT_NAME}#v1"
 
@@ -156,7 +157,7 @@ def document_store(monkeypatch, tmp_path):
 @pytest.fixture()
 def world(document_store):
     """一枚三腿各有一条的世界：一轮待批准、一条开着的告警、一篇进了索引的文档。"""
-    hitl_store.record_awaiting(SESSION_ID, FINANCE_MANAGER, ["chart"], request_id="req-r366")
+    hitl_store.record_awaiting(SESSION_ID, FINANCE_MANAGER, ["chart"], request_id="req-r366", approval_id=APPROVAL_ID)
     alerts_api._MEM_ALERTS.append(
         {
             "id": ALERT_ID,

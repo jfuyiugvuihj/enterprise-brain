@@ -134,6 +134,15 @@ class FakeConnection:
     def __init__(self, engine: FakePostgres):
         self.engine = engine
 
+    def cursor(self):
+        from contextlib import nullcontext
+
+        return nullcontext(self)
+
+    def executemany(self, sql, parameters):
+        for params in parameters:
+            self.execute(sql, params)
+
     def execute(self, sql: str, params: tuple[Any, ...] | None = None) -> "FakeResult":
         statement = " ".join(str(sql or "").split())
         values = tuple(params or ())

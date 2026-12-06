@@ -89,6 +89,21 @@ DEFERRED_CODES = {
 # 但"故意留在外面"和"没人记账"是两件事：R142 之前这 17 枚里连一枚都没有后端侧的登记，
 # 于是新增一枚裸码不需要任何人签字。这张表就是那道签字的格子。
 BARE_CODES_OUTSIDE_THE_ENUM = {
+    "application_not_found": {
+        "emitter": "app/api/v1/open_platform.py::revoke_open_application",
+        "folds_into": "resource_not_found",
+        "why": "找不到要撤销的应用。请刷新应用列表，再选择有效的应用。",
+    },
+    "invalid_date_range": {
+        "emitter": "app/api/v1/artifacts.py::list_artifacts",
+        "folds_into": "validation_error",
+        "why": "开始日期不能晚于结束日期。请调整日期范围后重新查询。",
+    },
+    "self_verification_refused": {
+        "emitter": "app/api/v1/intelligence.py::get_relation_for_verification",
+        "folds_into": "permission_denied",
+        "why": "请由另一位有审批权限的同事复核这条关系。",
+    },
     # Endpoints keep their published detail codes and expose actionable frontend messages.
     "calculation_history_unavailable": {
         "emitter": "app/api/v1/calculations.py::list_calculations",

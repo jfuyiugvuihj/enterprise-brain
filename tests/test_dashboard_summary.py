@@ -157,8 +157,8 @@ def corpus(document_store, dataset_store):
     dataset_store("hr.csv", owner="hr-manager", department="hr", classification="public")
 
 
-def _park(session_id: str, owner: str, steps=("chart",)):
-    return store.record_awaiting(session_id, owner, list(steps), request_id="req-1")
+def _park(session_id: str, owner: str, steps=("chart",), *, approval_id=""):
+    return store.record_awaiting(session_id, owner, list(steps), request_id="req-1", approval_id=approval_id)
 
 
 def _summary(client, username: str):
@@ -375,12 +375,13 @@ def test_a_closed_or_expired_ledger_row_is_not_counted_as_work(client, corpus):
 def test_the_pending_count_agrees_with_the_panel_when_the_graph_confirms_every_row(
     client, corpus, monkeypatch
 ):
-    monkeypatch.setattr(
-        "app.agents.orchestrator.check_interrupt",
-        lambda thread_id: {"pending": ["chart", "export"], "labels": ["图表", "导出"]},
-    )
-    _park("s-1", "finance-manager")
-    _park("s-2", "finance-manager", steps=("export",))
+    chart = _park("s-1", "finance-manager", approval_id="6caf3398-feed-442c-8828-6c19f2c88c68")
+    export = _park("s-2", "finance-manager", steps=("export",), approval_id="c44097bf-8826-454a-a3d0-1c81b3d16524")
+    interruptions = {
+        "s-1": {"approval_id": chart.approval_id, "pending": ["chart"], "labels": ["图表"]},
+        "s-2": {"approval_id": export.approval_id, "pending": ["export"], "labels": ["导出"]},
+    }
+    monkeypatch.setattr("app.agents.orchestrator.check_interrupt", interruptions.get)
     headers = _headers("finance-manager")
 
     panel = client.get(PENDING_PATH, headers=headers).json()
@@ -469,7 +470,7 @@ def test_a_missing_ledger_refuses_the_whole_summary_with_the_r13_code(client, co
     response = _summary(client, "finance-manager")
 
     assert response.status_code == 503
-    assert response.json() == {"detail": "storage_unavailable"}
+    assert response.json() == {"detail": "storage_schema_missing"}
     assert response.json()["detail"] != "internal_error", "把缺表洗成通用内部错就没人知道去跑迁移"
 
 
@@ -482,7 +483,7 @@ def test_a_missing_ledger_refuses_callers_without_alert_rights_the_same_way(
     response = _summary(client, "finance-staff")
 
     assert response.status_code == 503
-    assert response.json()["detail"] == "storage_unavailable"
+    assert response.json()["detail"] == "storage_schema_missing"
 
 
 def test_only_the_missing_ledger_table_refuses_the_summary(client, corpus, monkeypatch):

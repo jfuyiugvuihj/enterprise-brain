@@ -87,6 +87,7 @@ DISMISS_PATH = "/api/v1/notifications/dismiss"
 #: 仓里已有的那一码。等号右侧由本件从禁域出口的 AST 现取（见 _storage_code_the_approval_ledger_emits），
 #: 这一行只是「与那两处出口同源」的第三重对照，不是本件抄下来的期望值。
 STORAGE_CODE = "storage_unavailable"
+SCHEMA_CODE = "storage_schema_missing"
 PERMISSION_CODE = "permission_denied"
 NOT_ADDRESSABLE = "notification_not_addressable"
 
@@ -99,7 +100,8 @@ FINANCE_STAFF = "r373-finance-staff"
 ALERT_ID = 7373
 ALERT_NOTIFICATION_ID = f"alert:{ALERT_ID}"
 SESSION_ID = "sess-r373-a"
-APPROVAL_NOTIFICATION_ID = f"approval:{SESSION_ID}"
+CHECKPOINT = "r373-checkpoint-a"
+APPROVAL_NOTIFICATION_ID = f"approval:checkpoint:{CHECKPOINT}"
 DOCUMENT_NAME = "r373-plan.pdf"
 DOCUMENT_NOTIFICATION_ID = f"document:{DOCUMENT_NAME}#v1"
 
@@ -107,12 +109,12 @@ DOCUMENT_NOTIFICATION_ID = f"document:{DOCUMENT_NAME}#v1"
 #: 都不新造）。本单只是让另外两条腿也能走这一扇门，不是另开一扇。
 OMITTED_APPROVAL_LEG = {
     "included": False,
-    "reason_code": STORAGE_CODE,
+    "reason_code": SCHEMA_CODE,
     "candidates": 0,
     "scanned": 0,
     "truncated": False,
 }
-OMITTED_DOCUMENT_LEG = OMITTED_APPROVAL_LEG
+OMITTED_DOCUMENT_LEG = {**OMITTED_APPROVAL_LEG, "reason_code": STORAGE_CODE}
 
 #: 契约里本单那一节的标题（只取 marker 尺子认的同一枚名字，不抄全文）。
 OWN_SECTION_HEADING = "Either remaining leg may refuse without taking the inbox down"
@@ -171,7 +173,7 @@ def document_store(monkeypatch, tmp_path):
 @pytest.fixture()
 def world(document_store):
     """一枚三腿各有一条的世界：一轮待批准、一条开着的告警、一篇进了索引的文档。"""
-    hitl_store.record_awaiting(SESSION_ID, FINANCE_MANAGER, ["chart"], request_id="req-r373")
+    hitl_store.record_awaiting(SESSION_ID, FINANCE_MANAGER, ["chart"], request_id="req-r373", approval_id=CHECKPOINT)
     alerts_api._MEM_ALERTS.append(
         {
             "id": ALERT_ID,
@@ -477,7 +479,7 @@ def test_the_absent_approval_leg_uses_the_existing_omitted_projection_shape(
 
     assert set(leg) == {"included", "reason_code", "candidates", "scanned", "truncated"}
     assert leg["included"] is False
-    assert leg["reason_code"] == STORAGE_CODE
+    assert leg["reason_code"] == SCHEMA_CODE
     assert leg["candidates"] == 0 and leg["scanned"] == 0
     assert leg["truncated"] is False, "缺席不是被窗口裁掉，不许冒充 truncated"
 
@@ -582,7 +584,7 @@ def test_an_absent_approval_ledger_and_a_quiet_one_are_two_different_faces(
     assert refused["included"] is False, (
         "存储拒答被折成了「这一格没有新事项」：R359 要杀的那句假话在收件箱里复活了"
     )
-    assert refused["reason_code"] == STORAGE_CODE
+    assert refused["reason_code"] == SCHEMA_CODE
 
 
 def test_an_absent_document_ledger_and_a_quiet_one_are_two_different_faces(
@@ -621,7 +623,7 @@ def test_the_absence_carries_the_very_code_the_approval_gate_itself_emits(
     reason = _leg(_inbox_body(client), "approval")["reason_code"]
 
     assert reason == _storage_code_the_approval_ledger_emits(), "与出口给出的码不是同一枚"
-    assert reason == STORAGE_CODE, "不许新造 ledger_missing 之类的第四本账"
+    assert reason == SCHEMA_CODE, "不许新造 ledger_missing 之类的第四本账"
 
 
 def test_the_document_absence_carries_the_code_the_refusal_itself_named(
@@ -633,7 +635,7 @@ def test_the_document_absence_carries_the_code_the_refusal_itself_named(
     leg = _leg(_inbox_body(client), "document")
 
     assert leg["reason_code"] == _storage_code_the_approval_ledger_emits()
-    assert leg["reason_code"] == STORAGE_CODE
+    assert leg["reason_code"] == SCHEMA_CODE
 
 
 def test_no_reason_code_any_leg_can_carry_is_outside_the_ratified_table(client, world, monkeypatch):
@@ -650,7 +652,7 @@ def test_no_reason_code_any_leg_can_carry_is_outside_the_ratified_table(client, 
     seen.add(_leg(_inbox_body(client), "document")["reason_code"])
     seen.add(_leg(_inbox_body(client, FINANCE_STAFF), "alert")["reason_code"])
 
-    assert seen == {"ok", PERMISSION_CODE, STORAGE_CODE}, seen
+    assert seen == {"ok", PERMISSION_CODE, STORAGE_CODE, SCHEMA_CODE}, seen
     assert seen <= ratified, f"长出了没进 ErrorEnvelope 的码：{sorted(seen - ratified)}"
 
 
@@ -664,7 +666,7 @@ def test_the_storage_word_is_written_once_in_sources(world, monkeypatch):
     assert text.count("'" + STORAGE_CODE + "'") == 1, "存储那一枚说法在本文件里被抄了第二遍"
     body = ast.unparse(_function(_tree(SOURCES_PY), "approval_candidates"))
     assert STORAGE_CODE not in body, "折叠点自己不许再写一遍字面量"
-    assert "STORAGE_UNAVAILABLE" in body, "审批腿折的是那枚共用的常量"
+    assert "STORAGE_SCHEMA_MISSING" in body, "审批腿折的是那枚共用的常量"
 
 
 # ================= 判据丁：折叠名单各腿自派生；权限那一支一字不动；捕获按类型
@@ -784,31 +786,14 @@ def test_the_write_side_raises_the_question_the_approval_ledger_cannot_answer(
     assert _check_write_side_asks_and_refuses() == "raised"
 
 
-def test_the_approval_write_branch_re_raises_bare():
-    """判据戊（代码层）：那一支的语句体只有一枚裸 `raise`，换码或换处置都红。"""
-    handlers = [
-        node
-        for node in ast.walk(_function(_tree(INBOX_PY), "can_address"))
-        if isinstance(node, ast.ExceptHandler)
-    ]
-    typed = [
-        node
-        for node in handlers
-        if ast.unparse(node.type) == "pending_approvals.PendingApprovalStoreMissing"
-    ]
-    assert len(typed) == 1, f"审批写侧的具名承接应有 1 枚，实取 {len(typed)}"
-    assert {ast.unparse(node.type) for node in handlers} == {
-        "HTTPException",
-        "pending_approvals.PendingApprovalStoreMissing",
-        "(TypeError, ValueError)",
-    }, f"can_address 的承接名单换了：{[ast.unparse(node.type) for node in handlers]}"
-    body = [
-        node
-        for node in typed[0].body
-        if not (isinstance(node, ast.Expr) and isinstance(node.value, ast.Constant))
-    ]
-    assert len(body) == 1 and isinstance(body[0], ast.Raise), ast.dump(typed[0])
-    assert body[0].exc is None, "上抛的不是原发那枚异常（换了码就是换了一句假话）"
+def test_the_approval_write_branch_does_not_catch_the_ledger_refusal():
+    """Allow the named ledger exception to propagate to the HTTP outlet."""
+    function = _function(_tree(INBOX_PY), "can_address")
+    branch = next(
+        node for node in function.body
+        if isinstance(node, ast.If) and ast.unparse(node.test) == "source_type == SOURCE_APPROVAL"
+    )
+    assert not any(isinstance(node, ast.ExceptHandler) for node in ast.walk(branch))
 
 
 def test_the_document_write_branch_gained_no_fold():
@@ -1084,14 +1069,14 @@ KNIFE_ONE_OLD = (
     "        records = await run_in_threadpool(pending_approvals.open_items, owner_user_id=owner)",
     "    except pending_approvals.PendingApprovalStoreMissing:",
     "        # R373：账本缺表是「这一格问不出」，不是「这一格没有新事项」，两张脸各自留名。",
-    "        return _omitted(SOURCE_APPROVAL, STORAGE_UNAVAILABLE)",
+    "        return _omitted(SOURCE_APPROVAL, STORAGE_SCHEMA_MISSING)",
 )
 KNIFE_ONE_NEW = ("    records = await run_in_threadpool(pending_approvals.open_items, owner_user_id=owner)",)
 
 #: 刀二：把拒答折成「空 bundle，不登记缺席」——正是判据丙要杀的那张脸。
 KNIFE_TWO_OLD = (
     "        # R373：账本缺表是「这一格问不出」，不是「这一格没有新事项」，两张脸各自留名。",
-    "        return _omitted(SOURCE_APPROVAL, STORAGE_UNAVAILABLE)",
+    "        return _omitted(SOURCE_APPROVAL, STORAGE_SCHEMA_MISSING)",
 )
 KNIFE_TWO_NEW = ("        return SourceBundle(source_type=SOURCE_APPROVAL)",)
 
@@ -1107,11 +1092,12 @@ KNIFE_THREE_NEW = (
 
 #: 刀四：写侧把「问不出」答成「这条已经不在了」。
 KNIFE_FOUR_OLD = (
-    "            # 的活，不在本文件写域内，已具名上报总控。",
-    "            raise",
+    "        rows = await run_in_threadpool(pending_approvals.open_items, owner_user_id=owner, approval_id=approval_id)",
 )
 KNIFE_FOUR_NEW = (
-    "            # 刀四：把拒答折成 not_addressable。",
+    "        try:",
+    "    " + KNIFE_FOUR_OLD[0],
+    "        except pending_approvals.PendingApprovalStoreMissing:",
     "            return False",
 )
 

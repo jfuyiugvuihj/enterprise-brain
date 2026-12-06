@@ -61,7 +61,10 @@ QUESTION = "把各季度营收统计出来并且画成柱状图"
 ANSWER = "住宿费凭发票据实报销，单晚上限 500 元。"
 DEPARTMENT = "finance"
 CLASSIFICATION = "机密"
-PARK_AT = {"pending": ["export"], "labels": ["导出文件"]}
+PARK_AT = {"pending": ["export"], "labels": ["导出文件"],
+           "approval_id": "approval-r172-current"}
+PARK_AGAIN = {"pending": ["export"], "labels": ["导出文件"],
+              "approval_id": "approval-r172-next"}
 
 #: 读数的全部格名（判据② 的隐私面：这张表以外的东西一律不许出现在任何一处出口上）。
 READOUT_KEYS = {
@@ -186,19 +189,28 @@ def _ask(lane=None):
     return response
 
 
-def _approve():
+def _approve(offline, *, next_interruption=None):
+    row = _parked_row()
+    assert row.approval_id, "现役批准入口必须引用账本上的 approval_id"
+    current = {"pending": list(row.parked_steps), "approval_id": row.approval_id}
+    interruptions = iter((current, next_interruption))
+    offline.monkeypatch.setattr(
+        "app.agents.orchestrator.check_interrupt",
+        lambda _tid: next(interruptions, None),
+    )
     response = TestClient(app).post(
-        "/api/v1/approve", headers=_auth(), json={"session_id": SESSION, "approved": True}
+        "/api/v1/approve", headers=_auth(),
+        json={"session_id": SESSION, "approved": True, "approval_id": row.approval_id},
     )
     assert response.status_code == 200, response.text
     return response
 
 
-def _cross_the_gate(offline, *, lane=LANE_REPORT):
+def _cross_the_gate(offline, *, lane=LANE_REPORT, next_interruption=None):
     """整条链：声明发问 -> 弹确认卡 -> 批准 -> 续跑轮，抄回三处出口的原文。"""
     ask = _ask(lane)
     parked = _parked_row()
-    resumed = _approve()
+    resumed = _approve(offline, next_interruption=next_interruption)
     started = _canonical(resumed.text, "request.started")
     assert started is not None, "续跑轮没有 request.started 帧"
     trace_events = [
@@ -301,14 +313,14 @@ def test_a_second_confirmation_card_does_not_lose_the_declaration(offline):
 
     第二次挂起若把声明丢了，第三次批准就又只剩"没人定过"——门不止一道时链条不能断。
     """
-    first = _cross_the_gate(offline)
+    first = _cross_the_gate(offline, next_interruption=PARK_AGAIN)
     reparked = _parked_row()
 
     assert reparked is not first.parked, "图第二次挂起没开新行，本用例就成了空的"
     assert reparked.status == store.AWAITING
     assert reparked.declared_lane == LANE_REPORT
 
-    again = _approve()
+    again = _approve(offline)
     assert _lane_headers(again.headers)[chat.DECLARED_LANE_HEADER] == LANE_REPORT
     assert _parked_row().declared_lane == LANE_REPORT
 
@@ -391,8 +403,9 @@ def test_an_awaiting_row_written_before_this_ticket_still_survives_the_gate(offl
         status=store.AWAITING,
         created_at=store._NOW().isoformat(),
         expires_at=(store._NOW() + timedelta(hours=1)).isoformat(),
+        approval_id=PARK_AT["approval_id"],
     )
-    resumed = _approve()
+    resumed = _approve(offline)
 
     assert _lane_headers(resumed.headers) == {chat.LANE_SOURCE_HEADER: LANE_SOURCE_RESUMED}
     frame = _canonical(resumed.text, "request.started")["data"]
@@ -455,13 +468,14 @@ def test_a_junk_tier_in_the_ledger_is_not_repaired_into_a_real_one(offline):
 
     猜成 report 等于替调用方挑最贵的那条道；猜成 explicit 更是判据② 明令禁的那张脸。
     """
-    store.record_awaiting(SESSION, "u-r172", ["export"], declared_lane="REPORT")
+    store.record_awaiting(SESSION, "u-r172", ["export"], declared_lane="REPORT",
+                          approval_id=PARK_AT["approval_id"])
 
     readout = chat._resumed_lane_readout(SESSION)
     assert readout["declared_lane"] == ""
     assert readout["lane_source"] == LANE_SOURCE_RESUMED
 
-    resumed = _approve()
+    resumed = _approve(offline)
     assert chat.LANE_SOURCE_HEADER in _lane_headers(resumed.headers)
     assert chat.DECLARED_LANE_HEADER not in _lane_headers(resumed.headers)
 
@@ -510,7 +524,7 @@ def test_the_readout_is_the_ledger_row_not_a_lucky_guess(offline):
     """
     _ask(LANE_REPORT)
     _parked_row().declared_lane = LANE_ANALYSIS
-    resumed = _approve()
+    resumed = _approve(offline)
     frame = _canonical(resumed.text, "request.started")["data"]
 
     assert frame["declared_lane"] == LANE_ANALYSIS
@@ -583,5 +597,11 @@ def test_the_parking_writer_binds_only_columns_the_ledger_has(monkeypatch):
 
     insert = next(sql for sql, _params in statements if "INSERT INTO pending_approvals" in sql)
     params = next(p for _sql, p in statements if "INSERT INTO pending_approvals" in _sql)
-    assert "declared_lane" in insert, "R187 起这一格必须绑：写得进也要读得回"
-    assert insert.count("%s") == len(params) == 10
+    columns = insert.split("(", 1)[1].split(")", 1)[0].replace(" ", "").split(",")
+    from tests.test_r183_184_migration_pair import schema_through
+    from tests.test_r349_catalog_tail_ledger import CATALOG_TAIL_VERSION
+
+    current_columns = set(schema_through(CATALOG_TAIL_VERSION)["pending_approvals"])
+    assert "declared_lane" in columns, "R187 起这一格必须绑：写得进也要读得回"
+    assert set(columns) <= current_columns, set(columns) - current_columns
+    assert insert.count("%s") == len(params) == len(columns)

@@ -92,6 +92,8 @@ Error responses use a stable `code` from:
 - `context_limit_exceeded`
 - `retrieval_unavailable`
 - `storage_unavailable`
+- `account_lookup_unavailable`
+- `storage_schema_missing`
 - `task_timeout`
 - `task_cancelled`
 - `unsupported_file`
@@ -144,6 +146,15 @@ Error responses use a stable `code` from:
 > client already reads it as `validation_error`. Renaming it **server-side** would change a response
 > body -- a contract change, not housekeeping -- so it is named for the coordinator rather than
 > folded on the side; `tests/test_r37_report_lane_enqueue.py` keeps pinning the exact string.
+>
+> These existing REST responses retain their HTTP status and detail format. The frontend
+> maps them to the nearest envelope category and shows guidance specific to the operation.
+>
+> | HTTP | Detail | Frontend category |
+> | --- | --- | --- |
+> | 404 | `application_not_found` | `resource_not_found` |
+> | 400 | `invalid_date_range` | `validation_error` |
+> | 403 | Object with `code: self_verification_refused` | `permission_denied` |
 
 Worker terminal state (R111): 容量耗尽携带 `rate_limited`，模型不可用携带 `model_unavailable`，
 status 均为 `model_unavailable` - `AgentResult.status` 的八枚 Literal 里没有 rate_limited 这一档，
@@ -378,11 +389,11 @@ and the two key tables in the subsections below are one shape, and
 `app/api/v1/chat.py::hitl_pending`:
 
 ```
-{ "items": [ { "session_id", "owner_user_id", "parked_steps": [node...], "labels": [..],
+{ "items": [ { "session_id", "approval_id", "owner_user_id", "parked_steps": [node...], "labels": [..],
                "status", "created_at", "expires_at", "request_id", "trace_id", "task_id" } ],
   "count": <== items.length, after filtering>, "limit": <applied>, "offset": <applied>,
   "has_more": <bool>,
-  "failed_turns": [ { "session_id", "owner_user_id", "parked_steps": [node...], "status",
+  "failed_turns": [ { "session_id", "approval_id", "owner_user_id", "parked_steps": [node...], "status",
                       "created_at", "expires_at", "request_id", "trace_id", "task_id" } ],
   "failed_turns_has_more": <bool> }
 ```
@@ -473,6 +484,7 @@ Four rules a consumer has to be able to read off this table:
   "failed_turns": [
     {
       "session_id": "sess-1",
+      "approval_id": "approval-1",
       "owner_user_id": "u-1",
       "parked_steps": ["chart"],
       "status": "failed",
@@ -489,6 +501,7 @@ Four rules a consumer has to be able to read off this table:
 | key | type | meaning |
 | --- | --- | --- |
 | `session_id` | string | the conversation the parked round belonged to - the same route a client uses to re-ask |
+| `approval_id` | string | identifies this confirmation within the conversation. Older history may have an empty value |
 | `owner_user_id` | string | whose ledger this is; the read is filtered by it fail-closed, so it is the caller's own id |
 | `parked_steps` | string[] | the step names that were parked when the round died, from `_HITL_PARKED` and nothing else |
 | `status` | string | always `failed` in this list - see the value domain below |

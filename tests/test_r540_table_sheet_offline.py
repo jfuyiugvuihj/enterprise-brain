@@ -234,7 +234,8 @@ def test_xlsx_cells_are_rendered_by_the_channels_own_rules(corpus):
     assert block.header == tuple(samples.SHEET_COLUMNS)
     rows = [list(row) for row in block.rows]
     assert rows[0] == ["SO-1001", "杭州云栖科技有限公司", "2026-01-05", "120", "0.15", "月结", ""]
-    assert rows[1] == ["SO-1002", "苏州工业园区某某厂", "2026-01-06", "77", "", "月结", ""], rows[1]
+    # Preserve a merged free-text note on its original row without assigning it to another order.
+    assert rows[1] == ["SO-1002", "苏州工业园区某某厂", "2026-01-06", "77", "", "", ""], rows[1]
     assert rows[2] == ["SO-1003", "", "2026-01-07", "", "0.2", "现结", ""], rows[2]
     assert rows[3] == ["SO-1004", "上海临港装备有限公司", "2026-01-08", "15", "0", "", ""], rows[3]
     assert "\x00" not in book.text

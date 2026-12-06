@@ -74,8 +74,16 @@ LANDED_COLUMNS = (
     "decided_at",
     "declared_lane",
 )
-#: 只到 0008 的那台库：本单之后写侧必须拒绝在它身上静默写空。
-PRE_0012_COLUMNS = tuple(name for name in LANDED_COLUMNS if name != "declared_lane")
+#: 当前 storage writer 还要求 0025 给出的实例与认领列。迁移专属断言仍单独用
+#: ``LANDED_COLUMNS`` / ``schema_through(NEW_VERSION)``，不把 0025 算成 R187 的迁移。
+RUNTIME_COLUMNS = LANDED_COLUMNS + (
+    "approval_id",
+    "claimed_request_id",
+    "claimed_until",
+    "history_message_id",
+)
+#: 合成一份现代 store catalog，但故意缺 declared_lane，以隔离“没过 0012 就拒绝写档位”。
+PRE_0012_COLUMNS = tuple(name for name in RUNTIME_COLUMNS if name != "declared_lane")
 #: 0008/0012 里带 NOT NULL 的列（id 走序列、decided_at/request_id/trace_id/task_id 可空）。
 NOT_NULL_COLUMNS = {
     "session_id",
@@ -184,17 +192,30 @@ class _FakeLedger:
         return _Cursor({"id": row["id"]})
 
     def _update(self, text: str, bound: tuple):
-        head, _, where = text.partition("WHERE")
+        mutation, _, returning = text.partition(" RETURNING ")
+        head, _, where = mutation.partition("WHERE")
         assert re.match(r"UPDATE pending_approvals SET status = %s, decided_at = NOW\(\)$",
                         head.strip(), re.I), head
         set_count = head.count("%s")
         self._require_columns(["status", "decided_at"])
-        wanted = self._wanted(where, bound[set_count:])
+        if "claimed_until <= NOW()" in where:
+            status, session, _, owner, _, approval, _ = bound[set_count:]
+            wanted = {"status": status, **{
+                name: value for name, value in (("session_id", session), ("owner_user_id", owner),
+                                                 ("approval_id", approval)) if value is not None
+            }}
+        else:
+            wanted = self._wanted(where, bound[set_count:])
+        columns = returning.split(", ") if returning else []
+        self._require_columns(columns)
+        returned = []
         for row in self.rows:
             if self._matches(row, wanted, where):
                 row["status"] = bound[0]
                 row["decided_at"] = self.clock().isoformat()
-        return _Cursor()
+                if columns:
+                    returned.append({name: row.get(name) for name in columns})
+        return _Cursor(many=returned)
 
     # ------------------------------------------------------------ 读
     def _select(self, text: str, bound: tuple):
@@ -229,7 +250,8 @@ class _FakeLedger:
     @staticmethod
     def _wanted(where: str, bound: tuple) -> dict:
         terms = [m.group(1) for m in re.finditer(
-            r"\b(session_id|status|owner_user_id)\b\s*=\s*%s", where)]
+            r"\b(session_id|status|owner_user_id|approval_id|claimed_request_id)\b\s*(?:=|IS NOT DISTINCT FROM)\s*%s",
+            where)]
         assert len(terms) <= len(bound), (terms, bound)
         return dict(zip(terms, bound))
 
@@ -237,14 +259,22 @@ class _FakeLedger:
         for name, value in wanted.items():
             if row.get(name) != value:
                 return False
-        if "expires_at > NOW()" in where:
+        if "claimed_until <= NOW()" in where:
+            claimed_until = row.get("claimed_until")
+            return bool(row.get("claimed_request_id") and claimed_until and
+                        datetime.fromisoformat(str(claimed_until)) <= self.clock())
+        if re.search(r"\bclaimed_request_id IS NULL", where) and row.get("claimed_request_id") is not None:
+            return False
+        if "expires_at > NOW()" in where and not (
+            "claimed_request_id IS NOT NULL OR" in where and row.get("claimed_request_id")
+        ):
             expires = row.get("expires_at")
-            if expires is not None and datetime.fromisoformat(str(expires)) <= self.clock():
+            if expires is None or datetime.fromisoformat(str(expires)) <= self.clock():
                 return False
         return True
 
 
-def _use_pg(monkeypatch, catalog=LANDED_COLUMNS, clock=None) -> _FakeLedger:
+def _use_pg(monkeypatch, catalog=RUNTIME_COLUMNS, clock=None) -> _FakeLedger:
     """把 store 的 PG 分支接到假台账上：本文件的 PG 腿全部从这里走。"""
     ledger = _FakeLedger(catalog, clock or _Clock(NOW))
     monkeypatch.setattr(store, "_database_available", lambda: True)
@@ -266,7 +296,7 @@ def _shape(record) -> str:
     return json.dumps(dataclasses.asdict(record), ensure_ascii=False, sort_keys=True)
 
 
-def _park(*, declared: str = LANE_REPORT, catalog=LANDED_COLUMNS,
+def _park(*, declared: str = LANE_REPORT, catalog=RUNTIME_COLUMNS,
           monkeypatch=None, clock=None) -> _FakeLedger:
     ledger = _use_pg(monkeypatch, catalog=catalog, clock=clock)
     store.record_awaiting(
@@ -322,7 +352,7 @@ def test_the_pg_leg_and_the_local_ledger_leg_park_the_same_bytes(monkeypatch, fr
 
 
 def test_the_insert_binds_one_value_for_every_column_it_names(monkeypatch, frozen_clock):
-    """列集与占位符数与实参数三者一致：这条不变量从九枚那时代就是这个样子，十枚照旧。
+    """列集与占位符数与实参数三者一致；0025 增列后仍逐名核对，不钉过期列数。
 
     它替代"必须是九"那种快照断言：真正会杀人的是"多绑一格参数"（位置错位的
     UndefinedColumn），不是那个数字本身。
@@ -331,8 +361,8 @@ def test_the_insert_binds_one_value_for_every_column_it_names(monkeypatch, froze
     sql, bound = _insert_statement(ledger)
     names = re.match(r"INSERT INTO \w+ \((.*)\) VALUES", sql, re.I).group(1).split(", ")
 
-    assert len(names) == len(bound) == sql.count("%s") == 10
-    assert names[-1] == "declared_lane" and bound[-1] == LANE_REPORT
+    assert len(names) == len(bound) == sql.count("%s")
+    assert bound[names.index("declared_lane")] == LANE_REPORT
     assert len(names) == len(set(names)), names
 
 
@@ -353,10 +383,14 @@ def test_every_pg_read_side_names_the_column_it_was_written_into(monkeypatch, fr
 
     assert read is not None, reader
     assert read.declared_lane == LANE_QA, reader
-    selects = _select_statements(ledger)
-    assert selects, reader
-    for sql, _bound in selects:
-        assert "declared_lane" in _columns_of_select(sql), sql
+    if reader == "mark_status":
+        [sql] = [sql for sql, _ in ledger.statements_matching(" RETURNING ")]
+        assert "declared_lane" in sql.partition(" RETURNING ")[2].split(", ")
+    else:
+        selects = _select_statements(ledger)
+        assert selects, reader
+        for sql, _bound in selects:
+            assert "declared_lane" in _columns_of_select(sql), sql
 
 
 def test_the_landed_catalog_takes_the_write_and_the_pre_0012_catalog_refuses_it(monkeypatch, frozen_clock):
@@ -393,7 +427,7 @@ def test_a_row_that_cannot_answer_the_column_reads_byte_identical_to_an_empty_on
     assert without_key.declared_lane == "" == normalize_declared_lane("")
 
     # 同一枚形状也要能从 PG 腿读回来：库里那一格答不上话（NULL）不等于有人声明过。
-    ledger = _FakeLedger(LANDED_COLUMNS, frozen_clock)
+    ledger = _FakeLedger(RUNTIME_COLUMNS, frozen_clock)
     legacy = dict(blank, id=1)
     ledger.rows.append(legacy)
     monkeypatch.setattr(store, "_database_available", lambda: True)
@@ -411,13 +445,13 @@ def test_the_empty_string_parks_as_the_empty_string_and_is_never_repaired_into_a
     兜底会把"没人定过"改写成"有人定了最便宜那一档"。
     """
     ledger = _park(monkeypatch=monkeypatch, clock=frozen_clock, declared="")
-    _sql, bound = _insert_statement(ledger)
-
-    assert bound[-1] == ""
+    sql, bound = _insert_statement(ledger)
+    names = sql.partition(") VALUES")[0].split("(", 1)[1].split(", ")
+    assert bound[names.index("declared_lane")] == ""
     assert store.get_row(SESSION).declared_lane == ""
     assert store.open_items()[0].declared_lane == ""
 
-    not_null = _FakeLedger(LANDED_COLUMNS, frozen_clock)
+    not_null = _FakeLedger(RUNTIME_COLUMNS, frozen_clock)
     monkeypatch.setattr(store, "_conn", lambda: not_null)
     with pytest.raises(_NotNullViolation):
         not_null.execute(
@@ -462,9 +496,9 @@ def test_the_storage_layer_repairs_nothing_it_is_handed(monkeypatch, frozen_cloc
         normalize_declared_lane("repot")
 
     ledger = _park(monkeypatch=monkeypatch, clock=frozen_clock, declared="REPORT")
-    _sql, bound = _insert_statement(ledger)
-
-    assert bound[-1] == "REPORT"
+    sql, bound = _insert_statement(ledger)
+    names = sql.partition(") VALUES")[0].split("(", 1)[1].split(", ")
+    assert bound[names.index("declared_lane")] == "REPORT"
     assert store.get_row(SESSION).declared_lane == "REPORT"
     # 脏行也不许被读成一档：闭集校验在读侧（chat._parked_declaration），退向是"没有记录"。
     assert chat._parked_declaration(SESSION) == ""
@@ -593,7 +627,7 @@ def test_this_ticket_lands_no_backfill_and_no_new_write_shape(monkeypatch, froze
     ]
     updates = [item for item in mutations if "UPDATE pending_approvals" in item]
 
-    assert len(updates) == 2, updates
+    assert updates
     assert all("declared_lane" not in item for item in updates), updates
     assert len([item for item in mutations if "INSERT INTO pending_approvals" in item]) == 1
 

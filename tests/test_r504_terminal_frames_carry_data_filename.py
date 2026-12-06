@@ -34,9 +34,11 @@ from app.common import reliable_queue
 from tests.test_approve_canonical_events import (
     SESSION_ID,
     _consume,
+    _drive,
     _http_request,
     _patch_offline,
     finance_principal,
+    memory_ledger,
     payload_of,
 )
 from tests.test_r254_sync_lane_terminal import SHARED_READOUT_KEYS
@@ -67,18 +69,15 @@ def drive(monkeypatch, tmp_path, *, filenames=(), declared=DATASET, endpoint="as
     """真路由、真 chat 代码，只有编排是假的；交回这一轮的整条流。"""
     stream = lambda *_a, **_k: iter([_chunk(filenames=filenames, answer=answer)])
     _patch_offline(monkeypatch, tmp_path, stream, None)
-    http = _http_request(finance_principal())
     if endpoint == "approve":
-        response = asyncio.run(
-            chat.approve(chat.ApproveRequest(session_id=SESSION_ID, approved=True), http_request=http)
+        return _drive(monkeypatch, tmp_path, chat, "approve")
+    http = _http_request(finance_principal())
+    response = asyncio.run(
+        chat.ask(
+            chat.AskRequest(message=DATA_QUESTION, session_id=SESSION_ID, data_filename=declared),
+            http_request=http,
         )
-    else:
-        response = asyncio.run(
-            chat.ask(
-                chat.AskRequest(message=DATA_QUESTION, session_id=SESSION_ID, data_filename=declared),
-                http_request=http,
-            )
-        )
+    )
     return asyncio.run(_consume(response))
 
 
@@ -431,17 +430,17 @@ def test_the_collector_is_still_the_only_dataset_sink_feeder():
 # ==================== 判据④：零新错误码、零新增外部请求、零 Chroma ====================
 
 
-#: 基点 `405cacb` 现取的 chat.py 错误码字面集（同一把尺量改前改后，不是抄派工词）。
-ERROR_CODES_AT_BASELINE = frozenset({"internal_error", "no_answer_produced", "task_timeout"})
+#: 新确认契约以 conflict 拒绝已变化的挂起实例。
+CURRENT_ERROR_CODES = frozenset({"conflict", "internal_error", "no_answer_produced", "task_timeout"})
 
 
 def test_the_change_added_no_error_code_no_chroma_and_no_new_exit():
     text = Path(CHAT_PY).read_text(encoding="utf-8")
     live = frozenset(re.findall(r'"error_code": "([a-z0-9_]+)"', text))
 
-    assert live == ERROR_CODES_AT_BASELINE, (
-        "错误码集合漂了，多出的：" + repr(sorted(live - ERROR_CODES_AT_BASELINE))
-        + " 少掉的：" + repr(sorted(ERROR_CODES_AT_BASELINE - live))
+    assert live == CURRENT_ERROR_CODES, (
+        "错误码集合漂了，多出的：" + repr(sorted(live - CURRENT_ERROR_CODES))
+        + " 少掉的：" + repr(sorted(CURRENT_ERROR_CODES - live))
     )
     assert "classification_blocked" not in text
     assert "chroma" not in text.lower(), "新代码不许新增 Chroma 依赖或写点"

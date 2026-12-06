@@ -125,12 +125,12 @@ APPROVE_ARM_ANCHOR = (
     "                trace_id=trace_id, request_id=request_id, task_id=task_id\n"
     "            )\n"
     "            try:\n"
-    "                for event in run_interrupt_stream(\n"
+    "                authority_failure = verify_current_principal()\n"
 )
 APPROVE_ARM_CUT = (
     "            trace_token = None\n"
     "            try:\n"
-    "                for event in run_interrupt_stream(\n"
+    "                authority_failure = verify_current_principal()\n"
 )
 APPROVE_RESET_ANCHOR = (
     "                    reset_retrieval_trace(trace_token)\n"

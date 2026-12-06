@@ -17,12 +17,10 @@
 末尾两把反证常驻：把判定退回字面 dtype 串 ⇒ 红；只改判定不发 unique_values ⇒ 红。
 """
 
-from pathlib import Path
+from inspect import getsource
 
 import pandas as pd
 import pytest
-
-ROOT = Path(__file__).resolve().parents[1]
 
 
 def _real_world_frame() -> pd.DataFrame:
@@ -168,7 +166,9 @@ def test_only_a_frame_with_no_columns_at_all_still_takes_the_error_envelope():
 
 def test_the_predicate_is_semantic_so_reverting_to_a_literal_dtype_string_goes_red():
     """反证①：把判定改回比 dtype 的字面串，这枚立刻红 —— 界面上「没有文本列」就是这么来的。"""
-    source = (ROOT / "app" / "tools" / "excel.py").read_text(encoding="utf-8")
+    from app.tools.excel import _is_text_series
+
+    source = getsource(_is_text_series)
 
     assert '"object"' not in source
     assert "'object'" not in source

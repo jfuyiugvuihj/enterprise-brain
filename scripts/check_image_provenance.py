@@ -26,7 +26,8 @@ LABEL = "org.opencontainers.image.revision"
 CONTAINER = "enterprise-brain-backend-1"
 # Paths whose bytes decide what the image carries. Kept in sync with the Dockerfile COPYs.
 SOURCE_DIRS = ("app", "migrations", "scripts", "deploy")
-FILE_INPUTS = ("pyproject.toml", "uv.lock", "README.md", "Dockerfile", ".dockerignore")
+RUNTIME_DATA_FILES = ("tests/fixtures/business_evaluation_30.jsonl",)
+FILE_INPUTS = ("pyproject.toml", "uv.lock", "README.md", "Dockerfile", ".dockerignore") + RUNTIME_DATA_FILES
 # The gate imports this module to reuse the classifier, and the docs name it as P-8's owner.
 __all__ = ["decide", "image_inputs", "MATCH", "DOCS_ONLY", "MISMATCH", "UNSTAMPED"]
 
@@ -121,10 +122,12 @@ def digest(path: Path) -> str:
 
 
 def compare_tree_to_container() -> list[str]:
-    """Per-file sha256 of every tracked source file, tree side against image side."""
+    """Compare tracked sources and shipped runtime data against the image."""
+    source_dirs = " ".join("/app/" + path for path in SOURCE_DIRS)
+    runtime_data = " ".join("/app/" + path for path in RUNTIME_DATA_FILES)
     code, listing = docker("exec", CONTAINER, "sh", "-c",
-                           "for f in $(find " + " ".join("/app/" + d for d in SOURCE_DIRS)
-                           + " -name '*.py' | sort); do sha256sum \"$f\"; done")
+                           f"for f in $(find {source_dirs} -name '*.py' | sort) {runtime_data}; "
+                           'do if [ -f "$f" ]; then sha256sum "$f" || exit 1; fi; done')
     if code != 0:
         return ["container side unread (is " + CONTAINER + " running?)"]
     inside: dict[str, str] = {}
@@ -133,15 +136,15 @@ def compare_tree_to_container() -> list[str]:
         if len(parts) == 2:
             inside[parts[1].lstrip("/").removeprefix("app/")] = parts[0]
     problems: list[str] = []
-    for directory in SOURCE_DIRS:
-        for name in tracked_files(directory):
-            source = ROOT / name
-            if not source.is_file():
-                problems.append(name + ": tracked in git, missing from the working tree")
-            elif name in inside and digest(source) != inside[name]:
-                problems.append(name + ": bytes differ between the tree and the image")
-            elif name not in inside and source.suffix == ".py":
-                problems.append(name + ": in the tree but not in the image")
+    tracked_sources = [name for directory in SOURCE_DIRS for name in tracked_files(directory)]
+    for name in [*tracked_sources, *RUNTIME_DATA_FILES]:
+        source = ROOT / name
+        if not source.is_file():
+            problems.append(name + ": tracked in git, missing from the working tree")
+        elif name in inside and digest(source) != inside[name]:
+            problems.append(name + ": bytes differ between the tree and the image")
+        elif name not in inside and (source.suffix == ".py" or name in RUNTIME_DATA_FILES):
+            problems.append(name + ": in the tree but not in the image")
     return problems
 
 

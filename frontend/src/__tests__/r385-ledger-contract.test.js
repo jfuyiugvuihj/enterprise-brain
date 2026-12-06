@@ -11,6 +11,7 @@
  *   · 不许 skip：任何一枚读不到真源一律抛错让测试红。
  */
 import { execFileSync } from 'node:child_process'
+import { readFileSync } from 'node:fs'
 import { describe, expect, it } from 'vitest'
 import {
   LEDGER_ANSWERED,
@@ -75,9 +76,9 @@ function answeredWord() {
 }
 
 /** 存储拒答那一枚常量的字面值（本文件唯一一处兜底写的字面量）。 */
-function storageWord() {
-  const hit = sourcesPy.match(/^STORAGE_UNAVAILABLE\s*=\s*'([a-z_]+)'$/m)
-  if (!hit) throw new Error('sources.py 里找不到 STORAGE_UNAVAILABLE 常量')
+function storageWord(constant = 'STORAGE_UNAVAILABLE', source = sourcesPy) {
+  const hit = source.match(new RegExp(`^${constant}\\s*=\\s*'([a-z_]+)'$`, 'm'))
+  if (!hit) throw new Error("sources.py 里找不到 " + constant + " 常量")
   return hit[1]
 }
 
@@ -183,7 +184,7 @@ describe('R385 乙 · 判据①：投影那五枚键，前端一格都没漏读'
 
 describe('R385 丙 · 判据③：reason 词表零自造，也不漏后端今天真会交出来的那几枚', () => {
   const causes = Object.keys(LEDGER_CAUSES)
-  const real = new Set([storageWord(), ...policyDenialWords()])
+  const real = new Set([storageWord(), storageWord('STORAGE_SCHEMA_MISSING', readFileSync(new URL('../../../app/notifications/sources.py', import.meta.url), 'utf8')), ...policyDenialWords()])
 
   it('两枚真源都扫得出东西（扫空了就白写）', () => {
     expect(real.size, policyPy.slice(0, 0)).toBeGreaterThan(3)
@@ -236,7 +237,7 @@ describe('R385 丁 · 判据④：台账的算术只算答上了的那几格', (
   it('缺席格的 candidates 不进合计，且这一枚数是算出来的不是写死的', () => {
     const payload = {
       sources: {
-        approval: { included: false, reason_code: 'storage_unavailable', candidates: 7, scanned: 11, truncated: false },
+        approval: { included: false, reason_code: 'storage_schema_missing', candidates: 7, scanned: 11, truncated: false },
         alert: { included: true, reason_code: 'ok', candidates: 3, scanned: 5, truncated: false },
         document: { included: true, reason_code: 'ok', candidates: 13, scanned: 17, truncated: false },
       },

@@ -277,11 +277,12 @@ def test_the_shipped_parking_writer_binds_the_lane_column_since_r187():
     仍然成立，它正是 R172 -> R183 -> R187 这条边界一直没断过的凭据。"""
     statement = statement_literal("app/storage/pending_approvals.py", "INSERT INTO pending_approvals")
     table, columns = insert_columns(statement)
+    runtime_columns = set(schema_through(CATALOG_TAIL_VERSION)[TABLE])
 
     assert table == "pending_approvals"
     assert "declared_lane" in columns, "R187 并树后写侧必须绑它：本枚从「不许绑」退役成「必须绑」"
     assert not set(columns) <= set(pre_columns()), "pre-0012 的台账答不出这一格"
-    assert set(columns) <= set(post_columns()), columns
+    assert set(columns) <= runtime_columns, set(columns) - runtime_columns
     assert len(columns) == len(set(columns)) == statement.count("%s"), statement
 
 
@@ -294,9 +295,11 @@ def test_binding_the_lane_column_is_now_legal_whereas_before_it_was_not():
     statement = statement_literal("app/storage/pending_approvals.py", "INSERT INTO pending_approvals")
     _table, columns = insert_columns(statement)
     would_bind = set(columns) | {"declared_lane"}
+    runtime_columns = set(schema_through(CATALOG_TAIL_VERSION)[TABLE])
 
     assert not would_bind <= set(pre_columns()), "迁移前这一枚列不在台账里"
-    assert would_bind <= set(post_columns()), "0012 之后这一枚列必须在台账里"
+    assert "declared_lane" in post_columns(), "0012 之后档位列必须在台账里"
+    assert would_bind <= runtime_columns, would_bind - runtime_columns
 
 
 def test_the_landed_file_writes_no_row_to_the_parking_ledger():

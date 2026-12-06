@@ -711,7 +711,7 @@ def test_this_file_carries_no_second_copy_of_the_status_vocabulary():
 
 
 # --------------------------------------------------------- 判据 4：两枚 partial index
-def test_the_partial_indexes_of_0008_still_hold_after_the_domain_widens():
+def test_the_partial_indexes_of_0008_still_hold_after_the_domain_widens(monkeypatch):
     """放开取值域之后，``WHERE status = 'awaiting'`` 的两枚 partial index 仍然成立。
 
     成立的理由不是"看着没事"，是三件事合起来：0013 一枚索引语句都没发（索引集合与 0008 之后逐字
@@ -745,8 +745,12 @@ def test_the_partial_indexes_of_0008_still_hold_after_the_domain_widens():
     with pytest.raises(ValueError, match="unsupported pending approval status"):
         store.mark_status("r190-partial-index-semantics", store.AWAITING)
     assert store.FAILED in store.DECIDED_STATUSES
-    assert store._is_open(_record(store.FAILED), _NOW) is False
-    assert store._is_open(_record(store.AWAITING), _NOW) is True
+    active = _record(store.AWAITING)
+    closed = _record(store.FAILED)
+    monkeypatch.setattr(store, "_NOW", lambda: _NOW)
+    monkeypatch.setattr(store, "_database_available", lambda: False)
+    monkeypatch.setattr(store, "_MEM_ROWS", {"active": active, "closed": closed})
+    assert store.open_items() == [active]
 
 
 # --------------------------------------------------- 判据 1/6：落盘字节与登记的数字

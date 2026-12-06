@@ -367,8 +367,10 @@ def _drive_ask(principal) -> str:
 
 
 def _drive_approve(principal, *, approved: bool = True) -> str:
+    awaiting = approval_store.get_row(SESSION_ID)
+    assert awaiting and awaiting.approval_id, "挂起轮必须登记现役的确认事项 ID"
     return _drain(asyncio.run(chat.approve(
-        chat.ApproveRequest(session_id=SESSION_ID, approved=approved),
+        chat.ApproveRequest(session_id=SESSION_ID, approved=approved, approval_id=awaiting.approval_id),
         http_request=_http_request(principal))))
 
 
@@ -384,9 +386,11 @@ def _round(offline, *, ask_stream=None, approve_chunks=None, approved: bool = Tr
     ask_body = ""
     on_screen = ""
     if ask_stream is not None:
+        from uuid import uuid4
+
+        offline["flag"]["pending"] = {**PENDING_CHART, "approval_id": uuid4().hex}
         ask_body = _drive_ask(offline["principal"])
         on_screen = rows[-1]["content"]
-        offline["flag"]["pending"] = None
     approve_body = _drive_approve(offline["principal"], approved=approved)
     written = [str(row.get("content") or "") for row in rows[base:]
                if str(row.get("role") or "") == "assistant"]
@@ -644,8 +648,13 @@ def test_b5_the_unreadable_history_degrades_to_sending_the_body_anyway(offline, 
     一遍更糟，所以退化方向选"照旧发"，而这一格由会话历史可读性兜着，不由守卫兜着。
     定罪格（``_assert_one_terminal_stream``）在这里**不适用**：它读的是有屏上正文的正常路。
     """
-    monkeypatch.setattr(chat, "_get_session_messages",
-                        lambda *_a, **_k: (_ for _ in ()).throw(RuntimeError("会话库不在")))
+    read_anchor = chat._approval_history_anchor
+
+    def read_without_screen_content(session_id, message_id):
+        anchor, _ = read_anchor(session_id, message_id)
+        return anchor, ""
+
+    monkeypatch.setattr(chat, "_approval_history_anchor", read_without_screen_content)
     insight = run9_answer("insight-07")
     shape = {"ask": _parked_leg(insight), "states": _states([insight], insight)}
     cells = _cells(_drive(offline, shape))

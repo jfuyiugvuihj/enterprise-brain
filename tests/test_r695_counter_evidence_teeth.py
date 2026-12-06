@@ -53,12 +53,7 @@ CHAT_ARM_LINE = (
     '            "trace_id": trace_id,\n'
     '            "task_id": task_id,\n'
     "        }\n"
-    "    })\n"
-    "    try:\n"
-    "        rewritten_msg = _rewrite_followup(thread_id, orchestration_msg)\n"
-    "    finally:\n"
-    "        reset_turn_identity(turn_identity_token)\n")
-CHAT_LEG_CALL = "    rewritten_msg = _rewrite_followup(thread_id, orchestration_msg)\n"
+    "    })\n")
 PIPELINE_PASS_LINE = "            config=retrieval_turn_config(principal),\n"
 PIPELINE_ACCOUNT_BLOCK = (
     "            with stage_account(config, stage=\"rewrite\", tier=\"rewrite\"):\n"
@@ -130,10 +125,10 @@ def test_knife_k1_blunting_the_arm_leaves_the_rewrite_segment_ownerless(tmp_path
 
 
 def test_knife_k2_removing_the_arm_line_breaks_the_chat_wiring(tmp_path):
-    def unarm(text):
-        text = replace_once(text, CHAT_ARM_LINE, CHAT_LEG_CALL)
-        return cut_line(text, "    from app.trace.spans import arm_turn_identity, reset_turn_identity\n")
-    root = shadow_tree(tmp_path, CHAT_FILE, unarm)
+    root = shadow_tree(
+        tmp_path, CHAT_FILE,
+        lambda text: replace_once(text, CHAT_ARM_LINE, "    turn_identity_token = None\n"),
+    )
     assert chat_route_arms_the_leg(), "正控：不动刀时 chat 腿的接线必须为真"
     assert not chat_route_arms_the_leg(root), (
         "摘掉 arm_turn_identity 那一枚挂载，接线尺仍读真 ⇒ 这枚刀是永真的")

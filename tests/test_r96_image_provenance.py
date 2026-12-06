@@ -80,3 +80,16 @@ def test_file_inputs_cover_everything_copied_outside_the_source_dirs() -> None:
              if "." in name or "/" in name and not name.startswith(("app", "scripts", "deploy", "migrations"))}
     listed = set(prov.FILE_INPUTS) | set(prov.SOURCE_DIRS)
     assert loose <= listed, "COPY list names " + str(sorted(loose - listed)) + " which the checker never compares"
+
+
+def test_the_byte_check_rejects_a_stale_default_evaluation_set(monkeypatch) -> None:
+    path = "tests/fixtures/business_evaluation_30.jsonl"
+    monkeypatch.setattr(prov, "tracked_files", lambda directory: [])
+
+    def container_hashes(*args):
+        listed = f"/app/{path}"
+        assert listed in args[-1]
+        return 0, f"{'0' * 64}  {listed}\n"
+
+    monkeypatch.setattr(prov, "docker", container_hashes)
+    assert prov.compare_tree_to_container() == [f"{path}: bytes differ between the tree and the image"]

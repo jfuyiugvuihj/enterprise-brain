@@ -693,9 +693,15 @@ def test_the_tier_selector_is_only_real_while_the_tiers_really_diverge():
     )
     # The closing brace of an inline conditional spread is not the body end.
     # Actual request bodies are also exercised by r169-chat-panel.test.js.
-    bodies = re.findall(r"JSON\.stringify\(\{(.*?)\n\s*\}\)", panel, re.DOTALL)
-    assert bodies, "ChatPanel 里再没有序列化请求体，这条钉要先改指向"
-    assert any(re.search(r"\blane:\s*selectedLane\.value\b", body) for body in bodies), (
+    send = re.search(r"^async function send\(.*?^\}", panel, re.MULTILINE | re.DOTALL)
+    assert send, "ChatPanel 里找不到发送函数"
+    ask = re.search(r"authedFetch\('/ask', \{.*?body: JSON\.stringify\(\{(.*?)\n\s*\}\)",
+                    send[0], re.DOTALL)
+    assert ask, "ChatPanel 里找不到 /ask 请求体"
+    captured_lane = re.search(r"^  const lane = selectedLane\.value$", send[0][:ask.start()], re.MULTILINE)
+    assert re.search(r"\blane:\s*selectedLane\.value\b", ask[1]) or (
+        captured_lane and re.search(r"^\s*lane,\s*$", ask[1], re.MULTILINE)
+    ), (
         "档位只存在前端本地、没写进请求体 —— 这正是 R32 拒交选择器的那张假控件脸"
     )
 

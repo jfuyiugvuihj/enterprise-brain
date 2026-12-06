@@ -38,7 +38,7 @@ from app.main import app
 from app.notifications import states as state_store
 from app.storage import pending_approvals as hitl_store
 
-REPO = Path(__file__).resolve().parents[1]
+REPO = next(parent for parent in Path(__file__).resolve().parents if (parent / "app/notifications/inbox.py").is_file())
 STATES_PY = REPO / "app" / "notifications" / "states.py"
 
 INBOX_PATH = "/api/v1/notifications"
@@ -57,8 +57,10 @@ READER = "r376-reader"
 STRANGER = "r376-stranger"
 SESSION_ID = "r376-session-1"
 STRANGER_SESSION = "r376-session-2"
-MINE = f"approval:{SESSION_ID}"
-THEIRS = f"approval:{STRANGER_SESSION}"
+MINE_APPROVAL_ID = "r376-checkpoint-1"
+THEIRS_APPROVAL_ID = "r376-checkpoint-2"
+MINE = f"approval:checkpoint:{MINE_APPROVAL_ID}"
+THEIRS = f"approval:checkpoint:{THEIRS_APPROVAL_ID}"
 #: 本件那枚固定时钟：`_NOW` 交回的是 datetime（`_now()` 对它调 isoformat），不是拼好的字符串。
 FIXED_MOMENT = datetime(2026, 9, 27, 10, 0, 0, tzinfo=timezone(timedelta(hours=8)))
 FIXED_TS = FIXED_MOMENT.isoformat(timespec="seconds")
@@ -171,8 +173,8 @@ def source_legs_offline(monkeypatch):
     monkeypatch.setattr(hitl_store, "_database_available", lambda: False)
     monkeypatch.setattr(alerts_api, "_MEM_ALERTS", [])
     monkeypatch.setattr(alerts_api, "_database_available", lambda: False)
-    hitl_store.record_awaiting(SESSION_ID, READER, ["chart"], request_id="req-r376-mine")
-    hitl_store.record_awaiting(STRANGER_SESSION, STRANGER, ["chart"], request_id="req-r376-theirs")
+    hitl_store.record_awaiting(SESSION_ID, READER, ["chart"], request_id="req-r376-mine", approval_id=MINE_APPROVAL_ID)
+    hitl_store.record_awaiting(STRANGER_SESSION, STRANGER, ["chart"], request_id="req-r376-theirs", approval_id=THEIRS_APPROVAL_ID)
 
 
 def _wire(monkeypatch, *, store_ready: bool) -> SimpleNamespace:

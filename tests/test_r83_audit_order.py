@@ -496,20 +496,25 @@ def test_the_journal_reads_the_clock_only_inside_its_lock():
     _lock``, which is exactly where two writers could be handed the same instant, or an
     earlier instant appended after a later one.
     """
-    writer = _function("record_audit")
+    entry = _function("record_audit")
+    assert _clock_reads(entry) == []
+    assert len(_calls_named(entry, "_record_events")) == 1
+
+    writer = _function("_record_events")
     sections = _journal_lock_sections(writer)
     assert len(sections) == 1, sections
     section = sections[0]
 
-    assert _clock_reads(writer) == [], "record_audit() reads the wall clock by itself again"
+    assert _clock_reads(writer) == [], "_record_events() reads the wall clock by itself again"
     allocated = _calls_named(section, "_allocate_timestamp_locked")
     assert len(allocated) == 1, "the stamp is not taken once inside the journal lock"
+    assert _calls_named(writer, "_allocate_timestamp_locked") == allocated
     appended = [
         child
         for child in ast.walk(section)
         if isinstance(child, ast.Call)
         and isinstance(child.func, ast.Attribute)
-        and child.func.attr == "append"
+        and child.func.attr == "extend"
         and isinstance(child.func.value, ast.Name)
         and child.func.value.id == "_events"
     ]

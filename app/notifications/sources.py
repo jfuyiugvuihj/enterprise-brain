@@ -56,6 +56,7 @@ _SORT_FALLBACK = '-'
 #: chat / dashboard / 通知出口三处对同一件事已经在吐的那一枚，R366 已经用它登记过告警腿。
 #: 三枚源的 reason 词表因此一枚都没有长，兜底写的字面量也只剩这一处。
 STORAGE_UNAVAILABLE = 'storage_unavailable'
+STORAGE_SCHEMA_MISSING = 'storage_schema_missing'
 
 
 @dataclass
@@ -131,7 +132,7 @@ async def approval_candidates(principal) -> SourceBundle:
         records = await run_in_threadpool(pending_approvals.open_items, owner_user_id=owner)
     except pending_approvals.PendingApprovalStoreMissing:
         # R373：账本缺表是「这一格问不出」，不是「这一格没有新事项」，两张脸各自留名。
-        return _omitted(SOURCE_APPROVAL, STORAGE_UNAVAILABLE)
+        return _omitted(SOURCE_APPROVAL, STORAGE_SCHEMA_MISSING)
     items: list[Notification] = []
     for record in records:
         session_id = record.session_id

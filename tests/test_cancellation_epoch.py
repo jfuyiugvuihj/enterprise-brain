@@ -140,11 +140,11 @@ def _parked_graph(chart_worker):
     return builder.compile(checkpointer=MemorySaver(), interrupt_before=["chart"])
 
 
-def _approve(session_id: str) -> str:
+def _approve(session_id: str, approval_id: str) -> str:
     """完整跑完一轮 /approve（含把流排空），返回 SSE 正文。"""
     response = asyncio.run(
         chat.approve(
-            chat.ApproveRequest(session_id=session_id, approved=True),
+            chat.ApproveRequest(session_id=session_id, approved=True, approval_id=approval_id),
             http_request=_http_request(),
         )
     )
@@ -402,55 +402,62 @@ def test_a_stop_while_parked_prevents_the_approve_from_running_the_action(
     + ``interrupt_before=("chart",)``，图先 park，再用 /cancel 端点调的同一个函数停止，
     最后走完整的 /approve 流。worker 节点的 ``invoke`` 就是"产物落盘"这个副作用本身。
     """
+    from fastapi import HTTPException
+
     from app.storage import pending_approvals
 
     session_id = "r18-parked-stop"
     sink = tmp_path / "chart-must-not-exist.png"
     worker = _FakeChartWorker(sink)
-    decided: list[str] = []
     monkeypatch.setattr(orchestrator, "multi_agent_graph", _parked_graph(worker))
-    monkeypatch.setattr(
-        chat, "_decide_pending_approval", lambda _sid, status: decided.append(status)
-    )
+    monkeypatch.setattr(pending_approvals, "_database_available", lambda: False)
+    monkeypatch.setattr(pending_approvals, "_MEM_ROWS", {})
     registry = _wire(monkeypatch, tmp_path)
-    registry.bind(session_id, _principal())
+    principal = _principal()
+    registry.bind(session_id, principal)
 
-    # 第一轮跑到 HITL 节点之前 park 住，那一代随流结束已经弹出
-    list(
-        orchestrator.run_with_stream(
-            "导出报告",
-            thread_id=session_id,
-            user={"username": "staff1"},
-            trace_id="trace-r18-parked",
-            trace_store=trace_store,
+    def park():
+        list(orchestrator.run_with_stream(
+            "导出报告", thread_id=session_id, user={"username": "staff1"},
+            trace_id="trace-r18-parked", trace_store=trace_store,
+        ))
+        interruption = orchestrator.check_interrupt(session_id)
+        assert interruption and interruption["approval_id"]
+        return pending_approvals.record_awaiting(
+            session_id, str(principal.user_id), interruption["pending"],
+            approval_id=interruption["approval_id"],
         )
-    )
-    assert orchestrator.check_interrupt(session_id), "图没有 park 住，这条测试就没有意义"
+
+    first = park()
     assert chat._REQUESTS == {}, "park 那一代收尾后不该留下任何登记"
 
     # 会话停在挂起处、没有在飞运行：/cancel 如实报 false，但标记武装给下一代
     assert chat.cancel_request(session_id) is False
 
-    body = _approve(session_id)
+    body = _approve(session_id, first.approval_id)
 
     assert worker.invocations == [], "被停止的动作还是开工了"
     assert not sink.exists(), "停止之后仍有图表落盘"
     assert "event: cancelled" in body
     assert "event: done" not in body
     assert "已取消，未执行" not in body, "停止被记成了拒绝"
-    assert decided and set(decided) == {pending_approvals.ABANDONED}, "停止的账面必须是 abandoned"
-    assert pending_approvals.REFUSED not in decided
+    assert first.status == pending_approvals.ABANDONED
     assert orchestrator.check_interrupt(session_id), "停止把挂起态清掉了，R13 就再也列不到它"
 
-    # 一次性：武装的标记已被上一代消费，再点一次批准应当真的执行
-    body = _approve(session_id)
+    with pytest.raises(HTTPException) as repeated:
+        _approve(session_id, first.approval_id)
+    assert repeated.value.status_code == 409 and worker.invocations == []
+
+    # 下一轮重新生成待办后，不再继承之前那次停止。
+    second = park()
+    assert second.approval_id != first.approval_id
+    body = _approve(session_id, second.approval_id)
 
     assert worker.invocations == ["chart"], "一次停止把会话永久锁死了"
     assert sink.exists()
     assert "event: done" in body
-    from itertools import groupby
-    assert [status for status, _ in groupby(decided)] == [
-        pending_approvals.ABANDONED, pending_approvals.RESUMED]
+    assert first.status == pending_approvals.ABANDONED
+    assert second.status == pending_approvals.RESUMED
     assert orchestrator.check_interrupt(session_id) is None
 
 

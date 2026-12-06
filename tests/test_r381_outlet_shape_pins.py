@@ -64,6 +64,7 @@ OUTLET_ERROR_FACES = {
     (401, "authentication_required"),
     (422, "validation_error"),
     (503, STORAGE_CODE),
+    (503, "storage_schema_missing"),
 }
 
 #: 契约里本单那一节的标题（判「追加过且只追加一次」，也判「被人整节复制过」）。
@@ -245,18 +246,22 @@ def test_each_storage_handler_raises_exactly_one_503_and_chains_the_original():
 
     for handler in handlers:
         raises = [node for node in ast.walk(handler) if isinstance(node, ast.Raise)]
-        assert len(raises) == 1, "一支 except 里翻出了两张脸"
-        assert raises[0].exc is not None and ast.unparse(raises[0].exc).startswith("HTTPException(")
-        assert ast.unparse(raises[0].cause) == "exc", "丢了 from exc：那枚账本错就不再是它的出处"
-        assert _http_raises(handler) == {(503, STORAGE_CODE)}, "翻出来的不是仓里已有的那一码"
+        expected = {(503, STORAGE_CODE)}
+        if _enclosing_function(tree, handler) == "_apply":
+            expected.add((503, "storage_schema_missing"))
+        assert len(raises) == len(expected)
+        for raised in raises:
+            assert raised.exc is not None and ast.unparse(raised.exc).startswith("HTTPException(")
+            assert ast.unparse(raised.cause) == "exc"
+        assert _http_raises(handler) == expected
 
 
-def test_the_module_still_emits_exactly_two_503_raises():
+def test_the_module_emits_three_503_raises():
     """判据乙的计数：全模块 `status_code=503` 抛出点恰两枚 —— 多一枚就是新开了一道门。"""
     tree = _tree(OUTLET_PY)
     calls = _status_503_raises(tree)
 
-    assert len(calls) == 2, f"503 抛出点应恰两枚，实测 {len(calls)} 枚"
+    assert len(calls) == 3, f"503 抛出点应恰两枚，实测 {len(calls)} 枚"
     assert {
         _enclosing_function(tree, call) for call in calls
     } == {"_apply", "list_notifications"}, "503 从别的格子里长出来了"
@@ -325,24 +330,14 @@ def test_the_outlet_gained_no_ruler_and_no_probe():
 # --------------------------------------------------------------- 判据丙后半：不越界
 
 
-def test_inbox_still_raises_the_ledger_refusal_bare():
-    """`can_address` 那一支仍是裸 `raise`，承接名单一字未动：出口说话，不叫写侧闭嘴。"""
-    handlers = [
-        node
-        for node in ast.walk(_function(_tree(INBOX_PY), "can_address"))
-        if isinstance(node, ast.ExceptHandler)
-    ]
-    assert {tuple(_handler_names(node)) for node in handlers} == {
-        ("HTTPException",),
-        ("PendingApprovalStoreMissing",),  # 具名 = 属性的末名，与 `_handler_names` 同一读法
-        ("TypeError", "ValueError"),
-    }, f"写侧的承接名单变了（本单禁域）：{[tuple(_handler_names(n)) for n in handlers]}"
-    ledger = [node for node in handlers if LEDGER_TYPE in _handler_names(node)]
-    assert len(ledger) == 1
-    body = [node for node in ledger[0].body if not isinstance(node, ast.Expr)]
-    assert len(body) == 1 and isinstance(body[0], ast.Raise) and body[0].exc is None, (
-        "写侧那支不再裸上抛：R373 的裁定被改写了"
+def test_inbox_propagates_the_ledger_refusal():
+    """The approval lookup must let the original ledger exception reach the HTTP outlet."""
+    function = _function(_tree(INBOX_PY), "can_address")
+    branch = next(
+        node for node in function.body
+        if isinstance(node, ast.If) and ast.unparse(node.test) == "source_type == SOURCE_APPROVAL"
     )
+    assert not any(isinstance(node, ast.ExceptHandler) for node in ast.walk(branch))
 
 
 def test_the_import_spelling_is_the_one_the_api_layer_already_uses():

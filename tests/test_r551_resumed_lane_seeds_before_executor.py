@@ -73,6 +73,7 @@ class RecordingStore:
 
 # ------------------------------------------------------------------ 离线夹具
 SESSION_ID = "r551-turn"
+APPROVAL_ID = "r551-current-approval"
 
 
 def _principal():
@@ -114,12 +115,15 @@ def _offline(monkeypatch, tmp_path, chat, stream, store=None):
     monkeypatch.setattr("app.common.cache.cache_answer", lambda *_a, **_k: None)
     monkeypatch.setattr(orchestrator_module, "run_with_stream", stream)
     monkeypatch.setattr(orchestrator_module, "run_interrupt_stream", stream)
-    monkeypatch.setattr(orchestrator_module, "check_interrupt", lambda _sid: None)
+    monkeypatch.setattr(orchestrator_module, "check_interrupt", lambda _sid: {
+        "pending": ["chart"], "approval_id": APPROVAL_ID,
+    })
     monkeypatch.setattr(approval_store, "_MEM_ROWS", {})
     monkeypatch.setattr(approval_store, "_database_available", lambda: False)
     registry = SessionRegistry(tmp_path / "sessions.json")
     registry.bind(SESSION_ID, _principal())
     monkeypatch.setattr(chat, "session_registry", registry)
+    approval_store.record_awaiting(SESSION_ID, str(_principal().user_id), ["chart"], approval_id=APPROVAL_ID)
     # 两本 trace 出口都改道到同一枚替身：chat 的第三处出口 + 检索留痕。
     monkeypatch.setattr("app.trace.store.default_trace_store", lambda: store)
     monkeypatch.setattr(retrieval_pipeline, "_product_trace_store", lambda: store)
@@ -144,7 +148,7 @@ def _drive(chat, store, monkeypatch, *, fail: bool, executor=None):
         monkeypatch.setattr(chat, "_executor", executor)
     # 与在册那件同一驱动法：先 await 端点拿到响应，再单独跑一遍流（两枚事件循环）。
     response = asyncio.run(chat.approve(
-        chat.ApproveRequest(session_id=SESSION_ID, approved=True),
+        chat.ApproveRequest(session_id=SESSION_ID, approved=True, approval_id=APPROVAL_ID),
         _http_request(_principal()),
     ))
     return asyncio.run(_consume(response))

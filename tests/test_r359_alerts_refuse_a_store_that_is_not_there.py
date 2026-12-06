@@ -867,8 +867,10 @@ def test_every_static_detail_in_the_module_is_a_ratified_code():
     assert len(shapes) >= 6, f"扫描器只认出 {len(shapes)} 枚 detail，多半是形状变了"
     resolved = {code for _symbol, _kind, code in shapes if code is not None}
 
-    # The HTTP dataset-version conflict is shared by data, chat and alert routes.
-    unaccounted = sorted(resolved - codes - {"dataset_version_changed"})
+    # A direct form message tells the user which period field to fill in.
+    field_message = '开启上期比较时，请填写统计起止日期或月份。'
+    assert any(code == field_message for _, _, code in shapes)
+    unaccounted = sorted(resolved - codes - {"dataset_version_changed", field_message})
     assert unaccounted == [], f"本模块出现了枚举之外的裸码：{unaccounted}"
     assert STORAGE_CODE in resolved, "闸那一枚码没进对账，本件的钉就是空的"
 

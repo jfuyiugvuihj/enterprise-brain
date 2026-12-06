@@ -208,6 +208,9 @@ export const FRONTEND_ONLY_CODES = []
  * 每条都有 app/api/v1 下的实测出处，不发明码名；message 可按语境覆盖。
  */
 export const LEGACY_ALIASES = {
+  application_not_found: { code: 'resource_not_found', message: '找不到要撤销的应用。请刷新应用列表，再选择有效的应用。', retryable: false },
+  invalid_date_range: { code: 'validation_error', message: '开始日期不能晚于结束日期。请调整日期范围后重新查询。', retryable: false },
+  self_verification_refused: { code: 'permission_denied', message: '请由另一位有审批权限的同事复核这条关系。', retryable: false },
   calculation_history_unavailable: { code: 'storage_unavailable', message: '计算记录暂时无法读取，请稍后重试。', retryable: true },
   classification_change_requires_admin: { code: 'permission_denied', message: '请联系管理员修改这份文档的密级，再提交。', retryable: false },
   classification_change_requires_management: { code: 'permission_denied', message: '修改数据文件密级需要管理权限，请联系负责人。', retryable: false },

@@ -609,7 +609,7 @@ def _patch_data_leg_boundaries(monkeypatch, frame, registered_frames, stub_datas
     files = registered_frames(["费用明细.xlsx"])
     monkeypatch.setattr(tools, "_authorized_dataset_files", lambda config: (files, None))
     if stub_dataset_evidence:
-        monkeypatch.setattr(tools, "_record_dataset_evidence", lambda config, filename, df: None)
+        monkeypatch.setattr(tools, "_record_dataset_evidence", lambda config, filename, df, *, query_input=False: None)
     monkeypatch.setattr(excel, "load_excel", lambda path, **kwargs: frame)
     monkeypatch.setattr(
         rbac,

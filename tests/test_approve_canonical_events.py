@@ -39,7 +39,12 @@ HR_DOC = "hr-salary-band.pdf"
 SECRET_DOC = "board-minutes.pdf"
 ANSWER = "财务部差旅报销上限 2000 元。"
 SESSION_ID = "r55-approve"
-PENDING_CHART = {"pending": ["chart"], "labels": ["📈 生成图表"]}
+CURRENT_APPROVAL_ID = "approval-r55-current"
+NEXT_APPROVAL_ID = "approval-r55-next"
+CURRENT_PENDING = {"pending": ["export"], "labels": ["📄 导出报告"],
+                   "approval_id": CURRENT_APPROVAL_ID}
+PENDING_CHART = {"pending": ["chart"], "labels": ["📈 生成图表"],
+                 "approval_id": NEXT_APPROVAL_ID}
 
 CANONICAL_EVENTS = (
     "request.started",
@@ -193,12 +198,16 @@ def _patch_offline(monkeypatch, tmp_path, stream, pending):
     monkeypatch.setattr(chat, "_ensure_session", lambda *_a, **_k: {})
     monkeypatch.setattr(chat, "_save_message", lambda *_a, **_k: None)
     monkeypatch.setattr(chat, "_session_database_available", lambda: False)
+    monkeypatch.setattr(chat, "_MEM_SESSION_MESSAGES", {})
+    monkeypatch.setattr(chat, "_MEM_SESSIONS", {SESSION_ID: {"updated_at": ""}})
     monkeypatch.setattr(chat, "_rewrite_followup", lambda _sid, message: message)
     monkeypatch.setattr("app.common.cache.check_rate_limit", lambda *_a, **_k: (True, 9))
     monkeypatch.setattr("app.common.cache.get_cached_answer", lambda *_a, **_k: None)
     monkeypatch.setattr("app.common.cache.cache_answer", lambda *_a, **_k: None)
     monkeypatch.setattr("app.agents.orchestrator.run_interrupt_stream", stream)
     monkeypatch.setattr("app.agents.orchestrator.run_with_stream", stream)
+    # Preserve the established helper contract for imported test modules. The
+    # approve driver reads this stub once as the post-resume interruption.
     monkeypatch.setattr("app.agents.orchestrator.check_interrupt", lambda _tid: pending)
     registry = SessionRegistry(tmp_path / "sessions.json")
     registry.bind(SESSION_ID, finance_principal())
@@ -216,9 +225,24 @@ async def _consume(response) -> str:
 def _drive(monkeypatch, tmp_path, chat, endpoint, *, approved=True) -> str:
     principal = finance_principal()
     if endpoint == "approve":
+        from app.agents import orchestrator
+
+        next_interruption = orchestrator.check_interrupt(SESSION_ID)
+        row = store.get_row(SESSION_ID)
+        if row is None:
+            row = store.record_awaiting(
+                SESSION_ID, str(principal.user_id), CURRENT_PENDING["pending"],
+                approval_id=CURRENT_APPROVAL_ID,
+            )
+        assert row.approval_id, "现行 approve 必须带账本中真实存在的挂起 ID"
+        current = {"pending": list(row.parked_steps), "approval_id": row.approval_id,
+                   "labels": list(CURRENT_PENDING["labels"])}
+        calls = iter((current, next_interruption))
+        monkeypatch.setattr(orchestrator, "check_interrupt", lambda _tid: next(calls, None))
         response = asyncio.run(
             chat.approve(
-                chat.ApproveRequest(session_id=SESSION_ID, approved=approved),
+                chat.ApproveRequest(session_id=SESSION_ID, approved=approved,
+                                    approval_id=row.approval_id),
                 http_request=_http_request(principal),
             )
         )
@@ -256,17 +280,24 @@ def drive_approve_chunk(monkeypatch, tmp_path, chunk) -> str:
 
 def test_identity_outage_replaces_stale_approval_notice_without_delivering_content(monkeypatch, tmp_path):
     chat = _patch_offline(monkeypatch, tmp_path, answer_stream, None)
-    store.record_awaiting(SESSION_ID, finance_principal().user_id, ["export"])
+    store.record_awaiting(SESSION_ID, finance_principal().user_id, ["export"],
+                          approval_id=CURRENT_APPROVAL_ID)
     notice = chat.hitl_park_text({"labels": ["导出报告"]})
+    anchor = {"role": "assistant", "content": notice, "steps": [], "created_at": "now"}
+    chat._MEM_SESSION_MESSAGES[SESSION_ID] = [
+        anchor
+    ]
     saved = {}
-    monkeypatch.setattr(chat, "_round_screen_answer", lambda _: notice)
-    def save_notice(session, content, steps, *, replace_notice):
+    def save_notice(session, content, steps, *, replace_notice, anchor=None):
         assert replace_notice == notice
+        assert anchor is not None and anchor is chat._MEM_SESSION_MESSAGES[SESSION_ID][0]
         assert steps[0]["status"] == "failed"
         saved[session] = content
 
     monkeypatch.setattr(chat, "_save_approval_answer", save_notice)
-    monkeypatch.setattr("app.common.auth.principal_current_reason", lambda _: "storage_unavailable")
+    identity_checks = iter(("", "storage_unavailable", "storage_unavailable"))
+    monkeypatch.setattr("app.common.auth.principal_current_reason",
+                        lambda _: next(identity_checks, "storage_unavailable"))
 
     body = _drive(monkeypatch, tmp_path, chat, "approve")
 
@@ -279,7 +310,9 @@ def test_identity_outage_replaces_stale_approval_notice_without_delivering_conte
 @pytest.mark.parametrize("next_reason", ("", "permission_denied"))
 def test_approval_rechecks_a_transient_identity_outage_before_delivering(monkeypatch, tmp_path, next_reason):
     chat = _patch_offline(monkeypatch, tmp_path, answer_stream, None)
-    pending = iter(("storage_unavailable",))
+    # Entry check passes; the worker sees one transient outage, then recovers or
+    # observes the changed principal on its immediate retry.
+    pending = iter(("", "storage_unavailable"))
     monkeypatch.setattr("app.common.auth.principal_current_reason", lambda _: next(pending, next_reason))
 
     body = _drive(monkeypatch, tmp_path, chat, "approve")
@@ -289,6 +322,23 @@ def test_approval_rechecks_a_transient_identity_outage_before_delivering(monkeyp
         assert next_reason in body and ANSWER not in body
     else:
         assert "request.completed" in event_names(body) and ANSWER in body
+
+
+def test_approval_entry_identity_outage_never_claims_the_pending_row(monkeypatch, tmp_path):
+    """入口身份失败直接拒绝；中途身份失败才由批准流发 canonical failed。"""
+    from fastapi import HTTPException
+
+    chat = _patch_offline(monkeypatch, tmp_path, answer_stream, None)
+    monkeypatch.setattr("app.common.auth.principal_current_reason",
+                        lambda _: "storage_unavailable")
+
+    with pytest.raises(HTTPException) as error:
+        _drive(monkeypatch, tmp_path, chat, "approve")
+
+    row = store.get_row(SESSION_ID, approval_id=CURRENT_APPROVAL_ID)
+    assert error.value.status_code == 503
+    assert row is not None and row.status == store.AWAITING
+    assert not row.claimed_request_id
 
 
 def test_approval_verdict_uses_the_new_execution_when_checkpoint_keeps_an_old_failure(monkeypatch, tmp_path):
@@ -314,18 +364,38 @@ def test_closed_approval_conflicts_before_repeating_the_decision(monkeypatch, tm
 
     chat = _patch_offline(monkeypatch, tmp_path, answer_stream, None)
     principal = finance_principal()
-    store.record_awaiting(SESSION_ID, principal.user_id, ["export"])
-    store.mark_status(SESSION_ID, store.RESUMED)
+    store.record_awaiting(SESSION_ID, principal.user_id, ["export"],
+                          approval_id=CURRENT_APPROVAL_ID)
+    assert store.mark_status(SESSION_ID, store.RESUMED, approval_id=CURRENT_APPROVAL_ID)
     audits = []
     monkeypatch.setattr(chat, "record_audit", lambda *args, **kwargs: audits.append(args))
 
     with pytest.raises(HTTPException) as error:
-        asyncio.run(chat.approve(chat.ApproveRequest(session_id=SESSION_ID, approved=approved),
+        asyncio.run(chat.approve(chat.ApproveRequest(session_id=SESSION_ID, approved=approved,
+                                                     approval_id=CURRENT_APPROVAL_ID),
                                  http_request=_http_request(principal)))
 
     assert error.value.status_code == 409
     assert audits == []
     assert store.get_row(SESSION_ID).status == store.RESUMED
+
+
+def test_missing_history_anchor_conflicts_without_resuming_the_approval(monkeypatch, tmp_path):
+    """空锚点可用；显式但不存在的历史消息 ID 必须拒绝续跑并闭合为 stale。"""
+    from fastapi import HTTPException
+
+    chat = _patch_offline(monkeypatch, tmp_path, answer_stream, None)
+    principal = finance_principal()
+    row = store.record_awaiting(
+        SESSION_ID, principal.user_id, ["export"], approval_id=CURRENT_APPROVAL_ID,
+        history_message_id=0,
+    )
+    with pytest.raises(HTTPException) as error:
+        _drive(monkeypatch, tmp_path, chat, "approve")
+
+    assert error.value.status_code == 409
+    assert row.status == store.STALE
+    assert row.approval_id == CURRENT_APPROVAL_ID
 
 
 def event_names(body: str) -> list[str]:
@@ -556,7 +626,8 @@ def test_approving_a_park_that_parks_again_opens_a_new_awaiting_row(monkeypatch,
     from app.api.v1 import chat
 
     old = store.record_awaiting(
-        SESSION_ID, "alice", ["doc"], request_id="req-old", trace_id="trace-old", task_id="task-old"
+        SESSION_ID, "alice", ["doc"], request_id="req-old", trace_id="trace-old", task_id="task-old",
+        approval_id=CURRENT_APPROVAL_ID,
     )
     body = drive_approve(monkeypatch, tmp_path, "hitl_repark")
     completed = payload_of(body, "request.completed")
@@ -576,6 +647,8 @@ def test_approving_a_park_that_parks_again_opens_a_new_awaiting_row(monkeypatch,
     assert fresh[0].parked_steps == ["chart"]
     assert fresh[0].owner_user_id == "alice", "新待办必须记在批准人自己名下"
     assert fresh[0].request_id == completed["request_id"], "新 awaiting 行要能被这轮流事件对上号"
+    assert fresh[0].approval_id == NEXT_APPROVAL_ID
+    assert fresh[0].approval_id != old.approval_id, "下一次挂起必须有新 ID，不能复用刚批准的 ID"
 
 
 def test_a_park_with_no_text_is_completed_awaiting_not_failed(monkeypatch, tmp_path):
@@ -598,7 +671,8 @@ def test_a_stop_still_writes_abandoned_and_never_refused(monkeypatch, tmp_path):
     from app.api.v1 import chat
 
     old = store.record_awaiting(
-        SESSION_ID, "alice", ["chart"], request_id="req-old", trace_id="trace-old", task_id="task-old"
+        SESSION_ID, "alice", ["chart"], request_id="req-old", trace_id="trace-old", task_id="task-old",
+        approval_id=CURRENT_APPROVAL_ID,
     )
     body = drive_approve(monkeypatch, tmp_path, "cancelled")
 
@@ -613,7 +687,8 @@ def test_a_stop_still_writes_abandoned_and_never_refused(monkeypatch, tmp_path):
 
 def test_a_refusal_still_writes_refused_and_not_abandoned(monkeypatch, tmp_path):
     old = store.record_awaiting(
-        SESSION_ID, "alice", ["chart"], request_id="req-old", trace_id="trace-old", task_id="task-old"
+        SESSION_ID, "alice", ["chart"], request_id="req-old", trace_id="trace-old", task_id="task-old",
+        approval_id=CURRENT_APPROVAL_ID,
     )
     drive_approve(monkeypatch, tmp_path, "completed_with_sources", approved=False)
 
@@ -641,14 +716,26 @@ def test_canonical_events_survive_a_real_asgi_stack(monkeypatch, tmp_path):
     registry.bind(SESSION_ID, Principal.from_user(user))
     monkeypatch.setattr(chat, "session_registry", registry)
     monkeypatch.setattr(chat, "_save_message", lambda *_a, **_k: None)
+    monkeypatch.setattr(chat, "_ensure_sessions_table", lambda: None)
+    monkeypatch.setattr(chat, "_ensure_session", lambda *_a, **_k: {})
+    monkeypatch.setattr(chat, "_session_database_available", lambda: False)
+    monkeypatch.setattr(chat, "_MEM_SESSION_MESSAGES", {})
+    monkeypatch.setattr(chat, "_MEM_SESSIONS", {SESSION_ID: {"updated_at": ""}})
     monkeypatch.setattr("app.agents.orchestrator.run_interrupt_stream", answer_stream)
-    monkeypatch.setattr("app.agents.orchestrator.check_interrupt", lambda _tid: None)
+    monkeypatch.setattr("app.agents.orchestrator.check_interrupt", lambda _tid: {
+        "pending": ["export"], "labels": ["📄 导出报告"],
+        "approval_id": CURRENT_APPROVAL_ID,
+    })
+    admin_principal = Principal.from_user(user)
+    store.record_awaiting(SESSION_ID, str(admin_principal.user_id), ["export"],
+                          approval_id=CURRENT_APPROVAL_ID)
 
     client = TestClient(app)
     response = client.post(
         "/api/v1/approve",
         headers={"Authorization": f"Bearer {create_token('admin')}"},
-        json={"session_id": SESSION_ID, "approved": True},
+        json={"session_id": SESSION_ID, "approved": True,
+              "approval_id": CURRENT_APPROVAL_ID},
     )
     assert response.status_code == 200, response.text
     assert canonical_names(response.text) == ["request.started", "request.completed", "sources"]

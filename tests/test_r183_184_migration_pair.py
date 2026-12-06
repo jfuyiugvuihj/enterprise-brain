@@ -178,7 +178,9 @@ class AddedColumn:
 def added_column_specs(sql: str, version: str = "") -> list[AddedColumn]:
     columns = []
     for statement in executable_statements(sql):
-        for match in _ADD_COLUMN.finditer(statement):
+        alter = re.match(r"^(ALTER\s+TABLE\s+(?:IF\s+EXISTS\s+)?\w+\s+)(.+)$", statement, re.I)
+        clauses = [alter[1] + clause for clause in split_top_level(alter[2])] if alter else [statement]
+        for match in (m for clause in clauses if (m := _ADD_COLUMN.fullmatch(clause))):
             columns.append(
                 AddedColumn(
                     version=version,

@@ -56,7 +56,7 @@ WRITE_PATHS = [READ_PATH, DISMISS_PATH]
 WRITE_PATH_IDS = ["mark_as_read", "dismiss"]
 
 #: 仓里已有的那一码：出口那两支 except 本来就在吐它（基点 `:161` / `:191`），本单零新增。
-STORAGE_CODE = "storage_unavailable"
+STORAGE_CODE = "storage_schema_missing"
 NOT_ADDRESSABLE = "notification_not_addressable"
 
 DEPT = "r381-finance"
@@ -64,8 +64,10 @@ READER = "r381-reader"
 STRANGER = "r381-stranger"
 SESSION_ID = "r381-session-1"
 STRANGER_SESSION = "r381-session-2"
-APPROVAL_ID = f"approval:{SESSION_ID}"
-STRANGER_APPROVAL_ID = f"approval:{STRANGER_SESSION}"
+CHECKPOINT = "r381-checkpoint-1"
+STRANGER_CHECKPOINT = "r381-checkpoint-2"
+APPROVAL_ID = f"approval:checkpoint:{CHECKPOINT}"
+STRANGER_APPROVAL_ID = f"approval:checkpoint:{STRANGER_CHECKPOINT}"
 ALERT_ID = 8381
 ALERT_NOTIFICATION_ID = f"alert:{ALERT_ID}"
 ABSENT_ALERT_ID = "alert:98381"
@@ -103,8 +105,8 @@ def memory_legs(monkeypatch):
     monkeypatch.setattr(alerts_api, "_database_available", lambda: False)
     monkeypatch.setattr(state_store, "_ROWS", {})
     monkeypatch.setattr(state_store, "_database_available", lambda: False)
-    hitl_store.record_awaiting(SESSION_ID, READER, ["chart"], request_id="req-r381-mine")
-    hitl_store.record_awaiting(STRANGER_SESSION, STRANGER, ["chart"], request_id="req-r381-theirs")
+    hitl_store.record_awaiting(SESSION_ID, READER, ["chart"], request_id="req-r381-mine", approval_id=CHECKPOINT)
+    hitl_store.record_awaiting(STRANGER_SESSION, STRANGER, ["chart"], request_id="req-r381-theirs", approval_id=STRANGER_CHECKPOINT)
     alerts_api._MEM_ALERTS.append(
         {
             "id": ALERT_ID,
@@ -555,6 +557,10 @@ STORAGE_RAISE = "        raise HTTPException(status_code=503, detail='storage_un
 AUTH_RAISE = "        raise HTTPException(status_code=401, detail='authentication_required')"
 
 #: 读侧那一支（基点交付态一字未动）：刀五把它折成写侧那支的形状，用来还「顺手多接一枚」的债。
+SCHEMA_BRANCH = (
+    "        if isinstance(exc, pending_approvals.PendingApprovalStoreMissing):",
+    "            raise HTTPException(status_code=503, detail='storage_schema_missing') from exc",
+)
 READ_EXCEPT = ("    except state_store.NotificationStateStoreMissing as exc:", STORAGE_RAISE)
 
 #: 刀一：摘掉那一格改动 —— 写侧那支回到只接生命周期一枚。
@@ -565,7 +571,7 @@ KNIFE_ONE = (
 #: 刀二：把那枚账本错折成空回执 —— 静默吞，正是 R373 判过的那张脸。
 KNIFE_TWO = (
     (
-        (WRITE_TAIL_LAST, STORAGE_RAISE),
+        (WRITE_TAIL_LAST, *SCHEMA_BRANCH),
         (
             WRITE_TAIL_LAST,
             "        return {",
@@ -637,7 +643,7 @@ def test_knife_one_removing_the_new_type_reddens_the_face_pins(client, monkeypat
         greens.append(_stays_green("r381pins:two_storage_handlers",
             shape.test_the_storage_handlers_are_exactly_two_one_read_one_write))
         greens.append(_stays_green("r381pins:two_503_raises",
-            shape.test_the_module_still_emits_exactly_two_503_raises))
+            shape.test_the_module_emits_three_503_raises))
         greens.append(_stays_green("r381pins:one_503_each",
             shape.test_each_storage_handler_raises_exactly_one_503_and_chains_the_original))
         greens.append(_stays_green("r381:inbox_200",
@@ -668,7 +674,7 @@ def test_knife_two_a_silent_empty_receipt_reddens_the_r373_family(client, monkey
         reds.append(_must_go_red(shape.test_neither_storage_handler_returns_a_receipt))
         reds.append(_must_go_red(
             shape.test_each_storage_handler_raises_exactly_one_503_and_chains_the_original))
-        reds.append(_must_go_red(shape.test_the_module_still_emits_exactly_two_503_raises))
+        reds.append(_must_go_red(shape.test_the_module_emits_three_503_raises))
         greens.append(_stays_green("r373:write_side_still_asks", r373._check_write_side_asks_and_refuses))
         greens.append(_stays_green("r381:inbox_200",
             test_the_inbox_still_answers_200_with_the_absent_leg_when_the_ledger_is_missing, client, monkeypatch))
@@ -713,7 +719,7 @@ def test_knife_four_merging_401_reddens_the_permission_grid(client, monkeypatch)
     with _mutate(OUTLET_PY, KNIFE_FOUR) as info:
         reds.append(_must_go_red(test_the_anonymous_guard_itself_raises_the_401_face))
         reds.append(_must_go_red(shape.test_the_fold_added_no_error_face_and_reuses_a_ratified_code))
-        reds.append(_must_go_red(shape.test_the_module_still_emits_exactly_two_503_raises))
+        reds.append(_must_go_red(shape.test_the_module_emits_three_503_raises))
         greens.append(_stays_green("r381:503_face",
             test_a_missing_approval_ledger_answers_503_on_both_write_exits, client, monkeypatch, READ_PATH))
         greens.append(_stays_green("r381:422_face",
@@ -752,7 +758,7 @@ def test_knife_five_widening_the_read_exit_reddens_the_reachability_pins(client,
         greens.append(_stays_green("r381:inbox_200",
             test_the_inbox_still_answers_200_with_the_absent_leg_when_the_ledger_is_missing, client, monkeypatch))
         greens.append(_stays_green("r381pins:two_503_raises",
-            shape.test_the_module_still_emits_exactly_two_503_raises))
+            shape.test_the_module_emits_three_503_raises))
         reds.append(_must_go_red(_with_restored_inbox,
             test_the_read_exit_call_itself_lets_that_ledger_refusal_through, monkeypatch,
             label="test_the_read_exit_call_itself_lets_that_ledger_refusal_through"))

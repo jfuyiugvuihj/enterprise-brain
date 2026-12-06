@@ -32,9 +32,11 @@ from app.api.v1 import chat
 from tests.test_approve_canonical_events import (
     SESSION_ID,
     _consume,
+    _drive,
     _http_request,
     _patch_offline,
     finance_principal,
+    memory_ledger,
     payload_of,
 )
 from tests import test_r645_contract_difference_ledger as contract_ledger
@@ -98,13 +100,7 @@ def drive_ask(monkeypatch, tmp_path, *, filenames=(), declared: str = DATASET) -
 def drive_approve(monkeypatch, tmp_path, *, filenames=()) -> dict:
     stream = lambda *_a, **_k: _stream_of(*filenames)
     _patch_offline(monkeypatch, tmp_path, stream, None)
-    response = asyncio.run(
-        chat.approve(
-            chat.ApproveRequest(session_id=SESSION_ID, approved=True),
-            http_request=_http_request(finance_principal()),
-        )
-    )
-    body = asyncio.run(_consume(response))
+    body = _drive(monkeypatch, tmp_path, chat, "approve")
     return payload_of(body, COMPLETION)
 
 

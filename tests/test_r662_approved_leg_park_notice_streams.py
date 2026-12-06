@@ -149,9 +149,11 @@ def _round(parked, *, answer, park_answer=None, worker="chart"):
     parked["monkeypatch"].setattr(orchestrator, "run_with_stream", ask_stream)
     parked["monkeypatch"].setattr(orchestrator, "run_interrupt_stream",
                                   _resume_leg(answer, seen, worker=worker))
+    from uuid import uuid4
+
+    parked["flag"]["pending"] = {**PENDING_CHART, "approval_id": uuid4().hex}
     ask_body = _drive_ask(parked["principal"])
     on_screen = chat._round_screen_answer(SESSION_ID)
-    parked["flag"]["pending"] = None
     approve_body = _drive_approve(parked["principal"])
     written = [str(row.get("content") or "") for row in parked["rows"][SESSION_ID]
                if str(row.get("role") or "") == "assistant"]

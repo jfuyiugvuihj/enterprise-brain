@@ -63,6 +63,7 @@ from test_r520_declare_lane_env_leg import (  # noqa: F401  共用同一套离�
 
 REPO_ROOT = SCRIPT_PATH.parents[1]
 CHAT_PATH = REPO_ROOT / "app" / "api" / "v1" / "chat.py"
+QUEUE_PATH = REPO_ROOT / "app" / "common" / "reliable_queue.py"
 
 PER_TIER_ENV = "EVAL_DECLARE_LANE_PER_TIER"
 RECORD_ENV = "EVAL_RECORD_LANE_READOUT"
@@ -436,7 +437,14 @@ def test_the_switch_vocabulary_and_header_words_match_the_product(tmp_path):
                         module.LANE_SOURCE_HEADER)
         env_names = (module.LANE_PER_TIER_ENV, module.LANE_RECORD_ENV, module.LANE_LEDGER_ENV)
     product = module_level_literals(CHAT_PATH)
-    assert on_values == set(product["REPORT_LANE_ON_VALUES"]), repr(on_values)
+    queue = ast.parse(QUEUE_PATH.read_text(encoding="utf-8"))
+    switch = next(node for node in queue.body if isinstance(node, ast.FunctionDef)
+                  and node.name == "report_lane_via_queue_enabled")
+    result = switch.body[-1]
+    assert isinstance(result, ast.Return)
+    comparison = result.value
+    assert isinstance(comparison, ast.Compare) and isinstance(comparison.ops[0], ast.In)
+    assert on_values == ast.literal_eval(comparison.comparators[0]), repr(on_values)
     assert header_names == (product["EFFECTIVE_LANE_HEADER"], product["DECLARED_LANE_HEADER"],
                             product["LANE_SOURCE_HEADER"]), "头名与产品不同源"
     assert module.LANE_PER_TIER_ENV == PER_TIER_ENV and module.LANE_RECORD_ENV == RECORD_ENV

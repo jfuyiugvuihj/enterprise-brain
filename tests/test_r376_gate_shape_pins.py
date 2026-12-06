@@ -53,6 +53,7 @@ OUTLET_ERROR_FACES = {
     (401, "authentication_required"),
     (422, "validation_error"),
     (503, STORAGE_CODE),
+    (503, "storage_schema_missing"),
 }
 
 #: 出口的异常型名单（多接一种 = 替真 bug 打掩护，少接一种 = 换了脸）。
@@ -294,12 +295,14 @@ def test_the_outlet_still_translates_exactly_one_exception_type():
             call for call in ast.walk(handler)
             if isinstance(call, ast.Call) and _callee(call) == "HTTPException"
         ]
-        assert len(raises) == 1, "一支 except 里翻出了两张脸"
+        schema_fold = "PendingApprovalStoreMissing" in _handler_types(handler)
+        assert len(raises) == 1 + schema_fold
         details = {
-            keyword.value.value for keyword in raises[0].keywords
+            keyword.value.value for call in raises
+            for keyword in call.keywords
             if keyword.arg == "detail" and isinstance(keyword.value, ast.Constant)
         }
-        assert details == {STORAGE_CODE}, "except 翻出来的不是仓里已有的那一码"
+        assert details == ({STORAGE_CODE, "storage_schema_missing"} if schema_fold else {STORAGE_CODE})
 
 
 def test_the_storage_layer_still_raises_no_http_exception():

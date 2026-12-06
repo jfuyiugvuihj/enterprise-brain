@@ -231,7 +231,7 @@ def _pending_count(principal) -> int:
     try:
         rows = pending_approvals.open_items(owner_user_id=str(principal.user_id or ""))
     except pending_approvals.PendingApprovalStoreMissing as exc:
-        raise HTTPException(status_code=503, detail="storage_unavailable") from exc
+        raise HTTPException(status_code=503, detail="storage_schema_missing") from exc
     return len(rows)
 
 

@@ -130,6 +130,7 @@ const LEDGER_TAIL = '。现在这些通知里不含它那一类，不代表那�
  *  一枚都不许是本件自造的状态名，也不许漏掉后端今天真会交出来的那几枚。 */
 export const LEDGER_CAUSES = {
   storage_unavailable: CAUSE_STORE,
+  storage_schema_missing: CAUSE_STORE,
   permission_denied: CAUSE_DENIED,
   principal_inactive: CAUSE_INACTIVE,
 }

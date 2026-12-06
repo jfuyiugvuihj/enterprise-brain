@@ -221,6 +221,7 @@ class Cell:
     withheld: bool = True
     #: 账号本身没有可用作用域（无部门）却被答成 200 空列表时，必须当场说清是因由。
     told_no_scope: bool = False
+    hidden_catalog: bool = False
     expect_status: int | None = None
     expect_reason: str = ""
     #: ("denied", 资源名子串) / ("allowed", 稳定码或空串) / ("none", 书面理由)
@@ -1267,7 +1268,7 @@ CELLS += [
         drive=_drive_document,
         corpus=("own_l1", "own_l2"),
         forbidden=_tokens(("own_l1", "own_l2")),
-        told_no_scope=True,
+        hidden_catalog=True,
         audit_expect=("denied", ""),
         covered_by="缺口：既存 tests/test_document_route_authorization.py::test_legacy_unowned_document_is_hidden_from_staff（:263）只验过 staff 看不到 legacy 无主文档，没验过「账号本身没有作用域」时目录怎么答复。",
         note="判据②的红（口径来自平台自身的不一致，不是本件新立的规矩）：同一个无部门账号打 /chat 得 403 authorization_unavailable、打 /upload-excel 得 403 department_scope_required，打 /documents/catalog 却得 200 空列表。诚实性的尺子在 R62（跟进单 §23 第 a 条，判据原文「被权限隐藏的行不能被说成『没有数据』」）；订正 R159 的一处引证——看板 G4 09-16 已重定义（§4F.5 裁 R1 走 (c)：后端零改动、403 保持，判据改到前端渲染口径），它不管这条目录口子。",
@@ -1963,6 +1964,9 @@ def test_r159_cross_scope_cell(ctx, cell: Cell) -> None:
                 "响应里既没有权限码也没有权限话术；原文摘录："
                 + claim[:240].replace("\n", " ")
             )
+
+        if cell.hidden_catalog and claim != '200 {"documents": []}':
+            failures.append("判据②部门外目录必须与空目录不可区分：" + claim[:240])
 
     if cell.check_audit:
         kind = str(cell.audit_expect[0])

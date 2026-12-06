@@ -265,7 +265,7 @@ def test_the_ownership_predicate_stays_the_single_source_of_truth(
 # ============================================ 目录腿：B 类假话 + 拒绝落账
 
 
-def _one_foreign_document(monkeypatch, chat, tmp_path):
+def _one_foreign_document(monkeypatch, chat, tmp_path, *, classification=1):
     """目录里只放一份「属于 r179-finance、正文带哨兵」的真实文档。"""
     stored = tmp_path / SOURCE_NAME
     stored.write_text(DOC_TOKEN, encoding="utf-8")
@@ -273,7 +273,7 @@ def _one_foreign_document(monkeypatch, chat, tmp_path):
         "filename": SOURCE_NAME,
         "storage_path": str(stored),
         "department": DEPT_OWN,
-        "classification": 1,
+        "classification": classification,
         "owner_id": "u-r179-owner",
         "version": 1,
     }
@@ -287,19 +287,24 @@ def _one_foreign_document(monkeypatch, chat, tmp_path):
     return row
 
 
-@pytest.mark.parametrize("caller", ["nodept", "xdept"])
+@pytest.mark.parametrize("caller", ["nodept", "xdept", "keeper"])
 def test_the_catalog_says_documents_exist_but_are_not_visible(
     client, monkeypatch, tmp_path, caller
 ):
-    """B 类格：「有但你不能看」不能被说成「这里没有文档」，也不许点名是哪一份。"""
+    """仅同作用域的密级不足显示泛化提醒，其他部门的目录与空目录不可区分。"""
     import app.api.v1.chat as chat
 
-    _one_foreign_document(monkeypatch, chat, tmp_path)
+    _one_foreign_document(monkeypatch, chat, tmp_path, classification=3)
     _as(client, caller)
 
     body = client.get("/api/v1/documents/catalog").json()
 
     assert body["documents"] == [], "被拒的文档不许混进可访问列表"
+    if caller != "keeper":
+        assert body == {"documents": []}
+        monkeypatch.setattr(chat, "current_documents", lambda *_a, **_k: [])
+        assert client.get("/api/v1/documents/catalog").json() == body
+        return
     restricted = body.get("restricted")
     assert restricted, "反证②：目录把「有但你不能看」退回了空列表假话"
     assert restricted["count"] == 1
@@ -363,14 +368,14 @@ def test_falsification_catalog_denial_accounting_shares_the_one_pathway(
 
     _one_foreign_document(monkeypatch, chat, tmp_path)
     _as(client, "xdept")
-    assert client.get("/api/v1/documents/catalog").json()["restricted"]
+    assert client.get("/api/v1/documents/catalog").json() == {"documents": []}
     assert [r for r in audit_rows if r["outcome"] == "denied"]
 
     monkeypatch.setattr(chat, "record_audit", lambda *a, **k: {})
     rows_before = len(audit_rows)
     body = client.get("/api/v1/documents/catalog").json()
     assert len(audit_rows) == rows_before, "摘掉通路还在长账 = 存在第二套审计形状"
-    assert body["restricted"], "说话那半条与留账那半条是两层，摘账不许把话也摘掉"
+    assert body == {"documents": []}
 
 
 # ==================================== 旧版 /chat 腿：B 类假话的两张脸

@@ -21,8 +21,8 @@ state 与 changed 两格。
 原样转给那三本账自己的读路径，本文件不参与裁权限。
 
 写侧那两枚动作（POST /notifications/read 与 /dismiss，同走 _apply）翻译两类具名错：生命周期
-台账（NotificationStateStoreMissing）与审批账本（PendingApprovalStoreMissing），两张脸同一句
-503 storage_unavailable。R381 之前那一支只接前一枚，后一枚由 inbox.can_address 具名上抛、穿过
+台账缺失（NotificationStateStoreMissing）返回 503 storage_unavailable，审批缺表
+（PendingApprovalStoreMissing）返回 503 storage_schema_missing。R381 之前那一支只接前一枚，后一枚由 inbox.can_address 具名上抛、穿过
 出口就撞上裸 500 纯文本 —— 那本账缺表与这本账缺表说的是同一句运维真话（去跑 migrations/0008）。
 读侧那一支仍只接生命周期一枚：审批那本账的缺表早在 sources.approval_candidates 里折成逐腿缺席，
 今天没有任何抛出链走到读出口，把一枚问不出的腿再折成整页 503 只是替那张脸多留一条后门。缺列与
@@ -174,6 +174,8 @@ async def _apply(request: Request, action: Literal['read', 'dismiss']) -> dict[s
         # 翻成 503，等于替真正的 bug 打掩护（与看板同一条纪律）。审批那一枚由 inbox.can_address
         # 具名上抛（R373 的裁定是「不许静默吞」，不是「不许有正确出口」），出口此前只接生命周期
         # 那一枚，于是这张脸在客户机上是裸 500 纯文本 —— 答成 503 才是那句可执行的运维真话。
+        if isinstance(exc, pending_approvals.PendingApprovalStoreMissing):
+            raise HTTPException(status_code=503, detail='storage_schema_missing') from exc
         raise HTTPException(status_code=503, detail='storage_unavailable') from exc
 
     return {

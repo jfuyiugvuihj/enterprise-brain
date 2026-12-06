@@ -49,7 +49,7 @@ from tests import _temp_edit_overlay as overlay
 from tests import test_r466_mutation_does_not_leak_into_live_module as r466
 from tests import test_r645_contract_difference_ledger as contract_ledger
 
-REPO = Path(__file__).resolve().parents[1]
+REPO = next(parent for parent in Path(__file__).resolve().parents if (parent / "app/notifications/inbox.py").is_file())
 STATES_PY = REPO / "app" / "notifications" / "states.py"
 INBOX_PY = REPO / "app" / "notifications" / "inbox.py"
 CONTRACTS_PY = REPO / "app" / "notifications" / "contracts.py"
@@ -78,7 +78,10 @@ THEIR_SESSION = "r388-session-2"
 ALERT_ID = 8801
 DOCUMENT_NAME = "r388-note.pdf"
 DOCUMENT_ID = "document:" + DOCUMENT_NAME + "#v1"
-APPROVAL_ID = "approval:" + SESSION
+MINE_CHECKPOINT = "r388-checkpoint-1"
+THEIR_CHECKPOINT = "r388-checkpoint-2"
+APPROVAL_ID = f"approval:checkpoint:{MINE_CHECKPOINT}"
+THEIR_APPROVAL_ID = f"approval:checkpoint:{THEIR_CHECKPOINT}"
 ALERT_NOTIFICATION_ID = "alert:" + str(ALERT_ID)
 #: 生产而库不在位那一格该长的形状（逐格与生产者对平，不靠注释维持）。
 ABSENT_CELL = {
@@ -145,8 +148,8 @@ def document_store(monkeypatch, tmp_path):
 @pytest.fixture()
 def world(document_store):
     """三腿各有一条、都归 OWNER：一轮挂起、一枚开着的告警、一篇进了索引的文档。"""
-    hitl_store.record_awaiting(SESSION, OWNER, ["chart"], request_id="req-r388")
-    hitl_store.record_awaiting(THEIR_SESSION, STRANGER, ["chart"], request_id="req-r388-theirs")
+    hitl_store.record_awaiting(SESSION, OWNER, ["chart"], request_id="req-r388", approval_id=MINE_CHECKPOINT)
+    hitl_store.record_awaiting(THEIR_SESSION, STRANGER, ["chart"], request_id="req-r388-theirs", approval_id=THEIR_CHECKPOINT)
     alerts_api._MEM_ALERTS.append(
         {
             "id": ALERT_ID,
@@ -714,7 +717,7 @@ def test_an_unrelated_error_in_the_lifecycle_leg_stays_a_bug(monkeypatch, client
 
 @pytest.mark.parametrize(
     "identifier,expected",
-    [(APPROVAL_ID, True), ("approval:" + THEIR_SESSION, False), ("alert:999999", False)],
+    [(APPROVAL_ID, True), (THEIR_APPROVAL_ID, False), ("alert:999999", False)],
     ids=["own_approval", "someone_elses_approval", "ghost_alert"],
 )
 def test_can_address_still_answers_from_the_three_ledgers(monkeypatch, world, identifier, expected):
@@ -743,7 +746,7 @@ def test_can_address_does_not_consult_the_lifecycle_ledger(monkeypatch, world, s
 
     assert asyncio.run(inbox_module.can_address(principal, request, APPROVAL_ID)) is True
     refused = asyncio.run(
-        inbox_module.can_address(principal, request, "approval:" + THEIR_SESSION)
+        inbox_module.can_address(principal, request, THEIR_APPROVAL_ID)
     )
     assert refused is False
     assert seen == [], "can_address 读了生命周期那本账：那是把状态账当成了权限来源"

@@ -100,7 +100,7 @@ ACCOUNT_FIXED_BYTES = {
 }
 #: 写域外那三处真夹心：落在可变内容之后的固定字节数（复算见 _trailing_fixed_bytes）。
 ACCOUNT_DEBT_BYTES = {
-    ("app/agents/tools.py", "_llm_pandas_code"): 242,
+    ("app/agents/tools.py", "_llm_pandas_code"): 537,
     ("app/api/v1/chat.py", "_rewrite_followup"): 39,
     ("app/api/v1/chat.py", "generate"): 149,
 }
@@ -239,8 +239,8 @@ def sandwich_candidates(path):
 
 
 def is_prompt_statement(text: str) -> bool:
-    """这一枚语句上的串会不会进模型？日志行与终答散文都答"不"。"""
-    if "logger." in text:
+    """识别模型提示词，排除日志及检索工具的查询入参。"""
+    if "logger." in text or text.startswith("search_docs.invoke("):
         return False
     markers = ("_make_model", ".invoke(", ".stream(", "HumanMessage(", "SystemMessage(", "prompt")
     return any(marker in text for marker in markers)

@@ -243,7 +243,7 @@ def test_every_refusal_word_is_the_one_the_repo_already_ships():
         if _callee(call) == "HTTPException" and _keyword(call, "status_code") == "503"
     }
 
-    assert codes == {"'storage_unavailable'"}, f"503 出现了第二张脸：{codes}"
+    assert codes == {"'storage_unavailable'", "'storage_schema_missing'"}, f"503 出现了第二张脸：{codes}"
 
 
 # ------------------------------------------------- 判据 4 · 闸门次序
@@ -343,7 +343,7 @@ def test_the_r13_catch_is_still_the_exact_named_type(dashboard):
     error = raises[0].exc
     assert _callee(error) == "HTTPException"
     assert _keyword(error, "status_code") == "503"
-    assert _keyword(error, "detail") == "'storage_unavailable'"
+    assert _keyword(error, "detail") == "'storage_schema_missing'"
     assert raises[0].cause is not None, "`raise ... from exc` 的因被丢了：运维拿不到那句缺表"
 
 

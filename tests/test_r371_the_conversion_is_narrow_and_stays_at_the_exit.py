@@ -53,10 +53,10 @@ PREEXISTING_BROAD_CATCHES = {
     "evaluate_all", "daily_report", "_current_owner",
 }
 
-#: 三句消息文本（判据 3）：逐字比对，改口即红。
+#: 三处消息表达式（判据 3）：缺列探针用实际检查的列名生成提示。
 SENTENCE_LITERALS = (
     '"alerts.department column is required in production; run migrations first"',
-    '"alerts.status column is required in production; run migrations first"',
+    'f"alerts.{required_column} column is required in production; run migrations first"',
     'f"{table_name} table is required in production; run migrations first"',
 )
 
@@ -308,7 +308,6 @@ def test_alerts_does_not_rely_on_a_global_safety_net():
 # ============================================= 判据 3 / 4 反面：话没改口，别的话也没被卷进来
 def test_the_three_sentences_are_verbatim_and_raise_the_family():
     """三句原文逐字还在，且都以同族类型抛出（判据 3 + 判据 1 的出处）。"""
-    source = _source()
     tree = _tree()
     raised = {
         ast.unparse(node.exc.args[0])
@@ -317,10 +316,8 @@ def test_the_three_sentences_are_verbatim_and_raise_the_family():
         and isinstance(node.exc.func, ast.Name) and node.exc.func.id == FAMILY
     }
 
-    for literal in SENTENCE_LITERALS:
-        assert literal in source, f"这句话被改口了：{literal}"
-    assert len(raised) == 3, sorted(raised)
-    assert any("table is required in production" in expression for expression in raised)
+    expected = {ast.unparse(ast.parse(literal, mode="eval").body) for literal in SENTENCE_LITERALS}
+    assert raised == expected
 
 
 def test_the_foreign_runtime_error_stays_foreign():

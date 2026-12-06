@@ -184,7 +184,8 @@ def test_the_gray_fallback_scope_is_denied_too(monkeypatch, tmp_path):
 
     answer = tools._query_data("各部门金额合计", config)
 
-    assert "放宽档" in answer, answer
+    assert "其他部门" in answer and "没有向你展示任何一行" in answer, answer
+    assert "hr-b" not in answer and "200" not in answer, answer
     assert _codes(config, "query_data") == ["row_scope_denied"]
 
 

@@ -359,8 +359,14 @@ def test_the_approval_continuation_lane_emits_too(monkeypatch, tmp_path):
         }
 
     _patch_chat_offline(monkeypatch, chat, tmp_path, fake_stream)
+    approval = approval_store.record_awaiting(
+        SESSION_ID, str(principal().user_id), ["chart"], approval_id="r536-current-approval",
+    )
+    monkeypatch.setattr("app.agents.orchestrator.check_interrupt", lambda _sid: {
+        "pending": ["chart"], "approval_id": approval.approval_id,
+    })
     response = asyncio.run(chat.approve(
-        chat.ApproveRequest(session_id=SESSION_ID, approved=True),
+        chat.ApproveRequest(session_id=SESSION_ID, approved=True, approval_id=approval.approval_id),
         http_request=_http_request(principal()),
     ))
     body = asyncio.run(_consume(response))

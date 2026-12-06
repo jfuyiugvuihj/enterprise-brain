@@ -141,14 +141,24 @@ def test_approve_refuses_an_unbound_session(monkeypatch, tmp_path):
 
 
 def test_approve_passes_the_guard_for_the_owner(monkeypatch, tmp_path):
+    from app.agents import orchestrator
     from app.api.v1 import chat
+    from app.storage import pending_approvals
 
     import asyncio
 
     _wired(monkeypatch, tmp_path)
+    monkeypatch.setattr(pending_approvals, "_database_available", lambda: False)
+    monkeypatch.setattr(pending_approvals, "_MEM_ROWS", {})
+    approval = pending_approvals.record_awaiting(
+        SESSION_ID, str(_principal("owner-a").user_id), ["chart"], approval_id="owned-approval"
+    )
+    monkeypatch.setattr(orchestrator, "check_interrupt", lambda _: {
+        "pending": ["chart"], "approval_id": approval.approval_id,
+    })
     response = asyncio.run(
         chat.approve(
-            chat.ApproveRequest(session_id=SESSION_ID, approved=True),
+            chat.ApproveRequest(session_id=SESSION_ID, approved=True, approval_id=approval.approval_id),
             _request_for("owner-a"),
         )
     )

@@ -254,6 +254,7 @@ def test_approve_cancellation_emits_the_canonical_event_too(monkeypatch, tmp_pat
 
     from app.api.v1 import chat
     from app.common.identity import Principal
+    from app.storage import pending_approvals
     from app.storage.sessions import SessionRegistry
 
     session_id = "r13-approve-cancel"
@@ -274,6 +275,14 @@ def test_approve_cancellation_emits_the_canonical_event_too(monkeypatch, tmp_pat
     monkeypatch.setattr(chat, "session_registry", registry)
     monkeypatch.setattr(chat, "_save_message", lambda *_args, **_kwargs: None)
     monkeypatch.setattr(orchestrator, "run_interrupt_stream", fake_stream)
+    monkeypatch.setattr(pending_approvals, "_database_available", lambda: False)
+    monkeypatch.setattr(pending_approvals, "_MEM_ROWS", {})
+    approval = pending_approvals.record_awaiting(
+        session_id, str(principal.user_id), ["chart"], approval_id="cancel-canonical-approval"
+    )
+    monkeypatch.setattr(orchestrator, "check_interrupt", lambda _: {
+        "pending": ["chart"], "approval_id": approval.approval_id,
+    })
 
     http_request = type(
         "Request",
@@ -282,7 +291,7 @@ def test_approve_cancellation_emits_the_canonical_event_too(monkeypatch, tmp_pat
     )()
     response = asyncio.run(
         chat.approve(
-            chat.ApproveRequest(session_id=session_id, approved=True),
+            chat.ApproveRequest(session_id=session_id, approved=True, approval_id=approval.approval_id),
             http_request=http_request,
         )
     )
@@ -388,7 +397,10 @@ def test_a_stop_leaves_the_session_parked_and_never_says_refused(trace_store, mo
             trace_store=trace_store,
         )
     )
-    assert orchestrator.check_interrupt("r12-parked") == {"pending": ["chart"], "labels": [orchestrator._HITL_LABELS["chart"]]}
+    pending = orchestrator.check_interrupt("r12-parked")
+    assert pending["pending"] == ["chart"]
+    assert pending["labels"] == [orchestrator._HITL_LABELS["chart"]]
+    assert pending["approval_id"]
 
     marker = threading.Event()
     marker.set()
@@ -403,7 +415,7 @@ def test_a_stop_leaves_the_session_parked_and_never_says_refused(trace_store, mo
 
     assert worker.child_configurables == [], "被停止的 resume 还是把批准的节点跑完了"
     assert not sink.exists()
-    assert orchestrator.check_interrupt("r12-parked"), "停止把挂起态清掉了，R13 就再也列不到它"
+    assert orchestrator.check_interrupt("r12-parked") == pending, "停止必须保留同一挂起实例"
     values = graph.get_state({"configurable": {"thread_id": "r12-parked"}}).values
     results = values.get("worker_results") or {}
     assert "chart" not in results, "停止被记成了拒绝"

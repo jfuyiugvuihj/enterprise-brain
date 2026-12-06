@@ -298,7 +298,7 @@ def test_the_resume_runway_now_registers_a_sink__r524_rewrites_the_verdict():
     resume = _function_source(chat, "_approve_stream")
     assert "stream_piece_sink=_piece_sink," in resume, "审批道的注册点没了：续跑道又断回结构上接不到"
     kinds = sorted(set(re.findall(r'result_queue\.put\(\("(\w+)"', resume)))
-    assert kinds == ["done", "error", "event", "piece"], f"审批道的队列词汇表变了：{kinds}"
+    assert kinds == ["authority", "done", "error", "event", "expired", "piece"], kinds
     assert nodes.ANSWER_LEG_STREAM_WORKERS == frozenset({"doc", "data", "chart"})
 
 

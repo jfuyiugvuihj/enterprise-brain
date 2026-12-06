@@ -135,7 +135,7 @@ BLANK_FRAMES = [("text", {"type": "text"}),
 #: 一帧 text 都没有的流（与 r181 的 NO_FRAME 同形）：给「尺子被摘瞎」那两枚对判件用。
 NO_FRAME = [("step", {"type": "step", "name": "doc"}), ("done", {"type": "done"})]
 ASK_HITL = [("text", {"type": "text", "content": PARK_TEXT}),
-            ("hitl", {"type": "hitl", "pending": ["chart"]}),
+            ("hitl", {"type": "hitl", "pending": ["chart"], "approval_id": "r223-chart-approval"}),
             ("done", {"type": "done"})]
 APPROVE_STREAM = [("status", {"type": "status", "content": "已批准，继续执行"}),
                   ("answer.headline", {"type": "answer.headline",
