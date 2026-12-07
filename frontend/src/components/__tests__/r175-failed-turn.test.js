@@ -266,9 +266,8 @@ describe('R175 · 一次决定的那句话不再承诺「留在原地」', () =>
     const view = decisionView({ approved: true, ok: true, status: 200, terminal: 'failed', errorCode: 'internal_error' })
     const said = view.title + view.description
     expect(view.face).toBe('failed')
-    expect(said).toMatch('没有生效')
-    expect(said).toMatch('重新读取')
-    expect(said).toMatch('不等于这一步真跑完了')
+    expect(view.title).toBe('确认已记录，任务执行失败')
+    expect(view.description).toContain('系统内部出现异常')
     expect(said).not.toMatch(/留在原地/)
     expect(said).not.toMatch(/已完成|已放行|已批准|已办完|办妥了|成功/)
   })

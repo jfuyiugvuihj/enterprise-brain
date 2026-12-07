@@ -201,15 +201,32 @@ export function decisionView({
   const parkedAgain = awaitingHitl || stopped === 'hitl'
   if (status === 409 || errorCode === 'conflict' || ['stale', 'expired', 'absent'].includes(ledgerStatus)) {
     return { kind, face: 'expired', title: '这张确认卡已失效或已开始处理',
-      description: '请刷新待办查看当前事项；如未找到这项操作，可以回到对话重新发起。', codeLabel }
+      description: '请刷新待办查看当前事项；如未找到这项操作，可以回到对话重新发起。', codeLabel,
+      closed: 'stale' }
   }
 
-  if (!approved && ledgerStatus === 'refused') {
-    return { kind, face: 'ok', title: '已驳回，这一步不会执行',
+  if (ledgerStatus === 'refused') {
+    return { kind: 'rejected', face: 'ok', title: '已驳回，这一步不会执行',
       description: terminal === 'failed'
         ? '服务端已记录拒绝；后续回答收尾失败，不影响这次拒绝决定。'
-        : '服务端已记录拒绝。这一笔不再挂在待办里。', codeLabel: '' }
+        : '服务端已记录拒绝。这一笔不再挂在待办里。', codeLabel: '', closed: 'refused' }
   }
+  if (ledgerStatus === 'processing') {
+    return { kind, face: 'unknown', title: '确认已记录，执行结果待核实',
+      description: '服务端仍在处理，请刷新核对原确认事项。', codeLabel }
+  }
+  if (ledgerStatus === 'failed' || (approved && ok && terminal === 'failed' && errorCode !== 'storage_unavailable')) {
+    return { kind: 'approved', face: 'failed', title: '确认已记录，任务执行失败',
+      description: reason || '请打开原对话查看失败原因。', codeLabel, closed: 'failed' }
+  }
+  if (ledgerStatus === 'resumed' || ledgerStatus === 'abandoned') {
+    const resumed = ledgerStatus === 'resumed'
+    return { kind: 'approved', face: resumed ? 'ok' : 'failed',
+      title: resumed ? '确认已记录，请核对执行结果' : '确认已记录，本轮处理已取消',
+      description: resumed ? '请打开原对话查看结果和成果。' : '已完成的操作不会撤销。', codeLabel,
+      closed: ledgerStatus }
+  }
+
   if (!approved && terminal === 'failed') {
     return { kind, face: 'unknown', title: '回答收尾失败，拒绝结果待核实',
       description: '后续回答失败不能证明拒绝未生效。请重新读取服务端决定后再操作。', codeLabel }
@@ -232,23 +249,8 @@ export function decisionView({
     }
   }
   if (terminal === 'failed') {
-    if (approved && errorCode === 'storage_unavailable') {
-      return { kind, face: 'unknown', title: '确认已记录，执行结果待核实',
-        description: '身份服务暂时不可用。恢复后请先在成果中心核对是否已有文件，再决定是否重试。', codeLabel }
-    }
-    return {
-      kind,
-      face: 'failed',
-      title: verb + '没有生效',
-      description: (approved
-        ? '那一步并没有跑出结果：' + (reason || '本轮什么也没产出') + '。这一屏不把它记成办妥，也不算你驳回。'
-        : '拒绝决定尚未核实：' + (reason || '本轮什么也没产出') + '。请重新读取。')
-        // R175 之后「这一行也留在原地」成了半句真话：后端在报失败【之前】就把那一格闭成
-        // failed，重新读取之后它不再作为待办回来。所以话只能这么说 —— 账面闭合是一回事，
-        // 那一步真跑出了结果又是另一回事，前者永远不能拿来顶后者。
-        + '按「重新读取」可以向账本再问一次；它要是把这笔记成了失败的那一轮，也不等于这一步真跑完了。',
-      codeLabel,
-    }
+    return { kind, face: 'unknown', title: '确认已记录，执行结果待核实',
+      description: '身份服务暂时不可用。恢复后请先在成果中心核对是否已有文件，再决定是否重试。', codeLabel }
   }
   if (terminal === 'cancelled') {
     return {
@@ -273,8 +275,8 @@ export function decisionView({
     return {
       kind,
       face: 'unknown',
-      title: verb + '发出去了，但没读到结果',
-      description: '这条回答流走到结束也没给收尾信号，界面不敢替你宣布它成了还是没成。请重新读取列表再决定。',
+      title: verb + '结果待核实',
+      description: '回答流结束前未收到最终结果，请刷新核查原确认事项。',
       codeLabel: '',
     }
   }
@@ -289,13 +291,13 @@ export function decisionView({
   }
 }
 
-/** 请求根本没发出去（断网）：结果未知。既不写失败已确认，也不写成功。 */
+/** 响应丢失且决定读不到时，保留待核实状态。 */
 export function transportDecisionView(approved, err) {
   return {
     kind: approved ? 'approved' : 'rejected',
     face: 'unknown',
-    title: (approved ? '批准' : '驳回') + '没能送到服务，结果未知',
-    description: errorDetail(err, '与服务器的连接中断') + '。这一步可能仍挂着，请重新读取列表再决定。',
+    title: (approved ? '批准' : '驳回') + '结果待核实',
+    description: errorDetail(err, '与服务器的连接中断') + '。请刷新核查原确认事项。',
     codeLabel: '',
   }
 }
@@ -371,7 +373,7 @@ import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import { authedFetch, http } from '../../lib/http'
 import { listRows } from '../../lib/alerts'
-import { beginReportApproval, reportApprovalInProgress } from '../../lib/reportActivity'
+import { beginReportApproval, reportActivity, reportApprovalInProgress } from '../../lib/reportActivity'
 import {
   adoptBackendSession,
   consumeSseStream,
@@ -403,6 +405,7 @@ const busyId = ref('')
 let disposed = false
 let refreshAfterRead = false
 const outcomes = ref({})
+const decisionChecks = new Map()
 const latestDecision = ref(null)
 const localIds = ref([])
 // 判据②的那份【后端】会话名单。asked = 这一屏有没有真去问过；known = 问到了没有。
@@ -529,11 +532,13 @@ async function loadPending({ append = false } = {}) {
   const approvalId = focusedApproval.value
   const sessionId = router?.currentRoute?.value?.query?.session || ''
   try {
+    if (!append && decisionChecks.size) await refreshUnknownDecisions()
+    if (disposed || approvalId !== focusedApproval.value) return
     const response = await http.get(PENDING_PATH, { params: {
       limit: PENDING_PAGE_SIZE, offset: requestOffset,
       ...(approvalId ? { session_id: sessionId, approval_id: approvalId } : {}),
     } })
-    if (approvalId !== focusedApproval.value) return
+    if (disposed || approvalId !== focusedApproval.value) return
     const items = listRows(response.data, 'items')
     if (!items) {
       // 形状不对＝坏了，不是空的：画失败脸，绝不落到「现在没有等你拍板的事」。
@@ -545,7 +550,11 @@ async function loadPending({ append = false } = {}) {
     }
     const mapped = items.map(mapPendingRow)
     const retainedOutcomes = { ...outcomes.value }
-    for (const row of mapped) delete retainedOutcomes[row.approvalId]
+    for (const row of mapped) {
+      const outcome = retainedOutcomes[row.approvalId]
+      if (outcome?.closed) row.status = outcome.closed
+      else if (!decisionChecks.has(row.approvalId)) delete retainedOutcomes[row.approvalId]
+    }
     outcomes.value = retainedOutcomes
     rows.value = append ? rows.value.concat(mapped) : mapped
     hasMore.value = Boolean(response.data.has_more)
@@ -588,19 +597,59 @@ watch(() => rows.value.filter(row => busyId.value !== row.sessionId && reportApp
     else void loadPending()
   })
 
+async function readDecision(row) {
+  try {
+    const response = await http.get(`/hitl/decision/${encodeURIComponent(row.sessionId)}`, {
+      params: { approval_id: row.approvalId },
+    })
+    return response.data?.ledger_status || ''
+  } catch (_) {
+    return ''
+  }
+}
+
+const reportTerminal = { failed: 'failed', abandoned: 'cancelled', resumed: 'completed' }
+
+async function refreshUnknownDecisions() {
+  await Promise.all([...decisionChecks].map(async ([id, check]) => {
+    const ledgerStatus = await readDecision(check.row)
+    if (disposed || decisionChecks.get(id) !== check || !ledgerStatus) return
+    const previous = outcomes.value[id]
+    const next = { ...outcomes.value }
+    if (ledgerStatus === 'awaiting') {
+      decisionChecks.delete(id)
+      delete next[id]
+    } else {
+      const outcome = decisionView({ approved: check.approved, ledgerStatus })
+      next[id] = outcome
+      if (outcome.face !== 'unknown') {
+        decisionChecks.delete(id)
+        const terminal = reportTerminal[outcome.closed]
+        if (terminal && check.banner && reportActivity.value === check.banner) {
+          beginReportApproval(check.row.sessionId)?.finish({ state: { terminal } })
+        }
+      }
+    }
+    outcomes.value = next
+    if (latestDecision.value === previous) latestDecision.value = next[id] || null
+  }))
+}
+
 /**
  * 批准 / 驳回都走这一条：POST /approve + 真读取器 consumeSseStream。
  * 流的正文属于那一轮对话，不进这一屏，所以喂给它的是一个本地累加器，
  * 不去动 sessions 里那条会话的消息 —— 这一屏只负责把「办没办成」说清楚。
  */
 async function decide({ row, approved } = {}) {
-  if (!row?.approvalId || !row.sessionId || busyId.value || reportApprovalInProgress(row.sessionId)
-      || outcomes.value[row.approvalId]?.face === 'unknown') return null
+  const prior = outcomes.value[row?.approvalId]
+  if (!row?.approvalId || !row.sessionId || (row.status && row.status !== 'awaiting')
+      || busyId.value || reportApprovalInProgress(row.sessionId)
+      || prior?.closed || prior?.face === 'unknown') return null
   const activity = approved && row.steps?.includes('export') ? beginReportApproval(row.sessionId) : null
   busyId.value = row.sessionId
   const scratch = { role: 'assistant', content: '', sources: [] }
   let result
-  let view = null
+  let transportError = null
   try {
     const response = await authedFetch(APPROVE_PATH, {
       method: 'POST',
@@ -608,53 +657,46 @@ async function decide({ row, approved } = {}) {
       body: JSON.stringify({ session_id: row.sessionId, approval_id: row.approvalId, approved }),
     })
     result = await consumeSseStream(response, scratch)
-    const state = result.state || {}
-    let ledgerStatus = ''
-    if (!approved) {
-      try {
-        const decision = await http.get(`/hitl/decision/${encodeURIComponent(row.sessionId)}`, {
-          params: { approval_id: row.approvalId },
-        })
-        ledgerStatus = decision.data?.ledger_status || ''
-      } catch (_) { /* 决定读取失败时不替服务端确认拒绝。 */ }
-    }
-    view = decisionView({
+  } catch (err) {
+    transportError = err
+  }
+
+  const state = result?.state || {}
+  const uncertainStream = !state.terminal && !state.awaitingHitl && result?.stopped !== 'hitl'
+    && result?.stopped !== 'http_error'
+  // These responses can follow a successful claim. The HTTP code alone cannot settle it.
+  const uncertainHttp = result?.stopped === 'http_error' && [409, 503].includes(result.status)
+  const shouldReadDecision = transportError || !approved || uncertainStream || uncertainHttp
+    || state.errorCode === 'storage_unavailable'
+  const ledgerStatus = shouldReadDecision ? await readDecision(row) : null
+  const view = transportError && !ledgerStatus
+    ? transportDecisionView(approved, transportError)
+    : decisionView({
       approved,
-      ok: result.ok,
-      status: result.status,
+      ok: Boolean(transportError || uncertainStream || uncertainHttp || result?.ok),
+      status: uncertainHttp ? 0 : result?.status || 0,
       terminal: state.terminal || '',
-      stopped: result.stopped || '',
-      errorCode: state.errorCode || result.errorCode || '',
-      errorMessage: result.ok ? '' : result.error || '',
+      stopped: result?.stopped || '',
+      errorCode: uncertainHttp ? '' : state.errorCode || result?.errorCode || '',
+      errorMessage: uncertainHttp || result?.ok ? '' : result?.error || '',
       awaitingHitl: Boolean(state.awaitingHitl),
       ledgerStatus,
     })
-  } catch (err) {
-    view = transportDecisionView(approved, err)
-    try {
-      const response = await http.get(`/hitl/decision/${encodeURIComponent(row.sessionId)}`, {
-        params: { approval_id: row.approvalId },
-      })
-      const status = response.data?.ledger_status
-      if (!approved && status === 'refused') {
-        view = decisionView({ approved, ledgerStatus: status })
-      } else if (['stale', 'expired', 'absent'].includes(status)) {
-        view = decisionView({ approved, ledgerStatus: status })
-      } else if (approved && ['resumed', 'failed', 'abandoned'].includes(status)) {
-        view = {
-          kind: 'approved', face: status === 'resumed' ? 'ok' : 'failed',
-          title: status === 'failed' ? '确认已记录，任务执行失败'
-            : status === 'abandoned' ? '确认已记录，本轮处理已取消' : '确认已记录，请核对执行结果',
-          description: status === 'resumed'
-            ? '服务端已处理这次确认。响应未完整返回，请回到原对话查看实际结果和成果；没有重新发送操作。'
-            : status === 'failed' ? '本轮未成功完成，请回到原对话查看失败原因；没有重新发送操作。'
-              : '后续处理已取消，已完成的操作不会撤销；没有重新发送操作。',
-          codeLabel: '',
-        }
-      }
-    } catch (_) { /* 查询失败仍保留未知，不再次执行原操作。 */ }
+
+  if (view.closed) {
+    const original = rows.value.find(item => item.approvalId === row.approvalId)
+    if (original) original.status = view.closed
   }
-  activity?.finish(result, scratch.content)
+  const terminal = reportTerminal[view.closed]
+  if (terminal) activity?.finish({ state: { terminal } })
+  else activity?.finish(result, scratch.content)
+  if (view.face === 'unknown') {
+    const banner = reportActivity.value
+    decisionChecks.set(row.approvalId, {
+      row, approved, banner: activity && banner?.sessionId === row.sessionId && banner.phase === 'unknown'
+        ? banner : null,
+    })
+  }
   outcomes.value = { ...outcomes.value, [row.approvalId]: view }
   latestDecision.value = view
   busyId.value = ''

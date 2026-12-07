@@ -25,6 +25,7 @@ vi.mock('../../lib/http', async (importOriginal) => {
 })
 
 import { authedFetch, http } from '../../lib/http'
+import { reportActivity, resetReportActivity } from '../../lib/reportActivity'
 import { activeId, messages, sessions } from '../../lib/sessions'
 import ApprovalPanel from '../ApprovalPanel.vue'
 import HitlPendingPanel, {
@@ -122,6 +123,7 @@ const outcomeText = html => (html.match(/data-testid="hitl-outcome"[\s\S]*?<\/p>
 beforeEach(() => {
   vi.clearAllMocks()
   seq = 0
+  resetReportActivity()
   sessions.value = []
   activeId.value = ''
   messages.value = []
@@ -170,6 +172,92 @@ describe('R168 判据② · 这一屏上批准与驳回都是活的', () => {
       if (approved) expect(view.title).not.toContain('已完成')
     },
   )
+  it.each([
+    ['resumed', 'ok', '确认已记录'],
+    ['failed', 'failed', '确认已记录，任务执行失败'],
+    ['processing', 'unknown', '确认已记录，执行结果待核实'],
+    ['', 'unknown', '待核实'],
+  ])('批准流无终帧时核对原编号并保留真实状态 %s', async (status, face, title) => {
+    let ledgerStatus = status
+    http.get.mockImplementation(async path => {
+      if (path === PENDING_PATH) return { data: pendingPage([pendingRow()]) }
+      if (!ledgerStatus) throw new Error('暂时读不到账本')
+      return { data: { ledger_status: ledgerStatus } }
+    })
+    authedFetch.mockResolvedValue(sseResponse([
+      canonical('request.started', { session_id: 'sess-1' }, 'running'),
+    ]))
+    const bindings = await mountBindings(HitlPendingPanel)
+    await bindings.loadPending()
+
+    const view = await bindings.decide({ row: rowOf(bindings), approved: true })
+    expect(view.face).toBe(face)
+    expect(view.title).toContain(title)
+    const expectedRead = ['/hitl/decision/sess-1', { params: { approval_id: 'park-sess-1' } }]
+    expect(http.get).toHaveBeenCalledWith(...expectedRead)
+    if (face !== 'unknown') return
+
+    await bindings.loadPending()
+    const approveButton = (await renderState(HitlPendingPanel, bindings)).match(/<button[^>]*data-testid="hitl-approve"[^>]*>/)
+    expect(approveButton?.[0]).toMatch(/disabled/)
+    await bindings.decide({ row: rowOf(bindings), approved: true })
+    expect(authedFetch).toHaveBeenCalledTimes(1)
+    ledgerStatus = 'failed'
+    await bindings.loadPending()
+    expect(codeText(await renderState(HitlPendingPanel, bindings))).toContain('确认已记录，任务执行失败')
+    expect(authedFetch).toHaveBeenCalledTimes(1)
+    expect(http.get.mock.calls.filter(([path]) => path.startsWith('/hitl/decision/')))
+      .toEqual([expectedRead, expectedRead, expectedRead])
+  })
+
+  it.each([409, 503])('批准返回 HTTP %s 后采用同一编号的失败回执与报告提示', async status => {
+    http.get.mockImplementation(async path => ({ data: path === PENDING_PATH
+      ? pendingPage([pendingRow({ parked_steps: ['export'] })])
+      : { ledger_status: 'failed' } }))
+    authedFetch.mockResolvedValue(jsonError(status, status === 409 ? 'conflict' : 'storage_unavailable'))
+    const bindings = await mountBindings(HitlPendingPanel)
+    await bindings.loadPending()
+    const row = rowOf(bindings)
+
+    const receipt = await bindings.decide({ row, approved: true })
+    expect(http.get).toHaveBeenCalledWith('/hitl/decision/sess-1', { params: { approval_id: row.approvalId } })
+    expect(receipt.title).toBe('确认已记录，任务执行失败')
+    expect(reportActivity.value).toMatchObject({ sessionId: row.sessionId, phase: 'failed' })
+    await bindings.loadPending()
+    await bindings.decide({ row, approved: true })
+    expect(authedFetch).toHaveBeenCalledTimes(1)
+  })
+
+  it.each(['awaiting', 'failed'])('刷新处理中的报告只读取原回执，直至 %s', async terminal => {
+    let ledgerStatus = 'processing'
+    http.get.mockImplementation(async path => ({ data: path === PENDING_PATH
+      ? pendingPage([pendingRow({ parked_steps: ['export'] })])
+      : { ledger_status: ledgerStatus } }))
+    authedFetch.mockResolvedValue(jsonError(503, 'storage_unavailable'))
+    const bindings = await mountBindings(HitlPendingPanel)
+    await bindings.loadPending()
+
+    expect((await bindings.decide({ row: rowOf(bindings), approved: true })).face).toBe('unknown')
+    expect(reportActivity.value.phase).toBe('unknown')
+    await bindings.loadPending()
+    await bindings.decide({ row: rowOf(bindings), approved: true })
+    expect(authedFetch).toHaveBeenCalledTimes(1)
+
+    ledgerStatus = terminal
+    await bindings.loadPending()
+    expect(authedFetch).toHaveBeenCalledTimes(1)
+    const html = await renderState(HitlPendingPanel, bindings)
+    if (terminal === 'failed') {
+      expect(reportActivity.value.phase).toBe('failed')
+      expect(codeText(html)).toContain('确认已记录，任务执行失败')
+      expect(html).not.toContain('data-testid="hitl-approve"')
+    } else {
+      const approveButton = html.match(/<button[^>]*data-testid="hitl-approve"[^>]*>/)?.[0]
+      expect(approveButton).toBeTruthy()
+      expect(approveButton).not.toContain('disabled')
+    }
+  })
+
   it('真行上每枚按钮都在：idle 可点、忙碌时只按住这一笔的两个决定', async () => {
     sessions.value = [{ id: 'sess-1', title: '把上季度销售额画成图', messages: [], msgCount: 0 }]
     http.get.mockResolvedValue({ data: pendingPage([pendingRow()]) })
@@ -213,7 +301,7 @@ describe('R168 判据② · 这一屏上批准与驳回都是活的', () => {
 
   it.each([
     ['processing', '确认正在处理'],
-    ['failed', '本轮执行结果未能确认'],
+    ['failed', '本轮执行失败'],
   ])('精确查询返回 %s 时只显示该项的状态', async (status, title) => {
     http.get.mockResolvedValue({ data: pendingPage([pendingRow({ status })]) })
     const bindings = await mountBindings(HitlPendingPanel)
@@ -224,7 +312,7 @@ describe('R168 判据② · 这一屏上批准与驳回都是活的', () => {
     expect(html).not.toMatch(/data-testid="hitl-(approve|reject)"/)
   })
 
-  it('批准成功与批准失败回的话不同：一个说放行，一个说没生效', async () => {
+  it('批准成功和执行失败分别显示实际结果', async () => {
     http.get.mockResolvedValue({ data: pendingPage([pendingRow()]) })
     const bindings = await mountBindings(HitlPendingPanel)
     await bindings.loadPending()
@@ -241,7 +329,7 @@ describe('R168 判据② · 这一屏上批准与驳回都是活的', () => {
     expect(okView.title).not.toBe(failView.title)
     expect(okView.description).not.toBe(failView.description)
     expect(okView.title).toBe('已批准，这一步已放行')
-    expect(failView.title).toBe('批准没有生效')
+    expect(failView.title).toBe('确认已记录，任务执行失败')
   })
 
   // R123 甲案：批准失败要倒扣 —— 不许出现任何一种「已经办妥」的说法。
@@ -250,10 +338,8 @@ describe('R168 判据② · 这一屏上批准与驳回都是活的', () => {
     const view = decisionView({ approved: true, ok: true, status: 200, terminal: 'failed', errorCode: 'no_answer_produced' })
     const text = view.title + view.description
     expect(text).not.toMatch(/已完成|已放行|已批准|已办完|办妥了|成功/)
-    expect(text).toMatch('没有生效')
-    expect(text).toMatch('重新读取')
-    // 后端在报失败之前先闭合了账面，所以这句话必须把「账面 vs 实际」分开说，不能只说一半。
-    expect(text).toMatch('不等于这一步真跑完了')
+    expect(view.title).toBe('确认已记录，任务执行失败')
+    expect(view.description).toContain('未产出任何结论')
   })
 
   it('失败要倒扣：行不消失、不重读账本；成功重读后在空态外保留最近决定回执', async () => {
@@ -268,12 +354,18 @@ describe('R168 判据② · 这一屏上批准与驳回都是活的', () => {
     expect(bindings.rows.value).toHaveLength(1)
     const html = await renderState(HitlPendingPanel, bindings)
     expect(html).toContain('data-face="failed"')
-    expect(outcomeText(html)).toMatch('没有生效')
+    expect(outcomeText(html)).toMatch('确认已记录，任务执行失败')
+    expect(html).not.toContain('data-testid="hitl-approve"')
+    await bindings.decide({ row: rowOf(bindings), approved: true })
+    expect(authedFetch).toHaveBeenCalledTimes(1)
 
+    http.get.mockResolvedValueOnce({ data: pendingPage([pendingRow({ approval_id: 'new-approval' })]) })
+    await bindings.loadPending()
     authedFetch.mockResolvedValue(completedStream())
     http.get.mockResolvedValue({ data: pendingPage([]) })
     await bindings.decide({ row: rowOf(bindings), approved: true })
-    expect(http.get.mock.calls.map(call => call[0])).toEqual([PENDING_PATH, PENDING_PATH])
+    expect(decideBody(1).approval_id).toBe('new-approval')
+    expect(http.get.mock.calls.map(call => call[0])).toEqual([PENDING_PATH, PENDING_PATH, PENDING_PATH])
     expect(bindings.rows.value).toEqual([])
     const after = await renderState(HitlPendingPanel, bindings)
     expect(codeText(after)).toContain('现在没有等你拍板的事')
@@ -339,7 +431,7 @@ describe('R168 判据② · 这一屏上批准与驳回都是活的', () => {
     authedFetch.mockRejectedValue(new Error('fetch failed'))
     const view = await bindings.decide({ row: rowOf(bindings), approved: false })
     expect(view.face).toBe('unknown')
-    expect(view.title).toBe('驳回没能送到服务，结果未知')
+    expect(view.title).toBe('驳回结果待核实')
     expect(http.get.mock.calls).toHaveLength(2)
     expect(http.get.mock.calls[1]).toEqual(['/hitl/decision/sess-1', { params: { approval_id: 'park-sess-1' } }])
     expect(bindings.rows.value).toHaveLength(1)

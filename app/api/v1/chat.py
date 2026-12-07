@@ -137,6 +137,7 @@ class CancelGeneration(threading.Event):
         super().__init__()
         self.session_id = session_id
         self.epoch = epoch
+        self.terminal_reserved = False
 
 
 # 只反映在飞的运行：register 放入本代，运行收尾（正常/异常/取消/客户端断连）在 finally 里弹出。
@@ -201,6 +202,8 @@ def cancel_request(session_id: str) -> bool:
         generation = _newest_generation(session_id)
         if generation is None:
             _PENDING_CANCELLATIONS.add(session_id)
+            return False
+        if generation.terminal_reserved:
             return False
         generation.set()
         return True
@@ -4418,10 +4421,11 @@ async def approve(request: ApproveRequest, http_request: FastAPIRequest):
     def settle_approval(status: str) -> None:
         _decide_pending_approval(request.session_id, status, approval_id=approval_id, claimed_request_id=request_id)
 
-    def save_approval_answer(content, steps=None, *, replace_notice=None):
+    def save_approval_answer(content, steps=None, *, replace_notice=None, sources=None):
         if history_anchor is not None:
+            source_options = {"sources": sources} if sources else {}
             _save_approval_answer(request.session_id, content, steps,
-                                  replace_notice=replace_notice, anchor=history_anchor)
+                                  replace_notice=replace_notice, anchor=history_anchor, **source_options)
 
     # R172：续跑轮的档位读数在这里算**一次**，下面三处出口（响应头 / request.started 帧 /
     # trace 载荷）发出去的是同一份对象。算两次就是留一道口子：哪天其中一处换了口径，
@@ -4433,27 +4437,54 @@ async def approve(request: ApproveRequest, http_request: FastAPIRequest):
         request_id=request_id, after_summary={"trace_id": trace_id, "task_id": task_id,
             "approval_id": approval_id, "parked_request_id": claimed.request_id})
 
-    audited_terminal = False
-    execution_audit_lock = threading.Lock()
+    terminal_chosen = threading.Event()
     approve_worker_started = threading.Event()
-    def finish_trace(event_type: str, status: str, error_code: str = ""):
-        nonlocal audited_terminal
-        with execution_audit_lock:
-            if audited_terminal:
-                return
-            _record_chat_round_verdict(trace_id=trace_id, request_id=request_id, task_id=task_id,
-                owner_id=str(getattr(principal, "user_id", "") or ""),
-                event_type=event_type, status=status, error_code=error_code)
-            audited_terminal = True
-            ledger = approval_ledger_state(request.session_id, principal.user_id, approval_id)
-            outcome = ('rejected' if ledger == 'refused' else 'awaiting' if ledger == 'awaiting'
-                       else status)
-            record_audit(principal, ACTION_APPROVE, outcome, request.session_id,
-                'operation_execution_result', request_id=request_id,
-                after_summary={'trace_id': trace_id, 'task_id': task_id,
-                    'approval_id': approval_id, 'parked_request_id': claimed.request_id,
-                    'decision': 'confirmed' if request.approved else 'rejected',
-                    'execution_status': status, 'ledger_status': ledger, 'error_code': error_code})
+
+    def finish_execution(verdict, ledger_status, generation, *, before_settle=None, stop=False):
+        """Reserve the outcome and cancellation under the same generation lock."""
+        with _REQUESTS_LOCK:
+            if terminal_chosen.is_set():
+                return None
+            if generation.is_set():
+                verdict = "request.cancelled", "cancelled", ""
+                ledger_status = pending_approvals.ABANDONED
+                before_settle = None
+            generation.terminal_reserved = True
+            terminal_chosen.set()
+            if stop:
+                generation.set()
+        history_saved = True
+        if before_settle is not None:
+            try:
+                before_settle()
+            except Exception:
+                logger.exception("[HITL] Could not save the approval result in conversation history")
+                history_saved = False
+                verdict = ("request.failed", "failed", "storage_unavailable")
+                if ledger_status != pending_approvals.REFUSED:
+                    ledger_status = pending_approvals.FAILED
+        event_type, status, error_code = verdict
+        if ledger_status == pending_approvals.FAILED:
+            _fail_pending_approval_turn(request.session_id, principal, error_code=error_code,
+                                        request_id=request_id, approval_id=approval_id)
+        else:
+            settle_approval(ledger_status)
+        ledger = approval_ledger_state(request.session_id, principal.user_id, approval_id)
+        if status == "completed" and ledger != ledger_status:
+            history_saved = False
+            verdict = event_type, status, error_code = ("request.failed", "failed", "storage_unavailable")
+        _record_chat_round_verdict(trace_id=trace_id, request_id=request_id, task_id=task_id,
+            owner_id=str(getattr(principal, "user_id", "") or ""),
+            event_type=event_type, status=status, error_code=error_code)
+        outcome = ('rejected' if ledger == 'refused' else 'awaiting' if ledger == 'awaiting'
+                   else status)
+        record_audit(principal, ACTION_APPROVE, outcome, request.session_id,
+            'operation_execution_result', request_id=request_id,
+            after_summary={'trace_id': trace_id, 'task_id': task_id,
+                'approval_id': approval_id, 'parked_request_id': claimed.request_id,
+                'decision': 'confirmed' if request.approved else 'rejected',
+                'execution_status': status, 'ledger_status': ledger, 'error_code': error_code})
+        return verdict, history_saved
 
     async def generate():
         # 同 /ask：注册与本代弹出留在同一个帧里。resume 起来的那一代才是取消唯一能打击
@@ -4468,7 +4499,7 @@ async def approve(request: ApproveRequest, http_request: FastAPIRequest):
                     yield chunk
         finally:
             if not approve_worker_started.is_set():
-                settle_approval(pending_approvals.FAILED)
+                finish_execution(("request.failed", "failed", "internal_error"), pending_approvals.FAILED, cancel_event)
                 release_request(cancel_event)
 
     async def _approve_stream(cancel_event: CancelGeneration):
@@ -4476,9 +4507,8 @@ async def approve(request: ApproveRequest, http_request: FastAPIRequest):
 
         heartbeat_interval = float(os.getenv("SSE_HEARTBEAT_INTERVAL", "15"))
         result_queue: qmod.Queue = qmod.Queue()
-        authority_failure = ""
-        failure_lock = threading.Lock()
-        failure_recorded = False
+
+        screen_holds_notice = is_hitl_park_notice(screen_at_open)
 
         def verify_current_principal() -> str:
             reason = principal_current_reason(principal)
@@ -4486,16 +4516,31 @@ async def approve(request: ApproveRequest, http_request: FastAPIRequest):
                 return principal_current_reason(principal)
             return reason
 
-        def fail_once(error_code: str) -> None:
-            nonlocal failure_recorded
-            with failure_lock:
-                if failure_recorded:
-                    return
-                _fail_pending_approval_turn(
-                    request.session_id, principal, error_code=error_code, request_id=request_id,
-                    approval_id=approval_id,
-                )
-                failure_recorded = True
+        def publish_stop(verdict, message="", *, authority=False):
+            event, status, code = verdict
+            try:
+                if authority and code == "storage_unavailable" and screen_holds_notice:
+                    save_approval_answer(APPROVAL_IDENTITY_OUTAGE, [{"status": "failed", "error_code": code}],
+                                         replace_notice=screen_at_open)
+                elif status == "cancelled":
+                    notice = '本次操作已取消，未执行后续动作；已完成的动作不会撤销。'
+                    save_approval_answer(notice if screen_holds_notice
+                                         else '\n\n'.join(filter(None, [screen_at_open, notice])))
+            except Exception:
+                logger.exception("[HITL] Could not update conversation history after stopping approval")
+            result_queue.put(("terminal", (verdict, message)))
+
+        def stop_execution(error_code, ledger_status, message="", *, authority=False):
+            verdict = (("request.cancelled", "cancelled", "") if ledger_status == pending_approvals.ABANDONED
+                       else ("request.failed", "failed", error_code))
+            settled = finish_execution(verdict, ledger_status, cancel_event, stop=True)
+            if settled is not None:
+                publish_stop(settled[0], message, authority=authority)
+
+        def stop_for_authority_change(reason):
+            message = (APPROVAL_IDENTITY_OUTAGE if reason == "storage_unavailable"
+                       else "账号状态或权限已变化，本次任务已停止。")
+            stop_execution(reason, pending_approvals.FAILED, message, authority=True)
 
         def _piece_sink(piece) -> None:
             """R31 差格 a：批准续跑腿的片入口，与 /ask 里的 ``_piece_sink`` 同一条形状。
@@ -4515,8 +4560,8 @@ async def approve(request: ApproveRequest, http_request: FastAPIRequest):
             # app/rag/retrieval_pipeline.py 末节（本单唯一的产品道发射实现）。
             from app.rag.retrieval_pipeline import arm_retrieval_trace, reset_retrieval_trace
 
-            nonlocal authority_failure
-            worker_error = execution_error = ""
+            authority_failure = worker_error = execution_error = ""
+            source_rows = {}
             latest_final_answer = ""
             latest_worker_results, latest_agent_results = {}, {}
             candidates = []
@@ -4528,7 +4573,6 @@ async def approve(request: ApproveRequest, http_request: FastAPIRequest):
             try:
                 authority_failure = verify_current_principal()
                 if authority_failure:
-                    result_queue.put(("authority", authority_failure))
                     return
                 if budget.expired():
                     return
@@ -4555,6 +4599,7 @@ async def approve(request: ApproveRequest, http_request: FastAPIRequest):
                         latest_worker_results = snapshot["worker_results"]
                     if isinstance(snapshot.get("agent_results"), dict):
                         latest_agent_results = snapshot["agent_results"]
+                        _collect_document_sources(latest_agent_results, source_rows)
                     messages = snapshot.get("messages", [])
                     if initial_count is None:
                         initial_count = len(messages)
@@ -4573,43 +4618,29 @@ async def approve(request: ApproveRequest, http_request: FastAPIRequest):
                 if not cancel_event.is_set() and not budget.expired() and not execution_error:
                     authority_failure = verify_current_principal()
                     if authority_failure:
-                        result_queue.put(("authority", authority_failure))
                         return
                     next_interruption = check_interrupt(request.session_id)
                     if (next_interruption or {}).get("approval_id") == approval_id:
                         next_interruption = None
             except ApprovalCheckpointChanged:
                 worker_error = "approval_expired"
-                result_queue.put(("expired", None))
             except Exception as e:
-                worker_error = 'internal_error'
+                worker_error = str(e) or '内部错误'
                 logger.exception(
                     f"[approve] agent worker raised for session={request.session_id}"
                 )
-                result_queue.put(("error", str(e)))
             finally:
                 try:
                     if authority_failure:
-                        settle_approval(pending_approvals.FAILED)
-                        finish_trace('request.failed', 'failed', authority_failure)
-                    elif budget.expired() and not cancel_event.is_set():
-                        fail_once("task_timeout")
-                        finish_trace('request.failed', 'failed', 'task_timeout')
+                        stop_for_authority_change(authority_failure)
                     elif cancel_event.is_set():
-                        settle_approval(pending_approvals.ABANDONED)
-                        prior = screen_at_open
-                        notice = '本次操作已取消，未执行后续动作；已完成的动作不会撤销。'
-                        save_approval_answer(notice if is_hitl_park_notice(prior)
-                            else '\n\n'.join(filter(None, [prior, notice])))
-                        finish_trace('request.cancelled', 'cancelled')
+                        stop_execution("", pending_approvals.ABANDONED)
+                    elif budget.expired():
+                        stop_execution("task_timeout", pending_approvals.FAILED, "请求超过系统处理时限")
                     elif worker_error == "approval_expired":
-                        settle_approval(pending_approvals.STALE)
-                        finish_trace('request.failed', 'failed', 'conflict')
+                        stop_execution("conflict", pending_approvals.STALE, "这张确认卡已失效。请刷新待办或重新发起任务。")
                     elif worker_error or execution_error:
-                        fail_once("internal_error")
-                        finish_trace('request.failed', 'failed', 'internal_error')
-                        if execution_error and not worker_error:
-                            result_queue.put(("error", str(execution_error)))
+                        stop_execution("internal_error", pending_approvals.FAILED, str(worker_error or execution_error))
                     else:
                         answer = _select_final_answer(latest_final_answer, latest_worker_results, candidates)
                         verdict = (_request_verdict(latest_agent_results, answer, bool(next_interruption),
@@ -4620,11 +4651,29 @@ async def approve(request: ApproveRequest, http_request: FastAPIRequest):
                         # Settle the claimed approval before publishing the receipt or the next pending item.
                         # The worker owns completion even when no client is reading the stream.
                         if not request.approved:
-                            settle_approval(pending_approvals.REFUSED)
+                            ledger_status = pending_approvals.REFUSED
                         elif verdict[1] == "completed":
-                            settle_approval(pending_approvals.RESUMED)
+                            ledger_status = pending_approvals.RESUMED
                         else:
-                            fail_once(verdict[2])
+                            ledger_status = pending_approvals.FAILED
+                        settled = [{'tool': worker, 'label': worker, 'status': 'running'}
+                                   for worker in latest_agent_results]
+                        _complete_pending_steps(settled, 0, latest_agent_results)
+
+                        def save_history():
+                            if answer or settled or source_rows:
+                                save_approval_answer(answer or None, settled, sources=source_rows.values())
+
+                        settled_execution = finish_execution(verdict, ledger_status, cancel_event, before_settle=save_history)
+                        if settled_execution is None:
+                            return
+                        settled_verdict, history_saved = settled_execution
+                        if settled_verdict[1] == "cancelled":
+                            publish_stop(settled_verdict)
+                            return
+                        if not history_saved:
+                            result_queue.put(("terminal", (settled_verdict, APPROVAL_IDENTITY_OUTAGE)))
+                            return
                         if next_interruption:
                             recorded = _record_pending_approval(
                                 request.session_id, principal, next_interruption,
@@ -4634,15 +4683,15 @@ async def approve(request: ApproveRequest, http_request: FastAPIRequest):
                             )
                             if not recorded:
                                 next_interruption = {**next_interruption, "approval_id": ""}
-                        finish_trace(*verdict)
-                        settled = [{'tool': worker, 'label': worker, 'status': 'running'}
-                                   for worker in latest_agent_results]
-                        _complete_pending_steps(settled, 0, latest_agent_results)
-                        try:
-                            if answer:
-                                save_approval_answer(answer, settled)
-                        finally:
-                            result_queue.put(("done", (next_interruption, answer, verdict)))
+                        result_queue.put(("done", (next_interruption, answer, settled_verdict, source_rows)))
+                except Exception:
+                    logger.exception("[HITL] Could not finish publishing the approval result")
+                    try:
+                        if not terminal_chosen.is_set():
+                            finish_execution(("request.failed", "failed", "internal_error"),
+                                             pending_approvals.FAILED, cancel_event)
+                    finally:
+                        result_queue.put(("recheck", None))
                 finally:
                     reset_retrieval_trace(trace_token)
                     release_request(cancel_event)
@@ -4661,26 +4710,9 @@ async def approve(request: ApproveRequest, http_request: FastAPIRequest):
             task_id=task_id,
         )
         loop = asyncio.get_running_loop()
-        approve_worker_started.set()
         agent_future = loop.run_in_executor(_executor, _run)
+        approve_worker_started.set()
         _reap_agent_worker(agent_future, session_id=request.session_id, stage="approve")
-
-        def stop_for_authority_change(reason):
-            nonlocal authority_failure
-            authority_failure = reason
-            cancel_event.set()
-            agent_future.cancel()
-            settle_approval(pending_approvals.FAILED)
-            if reason == "storage_unavailable" and screen_holds_notice:
-                try:
-                    save_approval_answer(
-                        APPROVAL_IDENTITY_OUTAGE,
-                        [{"status": "failed", "error_code": reason}],
-                        replace_notice=screen_at_open,
-                    )
-                except Exception:
-                    logger.warning("[HITL] Could not update history after an identity store outage")
-            finish_trace('request.failed', 'failed', reason)
 
         start_time = time.time()
         last_emit = time.monotonic()
@@ -4710,7 +4742,20 @@ async def approve(request: ApproveRequest, http_request: FastAPIRequest):
         # R662：屏上此刻挂着的如果**只是**那句挂起说明（``hitl_park_text`` 现构造那一枚），本轮
         # 就还没有一份答复上过屏，批准续跑那一发是本轮第一枚终答流 —— 逐片帧一帧一帧上屏。
         # 判定只认现构造逐字比，不抄字面，也不拿"屏上有字"当成"屏上有答复"。
-        screen_holds_notice = is_hitl_park_notice(screen_at_open)
+        streamed_sources = {}
+        defer_streamed_body = False
+
+        def delivery_reason(rows):
+            reason = verify_current_principal()
+            if reason or not rows:
+                return reason
+            try:
+                scope = resolve_document_retrieval_scope(principal)
+            except RetrievalScopeError:
+                return "permission_denied"
+            known = rows.values()
+            return ("permission_denied" if not all(scope.allows(row) for row in known)
+                    or not _current_document_sources_allowed(known, principal) else "")
 
         async def _emit_answer(body: str, *, terminal: bool, opening: bool = False):
             """闸门放行才发帧：``emit`` 顺着屏上那份继续发，``replace`` 武装整段替换。
@@ -4722,12 +4767,20 @@ async def approve(request: ApproveRequest, http_request: FastAPIRequest):
             verdict = answer_stream.decide(body, terminal=terminal, opening=opening)
             if verdict == "skip":
                 return
+            reason = delivery_reason(streamed_sources)
+            if reason:
+                stop_for_authority_change(reason)
+                return
             correction = {"type": "step", "tool": CORRECTION_STEP_TOOL,
                           "label": CORRECTION_STEP_LABEL}
             if verdict == "replace":
                 yield sse_event("step", {**correction, "status": "running"})
                 await asyncio.sleep(0)
             # R649：闸门判 ``skip`` 那一支在上面就 return 了；走到这里这一枚正文真发了屏。
+            reason = delivery_reason(streamed_sources)
+            if reason:
+                stop_for_authority_change(reason)
+                return
             first_text_mark.note(body, leg="approved")
             yield text_sse_frame(body)
             if verdict == "replace":
@@ -4735,7 +4788,6 @@ async def approve(request: ApproveRequest, http_request: FastAPIRequest):
                                          "elapsed": round(time.time() - start_time, 1)})
             await asyncio.sleep(0)
         # R55：来源取证复用 /ask 那一个收集器与同一种 sink，收尾时只读不反推。
-        source_rows: dict[str, dict] = {}
         # R414(b)：与 /ask 同一个收集器、同一个 sink，这里也只读不反推。
         dataset_files: list[str] = []
 
@@ -4759,64 +4811,19 @@ async def approve(request: ApproveRequest, http_request: FastAPIRequest):
 
         authorization_checked_at = 0.0
         while True:
-            # 与 /ask 同口径：按本代比对。上一代留下的取消判不到这一轮头上。
-            if cancel_event.is_set():
-                agent_future.cancel()
-                # 停止 != 拒绝（裁定 ④甲）：账面写 abandoned，绝不写 refused。
-                # 这一行在 R12（826d318）之前是不敢写的——那时"停止"的会话其实跑完了。
-                settle_approval(pending_approvals.ABANDONED)
-                finish_trace("request.cancelled", "cancelled")
-                # 先发 canonical、再发 legacy，与 /ask 的取消形状（request.cancelled 之后紧跟 legacy cancelled）一致：
-                # 事件名、status="cancelled"、data.session_id 全同。legacy 保留是给
-                # 还没接 canonical 的旧客户端的，不是过渡期垃圾。
-                yield canonical_sse_event(
-                    "request.cancelled",
-                    request_id=request_id,
-                    trace_id=trace_id,
-                    task_id=task_id,
-                    sequence=sequence,
-                    status="cancelled",
-                    data={"session_id": request.session_id},
-                )
-                sequence += 1
-                yield sse_event(
-                    "cancelled",
-                    {"type": "cancelled", "session_id": request.session_id},
-                )
-                break
-            if budget.expired():
-                # error_code 与 /ask 的超时形状（request.failed 携 task_timeout）同名同形状：同一个"超过处理时限"在两条
-                # 流里必须是同一个码，客户端不必按端点分支。legacy error 原文照发。
-                # R175：超时这一样得先把员工已经拍过板的那一行账闭合，再发失败帧。此前
-                # 这一条 break 一次都没闭合过账，那一行于是留在 awaiting：下次开屏它要么被
-                # 当成新待办原样列回来（图还挂在同一个中断上，等于让同一轮 resume 第二遍），
-                # 要么被复核腿（:2363-2365）就地判成 stale。写账排在发帧之前，与取消腿
-                # （:2519）、收尾腿（:2582-2585）同一个次序 —— 客户端在半路断线也不该留一格开着的账。
-                fail_once("task_timeout")
-                finish_trace("request.failed", "failed", "task_timeout")
-                yield canonical_sse_event(
-                    "request.failed",
-                    request_id=request_id,
-                    trace_id=trace_id,
-                    task_id=task_id,
-                    sequence=sequence,
-                    status="failed",
-                    data={"error_code": "task_timeout"},
-                )
-                sequence += 1
-                yield sse_event("error", {"type": "error", "content": "请求超过系统处理时限"})
-                break
+            identity_reason = ""
             identity_checked = False
-            if time.monotonic() - authorization_checked_at >= .5:
-                authorization_checked_at = time.monotonic()
-                identity_reason = verify_current_principal()
-                identity_checked = True
-                if identity_reason:
-                    stop_for_authority_change(identity_reason)
-                    yield canonical_sse_event('request.failed',request_id=request_id,trace_id=trace_id,
-                        task_id=task_id,sequence=sequence,status='failed',data={'error_code':identity_reason})
-                    yield sse_event('error',{'type':'error','content':(APPROVAL_IDENTITY_OUTAGE if identity_reason == 'storage_unavailable' else '账号状态或权限已变化，本次任务已停止。')})
-                    break
+            if not terminal_chosen.is_set():
+                if cancel_event.is_set():
+                    stop_execution("", pending_approvals.ABANDONED)
+                elif budget.expired():
+                    stop_execution("task_timeout", pending_approvals.FAILED, "请求超过系统处理时限")
+                elif time.monotonic() - authorization_checked_at >= .5:
+                    authorization_checked_at = time.monotonic()
+                    identity_reason = verify_current_principal()
+                    identity_checked = True
+                    if identity_reason:
+                        stop_for_authority_change(identity_reason)
             try:
                 kind, data = result_queue.get_nowait()
             except qmod.Empty:
@@ -4826,25 +4833,36 @@ async def approve(request: ApproveRequest, http_request: FastAPIRequest):
                 await asyncio.sleep(0.05)
                 continue
 
-            identity_reason = data if kind == "authority" else ("" if identity_checked else verify_current_principal())
-            if identity_reason:
+            if kind == "recheck":
+                # Interrupt the stream so the client reads the durable decision instead of guessing.
+                raise RuntimeError("approval execution result requires recheck")
+            if kind == "terminal":
+                (event, status, code), message = data
+                payload = {"error_code": code} if code else {"session_id": request.session_id}
+                yield canonical_sse_event(event, request_id=request_id, trace_id=trace_id, task_id=task_id,
+                                          sequence=sequence, status=status, data=payload)
+                if status == "cancelled":
+                    yield sse_event("cancelled", {"type": "cancelled", "session_id": request.session_id})
+                else:
+                    yield sse_event("error", {"type": "error", "content": message})
+                break
+
+            identity_reason = identity_reason if identity_checked else verify_current_principal()
+            if identity_reason and not terminal_chosen.is_set():
                 stop_for_authority_change(identity_reason)
-                yield canonical_sse_event('request.failed',request_id=request_id,trace_id=trace_id,
-                    task_id=task_id,sequence=sequence,status='failed',data={'error_code':identity_reason})
-                yield sse_event('error',{'type':'error','content':(APPROVAL_IDENTITY_OUTAGE if identity_reason == 'storage_unavailable' else '账号状态或权限已变化，本次任务已停止。')})
-                break
-            if kind == "expired":
-                settle_approval(pending_approvals.STALE)
-                finish_trace("request.failed", "failed", "conflict")
-                yield canonical_sse_event("request.failed", request_id=request_id, trace_id=trace_id,
-                    task_id=task_id, sequence=sequence, status="failed", data={"error_code": "conflict"})
-                yield sse_event("error", {"type": "error", "content": "这张确认卡已失效。请刷新待办或重新发起任务。"})
-                break
+            if kind != "done" and (identity_reason or cancel_event.is_set()):
+                continue
             if kind == "piece":
                 # R31 差格 a 的收端那一支：片一到就折帧，不攒、不切、不等下一枚（与 /ask
                 # 同一条纪律）。折帧用同一枚 ``_AnswerPieceStream``，出门用同一道 R464 闸门，
                 # 判据③ 那三把尺住在上游 merger 里，这一支一个字都不裁。
                 piece_count += 1
+                if getattr(data, "worker", "") not in {"data", "chart"}:
+                    # Document and supervisor prose can arrive before the graph records its sources.
+                    # Their authoritative text is already buffered by the worker for terminal delivery.
+                    defer_streamed_body = True
+                if defer_streamed_body or ("doc" in latest_worker_results and not streamed_sources):
+                    continue
                 frame_text = piece_stream.frame_for(data, latest_worker_results)
                 if frame_text is None:
                     continue
@@ -4861,17 +4879,20 @@ async def approve(request: ApproveRequest, http_request: FastAPIRequest):
                 continue
 
             if kind == "done":
-                intr, full_text, (terminal_event, terminal_status, terminal_error) = data
+                intr, full_text, (terminal_event, terminal_status, terminal_error), source_rows = data
+                streamed_sources.update(source_rows)
+                if verify_current_principal():
+                    break
+                body_withheld = bool(delivery_reason(streamed_sources))
                 labels = {"doc": "📄 搜索知识库", "data": "📊 分析数据", "chart": "📈 生成图表", "export": "📋 导出报告"}
                 settled_steps = [{"tool": worker, "label": labels.get(worker, worker), "status": "running"}
                     for worker in latest_agent_results]
                 _complete_pending_steps(settled_steps, round(time.time() - start_time, 1), latest_agent_results)
                 for step in settled_steps:
+                    if body_withheld or delivery_reason(streamed_sources):
+                        body_withheld = True
+                        break
                     yield sse_event("step", {"type": "step", **step})
-                if full_text or settled_steps:
-                    _collect_document_sources(latest_agent_results, source_rows)
-                    save_approval_answer(full_text or None,
-                                          _steps_with_history_sources(settled_steps, source_rows.values()))
                 # R464：拦下来的"第二枚流"必须说得出拦了谁、为什么，静默拦等于没拦。
                 if answer_stream.held:
                     logger.error(
@@ -4894,13 +4915,18 @@ async def approve(request: ApproveRequest, http_request: FastAPIRequest):
                     )
                 # R464 判据②：收尾这一枚才是本轮**交付**的那份字。逐字同屏 ⇒ 不发第二枚
                 # 流；换源 ⇒ 带 R210 那对 step 出门。改的是线上真发过什么，不是 verdict 口径。
-                if full_text and full_text not in ai_reply:
+                if not body_withheld and full_text and full_text not in ai_reply:
                     async for chunk in _emit_answer(full_text, terminal=True):
                         yield chunk
                 # R55 判据④：批准后图可能又停在下一个 HITL 节点。先问真实的挂起状态，再
                 # 决定这一轮算"完成（含新挂起）"还是"什么都没产出"——与 /ask 里读 check_interrupt 的那一支
                 # 用同一个 check_interrupt，不凭正文猜。
-                if terminal_error == "no_answer_produced":
+                if verify_current_principal():
+                    break
+                body_withheld = body_withheld or bool(delivery_reason(streamed_sources))
+                if body_withheld:
+                    intr, full_text, dataset_files = None, "", []
+                if terminal_error == "no_answer_produced" and not body_withheld:
                     # 图跑完了，既没有正文也没有新的等待确认：这是内部失败。报成
                     # request.completed 就是把"什么都没产出"伪装成"已回答"
                     # （/ask 的 no_answer_produced 那一支同一裁定）。legacy 这一支只发 done，不新增 error：
@@ -4932,6 +4958,11 @@ async def approve(request: ApproveRequest, http_request: FastAPIRequest):
                 if intr:
                     yield _hitl_sse_frame(intr)
                     await asyncio.sleep(0)
+                if verify_current_principal():
+                    break
+                if delivery_reason(streamed_sources):
+                    body_withheld = True
+                    intr, full_text, dataset_files = None, "", []
                 yield canonical_sse_event(
                     terminal_event,
                     request_id=request_id,
@@ -4949,17 +4980,26 @@ async def approve(request: ApproveRequest, http_request: FastAPIRequest):
                         "awaiting_hitl": bool(intr),
                         "awaiting_steps": list(intr["pending"]) if intr else [],
                         **({"error_code": terminal_error} if terminal_error else {}),
+                        **({"delivery_withheld": True} if body_withheld else {}),
                     },
                 )
                 sequence += 1
                 # R41 新立的 sources 事件在 /approve 这个出口上此前是缺失的。判定入口逐字
                 # 复用 /ask 里那次 _authorized_source_rows(...) 调用 -> app/rag/filters.py 的
                 # scope.allows，不另写一套过滤；本轮没检索过就是 0 条，不伪造。
+                if verify_current_principal():
+                    break
                 visible_rows, scope_reason_code = _authorized_source_rows(source_rows, principal)
                 # R154 判据②：审批续出来的这一轮与 /ask 同一份行形状，生效日期一枚都不许少。
                 # 这一腿不落答案缓存（整轮是从挂起点续上的，不是一题的完整答案），所以
                 # 只盖章、不存清单。
                 _stamp_source_publications(source_rows)
+                if verify_current_principal():
+                    break
+                if visible_rows and not _current_document_sources_allowed(visible_rows, principal):
+                    visible_rows = [row for row in visible_rows if _current_document_sources_allowed([row], principal)]
+                if not visible_rows and (body_withheld or delivery_reason(streamed_sources)):
+                    break
                 yield canonical_sse_event(
                     "sources",
                     request_id=request_id,
@@ -4977,6 +5017,8 @@ async def approve(request: ApproveRequest, http_request: FastAPIRequest):
                     },
                 )
                 sequence += 1
+                if body_withheld or delivery_reason(streamed_sources):
+                    break
                 yield done_frame_for_turn(
                     request_id=request_id,
                     session_id=request.session_id,
@@ -4990,26 +5032,6 @@ async def approve(request: ApproveRequest, http_request: FastAPIRequest):
                 await asyncio.sleep(0)
                 break
 
-            if kind == "error":
-                # 编排线程抛错 = 这一轮失败。legacy error 只带人读的文字，机器读的码走
-                # canonical（/ask 那批 request.* 信封同一口径），legacy 原文照发不吞。
-                # R175：同上，跑挂了也要闭合那一行账。这一条 break 此前同样一次都没闭合过。
-                fail_once("internal_error")
-                finish_trace("request.failed", "failed", "internal_error")
-                yield canonical_sse_event(
-                    "request.failed",
-                    request_id=request_id,
-                    trace_id=trace_id,
-                    task_id=task_id,
-                    sequence=sequence,
-                    status="failed",
-                    data={"error_code": "internal_error"},
-                )
-                sequence += 1
-                yield f"event: error\ndata: {json.dumps({'type': 'error', 'content': data}, ensure_ascii=False)}\n\n"
-                await asyncio.sleep(0)
-                break
-
             data, candidate = data
             if data.get("worker_results"):
                 latest_worker_results = data["worker_results"]
@@ -5017,10 +5039,11 @@ async def approve(request: ApproveRequest, http_request: FastAPIRequest):
             # sources 的那一段，所以"没有产出可见答案的一轮"绝不会发出来源事件。
             agent_results = data.get("agent_results")
             if isinstance(agent_results, dict):
-                _collect_document_sources(agent_results, source_rows)
+                _collect_document_sources(agent_results, streamed_sources)
                 _collect_dataset_filenames(agent_results, dataset_files)
                 latest_agent_results = dict(agent_results)
-            if candidate:
+            if (not defer_streamed_body and candidate and "doc" not in latest_worker_results
+                    and candidate in (latest_worker_results.get("chart"), latest_worker_results.get("data"))):
                 ai_reply.append(candidate)
                 async for chunk in _emit_answer(candidate, terminal=False):
                     yield chunk

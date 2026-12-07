@@ -123,7 +123,7 @@ def parked_state() -> dict:
 
 
 def answer_stream(*_args, **_kwargs):
-    yield answer_state(hits=retriever_hits())
+    yield answer_state(hits=[retriever_hits()[0]])
 
 
 def no_evidence_stream(*_args, **_kwargs):
@@ -201,6 +201,11 @@ def _patch_offline(monkeypatch, tmp_path, stream, pending):
     monkeypatch.setattr(chat, "_MEM_SESSION_MESSAGES", {})
     monkeypatch.setattr(chat, "_MEM_SESSIONS", {SESSION_ID: {"updated_at": ""}})
     monkeypatch.setattr(chat, "_rewrite_followup", lambda _sid, message: message)
+    monkeypatch.setattr(chat, "_history_catalog_rows", lambda: [
+        {"filename": FINANCE_DOC, "classification": 2, "department": "finance"},
+        {"filename": HR_DOC, "classification": 1, "department": "hr"},
+        {"filename": SECRET_DOC, "classification": 3, "department": "finance"},
+    ])
     monkeypatch.setattr("app.common.cache.check_rate_limit", lambda *_a, **_k: (True, 9))
     monkeypatch.setattr("app.common.cache.get_cached_answer", lambda *_a, **_k: None)
     monkeypatch.setattr("app.common.cache.cache_answer", lambda *_a, **_k: None)
@@ -535,8 +540,10 @@ def test_canonical_sources_event_arrives_after_completed_and_before_legacy_done(
 # -------------------------------------------------------------------- 判据 ③
 def test_sources_event_reuses_the_same_visibility_decision_as_ask(monkeypatch, tmp_path):
     """跨部门 + 跨密级各 1 条必须被拒，且文件名连 raw body 都不许出现。"""
-    body = drive_approve(monkeypatch, tmp_path, "completed_with_sources")
+    body = drive_approve_chunk(monkeypatch, tmp_path, answer_state(hits=retriever_hits()))
     data = sources_event(body)["data"]
+    assert "text" not in event_names(body)
+    assert payload_of(body, "request.completed")["data"]["answer_length"] == 0
     visible = [row["source"] for row in data["sources"]]
     assert visible == [FINANCE_DOC], f"越权来源泄漏进事件: {visible}"
     assert data["hit_count"] == 1
@@ -563,8 +570,14 @@ def test_each_row_is_decided_by_the_same_allows_predicate_as_the_legacy_chat_pat
     scope = resolve_document_retrieval_scope(finance_principal())
     expected = [candidate for candidate in [hit] if scope.allows(candidate)]
 
-    body = drive_approve_chunk(monkeypatch, tmp_path, answer_state(hits=[hit]))
-    rows = sources_event(body)["data"]["sources"]
+    body_state = answer_state(hits=[hit])
+    def stream(*_a, **_k):
+        yield body_state
+
+    chat = _patch_offline(monkeypatch, tmp_path, stream, None)
+    monkeypatch.setattr(chat, "_history_catalog_rows", lambda: [{**hit, "filename": hit["source"]}])
+    body = _drive(monkeypatch, tmp_path, chat, "approve")
+    rows = sources_event(body)["data"]["sources"] if "sources" in event_names(body) else []
     assert [row["source"] for row in rows] == [row["source"] for row in expected], (
         f"department={department} classification={classification} 的判定与 scope.allows 不一致"
     )
@@ -671,6 +684,195 @@ def test_approved_business_failure_is_persisted_with_or_without_a_reader(monkeyp
     assert receipt["decision"] == "confirmed" and receipt["error_code"] == error_code
 
 
+@pytest.mark.parametrize("scenario", ["late_cancel", "disconnect", "early_cancel", "history_failure"])
+def test_approval_completion_survives_late_cancellation_and_disconnection(monkeypatch, tmp_path, scenario):
+    from threading import Event
+    from app.agents import orchestrator
+
+    writing, release, finished, worker_waiting = Event(), Event(), Event(), Event()
+    locator = {"line": 4, "line_end": 6}
+
+    def stream(*_args, **_kwargs):
+        if scenario == "early_cancel":
+            worker_waiting.set()
+            assert release.wait(10)
+        state = answer_state(hits=[retriever_hits()[0]])
+        evidence = state["agent_results"]["doc"]["evidence"][0]
+        evidence.update(document_version_id="2", index_version_id="indexed-v2", locator=locator)
+        yield state
+
+    chat = _patch_offline(monkeypatch, tmp_path, stream, None)
+    monkeypatch.setattr(chat, "_record_chat_round_verdict", lambda **_: None)
+    checks = iter((CURRENT_PENDING, None))
+    monkeypatch.setattr(orchestrator, "check_interrupt", lambda _: next(checks, None))
+    row = store.record_awaiting(SESSION_ID, "alice", ["export"], approval_id=CURRENT_APPROVAL_ID)
+    anchor = {"role": "assistant", "content": chat.hitl_park_text({"labels": ["导出报告"]}), "steps": [], "created_at": "now"}
+    chat._MEM_SESSION_MESSAGES[SESSION_ID] = [anchor]
+    audit, saves = [], []
+    write_history = chat._save_approval_answer
+
+    def hold_history(*args, **kwargs):
+        writing.set()
+        if scenario == "history_failure":
+            raise OSError("session history write failed")
+        if scenario in {"late_cancel", "disconnect"}:
+            assert release.wait(10)
+        write_history(*args, **kwargs)
+        saves.append(anchor["content"])
+
+    def record_audit(*args, **kwargs):
+        if args[4] == "operation_execution_result":
+            audit.append(kwargs["after_summary"]["execution_status"])
+            finished.set()
+
+    monkeypatch.setattr(chat, "_save_approval_answer", hold_history)
+    monkeypatch.setattr(chat, "record_audit", record_audit)
+
+    async def consume():
+        response = await chat.approve(chat.ApproveRequest(session_id=SESSION_ID, approval_id=row.approval_id),
+                                      _http_request(finance_principal()))
+        body = response.body_iterator
+        assert "request.started" in await anext(body)
+        try:
+            if scenario == "early_cancel":
+                assert await asyncio.to_thread(worker_waiting.wait, 5)
+                assert chat.cancel_request(SESSION_ID)
+                return await _consume(response)
+            if scenario in {"late_cancel", "disconnect"}:
+                assert await asyncio.to_thread(writing.wait, 5)
+                assert row.status == store.AWAITING
+                assert not chat.cancel_request(SESSION_ID)
+                if scenario == "disconnect":
+                    await body.aclose()
+                    release.set()
+                    assert await asyncio.to_thread(finished.wait, 5)
+                    return ""
+                release.set()
+            return await _consume(response)
+        finally:
+            release.set()
+            await body.aclose()
+
+    body = asyncio.run(consume())
+    if scenario == "early_cancel":
+        assert row.status == store.ABANDONED and audit == ["cancelled"]
+        assert canonical_names(body) == ["request.cancelled"]
+        assert len(saves) == 1 and "已取消" in saves[0]
+        return
+    if scenario == "history_failure":
+        assert row.status == store.FAILED and audit == ["failed"]
+        assert canonical_names(body) == ["request.failed"]
+        assert payload_of(body, "request.failed")["data"]["error_code"] == "storage_unavailable"
+        assert not saves
+        return
+    assert row.status == store.RESUMED and audit == ["completed"]
+    assert canonical_names(body) == ([] if scenario == "disconnect" else ["request.completed", "sources"])
+    assert saves == [ANSWER]
+    references = [step for step in anchor["steps"] if step.get("type") == chat._HISTORY_SOURCE_STEP]
+    assert references == [{"type": chat._HISTORY_SOURCE_STEP, "filename": FINANCE_DOC,
+        "document_version_id": "2", "index_version_id": "indexed-v2", "locator": locator}]
+
+
+@pytest.mark.parametrize("worker", ["doc", "supervisor"])
+def test_no_approval_document_text_precedes_recorded_source_permissions(monkeypatch, tmp_path, worker):
+    from threading import Event
+    from app.agents import orchestrator
+    from app.agents.nodes import StreamPiece
+
+    emitted, release = Event(), Event()
+    private = "不可读资料中的私密正文"
+
+    def stream(*_a, stream_piece_sink, **_k):
+        stream_piece_sink(StreamPiece(private, 1.0, 2.0, 1, 2.0, "call-private", worker))
+        emitted.set()
+        assert release.wait(5)
+        yield {**answer_state(hits=[retriever_hits()[1]]), "final_answer": private, "worker_results": {"doc": private}}
+
+    chat = _patch_offline(monkeypatch, tmp_path, stream, None)
+    checks = iter((CURRENT_PENDING, None))
+    monkeypatch.setattr(orchestrator, "check_interrupt", lambda _: next(checks, None))
+    monkeypatch.setenv("SSE_HEARTBEAT_INTERVAL", "0")
+    row = store.record_awaiting(SESSION_ID, "alice", ["export"], approval_id=CURRENT_APPROVAL_ID)
+
+    async def read():
+        response = await chat.approve(chat.ApproveRequest(session_id=SESSION_ID, approval_id=row.approval_id),
+                                      _http_request(finance_principal()))
+        body = response.body_iterator
+        try:
+            assert "request.started" in await anext(body)
+            assert await asyncio.to_thread(emitted.wait, 5)
+            first = await asyncio.wait_for(anext(body), timeout=2)
+            assert "event: heartbeat" in first and private not in first
+            release.set()
+            remaining = await asyncio.wait_for(_consume(response), timeout=3)
+            assert private not in remaining and HR_DOC not in remaining
+            assert not {"text", "hitl", "done"}.intersection(event_names(remaining))
+        finally:
+            release.set()
+            await body.aclose()
+
+    asyncio.run(read())
+
+
+@pytest.mark.parametrize("revocation", ["identity", "document"])
+def test_slow_approval_reader_cannot_receive_answer_source_or_next_approval_after_revocation(
+    monkeypatch, tmp_path, revocation,
+):
+    from app.agents import orchestrator
+
+    access = {"allowed": True}
+    chat = _patch_offline(monkeypatch, tmp_path, lambda *_a, **_k: iter([answer_state(hits=[retriever_hits()[0]])]),
+                          PENDING_CHART)
+    monkeypatch.setattr("app.common.auth.principal_current_reason", lambda _: (
+        "permission_denied" if revocation == "identity" and not access["allowed"] else ""))
+    monkeypatch.setattr(chat, "_history_catalog_rows", lambda: [{"filename": FINANCE_DOC, "classification": 2,
+        "department": "hr" if revocation == "document" and not access["allowed"] else "finance"}])
+    checks = iter((CURRENT_PENDING, PENDING_CHART))
+    monkeypatch.setattr(orchestrator, "check_interrupt", lambda _: next(checks, None))
+    row = store.record_awaiting(SESSION_ID, "alice", ["export"], approval_id=CURRENT_APPROVAL_ID)
+
+    async def read():
+        response = await chat.approve(chat.ApproveRequest(session_id=SESSION_ID, approval_id=row.approval_id),
+                                      _http_request(finance_principal()))
+        try:
+            assert "request.started" in await anext(response.body_iterator)
+            assert "event: step" in await anext(response.body_iterator)
+            access["allowed"] = False
+            return await _consume(response)
+        finally:
+            await response.body_iterator.aclose()
+
+    wire = asyncio.run(read())
+    assert not {"text", "sources", "hitl", "done"}.intersection(event_names(wire))
+    assert ANSWER not in wire and FINANCE_DOC not in wire and NEXT_APPROVAL_ID not in wire
+    assert row.status == store.RESUMED
+
+
+def test_exception_after_decision_cuts_stream_and_preserves_receipt_for_recheck(monkeypatch, tmp_path):
+    from app.agents import orchestrator
+
+    chat = _patch_offline(monkeypatch, tmp_path, answer_stream, PENDING_CHART)
+    checks = iter((CURRENT_PENDING, PENDING_CHART))
+    monkeypatch.setattr(orchestrator, "check_interrupt", lambda _: next(checks, None))
+    row = store.record_awaiting(SESSION_ID, "alice", ["export"], approval_id=CURRENT_APPROVAL_ID)
+
+    def broken_pending_write(*_a, **_k):
+        raise RuntimeError("unexpected pending write failure")
+
+    monkeypatch.setattr(chat, "_record_pending_approval", broken_pending_write)
+
+    async def read():
+        response = await chat.approve(chat.ApproveRequest(session_id=SESSION_ID, approval_id=row.approval_id),
+                                      _http_request(finance_principal()))
+        assert "request.started" in await anext(response.body_iterator)
+        with pytest.raises(RuntimeError, match="approval execution result requires recheck"):
+            await asyncio.wait_for(_consume(response), timeout=3)
+        decision = await chat.read_confirmation_decision(SESSION_ID, _http_request(finance_principal()), row.approval_id)
+        assert json.loads(decision.body) == {"ledger_status": "resumed"}
+
+    asyncio.run(read())
+
+
 # -------------------------------------------------------------------- 判据 ④
 def test_approving_a_park_that_parks_again_opens_a_new_awaiting_row(monkeypatch, tmp_path):
     """注释里那条长期缺口：批准后图又停在下一个节点，账面必须记成新的 awaiting。"""
@@ -772,6 +974,9 @@ def test_canonical_events_survive_a_real_asgi_stack(monkeypatch, tmp_path):
     monkeypatch.setattr(chat, "_session_database_available", lambda: False)
     monkeypatch.setattr(chat, "_MEM_SESSION_MESSAGES", {})
     monkeypatch.setattr(chat, "_MEM_SESSIONS", {SESSION_ID: {"updated_at": ""}})
+    monkeypatch.setattr(chat, "_history_catalog_rows", lambda: [
+        {"filename": FINANCE_DOC, "classification": 2, "department": "finance"},
+    ])
     monkeypatch.setattr("app.agents.orchestrator.run_interrupt_stream", answer_stream)
     monkeypatch.setattr("app.agents.orchestrator.check_interrupt", lambda _tid: {
         "pending": ["export"], "labels": ["📄 导出报告"],

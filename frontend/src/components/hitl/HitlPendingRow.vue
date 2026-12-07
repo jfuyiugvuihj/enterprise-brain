@@ -102,7 +102,7 @@ const statusTitles = {
   abandoned: '本轮处理已取消',
   stale: '这条确认已失效',
   expired: '这条确认已过期',
-  failed: '本轮执行结果未能确认',
+  failed: '本轮执行失败',
   unavailable: '暂时无法读取确认状态',
 }
 const statusTitle = computed(() => statusTitles[props.row.status] || statusTitles.unavailable)
