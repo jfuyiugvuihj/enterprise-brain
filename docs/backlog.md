@@ -1,5 +1,27 @@
 # V1／V2 待办（唯一工作队列·2026-10-06 改章起）
 
+## 2026-12-07 V5 平台增强
+
+主站已于 2026-12-07 发布 `d3fc7447`，数据库新增 5 项迁移，尾号 0031。主站与离线包核对了五个镜像的实际 ID。发布过程中 Compose 命令中断，补启动已创建的前端与执行器后核对所有服务并完成浏览器验收。企业微信、钉钉和内部系统集成已移出 V5。[实施计划](superpowers/plans/2026-12-06-v5-platform-enhancement.md) · [主站发布记录](../output/v5-handoff/main-v5-20261207-161518/status.json)。
+
+C18 首轮在 `a1a1ace9` 上因主机异常重启中断。按用例 ID 保留已完成结果，在修正版补跑 839 项，再在 `d3fc7447` 定点复验。分段合计覆盖 11,218 项，11,122 项通过、96 项跳过。V1 冒烟分段通过 9/9，V2 分段通过 12/12。最终版复验告警、图谱及拒绝契约。[回归记录](../output/v5-handoff/c18-d3fc7447.json) · [冒烟记录](../output/v5-handoff/smoke-d3fc7447.json)。
+
+| 功能 | 已核对的用户场景 | 当前证据 |
+| --- | --- | --- |
+| PDF 来源与解析质量 | 实时和窄屏历史打开同一旧版第 2 页。第 2 版有一页 OCR 无文字，预览显示部分内容已提取。撤权后引用清除，原文预览和原件下载均返回 403。旧记录质量兼容和索引失败保留可用版本由定点回归验证。一次额外抽查的知识问答在 90 秒内仍处于检索，保留超时记录。 | `citation-d506121112/result.json`、`citation-d84f78a0a1/result.json`、`citation-f71cd54051/result.json` |
+| 文本与表格来源 | TXT、Markdown 第 4 行及 Word 第 3 段与原件一致。CSV 从答案打开原表第 3 行 A–C 列。XLSX 预览打开原工作表第 4 行 A–C 列，跨部门行未显示。 | `text-locators-aec728b2/result.json`、`csv-locator-842b31ff/result.json`、`graph-d3fc7447.json` |
+| 指标与阈值告警 | 已支付两笔合计 2,200 元，答复、PDF 和告警均使用口径第 1 版。发布第 2 版后新计算为 900 元，旧 PDF 哈希与告警结果不变。过期口径返回 409，0% 和零分母分别由回归用例核对。 | `metric-report-4bab6683/result.json`、`inbox-alert-a94d435a` |
+| 图谱复核与发布 | 拒绝本人复核和本人晋升，跨部门请求返回 404。两个并发发布复用同一口径。停用后指标目录撤下该口径。 | `graph-d3fc7447.json` |
+| 费用自查与历史 | 制度交界使用两版标准 500／800 元和对应时限，标出批准材料缺口。撤权后历史仍保留费用记录，制度内容隐藏。 | `graph-d3fc7447.json` |
+| 站内通知 | 来源和未读筛选及跨页全局计数通过。清除旧通知后，新待办仍为未读。从第二条通知进入唯一对应待办并批准。旧确认和重复提交返回 409，实际下载的两页 PDF 对应两个期间各为 2,000／2,600 元。批准后执行异常由后端和前端定点用例验证。 | `inbox-alert-a94d435a`、`approval-a332ad29/evidence/approval-87fdeee817/result.json` |
+| 检索调试与 Trace | 比较同一次检索的前 1／3 条，显示实际阶段耗时和 RRF 降级。回退再复装后仍能从 PostgreSQL 回放同一条成功和失败请求，重复读取不调用模型。 | `console-f1dc5c0c/result.json`、`replay-41cb81cb/result.json`、`replay-c46071f3/result.json` |
+| 配置修订 | 候选宽度 100 → 101 → 100，发布与恢复都形成修订，新请求读取对应值。越界、过期和普通员工请求被拒。 | `console-f1dc5c0c/result.json` |
+| 批量评测 | 最终版在配置回退后实跑同一 30 题合成集两次，两轮均处理完毕并保留逐题结果。先前两轮实测出现 2／0 项执行失败，失败题留有记录。资料条件相同时可比较分数，版本或配置变化时列明差异。 | `evaluation-d3fc7447.json`、`evaluation-727a6300/result.json` |
+| 主站验收 | 员工打开制度出处，经理下载两版制度混合 PDF 并核对金额，窄屏处置告警后桌面同事读回，管理员恢复账号并核对审计。桌面和窄屏下载哈希一致，跨部门下载 403。验收账号已清理。 | `main-v5-20261207-161518/status.json`、`main-v5-browser/business/20261207-162034-336393/result.json` |
+| 断网交付 | 先前候选在 VMware 完成空环境安装和备份恢复。`d3fc7447` 在恢复卷上验证升级、旧 PDF 哈希、七天制度出处、2,200 元分析和两页新报告。隔离站与断网 VMware 均保留迁移 0031，实退 `fb44c192` 后复装 `d3fc7447`。最终包已校验 SHA-256。 | `vmware-0921f34c/result.json`、`vmware-d3fc7447/result.json`、`vmware-d3fc7447/upgrade-new-workflow/browser-result.json`、`vmware-d3fc7447/runtime-rollback.json`、`rollback-d3fc7447.json` |
+
+主站重建应用服务时沿用现役 Compose 文件链，最后一层为 `output/v5-handoff/main-deploy.yml`。离线交付目录为 `E:/enterprise-brain-closeout-20261125/v5-20261207/release-d3fc7447`。验收资源为本机、合成资料、桌面及手机浏览器模拟、断网 VMware。VMware 升级时因磁盘空间有限，导入缺少的 OCI 层后核对五个镜像 ID。[导入记录](../output/v5-handoff/vmware-d3fc7447/offline-image-import.json)。
+
 ## 2026-10-25 企业使用体验与历史测试收尾（执行中）
 
 ### 2026-12-01 学生项目演示验收范围
