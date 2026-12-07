@@ -50,7 +50,7 @@ from app.rag.loader import (
 )
 from app.documents.preview import build_document_preview
 from app.rag.source_locations import document_locator
-from app.rag.retriever import DocumentRetriever
+from app.rag.retriever import DocumentRetriever, EmbeddingUnavailableError
 from app.rag.filters import (
     RetrievalScopeError,
     record_retrieval_scope,
@@ -4516,7 +4516,11 @@ async def approve(request: ApproveRequest, http_request: FastAPIRequest):
             from app.rag.retrieval_pipeline import arm_retrieval_trace, reset_retrieval_trace
 
             nonlocal authority_failure
-            execution_state, worker_error = {}, ''
+            worker_error = execution_error = ""
+            latest_final_answer = ""
+            latest_worker_results, latest_agent_results = {}, {}
+            candidates = []
+            initial_count = None
             next_interruption = None
             trace_token = arm_retrieval_trace(
                 trace_id=trace_id, request_id=request_id, task_id=task_id
@@ -4540,13 +4544,33 @@ async def approve(request: ApproveRequest, http_request: FastAPIRequest):
                     # （判据① 的凭据；判据④ 的"无人注册"那一支在 nodes 里，不在这条腿上）。
                     stream_piece_sink=_piece_sink,
                 ):
-                    snapshot = event[1] if isinstance(event, tuple) and len(event) > 1 else event
-                    if isinstance(snapshot, dict):
-                        execution_state.update(snapshot)
                     if cancel_event.is_set():
                         return
-                    result_queue.put(("event", event))
-                if not cancel_event.is_set() and not budget.expired() and not execution_state.get("error"):
+                    ns, snapshot = event if isinstance(event, tuple) and len(event) == 2 else ((), event)
+                    if (ns and ns != ("",)) or not isinstance(snapshot, dict):
+                        continue
+                    execution_error = snapshot.get("error") or execution_error
+                    latest_final_answer = _recorded_final_answer(latest_final_answer, snapshot.get("final_answer"))
+                    if snapshot.get("worker_results"):
+                        latest_worker_results = snapshot["worker_results"]
+                    if isinstance(snapshot.get("agent_results"), dict):
+                        latest_agent_results = snapshot["agent_results"]
+                    messages = snapshot.get("messages", [])
+                    if initial_count is None:
+                        initial_count = len(messages)
+                    candidate = ""
+                    for message in reversed(messages[initial_count:]):
+                        content = getattr(message, "content", "") or ""
+                        if type(message).__name__ != "AIMessage" or not content or getattr(message, "tool_calls", None):
+                            continue
+                        if content.startswith("【") and "Agent 返回】" in content[:50]:
+                            continue
+                        if content not in candidates:
+                            candidates.append(content)
+                            candidate = content
+                        break
+                    result_queue.put(("event", (snapshot, candidate)))
+                if not cancel_event.is_set() and not budget.expired() and not execution_error:
                     authority_failure = verify_current_principal()
                     if authority_failure:
                         result_queue.put(("authority", authority_failure))
@@ -4554,17 +4578,6 @@ async def approve(request: ApproveRequest, http_request: FastAPIRequest):
                     next_interruption = check_interrupt(request.session_id)
                     if (next_interruption or {}).get("approval_id") == approval_id:
                         next_interruption = None
-                    if next_interruption:
-                        settle_approval(pending_approvals.RESUMED if request.approved else pending_approvals.REFUSED)
-                        recorded = _record_pending_approval(
-                            request.session_id, principal, next_interruption,
-                            request_id=request_id, trace_id=trace_id, task_id=task_id,
-                            declared_lane=str(lane_readout.get("declared_lane") or ""),
-                            history_message_id=claimed.history_message_id,
-                        )
-                        if not recorded:
-                            next_interruption = {**next_interruption, "approval_id": ""}
-                result_queue.put(("done", next_interruption))
             except ApprovalCheckpointChanged:
                 worker_error = "approval_expired"
                 result_queue.put(("expired", None))
@@ -4592,22 +4605,44 @@ async def approve(request: ApproveRequest, http_request: FastAPIRequest):
                     elif worker_error == "approval_expired":
                         settle_approval(pending_approvals.STALE)
                         finish_trace('request.failed', 'failed', 'conflict')
-                    elif worker_error or execution_state.get('error'):
+                    elif worker_error or execution_error:
                         fail_once("internal_error")
                         finish_trace('request.failed', 'failed', 'internal_error')
+                        if execution_error and not worker_error:
+                            result_queue.put(("error", str(execution_error)))
                     else:
-                        answer = _select_final_answer(final_answer=execution_state.get('final_answer', ''),
-                            worker_results=execution_state.get('worker_results', {}), candidates=[])
+                        answer = _select_final_answer(latest_final_answer, latest_worker_results, candidates)
+                        verdict = (_request_verdict(latest_agent_results, answer, bool(next_interruption),
+                            approval_request_id=request_id) if answer or next_interruption else
+                            ("request.failed", "failed", "no_answer_produced"))
+                        if request.approved and verdict[1] == "rejected":
+                            verdict = ("request.failed", "failed", verdict[2])
+                        # Settle the claimed approval before publishing the receipt or the next pending item.
+                        # The worker owns completion even when no client is reading the stream.
+                        if not request.approved:
+                            settle_approval(pending_approvals.REFUSED)
+                        elif verdict[1] == "completed":
+                            settle_approval(pending_approvals.RESUMED)
+                        else:
+                            fail_once(verdict[2])
+                        if next_interruption:
+                            recorded = _record_pending_approval(
+                                request.session_id, principal, next_interruption,
+                                request_id=request_id, trace_id=trace_id, task_id=task_id,
+                                declared_lane=str(lane_readout.get("declared_lane") or ""),
+                                history_message_id=claimed.history_message_id,
+                            )
+                            if not recorded:
+                                next_interruption = {**next_interruption, "approval_id": ""}
+                        finish_trace(*verdict)
                         settled = [{'tool': worker, 'label': worker, 'status': 'running'}
-                                   for worker in execution_state.get('agent_results', {})]
-                        _complete_pending_steps(settled, 0, execution_state.get('agent_results', {}))
-                        if answer:
-                            save_approval_answer(answer, settled)
-                        settle_approval(pending_approvals.RESUMED if request.approved else pending_approvals.REFUSED)
-                        finish_trace(*_request_verdict(
-                            execution_state.get('agent_results', {}), answer, bool(next_interruption),
-                            approval_request_id=request_id,
-                        ))
+                                   for worker in latest_agent_results]
+                        _complete_pending_steps(settled, 0, latest_agent_results)
+                        try:
+                            if answer:
+                                save_approval_answer(answer, settled)
+                        finally:
+                            result_queue.put(("done", (next_interruption, answer, verdict)))
                 finally:
                     reset_retrieval_trace(trace_token)
                     release_request(cancel_event)
@@ -4661,9 +4696,6 @@ async def approve(request: ApproveRequest, http_request: FastAPIRequest):
         ai_reply: list[str] = []
         latest_worker_results: dict = {}
         latest_agent_results: dict = {}
-        latest_final_answer = ""
-        answer_candidates: list[str] = []
-        initial_count = -1
         # R31 差格 a 的收端账。折帧复用与 /ask 同一枚 _AnswerPieceStream（判据②③ 的三把尺住在
         # 上游那枚 merger 里，这一支一个字都不裁），出门复用 R464 那道闸门，本单不另造第二套片账。
         piece_count = 0
@@ -4829,11 +4861,7 @@ async def approve(request: ApproveRequest, http_request: FastAPIRequest):
                 continue
 
             if kind == "done":
-                full_text = _select_final_answer(
-                    final_answer=latest_final_answer,
-                    worker_results=latest_worker_results,
-                    candidates=answer_candidates + ai_reply,
-                )
+                intr, full_text, (terminal_event, terminal_status, terminal_error) = data
                 labels = {"doc": "📄 搜索知识库", "data": "📊 分析数据", "chart": "📈 生成图表", "export": "📋 导出报告"}
                 settled_steps = [{"tool": worker, "label": labels.get(worker, worker), "status": "running"}
                     for worker in latest_agent_results]
@@ -4844,9 +4872,6 @@ async def approve(request: ApproveRequest, http_request: FastAPIRequest):
                     _collect_document_sources(latest_agent_results, source_rows)
                     save_approval_answer(full_text or None,
                                           _steps_with_history_sources(settled_steps, source_rows.values()))
-                # 批准与拒绝都要闭合账面，否则面板会一直显示一条其实已经处理过的待办。
-                # refused 这一支对应 84af113「拒绝必须真的拒绝」的账面部分。
-                settle_approval(pending_approvals.RESUMED if request.approved else pending_approvals.REFUSED)
                 # R464：拦下来的"第二枚流"必须说得出拦了谁、为什么，静默拦等于没拦。
                 if answer_stream.held:
                     logger.error(
@@ -4875,13 +4900,11 @@ async def approve(request: ApproveRequest, http_request: FastAPIRequest):
                 # R55 判据④：批准后图可能又停在下一个 HITL 节点。先问真实的挂起状态，再
                 # 决定这一轮算"完成（含新挂起）"还是"什么都没产出"——与 /ask 里读 check_interrupt 的那一支
                 # 用同一个 check_interrupt，不凭正文猜。
-                intr = data
-                if not full_text and not intr:
+                if terminal_error == "no_answer_produced":
                     # 图跑完了，既没有正文也没有新的等待确认：这是内部失败。报成
                     # request.completed 就是把"什么都没产出"伪装成"已回答"
                     # （/ask 的 no_answer_produced 那一支同一裁定）。legacy 这一支只发 done，不新增 error：
                     # 本单对 legacy 只加不减，旧客户端收到 done 才是既有契约。
-                    finish_trace("request.failed", "failed", "no_answer_produced")
                     yield canonical_sse_event(
                         "request.failed",
                         request_id=request_id,
@@ -4909,10 +4932,6 @@ async def approve(request: ApproveRequest, http_request: FastAPIRequest):
                 if intr:
                     yield _hitl_sse_frame(intr)
                     await asyncio.sleep(0)
-                terminal_event, terminal_status, terminal_error = _request_verdict(
-                    latest_agent_results, full_text, bool(intr), approval_request_id=request_id,
-                )
-                finish_trace(terminal_event, terminal_status, terminal_error)
                 yield canonical_sse_event(
                     terminal_event,
                     request_id=request_id,
@@ -4991,22 +5010,9 @@ async def approve(request: ApproveRequest, http_request: FastAPIRequest):
                 await asyncio.sleep(0)
                 break
 
-            ns = ()
-            if isinstance(data, tuple):
-                ns = data[0] if len(data) > 1 else ()
-                data = data[1] if len(data) > 1 else data[0]
-            if not isinstance(data, dict):
-                continue
-            if ns and ns != ("",):
-                continue
-
-            msgs = data.get("messages", [])
-            worker_results = data.get("worker_results", {})
-            if worker_results:
-                latest_worker_results = dict(worker_results)
-            latest_final_answer = _recorded_final_answer(
-                latest_final_answer, data.get("final_answer")
-            )
+            data, candidate = data
+            if data.get("worker_results"):
+                latest_worker_results = data["worker_results"]
             # R41/R55：边跑边收证据，不在收尾时反推。取消/超时/抛错三条分支都走不到发
             # sources 的那一段，所以"没有产出可见答案的一轮"绝不会发出来源事件。
             agent_results = data.get("agent_results")
@@ -5014,27 +5020,10 @@ async def approve(request: ApproveRequest, http_request: FastAPIRequest):
                 _collect_document_sources(agent_results, source_rows)
                 _collect_dataset_filenames(agent_results, dataset_files)
                 latest_agent_results = dict(agent_results)
-            if initial_count < 0:
-                initial_count = len(msgs)
-
-            for idx in range(len(msgs) - 1, initial_count - 1, -1):
-                msg = msgs[idx]
-                msg_type = type(msg).__name__
-                content = getattr(msg, "content", "") or ""
-                has_tools = getattr(msg, "tool_calls", None)
-                if msg_type == "AIMessage" and content and not has_tools:
-                    if content.startswith("【") and "Agent 返回】" in content[:50]:
-                        continue
-                    if content not in ai_reply:
-                        ai_reply.append(content)
-                        answer_candidates.append(content)
-                        # R464：整段回放帧同样过闸门。落在中途而不接得上屏上正文的那一枚，
-                        # 是另一条流的脑袋 —— 发出去就是屏上拼接，不发则收尾那一枚替它说话。
-                        # ``ai_reply``/``answer_candidates`` 照旧收下这一份字：交回的正文、
-                        # ``_select_final_answer`` 与会话历史都不因闸门改一个字节。
-                        async for chunk in _emit_answer(content, terminal=False):
-                            yield chunk
-                    break
+            if candidate:
+                ai_reply.append(candidate)
+                async for chunk in _emit_answer(candidate, terminal=False):
+                    yield chunk
 
     return StreamingResponse(
         generate(),
@@ -5583,11 +5572,12 @@ def _publish_document_index(publication: DocumentIndexPublication) -> dict:
 
 
 def _document_index_error(
-    filename: str, stage: str, message: str, *, code: str = "index_publish_failed"
+    filename: str, stage: str, message: str, *, code: str = "index_publish_failed",
+    status_code: int = 500,
 ):
     """One honest error body for an index publication that did not finish."""
     return HTTPException(
-        status_code=500,
+        status_code=status_code,
         detail=ErrorEnvelope(
             code=code,
             message=message,
@@ -6054,6 +6044,14 @@ async def upload_document(file: UploadFile = File(...),
         raise _document_index_error(
             inspection.display_filename, exc.stage,
             "index publication failed; the last published version was kept",
+        ) from exc
+    except EmbeddingUnavailableError as exc:
+        storage_path.unlink(missing_ok=True)
+        logger.warning(f"[Docs] embedding unavailable: {inspection.display_filename} reason={exc.reason}")
+        raise _document_index_error(
+            inspection.display_filename, "embedding",
+            "资料索引服务暂不可用，请稍后重新上传。",
+            status_code=503,
         ) from exc
     except Exception as exc:
         logger.exception(f"[Docs] index failed: {file.filename}")

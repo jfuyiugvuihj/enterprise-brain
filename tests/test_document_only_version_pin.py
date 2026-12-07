@@ -1,9 +1,13 @@
 """A selected document cannot silently switch versions during a follow-up."""
 
+from types import SimpleNamespace
+
+import pytest
+from langchain_core.messages import AIMessage, HumanMessage
+
 from app.agents.task_review import (
     document_selection_context, legacy_document_selection_unpinned, requested_documents_valid,
 )
-from langchain_core.messages import AIMessage, HumanMessage
 
 
 def test_document_only_followup_preserves_first_selected_version(monkeypatch):
@@ -51,3 +55,80 @@ def test_legacy_document_question_without_a_version_must_start_new_task():
     previous = {'messages': [HumanMessage(content='仅依据以下文件《policy.md》回答：\n旧问题')]}
     assert legacy_document_selection_unpinned(previous)
     assert not legacy_document_selection_unpinned({'messages': [HumanMessage(content='普通问题')]})
+
+
+@pytest.mark.parametrize("variant", [
+    "xlsx-browser", "chinese-lookup", "other-lane", "auto-lane", "past-turn",
+    "dispatch-in-progress", "worker-already-done", "invalid-version", "revoked",
+    "different-selection", "missing-pin", "report-context", "data-context", "xlsx-formula",
+    "another-action", "unknown-question", "inactive-identity",
+])
+def test_supervisor_shortcuts_only_a_first_authorized_selected_document_lookup(monkeypatch, variant):
+    from app.agents import orchestrator
+    from app.agents.contracts import Principal
+
+    name = "v5-xlsx-source-test.xlsx"
+    question = "What is the exact Travel reimbursement verification code in worksheet V5 Citation, row 3? Cite the source."
+    if variant == "chinese-lookup":
+        question = "请问，差旅报销的核验编号是什么？请引用原文。"
+    elif variant == "xlsx-formula":
+        question = "What is the total if you sum the three cells in row 3?"
+    elif variant == "another-action":
+        question = "What is the verification code? Then email the answer."
+    elif variant == "unknown-question":
+        question = "Imagine a different company policy."
+    human = HumanMessage(content=f"仅依据以下文件《{name}》回答：\n{question}")
+    pinned = {"filename": name, "version_id": "" if variant == "missing-pin" else "2"}
+    state = {"messages": [human], "document_selection": {"requested_documents": [pinned]},
+             "plan": [{"worker": "doc"}]}
+    principal = Principal.from_user({"username": "reader", "role": "staff", "department": "finance"})
+    config = {"configurable": {"principal": principal, "document_filenames": [name], "declared_lane": "qa"}}
+    if variant == "other-lane":
+        config["configurable"]["declared_lane"] = "report"
+    elif variant == "auto-lane":
+        config["configurable"]["declared_lane"] = ""
+    elif variant == "past-turn":
+        state["messages"][:0] = [HumanMessage(content="上一轮问题"), AIMessage(content="上一轮答复")]
+    elif variant == "dispatch-in-progress":
+        state["messages"].append(AIMessage(content="", tool_calls=[
+            {"name": "dispatch", "args": {"workers": ["doc"]}, "id": "already-scheduled"},
+        ]))
+    elif variant == "worker-already-done":
+        state["worker_results"] = {"doc": "当前轮次已经检索"}
+    elif variant == "different-selection":
+        config["configurable"]["document_filenames"] = ["other.xlsx"]
+    elif variant == "report-context":
+        config["configurable"]["report_body"] = "previous report"
+    elif variant == "data-context":
+        state["data_context"] = {"filename": "selected-table.csv"}
+
+    looked_up = []
+    monkeypatch.setattr("app.common.auth.principal_current_reason",
+                        lambda current: "permission_denied" if variant == "inactive-identity" else "")
+    monkeypatch.setattr("app.documents.catalog.latest_document_version", lambda filename: (
+        looked_up.append(filename) or {"version": 3 if variant == "invalid-version" else 2}
+    ))
+    monkeypatch.setattr("app.rag.filters.resolve_document_retrieval_scope",
+                        lambda current: SimpleNamespace(allows=lambda version: variant != "revoked"))
+    calls = []
+    fallback = AIMessage(content="supervisor fallback")
+    monkeypatch.setattr(orchestrator, "main_model", SimpleNamespace(
+        invoke=lambda *args, **kwargs: calls.append(1) or fallback,
+    ))
+
+    update = orchestrator.main_agent_node(state, config)
+    response, = update["messages"]
+    if variant in {"xlsx-browser", "chinese-lookup"}:
+        assert not calls
+        assert looked_up == [name]
+        assert response.tool_calls[0]["args"]["workers"] == ["doc"]
+        dispatched = {**state, "messages": [human, response]}
+        assert [item.node for item in orchestrator.route_main(dispatched, config) if hasattr(item, "node")] == ["doc"]
+        assert orchestrator.route_main({**dispatched, "worker_results": {"doc": "结果"}}, config) == "reflect"
+    elif variant == "dispatch-in-progress":
+        assert not calls and not looked_up
+        assert response.tool_calls == state["messages"][-1].tool_calls
+        assert not response.tool_calls[0]["id"].startswith("document-lookup-")
+    else:
+        assert calls == [1]
+        assert response == fallback

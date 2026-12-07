@@ -455,6 +455,56 @@ def _plain_selected_report(state: AgentState, config, question: str) -> bool:
     )
 
 
+def _first_selected_document_lookup(state: AgentState, config, question: str) -> bool:
+    from app.agents.task_review import requested_documents_valid
+    from app.agents.tools import _tool_principal
+
+    conf = (config or {}).get("configurable") or {}
+    if (declared_lane_from_config(config) != LANE_QA or len(state.get("messages") or []) != 1
+            or any(state.get(key) for key in ("redo", "worker_results", "data_filename", "task_context", "data_context"))
+            or any(conf.get(key) for key in ("data_filename", "data_context", "task_context", "report_body", "weekly_data_only"))
+            or any(not isinstance(task, dict) or task.get("worker") != "doc" for task in state.get("plan") or [])):
+        return False
+
+    selection = state.get("document_selection") or {}
+    documents = selection.get("requested_documents") or []
+    if len(documents) != 1 or not isinstance(documents[0], dict):
+        return False
+    filename, version = documents[0].get("filename"), documents[0].get("version_id")
+    if (not filename or conf.get("document_filenames") != [filename]
+            or not isinstance(version, str) or not re.fullmatch(r"[1-9][0-9]*", version)):
+        return False
+
+    prefix = f"仅依据以下文件《{filename}》回答：\n"
+    if not question.startswith(prefix):
+        return False
+    match = re.fullmatch(
+        r"([^!?。！？;；\r\n]{1,400})[?？](?:\s*(?:cite the source\.?|请引用原文[。.]?))?",
+        question[len(prefix):].strip(), re.I,
+    )
+    if not match:
+        return False
+    lookup = match[1].strip()
+    # Restrict the fast path to a single fact lookup, including English requests that
+    # do not match the Chinese planning rules. Ambiguous commands use the normal route.
+    if not (re.match(r"(?:what (?:is|are|was|were|does|do)|(?:where|which) (?:is|are|does|do))\b", lookup, re.I)
+            or re.search(r"(?:是什么|有哪些|在哪里|在哪|哪一[条页行节版]|多少|如何规定|怎么规定|有何规定)$", lookup)):
+        return False
+    if (classify_route(lookup).lane != LANE_QA
+            or re.search(r"请?(?:帮我|为我)(?:生成|分析|审批)|审批申请|预审|自查|是否超标|通知|发送|修改|删除|上传|下载|"
+                         r"\b(?:then|calculate|compute|sum|total|average|count|compare|chart|generate|export|"
+                         r"download|upload|approve|email|send|delete|update|change)\b", lookup, re.I)):
+        return False
+
+    try:
+        principal = _tool_principal(config)
+    except PermissionError:
+        return False
+    # The normal document worker still rechecks this pin and principal before and
+    # after retrieval. This branch only replaces the supervisor's routing decision.
+    return requested_documents_valid(selection, principal)
+
+
 def _prior_dispatch_decision(turn_messages: list):
     """本轮 supervisor 已经做出的那次 dispatch 决策，没有则 None。"""
     for msg in reversed(turn_messages):
@@ -557,6 +607,11 @@ def main_agent_node(state: AgentState, config=None) -> dict:
         logger.info("[Supervisor] 已明确分题期间及资料范围，直接交给统计和制度核验")
         return {"messages": [AIMessage(content="", tool_calls=[{
             "name": "dispatch", "args": {"workers": ["data", "doc"]}, "id": f"period-review-{uuid4().hex}",
+        }])]}
+    if _first_selected_document_lookup(state, config, question):
+        logger.info("[Supervisor] 已明确选中文档及版本，直接派发原文查阅")
+        return {"messages": [AIMessage(content="", tool_calls=[{
+            "name": "dispatch", "args": {"workers": ["doc"]}, "id": f"document-lookup-{uuid4().hex}",
         }])]}
     all_msgs = state.get("messages", [])
 

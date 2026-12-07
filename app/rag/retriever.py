@@ -432,6 +432,10 @@ class OllamaEmbeddings:
                 embeddings.append(self._fallback_embedding())
         return embeddings
 
+    def embed_documents_for_index(self, texts: list[str]) -> list[list[float]]:
+        """Abort the batch on the original model error before starting an index write."""
+        return [self._call_api(text) for text in texts]
+
     def embed_query(self, text: str) -> list[float]:
         """查询文本 → embedding 向量。失败即抛，检索层的降级见 DocumentRetriever.search。"""
         return self._call_api(text)
@@ -1405,7 +1409,10 @@ class DocumentRetriever:
         if not unchanged and not chunks:
             return False, "文档内容为空"
         if not unchanged:
-            embeddings = self.embedding.embed_documents(chunks)
+            embed = getattr(self.embedding, "embed_documents_for_index", None)
+            if embed is None:
+                embed = self.embedding.embed_documents
+            embeddings = embed(chunks)
             assert_writable_embeddings(embeddings, len(chunks), cause=self._embedding_failure_reason())
         ids = [f"{filename}_{i}" for i in range(len(chunks))]
         metadatas = [{"filename": filename, "chunk_index": i, "hash": new_hash,

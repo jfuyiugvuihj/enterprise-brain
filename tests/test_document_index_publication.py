@@ -702,6 +702,26 @@ def test_failed_reupload_keeps_the_published_document_in_postgres(monkeypatch, t
     old_chunks = vector.document_chunks("policy.txt")
     assert old_chunks and old_version["version"] == 1
     existing_files = {file.name for file in tmp_path.glob("*.txt")}
+    replacement = b"verified replacement content for the policy"
+
+    def embedding_timeout(*args):
+        raise retrieval.EmbeddingUnavailableError(
+            "synthetic Ollama response deadline exceeded", reason=retrieval.REASON_TIMEOUT
+        )
+
+    with monkeypatch.context() as slow_model:
+        slow_model.setattr(retrieval.OllamaEmbeddings, "_call_api", embedding_timeout)
+        retryable = _upload(client, replacement)
+
+    assert retryable.status_code == 503
+    detail = retryable.json()["detail"]
+    assert detail["code"] == "index_publish_failed"
+    assert detail["retryable"] is True
+    assert detail["details"]["stage"] == "embedding"
+    assert catalog.latest_document_version("policy.txt")["version"] == 1
+    assert vector.document_chunks("policy.txt") == old_chunks
+    assert {file.name for file in tmp_path.glob("*.txt")} == existing_files
+
     real_publish = publisher.registry.publish
 
     def refuse(version):
@@ -724,7 +744,6 @@ def test_failed_reupload_keeps_the_published_document_in_postgres(monkeypatch, t
     assert concurrent.json()["detail"]["details"]["stage"] == "catalog"
     assert vector.document_chunks("policy.txt") == old_chunks
 
-    replacement = b"verified replacement content for the policy"
     assert _upload(client, replacement).status_code == 200
     assert catalog.latest_document_version("policy.txt")["version"] == 2
     assert _upload(client, replacement).json()["status"] == "skipped"

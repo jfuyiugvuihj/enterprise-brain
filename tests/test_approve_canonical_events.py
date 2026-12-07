@@ -620,6 +620,57 @@ def test_an_unproductive_turn_fails_instead_of_completing(monkeypatch, tmp_path)
     assert "request.completed" not in event_names(body)
 
 
+@pytest.mark.parametrize("disconnected", [False, True])
+@pytest.mark.parametrize("worker_status,error_code", [("failed", "validation_error"), ("rejected", "permission_denied")])
+def test_approved_business_failure_is_persisted_with_or_without_a_reader(monkeypatch, tmp_path, disconnected, worker_status, error_code):
+    from threading import Event
+    from app.agents import orchestrator
+
+    release_worker, completed = Event(), Event()
+
+    def stream(*args, request_id, **kwargs):
+        assert not disconnected or release_worker.wait(5)
+        answer = "未生成报告。未找到选中的数据文件。"
+        yield {"messages": [], "final_answer": answer, "worker_results": {"export": answer},
+               "agent_results": {"export": {"worker": "export", "answer": answer,
+                   "status": worker_status, "request_id": request_id,
+                   "error": {"code": error_code, "message": answer}}}}
+
+    chat = _patch_offline(monkeypatch, tmp_path, stream, None)
+    audit = []
+
+    def record_audit(*args, **kwargs):
+        audit.append((args[2], args[4], kwargs.get("after_summary")))
+        if args[4] == "operation_execution_result":
+            completed.set()
+
+    monkeypatch.setattr(chat, "record_audit", record_audit)
+    row = store.record_awaiting(SESSION_ID, "alice", ["export"], approval_id=CURRENT_APPROVAL_ID)
+    if disconnected:
+        checks = iter((CURRENT_PENDING, None))
+        monkeypatch.setattr(orchestrator, "check_interrupt", lambda _tid: next(checks, None))
+
+        async def leave_after_start():
+            response = await chat.approve(chat.ApproveRequest(session_id=SESSION_ID, approval_id=row.approval_id),
+                                          _http_request(finance_principal()))
+            assert "request.started" in await anext(response.body_iterator)
+            await response.body_iterator.aclose()
+            release_worker.set()
+
+        asyncio.run(leave_after_start())
+    else:
+        body = _drive(monkeypatch, tmp_path, chat, "approve")
+        assert payload_of(body, "request.failed")["data"]["error_code"] == error_code
+
+    assert completed.wait(5)
+    assert chat.approval_ledger_state(SESSION_ID, "alice", row.approval_id) == store.FAILED
+    assert [item.approval_id for item in store.failed_items(owner_user_id="alice")] == [row.approval_id]
+    status, reason, receipt = audit[-1]
+    assert (status, reason) == ("failed", "operation_execution_result")
+    assert receipt["ledger_status"] == receipt["execution_status"] == "failed"
+    assert receipt["decision"] == "confirmed" and receipt["error_code"] == error_code
+
+
 # -------------------------------------------------------------------- 判据 ④
 def test_approving_a_park_that_parks_again_opens_a_new_awaiting_row(monkeypatch, tmp_path):
     """注释里那条长期缺口：批准后图又停在下一个节点，账面必须记成新的 awaiting。"""

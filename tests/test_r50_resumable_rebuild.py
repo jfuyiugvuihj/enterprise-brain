@@ -758,14 +758,14 @@ def test_a_publish_that_fails_leaves_readers_on_the_old_version(live, monkeypatc
 def test_forced_rebuild_keeps_published_vectors_if_embedding_fails(live, monkeypatch):
     count = live.stored_chunks()
     before = _keyed(live.hits("alpha", k=count))
-    original_embed = live.retriever.embedding.embed_documents
+    original_embed = live.retriever.embedding.embed_documents_for_index
 
     def fail_document(chunks):
         if len(chunks) > 1:
             raise RuntimeError("embedding service disconnected during the rebuild")
         return original_embed(chunks)
 
-    monkeypatch.setattr(live.retriever.embedding, "embed_documents", fail_document)
+    monkeypatch.setattr(live.retriever.embedding, "embed_documents_for_index", fail_document)
     result = live.rebuild()
 
     assert result["failed"] == 1
@@ -789,7 +789,7 @@ def test_rebuilt_public_document_keeps_visibility_and_current_version(live):
 def test_a_rebuild_does_not_restore_access_revoked_during_embedding(live, monkeypatch):
     live.write("alpha.txt", 5, edited=True)
     old = live.registry.current(document_index_id("alpha.txt")).index_version_id
-    original_embed = live.retriever.embedding.embed_documents
+    original_embed = live.retriever.embedding.embed_documents_for_index
 
     def revoke(chunks):
         if len(chunks) > 1:
@@ -798,7 +798,7 @@ def test_a_rebuild_does_not_restore_access_revoked_during_embedding(live, monkey
                     connection.execute(f"UPDATE {table} SET visibility = 'private' WHERE filename = 'alpha.txt'")
         return original_embed(chunks)
 
-    monkeypatch.setattr(live.retriever.embedding, "embed_documents", revoke)
+    monkeypatch.setattr(live.retriever.embedding, "embed_documents_for_index", revoke)
     report = live.rebuild(incremental=True)
     assert report["failed"] == 1
     assert report["aborted"].endswith("publish_failed (stage=catalog)")
@@ -840,14 +840,14 @@ def test_the_store_window_between_retire_and_rewrite_holds_no_model_call(live, m
     sampled = []
 
     embedder = live.retriever.embedding
-    original_embed = embedder.embed_documents
+    original_embed = embedder.embed_documents_for_index
 
     def watched_embed(texts):
         texts = list(texts)
         trace.append(("embed", len(texts)))
         return original_embed(texts)
 
-    embedder.embed_documents = watched_embed
+    monkeypatch.setattr(embedder, "embed_documents_for_index", watched_embed)
 
     for name in ("add", "delete"):
         def watched(self, *args, _name=name, _original=getattr(VectorMirror, name), **kwargs):
