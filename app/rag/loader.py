@@ -33,6 +33,7 @@ from app.common.logger import logger
 from app.rag import ocr as ocr_channel
 from app.rag import spreadsheets as spreadsheet_channel
 from app.rag import tables as table_channel
+from app.rag.source_locations import TextOrigins
 
 #: U+0000 -- the one character a PostgreSQL ``text`` column refuses, and therefore the
 #: one character this module drops. psycopg only complains about it from inside
@@ -440,6 +441,7 @@ class DocumentExtraction:
     text: str
     tables: TableExtractionReport
     pdf: PdfExtractionReport | None = None
+    text_origins: TextOrigins | None = None
 
     @property
     def has_prose(self) -> bool:
@@ -616,15 +618,17 @@ def extract_pdf_with_tables(
     return DocumentExtraction(file_path=path, text=text, tables=tables_report, pdf=report)
 
 
-def _docx_paragraph_prose(file_path: str) -> str:
-    """今天 load_docx 的那一串段落，逐字保留（判据③：接线不换正文通道，只追加表格段）。"""
+def docx_paragraphs(file_path: str) -> list[str]:
     from docx import Document
 
-    doc = Document(file_path)
-    return sanitize_text("\n".join(p.text for p in doc.paragraphs if p.text.strip()))
+    return [p.text for p in Document(file_path).paragraphs]
 
 
-def extract_docx_with_tables(file_path: str) -> DocumentExtraction:
+def _docx_paragraph_prose(file_path: str) -> str:
+    return sanitize_text("\n".join(text for text in docx_paragraphs(file_path) if text.strip()))
+
+
+def extract_docx_with_tables(file_path: str, *, include_origins=False) -> DocumentExtraction:
     """.docx 的接线出口（R304）：段落 join + Word 表格段（含嵌在单元格里的表）。
 
     与 PDF 那一侧不同，这里**不存在重复的余地**：``doc.paragraphs`` 从来不含单元格里的字
@@ -632,7 +636,14 @@ def extract_docx_with_tables(file_path: str) -> DocumentExtraction:
 
     0 表时正文逐字退回今天的样子；表格通道塌了则退回段落 join 并在账里写明。
     """
-    prose = _docx_paragraph_prose(file_path)
+    origins = None
+    if include_origins:
+        prose, origins = TextOrigins.from_parts("paragraph", (
+            (index, sanitize_text(text)) for index, text in enumerate(docx_paragraphs(file_path), 1)
+            if text.strip()
+        ))
+    else:
+        prose = _docx_paragraph_prose(file_path)
     try:
         document = table_channel.extract_document(file_path, prose=prose)
     except Exception as exc:  # noqa: BLE001 - 表格通道不许把一次成功的解析顶掉
@@ -640,6 +651,7 @@ def extract_docx_with_tables(file_path: str) -> DocumentExtraction:
         return DocumentExtraction(
             file_path=file_path,
             text=prose,
+            text_origins=origins,
             tables=TableExtractionReport(
                 source="docx", prose_chars=len(prose.strip()), degraded=f"{type(exc).__name__}: {exc}"
             ),
@@ -649,6 +661,7 @@ def extract_docx_with_tables(file_path: str) -> DocumentExtraction:
         return DocumentExtraction(
             file_path=file_path,
             text=prose,
+            text_origins=origins,
             tables=_table_report(document, prose=prose),
         )
 
@@ -656,7 +669,8 @@ def extract_docx_with_tables(file_path: str) -> DocumentExtraction:
     text = sanitize_text(document.text)
     _report_table_facts(file_path, tables_report)
     logger.info(f"[DOCX] 表格接线: {file_path} | {tables_report.summary()}")
-    return DocumentExtraction(file_path=file_path, text=text, tables=tables_report)
+    return DocumentExtraction(file_path=file_path, text=text, tables=tables_report,
+                              text_origins=origins if text.startswith(prose + "\n") else None)
 
 
 def load_pdf(
@@ -828,9 +842,13 @@ def extract_document_with_reports(
             return _text_only_extraction(file_path, holdover)
         extraction = extract_pdf_with_tables(file_path)
     elif ext == ".docx":
-        extraction = extract_docx_with_tables(file_path)
+        extraction = extract_docx_with_tables(file_path, include_origins=True)
     else:
-        return _text_only_extraction(
+        extraction = _text_only_extraction(
             file_path, load_document(file_path, display_name=display_name)
         )
+        if ext in {".txt", ".md"}:
+            _, origins = TextOrigins.from_parts("line", enumerate(extraction.text.split("\n"), 1))
+            extraction = replace(extraction, text_origins=origins)
+        return extraction
     return replace(extraction, text=sanitize_text(extraction.text))

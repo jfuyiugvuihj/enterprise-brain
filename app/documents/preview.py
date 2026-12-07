@@ -1,9 +1,10 @@
 from pathlib import Path
 
 from app.documents.catalog import recorded_pdf_extraction
+from app.rag.source_locations import document_locator
 from app.rag.loader import (
     PAGE_SOURCE_OCR, PAGE_SOURCE_OCR_DEGRADED, PAGE_SOURCE_OCR_EMPTY,
-    PAGE_SOURCE_TEXT_LAYER, load_document,
+    PAGE_SOURCE_TEXT_LAYER, docx_paragraphs, load_document, sanitize_text,
 )
 
 
@@ -39,7 +40,7 @@ def build_document_preview(
     file_path: str,
     filename: str | None = None,
     max_chars: int = MAX_PREVIEW_CHARS,
-    *, principal=None, version: dict | None = None,
+    *, principal=None, version: dict | None = None, text_location: dict | None = None,
 ) -> dict:
     """Return browser-friendly metadata for a document preview."""
     path = Path(file_path)
@@ -89,7 +90,27 @@ def build_document_preview(
         }
 
     if extension in TEXT_EXTENSIONS:
-        text = load_document(str(path))
+        location = document_locator(text_location)
+        kind = "line" if extension in {".txt", ".md"} else "paragraph" if extension == ".docx" else ""
+        text = None
+        if kind and kind in location:
+            if kind == "line":
+                original = load_document(str(path))
+                parts = original.split("\n")
+            else:
+                original = None
+                parts = docx_paragraphs(str(path))
+            start = location[kind]
+            end = location.get(kind + "_end", start)
+            if end <= len(parts):
+                text = sanitize_text("\n".join(parts[start - 1:end]))
+                return {
+                    "filename": display_name, "kind": "text", "locator": location,
+                    "text": text[:max_chars], "truncated": len(text) > max_chars,
+                }
+            text = original
+        if text is None:
+            text = load_document(str(path))
         return {
             "filename": display_name,
             "kind": "text",

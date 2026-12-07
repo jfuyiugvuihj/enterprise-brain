@@ -12,6 +12,7 @@
  * 状态机本身不碰网络也不碰 DOM：读正文、切会话、交回 store 三件事一律由调用方递进来，
  * 所以用例调的就是面板自己调的那一枚函数，不是它的副本。
  */
+import { documentTextLocation } from '../lib/documentLocation'
 import {
   adoptBackendSession,
   DEEP_LINK_ID_RE,
@@ -1746,6 +1747,7 @@ const preview = reactive({
   blobUrl: '',
   version: '',
   pageNumber: null,
+  textLocationNotice: '',
   weeklySession: '',
   error: '',
   loading: false,
@@ -2554,6 +2556,7 @@ async function openSourcePreview(row) {
   preview.weeklySession = row.weeklySession || ''
   preview.pageNumber = preview.version && !preview.weeklySession ? row.pageNumber ?? null : null
   preview.kind = 'text'
+  preview.textLocationNotice = ''
   preview.text = ''
   preview.error = ''
   preview.loading = true
@@ -2569,10 +2572,17 @@ async function openSourcePreview(row) {
     }
     const version = preview.weeklySession ? { expected_version: preview.version || undefined }
       : { version_number: preview.version || undefined }
-    const res = await http.get(`${endpoint}/preview`, { params: version })
+    const location = preview.version && !preview.weeklySession ? row.textLocation : null
+    const res = await http.get(`${endpoint}/preview`, { params: { ...version, ...location?.query } })
     if (request !== sourcePreviewRequest) return
     preview.kind = res.data?.kind || 'text'
     preview.text = res.data?.text || ''
+    if (location) {
+      const located = documentTextLocation(res.data?.locator)
+      preview.textLocationNotice = located ? `引用位置：${located.label}` : '无法定位引用位置，已打开原文件。'
+    } else if (!preview.weeklySession && preview.kind === 'text') {
+      preview.textLocationNotice = '此引用未记录精确位置，已打开原文件。'
+    }
     preview.truncated = Boolean(res.data?.truncated)
     if (preview.kind === 'pdf') {
       const file = await http.get(`/documents/${encodeURIComponent(filename)}/file`, {
@@ -3206,6 +3216,7 @@ function renderMd(raw) {
       :filename="preview.filename"
       :document-version="preview.error ? null : preview.version || null"
       :page-number="preview.pageNumber"
+      :text-location-notice="preview.textLocationNotice"
       :kind="preview.kind"
       :text="preview.text"
       :blob-url="preview.blobUrl"

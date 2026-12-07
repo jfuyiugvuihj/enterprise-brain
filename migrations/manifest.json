@@ -25,5 +25,6 @@
   "0024_alert_close_note.sql": "ec2e2965ee98c39cbbe0189a6e625d766c355c0bca9470a8a4cb872bf9f30a47",
   "0025_pending_approval_instances.sql": "2a1ef2157f5a272317de052eea0a1661300e465518507e87705552df4ec1cea1",
   "0026_document_feedback_receipts.sql": "4f3596bd5edcb4b6a3406d45d2fd810d3380efa7d9116d33b8042f0653f90f72",
-  "0027_indexed_pdf_source_pages.sql": "dd2c240aaa5e3328c9e988b89662dfd29866416ddb5cb70b216bca8f2284b9e4"
+  "0027_indexed_pdf_source_pages.sql": "dd2c240aaa5e3328c9e988b89662dfd29866416ddb5cb70b216bca8f2284b9e4",
+  "0028_indexed_text_source_locations.sql": "7809322192d6b6e167dfa557e8e790bfefdd5988c9e885a719c651dd57c5647c"
 }

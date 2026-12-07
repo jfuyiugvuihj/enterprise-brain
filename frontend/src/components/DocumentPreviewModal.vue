@@ -470,6 +470,10 @@ const props = defineProps({
     type: Number,
     default: null
   },
+  textLocationNotice: {
+    type: String,
+    default: ''
+  },
   kind: {
     type: String,
     default: 'text'
@@ -703,7 +707,10 @@ onMounted(() => {
               :src="blobUrl"
               :initial-page="navActive ? null : pageNumber"
             />
-            <pre v-else-if="kind === 'text'" class="text-preview">{{ text }}</pre>
+            <template v-else-if="kind === 'text'">
+              <p v-if="!navActive && textLocationNotice" class="table-notice" data-testid="document-text-location">{{ textLocationNotice }}</p>
+              <pre class="text-preview">{{ text }}</pre>
+            </template>
             <div v-else-if="kind === 'table'" class="table-preview" data-preview>
               <div class="table-meta">
                 <span>{{ rows.length }} 行预览{{ rowScopeSuffix }}</span>

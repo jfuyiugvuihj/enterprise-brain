@@ -1,3 +1,4 @@
+import { documentTextLocation } from './documentLocation'
 import { nextTick, shallowRef } from 'vue'
 import { http } from './http'
 import { formatError } from './errcodes'
@@ -351,12 +352,15 @@ function sourceRowFromWire(row) {
   const version = numberOrNull(raw.document_version_id)
   const level = numberOrNull(raw.classification)
   const page = raw.locator?.page
-  const hasPage = Number.isSafeInteger(page) && page > 0 && Number.isSafeInteger(version) && version > 0
+  const versioned = Number.isSafeInteger(version) && version > 0
+  const hasPage = Number.isSafeInteger(page) && page > 0 && versioned
+  const textLocation = versioned ? documentTextLocation(raw.locator) : null
   return {
     filename: textOf(raw.source),
     sourceId: textOf(raw.source_id),
     chunkIndex: chunk === null ? null : Math.trunc(chunk),
     ...(hasPage ? { pageNumber: page } : {}),
+    ...(textLocation ? { textLocation } : {}),
     score,
     scoreType: textOf(raw.score_type),
     versionId: version === null ? textOf(raw.document_version_id) : String(version),

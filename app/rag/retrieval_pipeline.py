@@ -448,7 +448,7 @@ class BM25Searcher:
                 documents.append({
                     "content": doc,
                     "source": meta.get("filename", "unknown"),
-                    **source_page_fields(meta.get("source_page")),
+                    **source_page_fields(meta.get("source_page"), meta.get("source_location")),
                     "chunk_index": meta.get("chunk_index", 0),
                     "index_version_id": meta.get("index_version_id"),
                     "content_sha256": meta.get("content_sha256"),
@@ -501,7 +501,7 @@ class BM25Searcher:
                     "classification", "department", "visibility", "index_version_id", "content_sha256",
                 )}}
                 refreshed.pop("locator", None)
-                yield {**refreshed, **source_page_fields(metadata.get("source_page"))}
+                yield {**refreshed, **source_page_fields(metadata.get("source_page"), metadata.get("source_location"))}
 
     def search(self, query: str, k: int = 10, pred=None) -> list[dict]:
         with self._lock:

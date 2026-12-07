@@ -30,7 +30,6 @@ from pydantic import BaseModel, PrivateAttr
 
 from app.agents.contracts import AuthorizationDecision, ErrorEnvelope, Principal
 from app.agents.evidence import (
-    document_page_locator,
     ClaimsDenominatorError,
     coerce_agent_result,
     eval_payload_for_answer,
@@ -50,6 +49,7 @@ from app.rag.loader import (
     load_document,
 )
 from app.documents.preview import build_document_preview
+from app.rag.source_locations import document_locator
 from app.rag.retriever import DocumentRetriever
 from app.rag.filters import (
     RetrievalScopeError,
@@ -421,13 +421,13 @@ def _document_source_row(worker: str, evidence: dict) -> dict | None:
     metadata = evidence.get("metadata") if isinstance(evidence.get("metadata"), dict) else {}
     locator = evidence.get("locator") if isinstance(evidence.get("locator"), dict) else {}
     version = evidence.get("document_version_id")
-    page_locator = document_page_locator(locator) if re.fullmatch(r"[1-9][0-9]*", str(version or "")) else {}
+    location = document_locator(locator) if re.fullmatch(r"[1-9][0-9]*", str(version or "")) else {}
     return {
         "worker": worker,
         "source": source,
         "source_id": str(evidence.get("source_id") or source),
         "chunk_index": locator.get("chunk_index"),
-        **({"locator": page_locator} if page_locator else {}),
+        **({"locator": location} if location else {}),
         "score": evidence.get("score"),
         "score_type": evidence.get("score_type"),
         # R154 判据①：命中句从证据袋原样搬过来。它是 ``app/agents/evidence.py
@@ -1171,8 +1171,8 @@ def _steps_with_history_sources(steps, sources, *, request_id: str = ""):
         reference = {"type": _HISTORY_SOURCE_STEP, "filename": filename,
                      "document_version_id": source.get("document_version_id"),
                      "index_version_id": source.get("index_version_id")}
-        if page_locator := document_page_locator(source.get("locator")):
-            reference["locator"] = page_locator
+        if location := document_locator(source.get("locator")):
+            reference["locator"] = location
         if "#version=" in str(source.get("source_id") or ""):
             reference["historical"] = True
         if reference not in stored:
@@ -5148,9 +5148,9 @@ def _history_version_sources(steps, scope, version_rows=None):
         if item is None or not scope.allows(item):
             return None
         source = {"source": name, "source_id": f"{name}#version={number}", "document_version_id": number}
-        if locator := document_page_locator(step.get("locator")):
+        if locator := document_locator(step.get("locator")):
             source["locator"] = locator
-            source["source_id"] += f"&page={locator['page']}"
+            source["source_id"] += "".join(f"&{key}={value}" for key, value in locator.items())
         if source not in sources:
             sources.append(source)
     return sources
@@ -5598,7 +5598,7 @@ def _document_index_error(
 
 
 def _publish_uploaded_document_pg(*, filename, version, owner_id, classification,
-                                  department, storage_path, written, content, existing, pdf_pages=None, pdf_extraction=None):
+                                  department, storage_path, written, content, existing, pdf_pages=None, pdf_extraction=None, text_origins=None):
     from app.documents.catalog import _record_local_version, lock_latest_document_index_scope
     from app.rag.pg_store import document_vector_rows
 
@@ -5639,6 +5639,8 @@ def _publish_uploaded_document_pg(*, filename, version, owner_id, classification
         outcome = index_publisher().apply(publication, connection=connection)
 
     index_options = {"pdf_pages": pdf_pages} if pdf_pages else {}
+    if text_origins is not None:
+        index_options["text_origins"] = text_origins
     added, message = retriever.add_document(filename, content, classification, department,
                                            before_write=check_catalog, commit_with=publish, **index_options)
     if not added:
@@ -5955,7 +5957,7 @@ async def upload_document(file: UploadFile = File(...),
     # 其余格式照旧只取正文：那一格对它们没有账可报（判据③，整格 None）。
     extraction: DocumentExtraction | None = None
     try:
-        if inspection.extension == ".pdf":
+        if inspection.extension in {".pdf", ".txt", ".md", ".docx"}:
             extraction = await asyncio.to_thread(extract_document_with_reports, file_path)
             content = extraction.text
         else:
@@ -6031,6 +6033,8 @@ async def upload_document(file: UploadFile = File(...),
 
     version_meta = index_publication = None
     index_options = {"pdf_pages": extraction.pdf.pages} if extraction and extraction.pdf and extraction.pdf.pages else {}
+    if extraction and extraction.text_origins is not None:
+        index_options["text_origins"] = extraction.text_origins
     try:
         if atomic_upload:
             ok, msg, version_meta, index_publication = await asyncio.to_thread(
@@ -6300,10 +6304,17 @@ async def get_document_preview(
     response: FastAPIResponse,
     expected_version: str = "",
     version_number: int | None = None,
+    source_line: int | None = None,
+    source_paragraph: int | None = None,
+    source_end: int | None = None,
 ):
     version = _document_version_for_read(request, filename, ACTION_VIEW, expected_version, version_number)
     file_path = _document_storage_path(version)
     quality = {"version": version} if Path(file_path).suffix.lower() == ".pdf" else {}
+    if version_number is not None and (source_line is not None or source_paragraph is not None):
+        key = "line" if source_line is not None else "paragraph"
+        start = source_line if source_line is not None else source_paragraph
+        quality["text_location"] = {key: start, key + "_end": start if source_end is None else source_end}
     try:
         payload = await asyncio.to_thread(build_document_preview, file_path, filename,
             principal=_document_principal_or_error(request), **quality)
