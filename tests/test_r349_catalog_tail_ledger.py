@@ -12,7 +12,7 @@ r"""R349 · 「目录尾号」的唯一账本：一枚字面量 + N 处 import�
 0017 会**静默通过**，那是比今天这种手抄更危险的假绿。所以本文件同时是形状钉 ——
 派生式、以及别处再抄一份字面量，两件事都由下面的用例抓红。
 
-现号：0030，主题 evaluation_runs（保存合成题集评测进度、结果和重试来源）。
+现号：0031，主题 expense_precheck_receipts（保存个人自查及当时使用的制度版本）。
 
 改口流程（新排一枚迁移时照着走）：
   1. 只改本文件的 CATALOG_TAIL_VERSION 与 CATALOG_TAIL_NAME 这两枚字面量，再把上面"现号"那一行
@@ -39,8 +39,8 @@ LEDGER_MODULE = Path(__file__).name
 TESTS_DIR = Path(__file__).resolve().parent
 
 #: 🔴 目录尾号。整个测试套件只许在这里写死一次，其余件一律 import。
-CATALOG_TAIL_VERSION = "0030"
-CATALOG_TAIL_NAME = "evaluation_runs"
+CATALOG_TAIL_VERSION = "0031"
+CATALOG_TAIL_NAME = "expense_precheck_receipts"
 
 #: 上面那段 docstring 是"这一版的主题"的落点，判据②的失败消息把人送回这里。
 _LEDGER_DOC = __doc__ or ""
