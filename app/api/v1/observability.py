@@ -96,6 +96,7 @@ class ApiError(BaseModel):
 class RetrievalDebugRequest(BaseModel):
     query: str = ""
     top_k: int | None = None
+    compare_top_k: int | None = None
     index_version_id: str = ""
     strategy_version: str = ""
     trace_id: str = ""
@@ -530,7 +531,9 @@ def _trace_store() -> Any:
 @router.post("/retrieval/debug", responses=_ERROR_RESPONSES)
 async def retrieval_debug(payload: RetrievalDebugRequest, request: Request) -> dict[str, Any]:
     """Run one permission-scoped retrieval and return a bounded, replayable report."""
-    principal = _require_action(request, ACTION_VIEW, "retrieval/debug")
+    comparing = payload.compare_top_k is not None
+    principal = (_require_admin(request, ACTION_AUDIT, "retrieval/debug") if comparing
+                 else _require_action(request, ACTION_VIEW, "retrieval/debug"))
     query = str(payload.query or "").strip()
     if not query:
         _fail(400, "validation_error", "query is required.", details={"field": "query"})
@@ -542,8 +545,11 @@ async def retrieval_debug(payload: RetrievalDebugRequest, request: Request) -> d
             details={"field": "query", "max_chars": MAX_QUERY_CHARS},
         )
     applied_top_k, top_k_clamped = _clamped(payload.top_k, default=DEFAULT_TOP_K, maximum=MAX_TOP_K)
-    trace_id = str(payload.trace_id or "").strip() or f"retrieval-debug:{uuid4().hex}"
-    request_id = str(payload.request_id or "").strip() or f"retrieval-debug:{uuid4().hex}"
+    compare_top_k = None
+    if comparing:
+        compare_top_k, _ = _clamped(payload.compare_top_k, default=DEFAULT_TOP_K, maximum=MAX_TOP_K)
+    trace_id = f"retrieval-debug:{uuid4().hex}" if comparing else (str(payload.trace_id or "").strip() or f"retrieval-debug:{uuid4().hex}")
+    request_id = f"retrieval-debug:{uuid4().hex}" if comparing else (str(payload.request_id or "").strip() or f"retrieval-debug:{uuid4().hex}")
     for field, value in (("trace_id", trace_id), ("request_id", request_id)):
         if len(value) > MAX_TRACE_ID_CHARS:
             _fail(
@@ -553,16 +559,19 @@ async def retrieval_debug(payload: RetrievalDebugRequest, request: Request) -> d
                 details={"field": field, "max_chars": MAX_TRACE_ID_CHARS},
             )
     try:
-        report = run_retrieval_debug(
-            query,
+        from starlette.concurrency import run_in_threadpool
+
+        report = await run_in_threadpool(
+            run_retrieval_debug, query,
             principal,
             pipeline=_pipeline(),
-            trace_store=_trace_store(),
+            trace_store=None if comparing else _trace_store(),
             trace_id=trace_id,
             request_id=request_id,
             index_version_id=str(payload.index_version_id or "").strip(),
             strategy_version=str(payload.strategy_version or "").strip(),
             top_k=applied_top_k,
+            **({"compare_top_k": compare_top_k} if comparing else {}),
         )
     except RetrievalScopeError as exc:
         code = exc.code if exc.code in _SCOPE_ERROR_STATUS else "authorization_unavailable"
@@ -594,7 +603,7 @@ async def retrieval_debug(payload: RetrievalDebugRequest, request: Request) -> d
         **bounded,
         "trace_id": trace_id,
         "request_id": request_id,
-        "replay_path": f"/api/v1/traces/{trace_id}",
+        "replay_path": None if comparing else f"/api/v1/traces/{trace_id}",
         "requested_by": _principal_summary(principal),
         "scope_versions": {
             "index_version_id": bounded.get("index_version_id", ""),

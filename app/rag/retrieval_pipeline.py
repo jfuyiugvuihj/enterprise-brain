@@ -906,6 +906,16 @@ class RetrievalUnavailableError(RuntimeError):
     code = "retrieval_unavailable"
 
 
+RETRIEVAL_DEBUG_STAGES: ContextVar[list[dict] | None] = ContextVar("retrieval_debug_stages", default=None)
+
+
+def _record_debug_stage(stages, name, started, *, count=None, **details):
+    if stages is not None:
+        stages.append({"name": name, "duration_ms": round((perf_counter() - started) * 1000, 2),
+                       "candidate_count": count, **details})
+    return perf_counter()
+
+
 class RetrievalPipeline:
     """Agentic RAG 统一检索管线"""
 
@@ -945,6 +955,8 @@ class RetrievalPipeline:
         要看的是"检索究竟找回了什么"，不该被装箱遮住。
         """
         # ① 查询改写 + 拆分
+        stages = RETRIEVAL_DEBUG_STAGES.get()
+        stage_started = perf_counter()
         tier = resolve_rewrite_tier(tier)
         if should_rewrite_query(query, tier):
             # R695：rewrite 段的生产发点开在这一发外面。身份从 ``config`` 进来（枚与枚的接线见
@@ -973,6 +985,7 @@ class RetrievalPipeline:
 
         # ② 多路并行召回（语义+BM25 对每个 query 同时跑）
         queries = all_queries[:MAX_RECALL_QUERIES]  # 最多 5 个查询
+        stage_started = _record_debug_stage(stages, "query", stage_started, count=len(queries))
         all_semantic = []
         all_bm25 = []
         semantic_reads = 0
@@ -1013,6 +1026,8 @@ class RetrievalPipeline:
         # 文档。而去重本身也不能丢：重复命中会在 rrf_fusion 里反复累加 reciprocal-rank，
         # 把只被单腿召回的来源压到后面（融合输出长度与重复无关，偏的是名次）。
         # 这个顺序也与 BM25 腿既有顺序一致：search 内部过 pred，这里再去重。
+        recall_ms = round((perf_counter() - stage_started) * 1000, 2)
+        stage_started = perf_counter()
         all_semantic = _retain_permitted(all_semantic, pred)
         all_bm25 = _retain_permitted(all_bm25, pred)
         if project_hit:
@@ -1022,10 +1037,23 @@ class RetrievalPipeline:
         all_bm25 = _deduplicate(all_bm25)
 
         # ③ RRF 融合
+        if stages is not None:
+            stages.append({"name": "authorized_recall", "duration_ms": recall_ms,
+                           "candidate_count": len(all_semantic) + len(all_bm25),
+                           "semantic": len(all_semantic), "keyword": len(all_bm25),
+                           "failed_branches": len(recall_errors)})
+        stage_started = _record_debug_stage(stages, "permission_filter", stage_started,
+                                            count=len(all_semantic) + len(all_bm25))
         fused = rrf_fusion([all_semantic, all_bm25])
+        stage_started = _record_debug_stage(stages, "fusion", stage_started, count=len(fused))
 
         # ④ Cross-Encoder 重排
         ranked = self.reranker.rerank(query, fused, top_k=top_k)
+        if stages is not None:
+            reason = getattr(self.reranker, "unavailable_reason", "") if fused else ""
+            _record_debug_stage(stages, "reranked", stage_started, count=len(ranked),
+                                mode="rrf" if reason else "reranker" if fused else "no_candidates",
+                                fallback=reason)
 
         # ⑤ R112：只有会把结果拼进 prompt 的调用方才装箱。重排回来的顺序就是分数从高到低
         # （rerank 按 ``_score`` 降序，重排不可用时是 RRF 名次），装箱只从这个顺序的尾部裁，

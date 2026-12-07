@@ -72,6 +72,48 @@ import {
 } from '../lib/traces'
 import { UiButton, UiEmptyState, UiErrorState, UiField, UiLoadingState, UiSelect, UiTable } from './ui'
 import CalculationRuns from './CalculationRuns.vue'
+import RetrievalComparison from './RetrievalComparison.vue'
+import { errorDetail, http, ROLE_KEY } from '../lib/http'
+
+const canInspect = typeof localStorage !== 'undefined' && localStorage.getItem(ROLE_KEY) === 'admin'
+const replay = ref(null)
+const replayError = ref('')
+const replayLoading = ref(false)
+
+function recorded(value) {
+  return typeof value === 'string' && value ? value.slice(0, 180) : '未记录'
+}
+
+const replayRows = computed(() => {
+  if (!replay.value) return []
+  const groups = [
+    ['steps', '节点', 'worker', 'started_at'],
+    ['tool_calls', '工具', 'tool_name', 'started_at'],
+    ['model_calls', '模型', 'model_name', 'started_at'],
+    ['retrieval_traces', '检索', 'index_version_id', 'created_at'],
+  ]
+  return groups.flatMap(([field, kind, label, time]) =>
+    (Array.isArray(replay.value[field]) ? replay.value[field] : []).map(row => ({
+      kind, label: recorded(row[label]), at: recorded(row[time]), status: recorded(row.status),
+      error: row.error_code ? recorded(row.error_code) : '',
+    })),
+  ).sort((a, b) => a.at.localeCompare(b.at))
+})
+
+async function loadReplay(traceId, sequence) {
+  try {
+    const lookup = traceId.endsWith(':orchestrator') ? traceId : traceId + ':orchestrator'
+    const { data } = await http.get('/runs/' + encodeURIComponent(lookup))
+    if (sequence !== detailToken) return
+    replay.value = data?.found ? data : null
+  } catch (err) {
+    if (sequence !== detailToken) return
+    replayError.value = err?.response?.status === 404 ? '这次运行未保存结构化详情。'
+      : errorDetail(err, '结构化详情未能读取')
+  } finally {
+    if (sequence === detailToken) replayLoading.value = false
+  }
+}
 
 /**
  * 路由在这里是**可选**的（与 ChatPanel.vue:326 同一手法）：单测裸渲染这一屏时没有 router 上下文，
@@ -151,6 +193,10 @@ async function loadRoster() {
 
 async function loadDetail(traceId) {
   const mine = ++detailToken
+  replay.value = null
+  replayError.value = ''
+  replayLoading.value = Boolean(traceId && canInspect)
+  if (replayLoading.value) void loadReplay(traceId, mine)
   if (!traceId) {
     eventCell.value = traceIdleView()
     ledgerCell.value = ledgerIdleView()
@@ -320,7 +366,25 @@ onUnmounted(() => {
       </template>
     </section>
 
+    <section v-if="canInspect && picked" class="panel-card" data-testid="run-replay">
+      <h3>已记录的运行详情</h3>
+      <UiLoadingState v-if="replayLoading" label="正在读取运行记录" />
+      <p v-else-if="replayError" role="status">{{ replayError }}</p>
+      <template v-else-if="replay">
+        <p>请求 {{ recorded(replay.run?.request_id) }} · {{ recorded(replay.terminal?.status) }}</p>
+        <p v-if="replay.fallback">本次详情来自本机记录，可能缺少部分事件。</p>
+        <p v-if="!replayRows.length">节点、工具、模型和检索详情均未记录。</p>
+        <ol v-else>
+          <li v-for="(row, index) in replayRows" :key="index">
+            {{ row.at }} · {{ row.kind }} · {{ row.label }} · {{ row.status }}
+            <span v-if="row.error"> · {{ row.error }}</span>
+          </li>
+        </ol>
+      </template>
+    </section>
+
     <CalculationRuns :trace-id="picked" />
+    <RetrievalComparison v-if="canInspect" />
 
     <!-- 丙 · 分段格：与乙同一枚编号，但各问各的、各归各的脸。 -->
     <section class="panel-card" data-testid="ledger-cell" :data-face="ledgerCell.face">
