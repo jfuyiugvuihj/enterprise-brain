@@ -87,3 +87,42 @@ def test_history_filters_old_versions_before_returning_archived_details(monkeypa
     current = {'version_id': 'current', 'comparison': {'records': [{'金额': 10}]}}
     rows = _with_linked_artifacts([{'id': 1, 'evidence': current, 'observations': [old, current]}], object())
     assert rows[0]['observations'] == [current]
+
+
+def test_reviewed_alert_metric_uses_shared_formula_scope_and_filters():
+    from app.insights.alert_evidence import calculate_finding
+    from app.semantics.execution import calculate_metric
+
+    frame = pd.DataFrame({
+        '部门': ['财务部', '财务部', '财务部', '销售部'],
+        '金额（元）': [700, 1500, 900, 9999],
+        '状态': ['已支付', '已支付', '待支付', '已支付'],
+    })
+    binding = {'definition_id': 'paid_v3', 'definition_version': '3',
+               'formula': 'SUM(金额（元）)', 'unit': '元', 'filters': {'状态': '已支付'}}
+    principal = Principal.from_user({'username': 'fin', 'role': 'manager', 'department': '财务部'})
+    alert = calculate_finding(frame, {
+        'id': 1, 'metric': '已付金额', 'threshold': 2000, 'op': 'gt',
+        'options': {'metric_binding': binding},
+    }, filename='test.csv', dataset_id='d', version_id='v1', sha256='hash', principal=principal)
+
+    _, analysis = calculate_metric(frame.iloc[:3], binding, '')
+    assert alert['breached'] and alert['current'] == analysis['value'] == 2200
+    assert alert['rows'] == 2 and alert['unit'] == '元'
+    assert alert['metric_definition'] == binding
+    assert [row['金额（元）'] for row in alert['records']] == [700, 1500]
+
+
+def test_reviewed_ratio_alert_distinguishes_zero_from_an_undefined_ratio():
+    from app.insights.alert_evidence import calculate_finding
+
+    binding = {'definition_id': 'ratio_v1', 'definition_version': '1',
+               'formula': 'SUM(退款（元）)/SUM(收款（元）)', 'unit': '%', 'filters': {}}
+    rule = {'id': 1, 'metric': '退款率', 'threshold': 1, 'op': 'lt',
+            'options': {'metric_binding': binding}}
+    inputs = dict(filename='test.csv', dataset_id='d', version_id='v1', sha256='hash', principal=None)
+    frame = pd.DataFrame({'退款（元）': [0], '收款（元）': [100]})
+    alert = calculate_finding(frame, rule, **inputs)
+    assert alert['current'] == 0 and alert['breached']
+    with pytest.raises(ValueError, match='分母合计为零'):
+        calculate_finding(frame.assign(**{'收款（元）': [0]}), rule, **inputs)

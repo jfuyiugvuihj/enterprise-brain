@@ -75,13 +75,13 @@ export function validateRuleForm(form) {
   const source = form && typeof form === 'object' ? form : {}
   const errors = {}
   if (!String(source.name || '').trim()) errors.name = '请填写规则名称'
-  if (!String(source.metric || '').trim()) errors.metric = '请填写要盯的指标列名'
+  if (!source.metricDefinitionId && !String(source.metric || '').trim()) errors.metric = '请填写要盯的指标列名'
   if (!Number.isFinite(thresholdValue(source.threshold))) errors.threshold = '阈值必须是一个数字'
   if (!RULE_OPERATORS.some(item => item.value === source.op)) errors.op = '请选择比较方式'
   if (source.versionPolicy !== undefined && !['fixed', 'follow_latest'].includes(source.versionPolicy)) {
     errors.versionPolicy = '请选择有效的数据版本策略'
   }
-  if (source.versionPolicy === 'fixed' && !String(source.dataFilename || '').trim()) {
+  if ((source.versionPolicy === 'fixed' || source.metricDefinitionId) && !String(source.dataFilename || '').trim()) {
     errors.dataFilename = '固定当前版本时必须选择数据文件'
   }
   if (source.comparePrevious && !String(source.query || '').trim()) {
@@ -106,6 +106,10 @@ export function ruleRequestBody(form) {
     ...(source.query ? { query: String(source.query).trim() } : {}),
     ...(source.groupBy ? { group_by: String(source.groupBy).trim() } : {}),
     ...(source.comparePrevious ? { compare_previous: true } : {}),
+    ...(source.metricDefinitionId ? {
+      metric_definition_id: source.metricDefinitionId,
+      expected_metric_sha256: source.expectedMetricSha256,
+    } : {}),
   }
 }
 

@@ -262,7 +262,7 @@ def _ensure():
 
 class RuleCreate(BaseModel):
     name: str
-    metric: str
+    metric: str = ''
     op: str = "lt"
     threshold: float
     data_filename: str = ''
@@ -271,6 +271,8 @@ class RuleCreate(BaseModel):
     compare_previous: bool = False
     version_policy: str | None = None
     expected_version_id: str | None = None
+    metric_definition_id: str = Field(default='', max_length=512)
+    expected_metric_sha256: str | None = Field(default=None, min_length=64, max_length=64)
 
 
 class CheckSelection(BaseModel):
@@ -1134,7 +1136,7 @@ def evaluate_all(principal=None, scan_summary: dict | None = None, rule_ids: lis
     else:
         rules = [rule for rule in _MEM_RULES if rule["enabled"]]
 
-    from app.insights.alert_evidence import calculate_finding
+    from app.insights.alert_evidence import alert_metric_binding, calculate_finding
     from app.storage.datasets import dataset_registry
     from app.common.permissions import ACTION_ANALYZE
     triggered = []
@@ -1151,7 +1153,10 @@ def evaluate_all(principal=None, scan_summary: dict | None = None, rule_ids: lis
             continue
         metric_found = False
         actor = principal
-        if actor is None and options.get('owner_id'):
+        metric_ref = options.get('metric_reference')
+        if options.get('owner_id') and (actor is None or (
+            metric_ref and actor.user_id != options['owner_id']
+        )):
             from app.common import auth
             from app.common.identity import Principal
             user = _current_owner(options['owner_id'], options.get('owner_username') or '')
@@ -1201,7 +1206,11 @@ def evaluate_all(principal=None, scan_summary: dict | None = None, rule_ids: lis
                     continue
                 if not authorization_decision(effective_actor, dataset.resource_scope, action=ACTION_ANALYZE, require_resource_scope=True).allowed:
                     continue
-            if rule['metric'] not in df:
+            if metric_ref and principal and not authorization_decision(
+                principal, dataset.resource_scope, action=ACTION_ANALYZE, require_resource_scope=True,
+            ).allowed:
+                continue
+            if not metric_ref and rule['metric'] not in df:
                 if options.get('data_filename'):
                     failures.append({'filename': dataset_name, 'reason': '所选工作表没有指定指标列，未判断'})
                 continue
@@ -1214,19 +1223,29 @@ def evaluate_all(principal=None, scan_summary: dict | None = None, rule_ids: lis
             frames = [('', df)]
             for system_department, frame in frames:
                 try:
-                    evidence = calculate_finding(frame, rule, filename=dataset_name, dataset_id=dataset.dataset_id,
+                    resolved_rule = rule
+                    if metric_ref:
+                        binding = alert_metric_binding(
+                            metric_ref['definition_id'], effective_actor.user_id, dataset,
+                            expected_digest=metric_ref['binding_sha256'],
+                        )
+                        resolved_rule = {**rule, 'options': {**options, 'metric_binding': binding}}
+                    evidence = calculate_finding(frame, resolved_rule, filename=dataset_name, dataset_id=dataset.dataset_id,
                         version_id=dataset.version_id, sha256=dataset.content_sha256, principal=effective_actor,
                         system_department=system_department)
                     evidence['version_policy'] = options.get('version_policy', 'follow_latest')
                     if effective_actor:
                         from app.storage.calculations import calculation_storage
                         from app.storage.artifacts import owner_department_scope
+                        saved_metric = evidence.get('metric_definition')
+                        formula = saved_metric['formula'] if saved_metric else f"SUM({rule['metric']})"
                         run = calculation_storage.start_run(effective_actor.user_id, dataset.version_id, None,
                             {'filename': dataset_name, 'operation': 'alert_threshold', 'query': evidence['query'],
                              'rule_id': rule['id'], 'role': effective_actor.role, 'department': effective_actor.department,
                              'clearance': effective_actor.clearance, 'authorization_department_ids': sorted(effective_actor.department_ids),
                              'scope': {'department_ids': owner_department_scope(effective_actor), 'classification': dataset.classification}},
-                            formula=f"SUM({rule['metric']}) {rule['op']} {rule['threshold']}")
+                            formula=f"{formula} {rule['op']} {rule['threshold']}",
+                            **({'metric_definition_id': saved_metric['definition_id']} if saved_metric else {}))
                         calculation_storage.complete_run(run['calculation_run_id'], evidence)
                         evidence['calculation_run_id'] = run['calculation_run_id']
                     owner_department = system_department or alert_owner_department(effective_actor, dataset_name, dataset_departments)
@@ -1295,7 +1314,9 @@ async def create_rule(data: RuleCreate, request: Request = None):
     if data.op not in OPS:
         raise HTTPException(status_code=400, detail=f"非法操作符: {data.op}")
     import math
-    if not data.name.strip() or not data.metric.strip() or not math.isfinite(data.threshold):
+    metric_name = data.metric.strip()
+    definition_id = data.metric_definition_id.strip()
+    if not data.name.strip() or not (metric_name or definition_id) or not math.isfinite(data.threshold):
         raise HTTPException(status_code=400, detail='validation_error')
     if data.compare_previous and not data.query.strip():
         raise HTTPException(status_code=400, detail='开启上期比较时，请填写统计起止日期或月份。')
@@ -1318,13 +1339,28 @@ async def create_rule(data: RuleCreate, request: Request = None):
         options['compare_previous'] = True
     if policy == 'fixed':
         options.update(version_id=dataset.version_id, sha256=dataset.content_sha256)
+    if definition_id:
+        if not dataset:
+            raise HTTPException(status_code=400, detail='请选择指标口径适用的数据文件。')
+        from app.insights.alert_evidence import alert_metric_binding
+
+        try:
+            binding = alert_metric_binding(definition_id, principal.user_id, dataset)
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+        if data.expected_metric_sha256 and binding['binding_sha256'] != data.expected_metric_sha256:
+            raise HTTPException(status_code=409, detail='metric_definition_changed')
+        options['metric_reference'] = {field: binding[field] for field in (
+            'definition_id', 'definition_version', 'binding_sha256',
+        )}
+        metric_name = binding['metric_name']
     _require_ready_store("create_rule")
     if not _database_available():
         global _MEM_NEXT_RULE_ID
         rule = {
             "id": _MEM_NEXT_RULE_ID,
             "name": data.name,
-            "metric": data.metric,
+            "metric": metric_name,
             "op": data.op,
             "threshold": data.threshold,
             "enabled": True,
@@ -1338,7 +1374,7 @@ async def create_rule(data: RuleCreate, request: Request = None):
         with _conn() as conn:
             cur = conn.execute(
                 "INSERT INTO alert_rules (name, metric, op, threshold, options) VALUES (%s, %s, %s, %s, %s::jsonb) RETURNING id",
-                (data.name, data.metric, data.op, data.threshold, json.dumps(options, ensure_ascii=False)),
+                (data.name, metric_name, data.op, data.threshold, json.dumps(options, ensure_ascii=False)),
             )
             rid = cur.fetchone()["id"]
             conn.commit()

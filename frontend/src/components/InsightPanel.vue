@@ -85,8 +85,15 @@ function analyzeAlert(item) {
   if (analysisBusy.value) return
   const rule = rules.value.find(row => row.id === item.ruleId)
   const query = [
-    item.evidence ? `按${item.evidence.dimension || '部门'}汇总${item.evidence.metric}与记录数，分析以下阈值提醒；说明计算事实、需核对资料和处理建议，不生成图表或报告。`
-      : '请核查以下异常提醒，说明需要补充核对的资料和建议处理步骤。历史提醒未记录原始数据，不推测具体计算或原因。',
+    item.evidence && !item.evidence.metric_definition
+      ? `按${item.evidence.dimension || '部门'}汇总${item.evidence.metric}与记录数，分析以下阈值提醒；说明计算事实、需核对资料和处理建议，不生成图表或报告。`
+      : '',
+    !item.evidence
+      ? '请核查以下异常提醒，说明需要补充核对的资料和建议处理步骤。历史提醒未记录原始数据，不推测具体计算或原因。'
+      : '',
+    item.evidence?.metric_definition
+      ? `请解释已记录的观测结果，保留原口径与计算值，并列出核对资料和处理建议。观测值：${item.evidence.current} ${item.evidence.unit}；指标口径版本：${item.evidence.metric_definition.definition_version}；公式：${item.evidence.metric_definition.formula}`
+      : '',
     `提醒编号：${item.id}；状态：${item.statusLabel}`,
     `提醒内容：${item.message}`,
     item.analysis ? `已有分析：${item.analysis}` : '',
@@ -141,6 +148,46 @@ const dataFileOptions = computed(() => [
   label: `${file.filename} · ${file.version_id || '版本未记录'}`,
 }))])
 const selectedDataFile = computed(() => dataFiles.value.find(file => file.filename === ruleForm.value.dataFilename) || null)
+const metricDefinitions = ref([])
+const metricCatalogLoading = ref(false)
+const metricCatalogFailed = ref(false)
+let metricCatalogRequest = 0
+const applicableRuleMetrics = computed(() => metricDefinitions.value.filter(metric =>
+  metric.execution?.supported === true && metric.binding_sha256 && metric.source_scope?.some(scope =>
+    scope === selectedDataFile.value?.filename || scope === selectedDataFile.value?.dataset_id,
+  ),
+))
+const selectedRuleMetric = computed(() => applicableRuleMetrics.value.find(
+  metric => metric.provenance?.definition_id === ruleForm.value.metricDefinitionId,
+))
+const ruleMetricOptions = computed(() => [
+  { value: '', label: '按数据列合计' },
+  ...applicableRuleMetrics.value.map(metric => ({
+    value: metric.provenance.definition_id,
+    label: metric.metric_name + ' · 版本 ' + metric.definition_version,
+  })),
+])
+
+async function loadRuleMetricCatalog() {
+  const request = ++metricCatalogRequest
+  ruleForm.value.metricDefinitionId = ''
+  metricDefinitions.value = []
+  metricCatalogFailed.value = false
+  metricCatalogLoading.value = Boolean(ruleForm.value.dataFilename)
+  if (!metricCatalogLoading.value) return
+  try {
+    const response = await http.get('/semantics/metrics')
+    if (request !== metricCatalogRequest) return
+    if (!Array.isArray(response.data?.metrics)) throw new Error('指标目录响应不完整')
+    metricDefinitions.value = response.data.metrics
+  } catch {
+    if (request === metricCatalogRequest) metricCatalogFailed.value = true
+  } finally {
+    if (request === metricCatalogRequest) metricCatalogLoading.value = false
+  }
+}
+
+watch(() => ruleForm.value.dataFilename, loadRuleMetricCatalog)
 
 const pendingRuleId = ref('')
 const deletingRuleId = ref('')
@@ -329,6 +376,10 @@ async function addRule() {
   const verdict = validateRuleForm(ruleForm.value)
   ruleErrors.value = verdict.errors
   if (!verdict.ok) return
+  if (ruleForm.value.metricDefinitionId && !selectedRuleMetric.value) {
+    ruleErrors.value.metric = '请重新选择当前可用的指标口径。'
+    return
+  }
   if (ruleForm.value.versionPolicy === 'fixed' && (ruleVersionStale.value || !selectedDataFile.value || !selectedDataFile.value.version_id)) {
     ruleErrors.value = { ...ruleErrors.value, dataFilename: '请刷新并选择一个可见且已记录版本号的数据文件' }
     return
@@ -338,12 +389,21 @@ async function addRule() {
   try {
     await createRule({
       ...ruleForm.value,
+      expectedMetricSha256: selectedRuleMetric.value?.binding_sha256,
       ...(ruleForm.value.versionPolicy === 'fixed'
         ? { expectedVersionId: selectedDataFile.value.version_id }
         : {}),
     })
     ruleForm.value = emptyRuleForm()
   } catch (err) {
+    if (err?.response?.status === 409 && err.response.data?.detail === 'metric_definition_changed') {
+      ruleSaveFailure.value = {
+        title: '指标口径已变化',
+        description: '请重新选取口径，核对当前版本和公式后再新增规则。',
+      }
+      await loadRuleMetricCatalog()
+      return
+    }
     if (err?.response?.status === 409) {
       ruleVersionStale.value = true
       ruleSaveFailure.value = {
@@ -699,11 +759,14 @@ watch(() => route?.query, (query, previous) => {
                   <p>{{ item.evidence.filename }} · 版本 {{ item.evidence.version_id }}</p>
                   <p>版本策略：{{ item.evidence.versionPolicyText }}</p>
                   <p>{{ item.evidence.period }}；{{ item.evidence.filter }}；{{ item.evidence.unit }}</p>
+                  <p v-if="item.evidence.metric_definition">
+                    {{ item.evidence.metric_definition.metric_name }} · 口径版本 {{ item.evidence.metric_definition.definition_version }} · {{ item.evidence.metric_definition.formula }}
+                  </p>
                   <p>纳入 {{ item.evidence.rows }} 条，指标 {{ item.evidence.current }}，阈值 {{ item.evidence.threshold }}。</p>
                   <p v-for="part in item.evidence.contributions" :key="part.label">{{ part.label }}：{{ part.value }}（构成不等于原因）</p>
                   <AlertPeriodComparison v-if="item.evidence.comparison" :evidence="item.evidence" />
                   <template v-for="(observation, index) in item.observations" :key="index">
-                    <p>{{ observation.observed_at }} · {{ observation.version_id }} · {{ observation.current }} · {{ observation.breached ? '触发' : '恢复' }}</p>
+                    <p>{{ observation.observed_at }} · {{ observation.version_id }}<template v-if="observation.metric_definition"> · 口径版本 {{ observation.metric_definition.definition_version }}</template> · {{ observation.current }} · {{ observation.breached ? '触发' : '恢复' }}</p>
                     <details v-if="observation.comparison && index < item.observations.length - 1">
                       <summary>查看这次观察的两期明细</summary>
                       <AlertPeriodComparison :evidence="observation" />
@@ -906,6 +969,7 @@ watch(() => route?.query, (query, previous) => {
                 <strong>{{ item.name }}</strong>
                 <p class="rule-rule">{{ item.metricText }} {{ item.opLabel }} {{ item.thresholdText }}</p>
                 <p class="rule-version" data-testid="rule-version-policy">{{ item.versionPolicyText }}</p>
+                <p v-if="item.options.metric_reference" class="rule-version">指标口径版本 {{ item.options.metric_reference.definition_version }}</p>
                 <p v-if="item.options.compare_previous" class="rule-version">已开启上期比较</p>
               </div>
               <div class="record-meta">
@@ -993,7 +1057,20 @@ watch(() => route?.query, (query, previous) => {
               :error="ruleErrors.name"
               :disabled="!canManage || savingRule"
             />
+            <UiSelect
+              v-if="selectedDataFile && applicableRuleMetrics.length"
+              v-model="ruleForm.metricDefinitionId"
+              label="指标计算方式"
+              :options="ruleMetricOptions"
+              :error="ruleErrors.metric"
+              :disabled="!canManage || savingRule"
+              data-testid="rule-metric-definition"
+            />
+            <p v-if="metricCatalogLoading" class="rule-data-source__hint" role="status">正在读取指标口径…</p>
+            <p v-if="metricCatalogFailed" class="rule-data-source__hint" role="status">指标口径暂时无法读取。仍可按数据列配置告警。</p>
+            <p v-if="selectedRuleMetric" class="rule-data-source__hint">{{ selectedRuleMetric.formula }} · 单位 {{ selectedRuleMetric.unit }}</p>
             <UiField
+              v-if="!selectedRuleMetric"
               v-model="ruleForm.metric"
               label="指标列名"
               hint="写经营数据里的列名，后端按列取合计再比较"
