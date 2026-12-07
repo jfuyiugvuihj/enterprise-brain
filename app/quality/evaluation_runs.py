@@ -60,7 +60,7 @@ def conditions() -> dict:
 
 
 def collect_question(row, archived, model) -> dict:
-    from app.common.model_handler import ModelBudgetExhausted
+    from app.common.model_budget import ModelBudgetExhausted
 
     instructions = (
         "这是合成评测。只能依据给定资料或本组上一轮回答，无法核实时回答无法确认。"

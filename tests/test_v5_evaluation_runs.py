@@ -53,3 +53,17 @@ def test_comparison_exposes_scope_or_version_changes_without_a_score_delta():
     assert difference == {"comparable": False, "different": ["config"], "deltas": {}}
     previous["conditions"] = snapshot
     assert compare_runs(current, previous)["deltas"] == {"answer_correctness": 0.1}
+
+
+def test_collect_question_returns_answer_and_named_evidence():
+    from app.quality.evaluation_runs import collect_question
+
+    class LocalModel:
+        def chat(self, messages, *, stream):
+            assert stream is False
+            assert "合成评测" in messages[0]["content"]
+            return "住宿限额500元 [差旅制度]"
+
+    result = collect_question({"id": "doc-test", "question": "住宿限额是多少？"}, {}, LocalModel())
+    assert result["answer"] == "住宿限额500元 [差旅制度]"
+    assert result["evidence"][0]["source_name"] == "差旅制度"
