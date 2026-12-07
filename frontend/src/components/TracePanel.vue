@@ -96,6 +96,7 @@ const replayRows = computed(() => {
     (Array.isArray(replay.value[field]) ? replay.value[field] : []).map(row => ({
       kind, label: recorded(row[label]), at: recorded(row[time]), status: recorded(row.status),
       error: row.error_code ? recorded(row.error_code) : '',
+      config: field === 'retrieval_traces' ? row.result_summary?.retrieval_config : null,
     })),
   ).sort((a, b) => a.at.localeCompare(b.at))
 })
@@ -377,6 +378,7 @@ onUnmounted(() => {
         <ol v-else>
           <li v-for="(row, index) in replayRows" :key="index">
             {{ row.at }} · {{ row.kind }} · {{ row.label }} · {{ row.status }}
+            <span v-if="row.config"> · 配置修订 {{ row.config.revision }} · 候选宽度 {{ row.config.value }}</span>
             <span v-if="row.error"> · {{ row.error }}</span>
           </li>
         </ol>

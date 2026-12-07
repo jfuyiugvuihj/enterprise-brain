@@ -368,7 +368,11 @@ def project_retrieval(event: dict[str, Any], owner_id: str) -> Projection:
             "query_hash": str(payload.get("query_hash") or ""),
             "index_version_id": payload.get("index_version_id"),
             "filter_snapshot": _summary(payload.get("filters")),
-            "result_summary": {"hit_count": len(hits)},
+            "result_summary": {
+                "hit_count": len(hits),
+                **({"retrieval_config": payload["retrieval_config"]}
+                   if isinstance(payload.get("retrieval_config"), dict) else {}),
+            },
             "status": event["status"],
             "created_at": event["timestamp"],
         },

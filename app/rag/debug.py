@@ -5,6 +5,7 @@ from typing import Any
 
 from app.common.identity import Principal
 from app.rag.filters import resolve_document_retrieval_scope
+from app.rag.config_store import pin_retrieval_config
 from app.rag.retrieval_pipeline import RETRIEVAL_DEBUG_STAGES, RetrievalPipeline
 from app.trace.store import TraceStore
 
@@ -43,9 +44,10 @@ def run_retrieval_debug(
     stages: list[dict] = []
     token = RETRIEVAL_DEBUG_STAGES.set(stages)
     try:
-        documents, rewrites = pipeline.search_for_principal(
-            query, principal, top_k=max(top_k, compare_top_k or top_k),
-        )
+        with pin_retrieval_config() as active_config:
+            documents, rewrites = pipeline.search_for_principal(
+                query, principal, top_k=max(top_k, compare_top_k or top_k),
+            )
     finally:
         RETRIEVAL_DEBUG_STAGES.reset(token)
     duration_ms = round((perf_counter() - started) * 1000, 2)
@@ -53,6 +55,7 @@ def run_retrieval_debug(
     report = {
         "index_version_id": index_version_id,
         "strategy_version": strategy_version,
+        "retrieval_config": active_config,
         "permission_filter": permission_filter,
         # A report that shows the filter but not the rule that widened it is how an
         # administrator override disappears from a review of somebody's question.

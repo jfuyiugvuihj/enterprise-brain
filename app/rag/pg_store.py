@@ -765,6 +765,12 @@ def _read_row_dict(row):
     return dict(zip(names, row))
 
 
+def retrieval_config_snapshot() -> dict:
+    from app.rag.config_store import snapshot
+
+    return snapshot()
+
+
 def configured_hnsw_ef_search(environ=None) -> int:
     """The HNSW candidate width a PG read asks for: the operator's knob, else the pinned one.
 
@@ -784,6 +790,12 @@ def configured_hnsw_ef_search(environ=None) -> int:
     0.8.6 in the R59 sandbox answers `set_config('hnsw.ef_search', '0', TRUE)` with
     "0 is outside the valid range for parameter hnsw.ef_search (1 .. 1000)".
     """
+    if environ is None:
+        from app.rag.config_store import PINNED_CONFIG
+
+        pinned = PINNED_CONFIG.get()
+        if pinned is not None:
+            return pinned["value"]
     source = os.environ if environ is None else environ
     raw = str(source.get(ENV_HNSW_EF_SEARCH, "") or "").strip()
     if not raw:

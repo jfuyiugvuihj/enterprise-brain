@@ -1,6 +1,6 @@
 """Day 19: 登录 + 用户管理 API"""
 from fastapi import APIRouter, HTTPException, Request
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 from typing import Literal
 from app.common import audit as audit_log
 from app.common import auth
@@ -16,6 +16,54 @@ from app.memory.profile import (
 )
 
 router = APIRouter()
+
+
+class RetrievalConfigPublish(BaseModel):
+    expected_revision: int = Field(ge=0, strict=True)
+    value: int = Field(ge=1, le=1000, strict=True)
+
+
+class RetrievalConfigRollback(BaseModel):
+    expected_revision: int = Field(ge=0, strict=True)
+    target_revision: int = Field(ge=0, strict=True)
+
+
+@router.get("/admin/retrieval-config")
+def get_retrieval_config(request: Request):
+    from app.rag.config_store import ConfigUnavailable, read_config
+
+    authorize_request(request, ACTION_MANAGE_USERS, resource_name="retrieval_config")
+    try:
+        return read_config()
+    except ConfigUnavailable as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+
+
+def _change_retrieval_config(request: Request, **change):
+    from app.rag.config_store import ConfigConflict, ConfigRevisionMissing, ConfigUnavailable, change_config
+
+    authorize_request(request, ACTION_MANAGE_USERS, resource_name="retrieval_config")
+    principal = principal_from_request(request)
+    try:
+        return change_config(actor=principal.user_id, **change)
+    except ConfigConflict as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    except ConfigRevisionMissing as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except ConfigUnavailable as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+
+@router.post("/admin/retrieval-config/publish")
+def publish_retrieval_config(payload: RetrievalConfigPublish, request: Request):
+    return _change_retrieval_config(request, **payload.model_dump())
+
+
+@router.post("/admin/retrieval-config/rollback")
+def rollback_retrieval_config(payload: RetrievalConfigRollback, request: Request):
+    return _change_retrieval_config(request, **payload.model_dump())
 
 
 class LoginRequest(BaseModel):

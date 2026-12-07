@@ -8,7 +8,7 @@ import re
 import threading
 import urllib.request
 import hashlib
-from contextvars import ContextVar, Token
+from contextvars import ContextVar, Token, copy_context
 from dataclasses import dataclass
 from time import perf_counter
 import numpy as np
@@ -993,7 +993,7 @@ class RetrievalPipeline:
         with ThreadPoolExecutor(max_workers=len(queries)) as ex:
             futures = {}
             for q in queries:
-                futures[ex.submit(self.semantic.search, q, 8, where)] = ("sem", q)
+                futures[ex.submit(copy_context().run, self.semantic.search, q, 8, where)] = ("sem", q)
                 futures[ex.submit(self.bm25.search, q, 8, pred)] = ("bm25", q)
             for f in as_completed(futures):
                 kind, q = futures[f]
@@ -1098,33 +1098,35 @@ class RetrievalPipeline:
         """
         scope = resolve_document_retrieval_scope(principal)
         from app.rag.row_scope import spreadsheet_projector
+        from app.rag.config_store import pin_retrieval_config
         # tier 不传时由 search() 读环境变量决定：调用方一行不改也能整条链路分档。
         # owner_id 与 app/agents/orchestrator.py 的 _owner_id_from 同一个口径（principal.user_id），
         # 决定的是"读哪一份术语目录"，不是"能看哪些文档"：registry 只允许调用者自己的行加
         # system 的共享行，principal 为 None 时退回只读共享行。
         owner_id = str(getattr(principal, "user_id", "") or "").strip() or None
         started = perf_counter()
-        found = self.search(
-            query, top_k=top_k, where=scope.filters, pred=document_query_predicate(query, scope, document_names), tier=tier,
-            owner_id=owner_id, context_pack=context_pack,
-            # R695 判据① 的调用点：把「这一发检索属于哪一轮、属于谁」交给检索管线自己算。
-            config=retrieval_turn_config(principal),
-            project_hit=spreadsheet_projector(principal, scope),
-        )
-        duration_ms = round((perf_counter() - started) * 1000, 2)
-        record_retrieval_scope(principal, scope, hit_count=len(found[0]))
-        # R536：全仓唯一的产品道发射调用点（判据②由 tests/test_r536_single_emission_point.py 钉）。
-        # 函数自己判断这一发检索当时挂没挂问答身份：没挂就一个字都不写，所以挂在 RAG 调试面
-        # 那一腿上的在册发射器（app/rag/debug.py）不会因为这里多了一行而变成两行留痕。
-        record_retrieval_completed(
-            query=query,
-            hits=found[0],
-            scope=scope,
-            principal=principal,
-            top_k=top_k,
-            rewrites=found[1],
-            duration_ms=duration_ms,
-        )
+        with pin_retrieval_config():
+            found = self.search(
+                query, top_k=top_k, where=scope.filters, pred=document_query_predicate(query, scope, document_names), tier=tier,
+                owner_id=owner_id, context_pack=context_pack,
+                # R695 判据① 的调用点：把「这一发检索属于哪一轮、属于谁」交给检索管线自己算。
+                config=retrieval_turn_config(principal),
+                project_hit=spreadsheet_projector(principal, scope),
+            )
+            duration_ms = round((perf_counter() - started) * 1000, 2)
+            record_retrieval_scope(principal, scope, hit_count=len(found[0]))
+            # R536：全仓唯一的产品道发射调用点（判据②由 tests/test_r536_single_emission_point.py 钉）。
+            # 函数自己判断这一发检索当时挂没挂问答身份：没挂就一个字都不写，所以挂在 RAG 调试面
+            # 那一腿上的在册发射器（app/rag/debug.py）不会因为这里多了一行而变成两行留痕。
+            record_retrieval_completed(
+                query=query,
+                hits=found[0],
+                scope=scope,
+                principal=principal,
+                top_k=top_k,
+                rewrites=found[1],
+                duration_ms=duration_ms,
+            )
         return found
 
 
@@ -1358,6 +1360,10 @@ def record_retrieval_completed(
         "rewrite_count": len(rewrites or []),
         "duration_ms": duration_ms,
     }
+    from app.rag.config_store import PINNED_CONFIG
+
+    if (active_config := PINNED_CONFIG.get()) is not None:
+        payload["retrieval_config"] = active_config
     store = trace_store if trace_store is not None else _product_trace_store()
     try:
         return store.record_event(

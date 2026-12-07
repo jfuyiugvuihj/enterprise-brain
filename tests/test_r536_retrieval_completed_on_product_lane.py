@@ -245,8 +245,10 @@ def judge_projection(event, hits) -> list[str]:
         problems.append(f"行上的 status：{row['status']!r}")
     if row["created_at"] != event["timestamp"]:
         problems.append("created_at 不是事件的时间戳")
-    if row["result_summary"] != {"hit_count": len(hits)}:
+    if row["result_summary"].get("hit_count") != len(hits):
         problems.append(f"result_summary.hit_count：{row['result_summary']!r}")
+    if row["result_summary"].get("retrieval_config") != event["payload"].get("retrieval_config"):
+        problems.append("检索配置修订没有随运行记录保留")
     if not row["filter_snapshot"]:
         problems.append(f"filter_snapshot 不是那份谓词：{row['filter_snapshot']!r}")
     if row["index_version_id"] is not None:

@@ -31,6 +31,7 @@ export default { name: 'AdminPanel' }
 </script>
 
 <script setup>
+import RetrievalConfigPanel from './RetrievalConfigPanel.vue'
 import { computed, onMounted, onUnmounted, reactive, ref, watch } from 'vue'
 import {
   USER_COLUMNS,
@@ -275,6 +276,8 @@ function confirmDelete() {
         />
       </div>
     </header>
+
+    <RetrievalConfigPanel />
 
     <!--
       动作条：只在后端真的答了这枚 GET 的那两张脸上出现（ready / empty）。

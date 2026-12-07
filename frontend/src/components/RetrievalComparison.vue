@@ -57,6 +57,10 @@ async function compare() {
     <UiErrorState v-if="error" title="检索对照未完成" :description="error" dense />
     <div v-if="result" data-testid="retrieval-comparison-result">
       <p>调试运行 · 总耗时 {{ result.duration_ms }} 毫秒</p>
+      <p v-if="result.retrieval_config">
+        候选宽度 {{ result.retrieval_config.value }} · 配置修订 {{ result.retrieval_config.revision }}
+        <span v-if="result.retrieval_config.source === 'environment_fallback'"> · 配置记录暂不可读，使用部署值</span>
+      </p>
       <ul>
         <li v-for="stage in result.stages.filter(row => body.includes(row.name))" :key="stage.name">
           {{ stageName[stage.name] }} · {{ stage.candidate_count ?? '未记录' }} 条
