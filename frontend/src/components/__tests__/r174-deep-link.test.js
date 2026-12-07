@@ -364,6 +364,18 @@ describe('R174① · 面板自带的那张接线表（反证①：摘掉「向�
     expect(http.get).not.toHaveBeenCalled()
   })
 
+  it('从链接重开已有引用的本地会话时重新核验历史权限', async () => {
+    const cached = { ...turn(TURN, '旧回答'), sources: { rows: [{ filename: '制度.pdf' }] } }
+    resetStore([{ id: SESSION, messages: [cached] }])
+    http.get.mockResolvedValue({ data: { messages: [
+      { role: 'assistant', content: '当前不可见', request_id: TURN, answer_withheld: true },
+    ] } })
+    const result = await resolveDeepLinkWith(buildDeepDeps({ session: SESSION, request: TURN }))
+    expect(result).toMatchObject({ state: 'turn', from: 'backend' })
+    expect(localMessagesOf(SESSION)[0]).toMatchObject({ content: '当前不可见', answer_withheld: true })
+    expect(localMessagesOf(SESSION)[0].sources).toBeUndefined()
+  })
+
   it('后端今天没带轮号：说的是「对不上号」，不是「没有这一轮」，也不是「读不到」', async () => {
     http.get.mockResolvedValue({ data: { messages: [{ role: 'assistant', content: '一千二百万。' }] } })
     const result = await resolveDeepLinkWith(buildDeepDeps({ session: SESSION, request: TURN }))

@@ -28,6 +28,22 @@ describe('确认决定不提前冒充后端结果', () => {
     expect(messages.value[0].content).toBe('报告已生成')
     expect(messages.value[0].steps[0].status).toBe('completed')
   })
+  it('权限变化后以服务端历史替换旧回答和来源，包括非最后一轮', async () => {
+    messages.value = [
+      { role: 'assistant', content: '旧制度内容', sources: { rows: [{ filename: '制度.pdf' }] } },
+      { role: 'assistant', content: '可见结果' },
+    ]
+    http.get.mockResolvedValue({ data: { messages: [
+      { role: 'assistant', content: '当前不可见', answer_withheld: true, steps: [] },
+      { role: 'assistant', content: '可见结果' },
+    ] } })
+
+    expect(await reconcileAuthoritativeBody()).toBe(true)
+    expect(messages.value[0]).toMatchObject({ content: '当前不可见', answer_withheld: true })
+    expect(messages.value[0].sources).toBeUndefined()
+    expect(sessions.value[0].messages[0].sources).toBeUndefined()
+    expect(messages.value[1].content).toBe('可见结果')
+  })
   it('收到取消终态替换旧等待确认正文，未完成步骤显示取消', async () => {
     messages.value[0].content = '等待你确认，尚未产出回答内容。'
     const body = 'event: request.cancelled\ndata: {"type":"request.cancelled","event_type":"request.cancelled","status":"cancelled"}\n\n'

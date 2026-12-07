@@ -132,6 +132,12 @@ export function localMessagesOf(id) {
   return entry ? entry.messages || [] : null
 }
 
+export function hasCachedDocumentEvidence(id) {
+  const live = localMessagesOf(id)
+  const list = live?.length ? live : sessions.value.find(entry => String(entry.id) === id)?.messages
+  return list?.some(message => message.sources?.rows?.length || message.headline?.sources?.length) || false
+}
+
 export function restoreActive(id) {
   const entry = sessions.value.find(s => s.id === id)
   messages.value = entry
@@ -1135,7 +1141,15 @@ export async function reconcileAuthoritativeBody(turn = null) {
     console.warn("[AuthoritativeBody] 会话正文读不回，屏上留着流里那一份", read.outcome)
     return false
   }
-  const rows = (read.messages || []).filter(item => item && item.role === "assistant")
+  if (sessionId !== textOf(activeId.value) || (!turn && isStreaming())) return false
+  if (read.messages.some(message => message.answer_withheld)) {
+    // A withheld turn is an authoritative replacement, including its evidence.
+    messages.value = read.messages
+    restoreRestrictedTaskSelection()
+    syncActive()
+    return true
+  }
+  const rows = read.messages.filter(item => item && item.role === "assistant")
   if (!rows.length) return false
   const settled = rows[rows.length - 1]
   const body = String(settled.content || "")

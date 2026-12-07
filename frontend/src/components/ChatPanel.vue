@@ -16,6 +16,7 @@ import {
   adoptBackendSession,
   DEEP_LINK_ID_RE,
   localMessagesOf,
+  hasCachedDocumentEvidence,
   readBackendSession,
   SESSION_READ,
 } from '../lib/sessions'
@@ -221,7 +222,7 @@ export function revealDeepTurnIn(container, index) {
 export function buildDeepDeps(query) {
   return {
     query,
-    localMessages: localMessagesOf,
+    localMessages: id => hasCachedDocumentEvidence(id) ? null : localMessagesOf(id),
     readSession: readBackendSession,
     adopt: adoptBackendSession,
     switchTo: switchSession,
@@ -465,7 +466,7 @@ const deepBadge = computed(() => {
   const state = deepLink.value
   if (!state || state.state !== 'turn') return ''
   return state.from === 'backend'
-    ? '就是这一轮 · 正文由后端读回（这台浏览器原先没有这一条会话）'
+    ? '就是这一轮 · 正文由后端读回'
     : '就是这一轮 · 由链接定位'
 })
 
@@ -607,7 +608,7 @@ async function pullServerSessions() {
  * 而后端明明有。落哪一格就说哪一格的话（与上面那份分类同一出口）。
  */
 async function openSession(id) {
-  if (sessionBodyMissing(id)) {
+  if (sessionBodyMissing(id) || hasCachedDocumentEvidence(id)) {
     const read = await pullBackendMessages(id)
     if (read.outcome !== SESSION_READ.found) {
       sessionBodyFault.value = { id: String(id ?? ''), ...outcomeFace('这条会话的正文', read.outcome, read.error) }
@@ -1202,7 +1203,10 @@ onMounted(() => {
   }
   if (!activeId.value) activeId.value = genId()
   // 只在 store 里还没有这份会话时回填，避免把正在写入的流替换掉。
-  if (!messages.value.length && !linked) restoreActive(activeId.value)
+  if (!messages.value.length && !linked) {
+    if (hasCachedDocumentEvidence(activeId.value)) openSession(activeId.value)
+    else restoreActive(activeId.value)
+  }
   ensureSession()
   restoreScroll()
   // 浏览器里才补这一刀：本地那一腿 setup 期已经走完，这里只补「本机没有 → 问后端」那一枪，
@@ -2006,6 +2010,7 @@ async function requestContextReport() {
 }
 
 function sourceFaceOf(msg, index) {
+  if (msg.answer_withheld) return null
   const face = sourcesFace(readTurn(sourceReads, msg, index) || msg.sources,
     { answerFailed: msg.terminalState === 'failed' })
   const filename = readTurn(serverDataReads, msg, index) || msg.serverDataFilename
@@ -2024,6 +2029,7 @@ function sourceFaceOf(msg, index) {
  * unfilled 承担，这里不替它说话。消息对象上那一份只负责随会话落盘与历史复原。
  */
 function headlineOf(msg, index) {
+  if (msg.answer_withheld) return null
   return readTurn(headlineReads, msg, index) || msg.headline || null
 }
 
