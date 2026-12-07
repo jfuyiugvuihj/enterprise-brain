@@ -28,7 +28,10 @@ def test_manager_prompt_and_source_content_exclude_foreign_and_secret_rows(sheet
 
 def test_admin_retains_full_scope(sheet):
     hit = {"source": "费用.csv", "content": sheet.text}
-    assert project_spreadsheet_hit(hit, sheet, principal("admin")) == hit
+    projected = project_spreadsheet_hit(hit, sheet, principal("admin"))
+    assert projected == {**hit, "locator": {
+        "sheet": "CSV", "row": 2, "row_end": 6, "column_start": 1, "column_end": 3,
+    }}
 
 
 def test_stale_or_unrecognizable_fragment_is_not_emitted(sheet):
