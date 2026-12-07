@@ -74,6 +74,7 @@ class ApprovalRequest(BaseModel):
     standard_source: str = STANDARD_SOURCE_EXPLICIT
     expense_date: date | None = None
     materials: list[ExpenseMaterial] | None = None
+    retain_result: bool = False
 
 
 class RelationRequest(BaseModel):
@@ -178,6 +179,7 @@ async def approval_precheck(data: ApprovalRequest, request: Request):
     evidence = data.evidence
     standard_evidence: list[str] = []
     policy_date_status = "not_checked"
+    resolved = {}
     if requested_source == STANDARD_SOURCE_AUTO:
         # Retrieved or nothing: both the figure and its provenance are overwritten from
         # the search result below, unconditionally, so a knowledge base that states no
@@ -185,6 +187,8 @@ async def approval_precheck(data: ApprovalRequest, request: Request):
         # be in the request.
         try:
             date_options = {"expense_date": data.expense_date} if data.expense_date is not None else {}
+            if data.retain_result:
+                date_options["include_details"] = True
             resolved = await run_in_threadpool(
                 resolve_standard_from_knowledge_base, data.expense_type, principal, **date_options
             )
@@ -225,7 +229,66 @@ async def approval_precheck(data: ApprovalRequest, request: Request):
         payload["policy_date_status"] = policy_date_status
     if data.materials is not None:
         payload["missing_materials"] = [item for item in _EXPENSE_MATERIALS if item not in data.materials]
+    if data.retain_result:
+        from app.approval.precheck_history import PrecheckHistoryUnavailable, save_receipt
+
+        payload["policy_documents"] = resolved.get("policy_documents") or []
+        payload["policy_reference_complete"] = resolved.get("policy_reference_complete", not standard_evidence)
+        payload["policy_deadline"] = resolved.get("policy_deadline")
+        try:
+            snapshot = {**payload, "evidence": payload["standard_evidence"]}
+            receipt = await run_in_threadpool(save_receipt, principal.user_id, department, snapshot)
+            payload.update(receipt, history_status="saved")
+        except PrecheckHistoryUnavailable:
+            payload["history_status"] = "unavailable"
     return payload
+
+
+@router.get("/approval/prechecks")
+def expense_prechecks(request: Request):
+    from app.approval.precheck_history import PrecheckHistoryUnavailable, list_receipts
+
+    principal = _authorized(request, ACTION_VIEW, "approval_precheck")
+    department = verify_department_self_report(
+        principal, "", action=ACTION_VIEW, resource_name="approval_precheck"
+    )
+    try:
+        return {"receipts": list_receipts(principal.user_id, department)}
+    except PrecheckHistoryUnavailable as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+
+
+@router.get("/approval/prechecks/{receipt_id}")
+def expense_precheck_receipt(receipt_id: str, request: Request):
+    from app.api.v1.chat import _document_version_for_read
+    from app.approval.precheck_history import PrecheckHistoryUnavailable, read_receipt
+
+    principal = _authorized(request, ACTION_VIEW, "approval_precheck")
+    department = verify_department_self_report(
+        principal, "", action=ACTION_VIEW, resource_name="approval_precheck"
+    )
+    try:
+        receipt = read_receipt(receipt_id, principal.user_id, department)
+    except PrecheckHistoryUnavailable as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+    if receipt is None:
+        raise HTTPException(status_code=404, detail="resource_not_found")
+    result = receipt["payload"]
+    references = result["policy_documents"]
+    withheld = bool(result.get("standard_evidence") and not result.get("policy_reference_complete", False))
+    try:
+        for source in references:
+            _document_version_for_read(request, source["filename"], ACTION_VIEW, "", source["version"])
+    except HTTPException as exc:
+        if exc.status_code not in (403, 404):
+            raise
+        withheld = True
+    if withheld:
+        result = {**result, "standard": None, "excess_amount": None, "excess_ratio": None,
+                  "standard_evidence": [], "evidence": [], "policy_documents": [], "policy_deadline": None,
+                  "status": "当前无法核对原制度", "risk_level": "unknown",
+                  "recommendation": "请按当前权限重新自查后核对适用制度。", "policy_withheld": True}
+    return {**result, "receipt_id": receipt["receipt_id"], "created_at": receipt["created_at"]}
 
 
 @router.post("/knowledge-graph/relations")

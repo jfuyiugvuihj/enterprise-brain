@@ -62,6 +62,44 @@ const expenseMaterials = {
 }
 const form = ref({ ...demoForm, department: ownDepartment(), expense_date: '', materials: [] })
 const result = ref(null)
+const previousChecks = ref([])
+const historyError = ref('')
+const historyBusy = ref(false)
+const showingHistory = ref(false)
+
+async function readPrechecks(event) {
+  if (!event.target.open || historyBusy.value) return
+  historyBusy.value = true
+  historyError.value = ''
+  try {
+    const { data } = await api.get('/approval/prechecks')
+    if (!Array.isArray(data?.receipts)) throw new Error('自查记录返回不完整')
+    previousChecks.value = data.receipts
+  } catch (err) {
+    previousChecks.value = []
+    historyError.value = errorDetail(err, '自查记录读取失败')
+  } finally {
+    historyBusy.value = false
+  }
+}
+
+async function showPrecheck(id) {
+  if (loading.value || historyBusy.value) return
+  historyBusy.value = true
+  historyError.value = ''
+  try {
+    const { data } = await api.get('/approval/prechecks/' + encodeURIComponent(id))
+    result.value = data
+    showingHistory.value = true
+    error.value = ''
+    failed.value = false
+    readingAt.value = ''
+  } catch (err) {
+    historyError.value = errorDetail(err, '这条自查记录无法读取')
+  } finally {
+    historyBusy.value = false
+  }
+}
 const loading = ref(false)
 const error = ref('')
 // 面板 onMounted 自己发那一发预审（R247 之后是「一次页面会话里最多真发一次」，见上面那枚缓存）。
@@ -154,6 +192,7 @@ function applyReusedReading(hit) {
 async function submitCheck(force = false) {
   const payload = { ...form.value, expense_date: form.value.expense_date || null,
     materials: [...form.value.materials].sort(), standard_source: STANDARD_SOURCE_AUTO }
+  showingHistory.value = false
   const signature = JSON.stringify(payload)
   if (force !== true) {
     const hit = memoBucket()?.get(signature)
@@ -173,10 +212,16 @@ async function submitCheck(force = false) {
   readingAt.value = ''
   reusedReading.value = false
   try {
-    const response = await api.post('/approval/precheck', payload)
+    const response = await api.post('/approval/precheck', force === true ? { ...payload, retain_result: true } : payload)
     result.value = response.data
+    if (response.data?.receipt_id) {
+      previousChecks.value = [{
+        receipt_id: response.data.receipt_id, expense_type: response.data.expense_type,
+        amount: response.data.amount, currency: response.data.currency, created_at: response.data.created_at,
+      }, ...previousChecks.value]
+    }
     const fetchedAt = Date.now()
-    memoBucket()?.set(signature, { result: response.data, fetchedAt })
+    if (force !== true) memoBucket()?.set(signature, { result: response.data, fetchedAt })
     readingAt.value = clockOf(fetchedAt)
   } catch (err) {
     // 判据⑤：句子一律出自字典，这一屏不再自己编一句「当前账号没有做预审的权限」——
@@ -280,7 +325,7 @@ watch(() => props.mode, mode => { if (mode === 'selfcheck') submitCheck() })
         <div v-else class="result-card">
           <div class="result-top">
             <strong>{{ result.status }}</strong>
-            <span class="badge">演示</span>
+            <span class="badge">{{ showingHistory ? '历史自查' : '自查结果' }}</span>
           </div>
           <p v-if="readingLine" class="reading-age" data-testid="approval-reading-age">{{ readingLine }}</p>
           <div class="result-grid">
@@ -303,8 +348,33 @@ watch(() => props.mode, mode => { if (mode === 'selfcheck') submitCheck() })
               ? '按勾选仍需补齐：' + result.missing_materials.map(key => expenseMaterials[key]).join('、')
               : '已勾选全部自查材料，内容仍需核对。' }}
           </p>
+          <ul v-if="result.policy_documents?.length" data-testid="precheck-policy-versions">
+            <li v-for="source in result.policy_documents" :key="source.filename + ':' + source.version">
+              <a :href="'/docs?document=' + encodeURIComponent(source.filename) + '&version=' + source.version">
+                {{ source.filename }} · 版本 {{ source.version }}
+              </a>
+            </li>
+          </ul>
+          <p v-if="result.policy_deadline" class="policy-deadline" data-testid="precheck-deadline">{{ result.policy_deadline.replace(/^>\s*/gm, '') }}</p>
+          <p v-if="result.history_status === 'saved'" role="status">已保存到历史自查。</p>
+          <p v-if="result.history_status === 'unavailable'" role="status">本次结果未能保存到历史。</p>
           <p class="recommendation">{{ result.recommendation }}</p>
         </div>
+        <details class="precheck-history" data-testid="precheck-history" @toggle="readPrechecks">
+          <summary>历史自查</summary>
+          <p v-if="historyBusy" role="status">正在读取自查记录…</p>
+          <p v-else-if="historyError" role="status">{{ historyError }}</p>
+          <p v-else-if="!previousChecks.length">没有已保存的自查记录。</p>
+          <ul v-if="previousChecks.length">
+            <li v-for="row in previousChecks" :key="row.receipt_id">
+              <UiButton
+                variant="ghost" :disabled="historyBusy"
+                :label="row.expense_type + ' · ' + row.amount + ' ' + row.currency + ' · ' + (row.created_at || '').slice(0, 10)"
+                @click="showPrecheck(row.receipt_id)"
+              />
+            </li>
+          </ul>
+        </details>
       </section>
     </div>
     </template>
@@ -312,6 +382,14 @@ watch(() => props.mode, mode => { if (mode === 'selfcheck') submitCheck() })
 </template>
 
 <style scoped>
+
+.policy-deadline {
+  white-space: pre-line;
+}
+
+.precheck-history {
+  margin-block: var(--s-3);
+}
 
 .scope-note {
   display: grid;

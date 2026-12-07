@@ -28,5 +28,6 @@
   "0027_indexed_pdf_source_pages.sql": "dd2c240aaa5e3328c9e988b89662dfd29866416ddb5cb70b216bca8f2284b9e4",
   "0028_indexed_text_source_locations.sql": "7809322192d6b6e167dfa557e8e790bfefdd5988c9e885a719c651dd57c5647c",
   "0029_retrieval_config_revisions.sql": "e025b1059bd0caeeb63e7c4660da12086f35143e781910155a2b929ae5340453",
-  "0030_evaluation_runs.sql": "48271b5ba52520e97153277fba94fc00f3795c1d0fb07d39e7e90d0842fab7f5"
+  "0030_evaluation_runs.sql": "48271b5ba52520e97153277fba94fc00f3795c1d0fb07d39e7e90d0842fab7f5",
+  "0031_expense_precheck_receipts.sql": "59c03f061f76e9e65c7e9a5d7f85977c855b8610a7a1985159e9adb5000adb7c"
 }

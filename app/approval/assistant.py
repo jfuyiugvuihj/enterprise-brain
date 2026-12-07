@@ -265,6 +265,7 @@ def resolve_standard_from_knowledge_base(
     search=None,
     top_k: int = 3,
     expense_date: date | None = None,
+    include_details: bool = False,
 ) -> dict:
     """Read the binding standard out of the knowledge base instead of out of the request.
 
@@ -285,6 +286,8 @@ def resolve_standard_from_knowledge_base(
     query = f"{expense} {_STANDARD_QUERY_SUFFIX}"
     hits = reader(query, principal, top_k=top_k if expense_date is None else max(top_k, 12)) or []
     rows = [hit if isinstance(hit, dict) else {"content": str(hit)} for hit in hits]
+    if include_details:
+        rows = _precheck_policy_versions(rows, principal, expand_history=expense_date is not None)
     date_status = None
     if expense_date is not None:
         from app.agents.policy_deadlines import policy_occurrence_windows
@@ -307,6 +310,8 @@ def resolve_standard_from_knowledge_base(
 
     candidates: set[Decimal] = set()
     evidence: list[str] = []
+    references: list[dict] = []
+    all_versioned = True
     for row in rows:
         amounts = _standard_amounts(str(row.get("content") or ""), terms)
         if not amounts:
@@ -317,11 +322,83 @@ def resolve_standard_from_knowledge_base(
         entry = f"{source} chunk={chunk}" if chunk else source
         if entry not in evidence:
             evidence.append(entry)
+        if include_details:
+            if row.get("document_version_id") and source != "unknown":
+                item = {"filename": source, "version": int(row["document_version_id"])}
+                if item not in references:
+                    references.append(item)
+            else:
+                all_versioned = False
 
+    details = {}
+    if include_details:
+        from app.agents.policy_deadlines import expense_deadline_answer
+
+        details["policy_documents"] = references
+        details["policy_reference_complete"] = all_versioned
+        if expense_date is not None:
+            applicable = [
+                {"source_name": row["source"], "version_id": str(row["document_version_id"]), "excerpt": row["content"]}
+                for row in rows if row.get("document_version_id") and row.get("source")
+            ]
+            details["policy_deadline"] = expense_deadline_answer(expense_date, applicable)
     return {
         # Conflicting passage values require applicability details, not a minimum.
         "standard": next(iter(candidates)) if len(candidates) == 1 else None,
         "evidence": evidence,
         "matched_expense_type": match_expense_type(expense_type),
         **({"policy_date_status": date_status} if date_status else {}),
+        **details,
     }
+
+
+def _precheck_policy_versions(rows, principal, *, expand_history):
+    from pathlib import Path
+
+    from app.documents.catalog import list_document_versions
+    from app.rag.filters import resolve_document_retrieval_scope
+    from app.rag.indexing import default_metadata_path, read_index_metadata
+    from app.rag.loader import load_document
+
+    try:
+        indexed_versions, _ = read_index_metadata(default_metadata_path())
+    except (OSError, ValueError, TypeError):
+        indexed_versions = ()
+    by_index = {version.index_version_id: version.source_version_id for version in indexed_versions}
+    scope = resolve_document_retrieval_scope(principal)
+    names = list(dict.fromkeys(row.get("source") for row in rows if row.get("source")))
+    historical = []
+    expanded = set()
+    if expand_history:
+        root = Path(os.getenv("DOCUMENTS_DIR", "./documents")).resolve()
+        for name in names[:3]:
+            suffix = Path(name).suffix.lower()
+            if suffix not in {".txt", ".md"}:
+                continue
+            for version in list_document_versions(name, limit=20):
+                path = Path(version.get("storage_path") or "").resolve()
+                if (not scope.allows(version) or version.get("parse_status") != "ready"
+                        or path.suffix.lower() != suffix or not path.is_relative_to(root)):
+                    continue
+                try:
+                    if path.stat().st_size > 128 * 1024:
+                        continue
+                    content = load_document(str(path))
+                except (OSError, ValueError):
+                    continue
+                historical.append({"source": name, "document_version_id": str(version["version"]), "content": content})
+                expanded.add(name)
+    for row in rows:
+        name = row.get("source")
+        if name in expanded:
+            continue
+        known = str(row.get("document_version_id") or "")
+        coordinate = str(by_index.get(row.get("index_version_id"), ""))
+        if known.isdecimal() and int(known) > 0:
+            version_id = known
+        elif name and coordinate.startswith(name + "|v") and coordinate[len(name) + 2:].isdecimal():
+            version_id = coordinate[len(name) + 2:]
+        else:
+            version_id = ""
+        historical.append({**row, "document_version_id": version_id})
+    return historical
