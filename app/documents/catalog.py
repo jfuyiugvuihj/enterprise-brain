@@ -188,6 +188,58 @@ _SIDECAR_FIELDS = (
 _SIDECAR_FIELDS = _SIDECAR_FIELDS + ("index_status", "index_reason")
 
 
+def _pdf_extraction_summary(receipt: dict | None) -> dict | None:
+    """Keep counts and page numbers without storing parser diagnostics or paths."""
+    if not isinstance(receipt, dict):
+        return None
+    from app.rag.loader import (
+        PAGE_SOURCE_BLANK, PAGE_SOURCE_OCR, PAGE_SOURCE_OCR_DEGRADED,
+        PAGE_SOURCE_OCR_EMPTY, PAGE_SOURCE_TEXT_LAYER,
+    )
+
+    page_count = receipt.get("page_count")
+    counts = receipt.get("source_counts")
+    if type(page_count) is not int or page_count < 1 or not isinstance(counts, dict):
+        return None
+    counts = {
+        source: counts[source]
+        for source in (PAGE_SOURCE_TEXT_LAYER, PAGE_SOURCE_OCR, PAGE_SOURCE_OCR_EMPTY,
+                       PAGE_SOURCE_OCR_DEGRADED, PAGE_SOURCE_BLANK)
+        if type(counts.get(source)) is int and 0 <= counts[source] <= page_count
+    }
+    if sum(counts.values()) != page_count:
+        return None
+    summary = {"page_count": page_count, "source_counts": counts}
+    scanned_pages = receipt.get("scanned_pages")
+    if type(scanned_pages) is int and 0 <= scanned_pages <= page_count:
+        summary["scanned_pages"] = scanned_pages
+    for key in ("scanned_page_numbers", "ocr_degraded_page_numbers", "ocr_empty_page_numbers"):
+        pages = receipt.get(key)
+        if isinstance(pages, list):
+            summary[key] = sorted({n for n in pages if type(n) is int and 1 <= n <= page_count})
+    for key in ("ocr_attempted", "ocr_available"):
+        if isinstance(receipt.get(key), bool):
+            summary[key] = receipt[key]
+    return summary
+
+
+def recorded_pdf_extraction(version: dict) -> dict | None:
+    """Load the upload's recorded PDF readout for an already authorized version."""
+    storage_path = version.get("storage_path")
+    path = _sidecar_path(storage_path)
+    filename = version.get("filename")
+    number = _version_number(version)
+    if path is None or not filename or number < 1:
+        return None
+    record = _read_sidecar(path).get(_sidecar_key(filename, number), {})
+    recorded_path = record.get("recorded_path")
+    if not isinstance(recorded_path, str) or not recorded_path:
+        return None
+    if os.path.normcase(os.path.abspath(recorded_path)) != os.path.normcase(os.path.abspath(storage_path)):
+        return None
+    return _pdf_extraction_summary(record.get("pdf_extraction"))
+
+
 def _record_local_version(metadata: dict) -> None:
     """Mirror one version row into the JSON sidecar that sits beside the file."""
     path = _sidecar_path(metadata.get("storage_path"))
@@ -195,9 +247,12 @@ def _record_local_version(metadata: dict) -> None:
         return
     try:
         records = _read_sidecar(path)
-        records[_sidecar_key(str(metadata["filename"]), int(metadata["version"]))] = {
+        entry = {
             key: metadata.get(key) for key in _SIDECAR_FIELDS
         } | {"recorded_path": str(metadata.get("storage_path") or "")}
+        if metadata.get("pdf_extraction") is not None:
+            entry["pdf_extraction"] = metadata["pdf_extraction"]
+        records[_sidecar_key(str(metadata["filename"]), int(metadata["version"]))] = entry
         _write_sidecar(path, records)
         # External files keep their bytes in DATA_DIR; the document directory
         # keeps a metadata pointer so the offline listing can still find them.
@@ -657,12 +712,13 @@ def _version_metadata(
     visibility: str = "private",
     index_status: str = INDEX_STATUS_UNKNOWN,
     index_reason: str = "",
+    pdf_extraction: dict | None = None,
 ) -> dict:
     """Build the one shape both persistence paths share."""
     version = version or peek_next_document_version(filename)
     owner = _resolve_owner_id(principal, owner_id)
     status = _normalise_index_status(index_status)
-    return {
+    metadata = {
         "filename": filename,
         "version": version,
         "classification": int(classification),
@@ -676,6 +732,10 @@ def _version_metadata(
         "index_status": status,
         "index_reason": index_reason if status == INDEX_STATUS_EXCLUDED else "",
     }
+    readout = _pdf_extraction_summary(pdf_extraction)
+    if readout is not None:
+        metadata["pdf_extraction"] = readout
+    return metadata
 
 
 def record_local_document_version(
@@ -692,6 +752,7 @@ def record_local_document_version(
     visibility: str = "private",
     index_status: str = INDEX_STATUS_UNKNOWN,
     index_reason: str = "",
+    pdf_extraction: dict | None = None,
 ) -> dict:
     """Record one version through the local JSON path only.
 
@@ -712,6 +773,7 @@ def record_local_document_version(
         visibility=visibility,
         index_status=index_status,
         index_reason=index_reason,
+        pdf_extraction=pdf_extraction,
     )
     _record_local_version(metadata)
     return metadata
@@ -731,6 +793,7 @@ def record_document_version(
     visibility: str = "private",
     index_status: str = INDEX_STATUS_UNKNOWN,
     index_reason: str = "",
+    pdf_extraction: dict | None = None,
     connection=None,
 ) -> dict:
     """Register one stored version on both persistence paths, owner included.
@@ -761,6 +824,7 @@ def record_document_version(
         visibility=visibility,
         index_status=index_status,
         index_reason=index_reason,
+        pdf_extraction=pdf_extraction,
     )
 
     # 生产而库没起：整发拒，连本地镜像都不写——只落在 sidecar 上的「已登记」缺一本真账。

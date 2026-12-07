@@ -1741,6 +1741,7 @@ const preview = reactive({
   text: '',
   blobUrl: '',
   version: '',
+  pageNumber: null,
   weeklySession: '',
   error: '',
   loading: false,
@@ -2530,7 +2531,7 @@ async function checkCacheStaleness(key, msg) {
   cacheChecks.value = storeBag(cacheChecks, key, stale)
 }
 
-/** 出处卡片上的「看原文」：复用既有预览弹窗组件（只 import，不改它一行）。 */
+/** 出处卡片与历史记录共用原文预览。 */
 let sourcePreviewRequest = 0
 
 async function openSourcePreview(row) {
@@ -2545,6 +2546,7 @@ async function openSourcePreview(row) {
   preview.filename = filename
   preview.version = /^\d+$/.test(row?.versionId || '') ? String(row.versionId) : ''
   preview.weeklySession = row.weeklySession || ''
+  preview.pageNumber = preview.version && !preview.weeklySession ? row.pageNumber ?? null : null
   preview.kind = 'text'
   preview.text = ''
   preview.error = ''
@@ -3193,10 +3195,11 @@ function renderMd(raw) {
         </p>
       </div>
     </div>
-    <!-- 「看原文」复用的预览弹窗：只 import 既有组件，本单不改它一行（R151 的写域）。 -->
     <DocumentPreviewModal
       :open="preview.open"
       :filename="preview.filename"
+      :document-version="preview.error ? null : preview.version || null"
+      :page-number="preview.pageNumber"
       :kind="preview.kind"
       :text="preview.text"
       :blob-url="preview.blobUrl"

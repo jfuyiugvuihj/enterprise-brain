@@ -18,6 +18,7 @@ import { formatDayStamp } from './provenance.js'
 import {
   EVENT_CLAIMS,
   LEGACY_EVENTS,
+  backendSessionMessages,
   consumeSseStream,
   createStreamReducer,
   createStreamState,
@@ -204,6 +205,29 @@ describe('B · 出处帧读成事实（lib/sessions.js 只做搬运）', () => {
     expect(msg.sources.hiddenCount).toBe(3)
     expect(msg.sources.scopeReasonCode).toBe('department_scope')
     expect(state.unknownEvents).toEqual([])
+  })
+
+  it('keeps a cited PDF page and version in both a live frame and reopened history', () => {
+    const row = { ...SOURCE_ROWS[0], locator: { page: 3 } }
+    const msg = { role: 'assistant', content: '' }
+    const reduce = createStreamReducer(msg, createStreamState())
+    reduce(parseSseFrame(canonicalFrame('sources', { sources: [row] }, 3)))
+    const history = backendSessionMessages({ messages: [{ role: 'assistant', sources: [row] }] })
+    expect(msg.sources.rows[0]).toMatchObject({ pageNumber: 3, versionId: '7' })
+    expect(history.messages[0].sources.rows[0]).toMatchObject({ pageNumber: 3, versionId: '7' })
+  })
+
+  it.each([undefined, { page: 0 }, { page: 1.5 }, { page: '3' }])(
+    'leaves an unverified location at document level (%j)',
+    locator => {
+      const result = sourcesFromEnvelope({ sources: [{ ...SOURCE_ROWS[0], locator }] })
+      expect(result.rows[0]).not.toHaveProperty('pageNumber')
+    },
+  )
+
+  it('does not use a page locator without a recorded version', () => {
+    const row = { ...SOURCE_ROWS[0], locator: { page: 3 }, document_version_id: null }
+    expect(sourcesFromEnvelope({ sources: [row] }).rows[0]).not.toHaveProperty('pageNumber')
   })
 
   it('迟到的 sources 被 sequence 闸门吃掉，不覆盖新一轮的出处', () => {

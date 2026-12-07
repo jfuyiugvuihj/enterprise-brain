@@ -1,6 +1,10 @@
 from pathlib import Path
 
-from app.rag.loader import load_document
+from app.documents.catalog import recorded_pdf_extraction
+from app.rag.loader import (
+    PAGE_SOURCE_OCR, PAGE_SOURCE_OCR_DEGRADED, PAGE_SOURCE_OCR_EMPTY,
+    PAGE_SOURCE_TEXT_LAYER, load_document,
+)
 
 
 # R306: `.xlsx` / `.csv` preview as text too -- load_document() hands back the anchored
@@ -16,11 +20,26 @@ PDF_EXTENSIONS = {".pdf"}
 MAX_PREVIEW_CHARS = 200_000
 
 
+def _pdf_parse_quality(version: dict | None) -> dict:
+    row = version or {}
+    readout = recorded_pdf_extraction(row) if row else None
+    status = "failed" if row.get("parse_status") == "failed" else "unknown"
+    if readout is not None:
+        counts = readout["source_counts"]
+        readable = counts.get(PAGE_SOURCE_TEXT_LAYER, 0) + counts.get(PAGE_SOURCE_OCR, 0)
+        unreadable = counts.get(PAGE_SOURCE_OCR_DEGRADED, 0) + counts.get(PAGE_SOURCE_OCR_EMPTY, 0)
+        if not readable:
+            status = "unreadable"
+        else:
+            status = "partial" if unreadable else "readable"
+    return {"status": status, "version": row.get("version"), "pdf_extraction": readout}
+
+
 def build_document_preview(
     file_path: str,
     filename: str | None = None,
     max_chars: int = MAX_PREVIEW_CHARS,
-    *, principal=None,
+    *, principal=None, version: dict | None = None,
 ) -> dict:
     """Return browser-friendly metadata for a document preview."""
     path = Path(file_path)
@@ -66,6 +85,7 @@ def build_document_preview(
             "filename": display_name,
             "kind": "pdf",
             "text": "",
+            "parse_quality": _pdf_parse_quality(version),
         }
 
     if extension in TEXT_EXTENSIONS:

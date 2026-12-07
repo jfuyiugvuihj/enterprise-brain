@@ -1,16 +1,21 @@
 <script setup>
-import { nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import * as pdfjs from 'pdfjs-dist/legacy/build/pdf.mjs'
 import workerUrl from 'pdfjs-dist/legacy/build/pdf.worker.min.mjs?url'
 
 pdfjs.GlobalWorkerOptions.workerSrc = workerUrl
 
-const props = defineProps({ src: { type: String, required: true } })
+const props = defineProps({
+  src: { type: String, required: true },
+  initialPage: { type: Number, default: null },
+})
 const root = ref(null)
 const pages = ref([])
 const error = ref('')
 const loading = ref(true)
 const zoom = ref(1)
+const hasInitialPage = computed(() => Number.isSafeInteger(props.initialPage) && props.initialPage > 0)
+const initialPageAvailable = computed(() => hasInitialPage.value && props.initialPage <= pages.value.length)
 let documentHandle = null
 let observer = null
 let loadGeneration = 0
@@ -68,11 +73,23 @@ function fitWidth() {
   drawSafely()
 }
 
+function scrollToInitialPage() {
+  const scrollport = root.value
+  if (!scrollport || !initialPageAvailable.value) return
+  const canvas = scrollport.querySelector(`[data-pdf-page="${props.initialPage}"]`)
+  if (!canvas) return
+  scrollport.scrollTop += canvas.getBoundingClientRect().top
+    - scrollport.getBoundingClientRect().top - scrollport.clientTop
+}
+
 async function load() {
   const current = ++loadGeneration
   renderGeneration += 1
   zoom.value = 1
-  if (root.value) root.value.scrollLeft = 0
+  if (root.value) {
+    root.value.scrollLeft = 0
+    root.value.scrollTop = 0
+  }
   pages.value = []
   loading.value = true
   error.value = ''
@@ -90,7 +107,10 @@ async function load() {
     pages.value = Array.from({ length: handle.numPages }, (_, index) => index + 1)
     await nextTick()
     await draw()
-    if (current === loadGeneration) loading.value = false
+    if (current !== loadGeneration) return
+    loading.value = false
+    await nextTick()
+    if (current === loadGeneration) scrollToInitialPage()
   } catch (cause) {
     if (current === loadGeneration) {
       error.value = cause?.message || 'PDF 无法预览，请尝试下载。'
@@ -123,6 +143,9 @@ onBeforeUnmount(() => {
       <span class="pdf-zoom-level" aria-live="polite">{{ Math.round(zoom * 100) }}%</span>
       <button type="button" aria-label="放大" :disabled="zoom >= 3" @click="changeZoom(0.25)">放大</button>
       <button type="button" aria-label="适合宽度" @click="fitWidth">适合宽度</button>
+      <span v-if="hasInitialPage && !loading && !error" class="pdf-zoom-level" role="status">
+        {{ initialPageAvailable ? `引用位置：第 ${initialPage} 页` : '无法定位引用页，已打开原文件。' }}
+      </span>
     </div>
     <div ref="root" class="pdf-sheet-scroll" data-testid="pdf-sheet-scroll">
       <p v-if="loading" role="status">正在打开 PDF…</p>

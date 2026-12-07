@@ -176,7 +176,8 @@ const effectiveMoment = row => formatDayStamp(row?.effectiveDate)
           :aria-label="`打开原文：${row.filename}`"
           @click="emit('preview', row)"
         ><span class="source-open__text">{{ row.filename }}</span></UiButton>
-        <span v-if="row.chunkIndex !== null" class="source-meta" data-testid="source-chunk">第 {{ row.chunkIndex + 1 }} 段</span>
+        <span v-if="row.pageNumber" class="source-meta" data-testid="source-page">第 {{ row.pageNumber }} 页</span>
+        <span v-else-if="row.chunkIndex !== null" class="source-meta" data-testid="source-chunk">第 {{ row.chunkIndex + 1 }} 段</span>
         <span v-if="scoreLabel(row)" class="source-meta" data-testid="source-score">{{ scoreLabel(row) }}</span>
         <span v-if="classificationLabel(row.classification)" class="source-meta" data-testid="source-classification">{{ classificationLabel(row.classification) }}</span>
         <span v-if="row.department" class="source-meta" data-testid="source-department">{{ row.department }}</span>

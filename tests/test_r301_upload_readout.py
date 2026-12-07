@@ -9,7 +9,7 @@ r"""R301 判据①②③④⑤⑥ · 上传当场把「这份 PDF 是怎么读�
    ocr_available / 逐页来源账 / 没跑成的页号，且只报读数不引申；
 ② 降级句只抄 ``report.degradation_sentence`` 那一把尺，「引擎不可用」与「引擎在、这一页
    没跑成」在响应里分得开；③ 非 PDF（.txt/.md/.docx）整格 ``None``，不塞空对象；
-④ 这一格不落库（不写目录行、不加迁移）；⑤ 绝对路径不外泄；⑥ 端到端凭据：真走
+④ 公开目录不附带读数，按版本保存的质量摘要由受权预览读取；⑤ 绝对路径不外泄；⑥ 端到端凭据：真走
    ``upload_document``，「扫描页 3/6」真的出现在响应 JSON 里；⑦ 反证五把，见文件末尾。
 
 为什么上传路径只多调一枚入口、不「先 load_document 再补一遍账」：那等于把 R298 的 OCR 在
@@ -106,9 +106,11 @@ class RecordingRetriever:
     def __init__(self, result=(True, "已添加 2 个文本块")):
         self.result = result
         self.add_calls = []
+        self.indexed_pages = None
 
-    def add_document(self, filename, content, classification, department):
+    def add_document(self, filename, content, classification, department, *, pdf_pages=None):
         self.add_calls.append(filename)
+        self.indexed_pages = pdf_pages
         return self.result
 
     def list_documents(self):
@@ -507,8 +509,8 @@ def test_the_holdover_pass_produces_no_second_book():
 # ------------------------------------------------------------------ 判据④：读数不落库
 
 
-def test_the_reading_is_not_written_into_the_catalog(monkeypatch, tmp_path):
-    """判据④：这一格是"这一次上传的读数"，不是历史账 —— 一个字都不许落库。"""
+def test_the_reading_is_not_exposed_by_the_public_catalog(monkeypatch, tmp_path):
+    """V5 的版本级摘要仅供授权预览使用，公开目录仍不携带上传收据。"""
     from app.documents import catalog
 
     chat = _wire(monkeypatch, tmp_path)
@@ -528,15 +530,14 @@ def test_the_reading_is_not_written_into_the_catalog(monkeypatch, tmp_path):
     assert response[CELL_KEY]["scanned_pages"] == 3, "先确认读数真的产生了，再钉它没落库"
     assert recorded, "一次目录行写入都没有，这半截钉子就是空钉"
     for kwargs in recorded:
-        assert CELL_KEY not in kwargs
-        assert not [key for key in kwargs if "extract" in key or "page" in key]
-        for value in kwargs.values():
-            assert not (isinstance(value, dict) and "page_count" in value), "读数进了落库参数"
+        assert kwargs[CELL_KEY]["page_count"] == MIXED_PAGE_COUNT
     rows = catalog.list_document_versions(MIXED_PDF.name)
     assert rows, "目录行没写下"
     for row in rows:
-        assert CELL_KEY not in row, "读数被写进了目录行"
+        assert CELL_KEY not in row, "上传收据出现在公开目录"
         assert "page_count" not in row and "source_counts" not in row
+        version = {**row, "storage_path": recorded[0]["storage_path"]}
+        assert catalog.recorded_pdf_extraction(version)["scanned_pages"] == 3
 
 
 def test_the_cell_brought_no_migration():
@@ -567,6 +568,7 @@ def test_one_pdf_is_parsed_exactly_once(monkeypatch, tmp_path):
     cell = _upload(chat, MIXED_PDF)[CELL_KEY]
 
     assert cell["scanned_pages"] == 3
+    assert [page.page_number for page in chat.retriever.indexed_pages] == list(range(1, 7))
     assert len(parses) == 1, f"一次上传解析了 {len(parses)} 遍 PDF"
     assert engine.calls == 3, "假引擎被叫的次数 = 扫描页数的两倍 ⇒ OCR 被重跑了"
 

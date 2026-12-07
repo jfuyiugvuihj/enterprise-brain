@@ -202,11 +202,7 @@ export function stageTruth(row) {
  * PDF 传完之后，那 12 页的内容永远搜不到。这句话后端今天已经说出来了（app/api/v1/chat.py:4412
  * _pdf_extraction_cell，契约 docs/api/contract-v1.md:2342），界面整格丢掉。本格把它搬上屏。
  *
- * 🔴 形状只出自【刚回来的那一发】POST /upload 回执，它不落库：app/documents/catalog.py 对
- * pdf_extraction 零命中，契约第 4 条也明写「a reading, not a ledger」。三条硬边界由此而来：
- *   1 只画在刚上传那一条上，刷新或重进就读不到 —— 读不到就是读不到，不拿缓存假装记得；
- *   2 目录行不长「OCR 状态列」，那是第二本账；
- *   3 不写 localStorage、不自建缓存、不为这一格多打一次请求（数据全部来自已回来的那次回执）。
+ * 上传卡仅显示本次回执。预览单独读取所选版本保留的页数与来源，不用上传卡缓存或额外请求。
  *
  * 三条最容易失手的口径：
  *   ① null ⇒ 整格不画（非 PDF / .docx / .txt 走这一支）。把 null 画成「0 页扫描」是把「没读过」
@@ -294,14 +290,15 @@ export function pdfSourceCountEntries(counts) {
  * 降级那一行的 lead 就是 degradation_note 的【原文】（判据③）；tone 只有 info / warn 两档，
  * 而 warn 的意义全在文字里 —— 红色只是补强，读屏拿到的是那两句字（判据⑦）。
  */
-export function pdfExtractionLines(cell) {
+export function pdfExtractionLines(cell, { historical = false } = {}) {
   if (!hasPdfExtraction(cell)) return []
   const lines = []
 
   const pageCount = sizeNumber(cell.page_count)
   const scannedPages = sizeNumber(cell.scanned_pages)
   const numbers = pdfPageNumberPhrase(cell.scanned_page_numbers)
-  const tally = [pageCount === null ? `总页数${TRUTH_UNREADABLE_SUFFIX}` : `本次共 ${pageCount} 页`]
+  const scope = historical ? '本版' : '本次'
+  const tally = [pageCount === null ? `总页数${TRUTH_UNREADABLE_SUFFIX}` : `${scope}共 ${pageCount} 页`]
   if (scannedPages === null) {
     tally.push(`扫描页${TRUTH_UNREADABLE_SUFFIX}`)
   } else if (scannedPages > 0) {
@@ -335,8 +332,24 @@ export function pdfExtractionLines(cell) {
   const note = typeof cell.degradation_note === 'string' ? cell.degradation_note : ''
   if (note.trim()) {
     lines.push({ key: 'degradation', tone: 'warn', lead: note, entries: [] })
+  } else if (historical) {
+    const degraded = pdfPageNumberPhrase(cell.ocr_degraded_page_numbers)
+    if (degraded) lines.push({ key: 'degradation', tone: 'warn', lead: `未完成 OCR（${degraded}）`, entries: [] })
   }
   return lines
+}
+
+const PDF_PREVIEW_QUALITY_LABEL = {
+  readable: '已提取可读内容',
+  partial: '部分内容已提取',
+  unreadable: '未提取到可读内容',
+  failed: '解析失败',
+}
+
+export function pdfPreviewQualityLabel(quality) {
+  return Object.hasOwn(PDF_PREVIEW_QUALITY_LABEL, quality?.status)
+    ? PDF_PREVIEW_QUALITY_LABEL[quality.status]
+    : '本版未记录解析质量'
 }
 </script>
 
@@ -347,6 +360,7 @@ import { useRoute, useRouter } from 'vue-router'
 import { http, errorDetail } from '../lib/http'
 import { documentQuestion } from '../lib/document-selection'
 import DocumentPreviewModal from './DocumentPreviewModal.vue'
+import PdfExtractionReadout from './PdfExtractionReadout.vue'
 import { UiButton, UiEmptyState, UiErrorState, UiLoadingState } from './ui'
 // 删除确认沿用本仓已有那一套两步内联状态机（ArtifactList.vue 的 advanceDelete，
 // DataPanel.vue 与 ChatPanel.vue 都是这么引的），不再新建第三套词汇。
@@ -480,7 +494,8 @@ const preview = reactive({
   blobUrl: '',
   loading: false,
   error: '',
-  truncated: false
+  truncated: false,
+  parseQuality: null,
 })
 const route = useRoute()
 const router = useRouter()
@@ -645,7 +660,10 @@ async function openDocument(filename, version = null) {
     preview.text = res.data.text || ''
     preview.truncated = Boolean(res.data.truncated)
     if (preview.kind === 'pdf') {
-      const blob = await fetchDocumentBlob(filename, true, version)
+      preview.parseQuality = res.data.parse_quality ?? null
+      const observedVersion = preview.parseQuality?.version
+      if (Number.isInteger(observedVersion) && observedVersion > 0) preview.version = observedVersion
+      const blob = await fetchDocumentBlob(filename, true, preview.version)
       if (request !== previewRequest) return
       preview.blobUrl = URL.createObjectURL(blob)
     }
@@ -659,6 +677,7 @@ async function openDocument(filename, version = null) {
 function resetDocumentPreview() {
   previewRequest += 1
   preview.open = false
+  preview.parseQuality = null
   if (preview.blobUrl) {
     URL.revokeObjectURL(preview.blobUrl)
     preview.blobUrl = ''
@@ -1170,40 +1189,15 @@ onDeactivated(stopUploadPoll)
             <!-- 这一发【实际带出去的】那一档：界面说的与表单发的是同一枚值，不是选择框现在的样子。 -->
             <span class="up-class" data-testid="upload-item-classification">{{ classificationWords(item.classification) }}</span>
           </div>
-          <!-- R338：这一次上传的 PDF 提取读数。数据全部出自刚回来的那一发 POST /upload 回执，
-               本格不为它多打一次请求（判据⑥）。
-               🔴 这一格不落库（后端 app/api/v1/chat.py:4476 明写「a reading, not a ledger」，
-               app/documents/catalog.py 对 pdf_extraction 零命中），所以只画在【刚上传这一条】上：
-               刷新或重进就读不到，目录行也不长「OCR 状态列」，更不写 localStorage 留住它。
-               回执为 null（非 PDF / .docx / .txt）⇒ v-if 不成立 ⇒ 整格不画，不画成「0 页扫描」（判据①）。
-               role="status"：降级那两句是【字】，读屏念得到，不靠颜色区分（判据⑦）。 -->
-          <div
+          <PdfExtractionReadout
             v-if="item.pdfLines.length"
-            class="up-pdf"
-            role="status"
+            :lines="item.pdfLines"
             data-testid="upload-pdf-readout"
             :data-pdf-page-count="pdfCountAttr(item.pdf, 'page_count')"
             :data-pdf-scanned-pages="pdfCountAttr(item.pdf, 'scanned_pages')"
             :data-pdf-ocr-available="pdfFlagAttr(item.pdf, 'ocr_available')"
             :data-pdf-source-counts="pdfSourceAttr(item.pdf)"
-          >
-            <p
-              v-for="line in item.pdfLines"
-              :key="line.key"
-              class="up-pdf-line"
-              :data-pdf-line="line.key"
-              :data-pdf-tone="line.tone"
-            >
-              <span v-if="line.tone === 'warn'" class="up-pdf-mark" aria-hidden="true">⚠</span>
-              <span class="up-pdf-text">{{ line.lead }}</span>
-              <span
-                v-for="(entry, index) in line.entries"
-                :key="entry.word"
-                class="up-pdf-bucket"
-                :data-pdf-source="entry.word"
-              >{{ index ? ' · ' : '：' }}{{ entry.text }}</span>
-            </p>
-          </div>
+          />
           <div
             v-if="item.status === 'uploading' || item.status === 'done'"
             class="upload-progress-track"
@@ -1447,7 +1441,17 @@ onDeactivated(stopUploadPoll)
       :truncated="preview.truncated"
       @close="closeDocumentPreview"
       @download="downloadDocument(preview.filename, preview.version)"
-    />
+    >
+      <template #quality>
+        <PdfExtractionReadout
+          v-if="preview.kind === 'pdf'"
+          variant="preview"
+          :label="pdfPreviewQualityLabel(preview.parseQuality)"
+          :lines="pdfExtractionLines(preview.parseQuality?.pdf_extraction, { historical: true })"
+          data-testid="preview-pdf-quality"
+        />
+      </template>
+    </DocumentPreviewModal>
   </div>
 </template>
 
@@ -1553,17 +1557,6 @@ onDeactivated(stopUploadPoll)
 .up-name { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 500; }
 .up-msg { color: var(--legacy-ep-success); flex-shrink: 0; }
 .upload-item.error .up-msg { color: var(--legacy-ep-danger); }
-/* R338：刚上传那一条下面的 PDF 提取读数。只用本文件【已经在用】的 token，一枚新色值都不加（判据⑧）；
-   warn 那一档由文字与 ⚠ 说话，颜色只是补强 —— 判据⑦：不许出现「只有红色才算警告」。 */
-.up-pdf {
-  display: flex; flex-direction: column; gap: 2px;
-  margin-top: 4px; padding-top: 4px;
-  border-top: 1px solid var(--legacy-line-pale);
-  color: var(--legacy-ink-soft); font-size: 10px; line-height: 1.45;
-}
-.up-pdf-line { display: flex; flex-wrap: wrap; margin: 0; }
-.up-pdf-line[data-pdf-tone="warn"] { color: var(--legacy-ep-danger); }
-.up-pdf-mark { margin-right: 4px; }
 .clear-btn {
   display: block; width: 100%; padding: 4px; border: none; background: none;
   color: var(--legacy-ink-soft); cursor: pointer; font-size: 11px; font-family: inherit;

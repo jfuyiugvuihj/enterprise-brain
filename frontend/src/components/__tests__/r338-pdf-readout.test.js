@@ -42,6 +42,7 @@ import DocPanel, {
   hasPdfExtraction,
   pdfExtractionLines,
   pdfPageNumberPhrase,
+  pdfPreviewQualityLabel,
   pdfSourceCountEntries,
 } from '../DocPanel.vue'
 import { http } from '../../lib/http'
@@ -157,6 +158,24 @@ it('explains how to verify tables on scanned pages', () => {
   const scans = { page_count: 2, scanned_pages: 2, source_counts: { ocr: 2 } }
   expect(lineOf(scans, 'scan-table-limit')?.lead).toContain('上传原始 Excel')
   expect(lineOf({ ...scans, scanned_pages: 0 }, 'scan-table-limit')).toBeUndefined()
+})
+
+it('pins reopened PDF bytes to the same version as its recorded parse quality', async () => {
+  const state = mountPanel()
+  await settle()
+  const quality = { version: 2, status: 'partial', pdf_extraction: CELL_PAGES_LOST }
+  http.get.mockImplementation(async url => url.endsWith('/preview')
+    ? { data: { kind: 'pdf', parse_quality: quality } }
+    : { data: new Blob(['%PDF'], { type: 'application/pdf' }) })
+
+  await state.openDocument('制度汇编.pdf')
+
+  expect(state.preview.parseQuality).toEqual(quality)
+  expect(state.preview.version).toBe(2)
+  const fileRequest = http.get.mock.calls.find(([url]) => url.endsWith('/file'))
+  expect(fileRequest?.[1].params.version_number).toBe(2)
+  expect(pdfPreviewQualityLabel(state.preview.parseQuality)).toBe('部分内容已提取')
+  expect(pdfPreviewQualityLabel(null)).toBe('本版未记录解析质量')
 })
 
 /** 一次完整上传：回执里带不带读数由入参决定，其余与今天这一屏实际发生的一模一样。 */
@@ -351,7 +370,8 @@ describe('R338 乙 · 引擎不可用与这几页没跑成，是两句不同的�
   it('data-pdf-ocr-available 原样回带布尔：false 与 true 分得开，不拿 false 冒充「没读到」', async () => {
     expect((await runUpload(CELL_ENGINE_DOWN)).html).toContain('data-pdf-ocr-available="false"')
     expect((await runUpload(CELL_PAGES_LOST)).html).toContain('data-pdf-ocr-available="true"')
-    expect((await runUpload({ page_count: 1, scanned_pages: 0 })).html).toContain('data-pdf-ocr-available=""')
+    const unknown = (await runUpload({ page_count: 1, scanned_pages: 0 })).html
+    expect(unknown).toMatch(/data-pdf-ocr-available(?:="")?(?=[\s>])/)
   })
 })
 

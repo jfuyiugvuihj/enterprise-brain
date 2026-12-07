@@ -72,6 +72,14 @@ def _digest(*parts: str) -> str:
     return hashlib.sha256(":".join(parts).encode("utf-8")).hexdigest()[:16]
 
 
+def document_page_locator(value: Any) -> dict[str, int]:
+    """Expose only a recorded, one-based page number."""
+    page = value.get("page") if isinstance(value, dict) else None
+    if type(page) is int and page > 0:
+        return {"page": page}
+    return {}
+
+
 def record_document_hits(bag: dict[str, Any] | None, *, query: str, hits: list[dict]) -> int:
     if bag is None:
         return 0
@@ -91,7 +99,7 @@ def record_document_hits(bag: dict[str, Any] | None, *, query: str, hits: list[d
                 "version_id": str(hit.get("document_version_id") or hit.get("version_id") or hit.get("version") or ""),
                 "index_version_id": str(hit.get("index_version_id") or ""),
                 "source_id": f"{source}#chunk={chunk_index if chunk_index is not None else ''}",
-                "locator": {"chunk_index": chunk_index if chunk_index is not None else None},
+                "locator": {"chunk_index": chunk_index, **document_page_locator(hit.get("locator"))},
                 "excerpt": str(hit.get("content") or "")[:_EXCERPT_LIMIT],
                 "score": score,
                 "score_type": "rerank" if score is not None else None,

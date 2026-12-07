@@ -32,6 +32,7 @@ from app.common.model_handler import ModelHandler, ModelSource, RESPONSE_EMPTY_C
 from app.common.logger import logger
 from app.common.identity import Principal
 from app.rag.filters import record_retrieval_scope, resolve_document_retrieval_scope
+from app.rag.source_locations import source_page_fields
 
 model = ModelHandler()
 
@@ -432,6 +433,7 @@ class BM25Searcher:
         """Build lexical retrieval from the same PostgreSQL corpus as semantic retrieval."""
         with self._lock:
             from app.rag import pg_store
+
             all_data = pg_store.switched_corpus()
             docs = all_data.get("documents", [])
             metadatas = all_data.get("metadatas", [])
@@ -446,6 +448,7 @@ class BM25Searcher:
                 documents.append({
                     "content": doc,
                     "source": meta.get("filename", "unknown"),
+                    **source_page_fields(meta.get("source_page")),
                     "chunk_index": meta.get("chunk_index", 0),
                     "index_version_id": meta.get("index_version_id"),
                     "content_sha256": meta.get("content_sha256"),
@@ -494,9 +497,11 @@ class BM25Searcher:
                 if row is None or row[0] != cached["content"] or row[1]["filename"] != cached["source"]:
                     continue
                 metadata = row[1]
-                yield {**cached, **{key: metadata[key] for key in (
+                refreshed = {**cached, **{key: metadata[key] for key in (
                     "classification", "department", "visibility", "index_version_id", "content_sha256",
                 )}}
+                refreshed.pop("locator", None)
+                yield {**refreshed, **source_page_fields(metadata.get("source_page"))}
 
     def search(self, query: str, k: int = 10, pred=None) -> list[dict]:
         with self._lock:

@@ -30,6 +30,7 @@ from pydantic import BaseModel, PrivateAttr
 
 from app.agents.contracts import AuthorizationDecision, ErrorEnvelope, Principal
 from app.agents.evidence import (
+    document_page_locator,
     ClaimsDenominatorError,
     coerce_agent_result,
     eval_payload_for_answer,
@@ -419,11 +420,14 @@ def _document_source_row(worker: str, evidence: dict) -> dict | None:
         return None
     metadata = evidence.get("metadata") if isinstance(evidence.get("metadata"), dict) else {}
     locator = evidence.get("locator") if isinstance(evidence.get("locator"), dict) else {}
+    version = evidence.get("document_version_id")
+    page_locator = document_page_locator(locator) if re.fullmatch(r"[1-9][0-9]*", str(version or "")) else {}
     return {
         "worker": worker,
         "source": source,
         "source_id": str(evidence.get("source_id") or source),
         "chunk_index": locator.get("chunk_index"),
+        **({"locator": page_locator} if page_locator else {}),
         "score": evidence.get("score"),
         "score_type": evidence.get("score_type"),
         # R154 判据①：命中句从证据袋原样搬过来。它是 ``app/agents/evidence.py
@@ -1167,6 +1171,8 @@ def _steps_with_history_sources(steps, sources, *, request_id: str = ""):
         reference = {"type": _HISTORY_SOURCE_STEP, "filename": filename,
                      "document_version_id": source.get("document_version_id"),
                      "index_version_id": source.get("index_version_id")}
+        if page_locator := document_page_locator(source.get("locator")):
+            reference["locator"] = page_locator
         if "#version=" in str(source.get("source_id") or ""):
             reference["historical"] = True
         if reference not in stored:
@@ -5141,7 +5147,12 @@ def _history_version_sources(steps, scope, version_rows=None):
         item = versions[name].get(str(number))
         if item is None or not scope.allows(item):
             return None
-        sources.append({"source": name, "source_id": f"{name}#version={number}", "document_version_id": number})
+        source = {"source": name, "source_id": f"{name}#version={number}", "document_version_id": number}
+        if locator := document_page_locator(step.get("locator")):
+            source["locator"] = locator
+            source["source_id"] += f"&page={locator['page']}"
+        if source not in sources:
+            sources.append(source)
     return sources
 
 
@@ -5367,6 +5378,7 @@ def _record_uploaded_version(
     visibility: str = "private",
     index_status: str = INDEX_STATUS_UNKNOWN,
     index_reason: str = "",
+    pdf_extraction: dict | None = None,
 ) -> dict:
     """Persist a stored version on whichever catalog path this deployment has.
 
@@ -5390,6 +5402,7 @@ def _record_uploaded_version(
         "index_status": index_status,
         "index_reason": index_reason,
     }
+    quality = {"pdf_extraction": pdf_extraction} if pdf_extraction else {}
     if catalog_database_available():
         try:
             _upsert_document(
@@ -5417,6 +5430,7 @@ def _record_uploaded_version(
                 visibility=visibility,
                 index_status=index_status,
                 index_reason=index_reason,
+                **quality,
             )
         except HTTPException:
             # 存储自己已经报过脸了（R383 那道闸：生产 + 目录存储没起 = 具名 503）。吃掉它就是把
@@ -5439,6 +5453,7 @@ def _record_uploaded_version(
             visibility=visibility,
             index_status=index_status,
             index_reason=index_reason,
+            **quality,
         )
     except Exception as exc:
         logger.warning(f"[Docs] local version record failed: {exc}")
@@ -5583,7 +5598,7 @@ def _document_index_error(
 
 
 def _publish_uploaded_document_pg(*, filename, version, owner_id, classification,
-                                  department, storage_path, written, content, existing):
+                                  department, storage_path, written, content, existing, pdf_pages=None, pdf_extraction=None):
     from app.documents.catalog import _record_local_version, lock_latest_document_index_scope
     from app.rag.pg_store import document_vector_rows
 
@@ -5610,6 +5625,7 @@ def _publish_uploaded_document_pg(*, filename, version, owner_id, classification
             filename, classification, department, storage_path, version=version, owner_id=owner_id,
             size_bytes=written, parse_status="ready", index_status=INDEX_STATUS_INDEXED,
             connection=connection,
+            **({"pdf_extraction": pdf_extraction} if pdf_extraction else {}),
         )
         rows = document_vector_rows(filename=filename, connection=connection)
         expected_hash = retriever._file_hash(content)
@@ -5622,8 +5638,9 @@ def _publish_uploaded_document_pg(*, filename, version, owner_id, classification
         )
         outcome = index_publisher().apply(publication, connection=connection)
 
+    index_options = {"pdf_pages": pdf_pages} if pdf_pages else {}
     added, message = retriever.add_document(filename, content, classification, department,
-                                           before_write=check_catalog, commit_with=publish)
+                                           before_write=check_catalog, commit_with=publish, **index_options)
     if not added:
         return False, message, None, None
     try:
@@ -5965,6 +5982,7 @@ async def upload_document(file: UploadFile = File(...),
     # R301：读数在这一刻定稿。后面四条返回路径（indexed / excluded / 重复未收 / 索引拒收但保留文件）
     # 带同一格、同一形状 —— 少一条就变成"客户端靠键不见了去猜"，那是 R49 已经否掉的写法。
     pdf_extraction = _pdf_extraction_cell(extraction)
+    quality = {"pdf_extraction": pdf_extraction} if pdf_extraction else {}
 
     # R49 索引瘦身：值不值得入索引，在这里判、在花钱之前判。判定只看正文特征，不看文件名
     # （理由与阈值见 app/documents/index_policy.py）。被排除的版本一律保留文件、保留目录行、
@@ -5989,6 +6007,7 @@ async def upload_document(file: UploadFile = File(...),
             parse_status="failed" if eligibility.reason == REASON_NO_TEXT else "ready",
             index_status=INDEX_STATUS_EXCLUDED,
             index_reason=eligibility.reason,
+            **quality,
         )
         return _document_upload_result(
             pdf_extraction=pdf_extraction,
@@ -6011,16 +6030,18 @@ async def upload_document(file: UploadFile = File(...),
         )
 
     version_meta = index_publication = None
+    index_options = {"pdf_pages": extraction.pdf.pages} if extraction and extraction.pdf and extraction.pdf.pages else {}
     try:
         if atomic_upload:
             ok, msg, version_meta, index_publication = await asyncio.to_thread(
                 _publish_uploaded_document_pg, filename=inspection.display_filename, version=next_version,
                 owner_id=owner_id, classification=classification, department=department,
-                storage_path=file_path, written=written, content=content, existing=existing,
+                storage_path=file_path, written=written, content=content, existing=existing, **index_options, **quality,
             )
         else:
             ok, msg = await asyncio.to_thread(
                 retriever.add_document, inspection.display_filename, content, classification, department or None,
+                **index_options,
             )
     except IndexPublicationError as exc:
         storage_path.unlink(missing_ok=True)
@@ -6047,6 +6068,7 @@ async def upload_document(file: UploadFile = File(...),
             size_bytes=written,
             parse_status="ready",
             index_status=INDEX_STATUS_INDEXED,
+            **quality,
         )
         def _publish_upload_index():
             return _publish_document_index(
@@ -6138,6 +6160,7 @@ async def upload_document(file: UploadFile = File(...),
         parse_status="ready",
         index_status=INDEX_STATUS_EXCLUDED,
         index_reason=refusal,
+        **quality,
     )
     return _document_upload_result(
         pdf_extraction=pdf_extraction,
@@ -6280,9 +6303,10 @@ async def get_document_preview(
 ):
     version = _document_version_for_read(request, filename, ACTION_VIEW, expected_version, version_number)
     file_path = _document_storage_path(version)
+    quality = {"version": version} if Path(file_path).suffix.lower() == ".pdf" else {}
     try:
         payload = await asyncio.to_thread(build_document_preview, file_path, filename,
-            principal=_document_principal_or_error(request))
+            principal=_document_principal_or_error(request), **quality)
     except ValueError as exc:
         raise HTTPException(status_code=415, detail="unsupported_preview") from exc
     except Exception as exc:

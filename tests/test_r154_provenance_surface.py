@@ -662,3 +662,35 @@ def test_the_hit_leg_manifest_survives_a_real_asgi_round_trip(monkeypatch, tmp_p
     assert data["hit_count"] == len(data["sources"]) >= 1
     assert all(row["excerpt"] for row in data["sources"]), "命中句在真栈上被吃掉了一格"
     assert backend._kv, "内存缓存后端没落下任何东西，这一轮就不是缓存命中"
+
+
+def test_exact_page_survives_live_and_history_for_only_the_authorized_version(monkeypatch):
+    from types import SimpleNamespace
+
+    from app.api.v1 import chat
+
+    hit = {
+        'content': 'An approved expense requires the original receipt.',
+        'source': 'expense-policy.pdf',
+        'chunk_index': 8,
+        'document_version_id': 1,
+        'classification': 2,
+        'department': 'finance',
+        'locator': {'page': 3, 'storage_path': 'private-original'},
+    }
+    evidence = doc_agent_result('doc', [hit], ANSWER)['evidence'][0]
+    live = chat._document_source_row('doc', evidence)
+    assert live['locator'] == {'page': 3}
+
+    steps = chat._steps_with_history_sources([], [live])
+    monkeypatch.setattr(chat, 'list_document_versions', lambda name: [{'version': 2}, {'version': 1}])
+    allowed = SimpleNamespace(allows=lambda row: row['version'] == 1)
+    revoked = SimpleNamespace(allows=lambda row: row['version'] == 2)
+    [reopened] = chat._history_version_sources(steps, allowed)
+    assert reopened['document_version_id'] == '1'
+    assert reopened['locator'] == {'page': 3}
+    assert chat._history_version_sources(steps, revoked) is None
+
+    del hit['document_version_id']
+    evidence = doc_agent_result('doc', [hit], ANSWER)['evidence'][0]
+    assert 'locator' not in chat._document_source_row('doc', evidence)

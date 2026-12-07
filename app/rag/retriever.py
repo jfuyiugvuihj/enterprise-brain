@@ -8,12 +8,18 @@ import json
 import time
 import threading
 import urllib.request
+from collections.abc import Sequence
 from functools import cached_property
+from typing import TYPE_CHECKING
 from urllib.error import HTTPError, URLError
 from dotenv import load_dotenv
 
 load_dotenv()
 from app.common.logger import logger
+from app.rag.source_locations import source_page_fields
+
+if TYPE_CHECKING:
+    from app.rag.loader import PdfPageExtraction
 
 OLLAMA_BASE = os.getenv("OLLAMA_BASE_URL", "http://localhost:11434")
 EMBED_MODEL = "nomic-embed-text"
@@ -1246,6 +1252,7 @@ class DocumentRetriever:
             "visibility": row.get("visibility") or "private",
             "index_version_id": row.get("index_version_id"),
             "content_sha256": row.get("content_sha256"),
+            "source_page": row.get("source_page"),
         } for row in rows]
         hits = self._hit_dicts([row.get("content") for row in rows], metadatas,
                                self.MODE_SEMANTIC, "")
@@ -1353,17 +1360,42 @@ class DocumentRetriever:
         if mirror is not None:
             mirror.rollback()
 
+    def _indexed_chunks(
+        self, content: str, pdf_pages: "Sequence[PdfPageExtraction] | None"
+    ) -> list[tuple[str, int | None]]:
+        if pdf_pages:
+            pages = [(page.page_number, page.text) for page in pdf_pages if page.text]
+            # Tag only text accounted for by the parser's ordered page records.
+            # A recomposed table body cannot be assigned to a page by guessing.
+            if pages and "\n\n".join(text for _, text in pages).strip() == content:
+                return [(chunk, page) for page, text in pages for chunk in self.splitter.split_text(text)]
+        return [(chunk, None) for chunk in self.splitter.split_text(content)]
+
     def add_document(self, filename: str, content: str, classification: int = 1,
                      department: str = "", visibility: str = "private", *, before_commit=None,
                      force_reembed: bool = False, before_write=None, commit_with=None,
-                     publish_unchanged: bool = False) -> tuple[bool, str]:
+                     publish_unchanged: bool = False,
+                     pdf_pages: "Sequence[PdfPageExtraction] | None" = None) -> tuple[bool, str]:
         from app.rag import pg_store
         new_hash = self._file_hash(content)
         old_rows = pg_store.document_vector_rows(filename=filename)
-        unchanged = not force_reembed and bool(old_rows) and str(old_rows[0].get("hash") or "") == new_hash
+        same_text = bool(old_rows) and str(old_rows[0].get("hash") or "") == new_hash
+        unchanged = not force_reembed and same_text
+        indexed_chunks = self._indexed_chunks(content, pdf_pages) if pdf_pages is not None else None
+        if unchanged and indexed_chunks is not None:
+            # Identical extracted text can occupy different pages after an edit.
+            unchanged = indexed_chunks == [(row["content"], row.get("source_page")) for row in old_rows]
         if unchanged and not publish_unchanged:
             return False, "文件内容未变化，已跳过"
-        chunks = [] if unchanged else self.splitter.split_text(content)
+        if unchanged:
+            indexed_chunks = []
+        elif indexed_chunks is None:
+            if force_reembed and same_text and any(row.get("source_page") for row in old_rows):
+                # A maintenance re-embed of the same text may lack the parse report.
+                indexed_chunks = [(row["content"], row.get("source_page")) for row in old_rows]
+            else:
+                indexed_chunks = self._indexed_chunks(content, None)
+        chunks = [chunk for chunk, _ in indexed_chunks]
         if not unchanged and not chunks:
             return False, "文档内容为空"
         if not unchanged:
@@ -1372,8 +1404,9 @@ class DocumentRetriever:
         ids = [f"{filename}_{i}" for i in range(len(chunks))]
         metadatas = [{"filename": filename, "chunk_index": i, "hash": new_hash,
                       "classification": int(classification), "department": department or "",
-                      "visibility": str(visibility or "private")}
-                     for i in range(len(chunks))]
+                      "visibility": str(visibility or "private"),
+                      **({"source_page": page} if page is not None else {})}
+                     for i, (_, page) in enumerate(indexed_chunks)]
         old_ids = [] if unchanged else [row["vector_id"] for row in old_rows]
         transaction = self._open_vector_mirror()
         try:
@@ -1417,6 +1450,7 @@ class DocumentRetriever:
             {
                 "content": doc,
                 "source": meta.get("filename", "unknown"),
+                **source_page_fields(meta.get("source_page")),
                 "chunk_index": meta.get("chunk_index", 0),
                 **({"index_version_id": meta.get("index_version_id")} if meta.get("index_version_id") else {}),
                 **({"content_sha256": meta.get("content_sha256")} if meta.get("content_sha256") else {}),

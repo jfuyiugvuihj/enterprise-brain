@@ -466,6 +466,10 @@ const props = defineProps({
     type: String,
     default: null
   },
+  pageNumber: {
+    type: Number,
+    default: null
+  },
   kind: {
     type: String,
     default: 'text'
@@ -674,6 +678,7 @@ onMounted(() => {
             </div>
           </header>
 
+          <slot v-if="!navActive && !loading && !error" name="quality" />
           <div class="preview-body">
             <UiLoadingState v-if="loading" label="正在加载预览..." variant="block" />
             <div v-else-if="error" class="preview-state preview-error">{{ error }}</div>
@@ -696,6 +701,7 @@ onMounted(() => {
             <PdfPages
               v-else-if="kind === 'pdf' && blobUrl"
               :src="blobUrl"
+              :initial-page="navActive ? null : pageNumber"
             />
             <pre v-else-if="kind === 'text'" class="text-preview">{{ text }}</pre>
             <div v-else-if="kind === 'table'" class="table-preview" data-preview>

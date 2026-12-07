@@ -344,10 +344,13 @@ function sourceRowFromWire(row) {
   const chunk = numberOrNull(raw.chunk_index)
   const version = numberOrNull(raw.document_version_id)
   const level = numberOrNull(raw.classification)
+  const page = raw.locator?.page
+  const hasPage = Number.isSafeInteger(page) && page > 0 && Number.isSafeInteger(version) && version > 0
   return {
     filename: textOf(raw.source),
     sourceId: textOf(raw.source_id),
     chunkIndex: chunk === null ? null : Math.trunc(chunk),
+    ...(hasPage ? { pageNumber: page } : {}),
     score,
     scoreType: textOf(raw.score_type),
     versionId: version === null ? textOf(raw.document_version_id) : String(version),

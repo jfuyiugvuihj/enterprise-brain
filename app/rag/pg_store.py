@@ -57,8 +57,8 @@ _CLAIM_SCOPE_SQL = (
 _UPSERT_VECTOR_SQL = (
     "INSERT INTO chunk_vectors "
     "(vector_id, filename, chunk_index, content, classification, department, visibility, content_sha256, "
-    "index_version_id, embedding, embedding_model, embedding_dimension, distance_function) "
-    "VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s::vector, %s, %s, %s) "
+    "index_version_id, embedding, embedding_model, embedding_dimension, distance_function, source_page) "
+    "VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s::vector, %s, %s, %s, %s) "
     "ON CONFLICT (vector_id) DO UPDATE SET "
     "filename = EXCLUDED.filename, chunk_index = EXCLUDED.chunk_index, content = EXCLUDED.content, "
     "classification = EXCLUDED.classification, department = EXCLUDED.department, "
@@ -66,7 +66,7 @@ _UPSERT_VECTOR_SQL = (
     "content_sha256 = EXCLUDED.content_sha256, index_version_id = EXCLUDED.index_version_id, "
     "embedding = EXCLUDED.embedding, embedding_model = EXCLUDED.embedding_model, "
     "embedding_dimension = EXCLUDED.embedding_dimension, "
-    "distance_function = EXCLUDED.distance_function, updated_at = NOW()"
+    "distance_function = EXCLUDED.distance_function, source_page = EXCLUDED.source_page, updated_at = NOW()"
 )
 _DELETE_VECTOR_SQL = "DELETE FROM chunk_vectors WHERE vector_id = ANY(%s::text[])"
 _COUNT_VECTORS_SQL = "SELECT count(*) FROM chunk_vectors"
@@ -88,6 +88,7 @@ _UPSERT_COLUMNS = (
     "embedding_model",
     "embedding_dimension",
     "distance_function",
+    "source_page",
 )
 
 #: R130 判据②: PostgreSQL refuses U+0000 in any text column, psycopg refuses the whole
@@ -344,6 +345,7 @@ class VectorMirror:
                 model,
                 self.scope.dimension,
                 self.scope.distance_function,
+                values.get("source_page"),
             )
             # R130 判据②: text a PostgreSQL column cannot hold is refused here, by
             # name, with the document that carries it -- which is the information
@@ -579,7 +581,8 @@ _READ_COLUMNS = ("vector_id", "content", "filename", "chunk_index", "classificat
 #: list is _READ_COLUMNS verbatim -- the same six the top-k read hands back -- so a corpus
 #: and a search can never disagree about which metadata exists. It sits down there with
 #: that list, not up here with the write statements, because it copies the list.
-_READ_CORPUS_SQL = ("SELECT " + ", ".join(_READ_COLUMNS)
+_READ_CORPUS_COLUMNS = (*_READ_COLUMNS, "source_page")
+_READ_CORPUS_SQL = ("SELECT " + ", ".join(_READ_CORPUS_COLUMNS)
                     + " FROM " + DEFAULT_VECTOR_TABLE + " ORDER BY vector_id")
 
 #: The only scope columns the retrieval gate speaks, and the SQL type each needs.
@@ -753,7 +756,7 @@ def sql_scope_filter(where):
 
 
 def _read_row_dict(row):
-    names = _READ_COLUMNS + ("distance",)
+    names = (*_READ_COLUMNS, "distance", "source_page")
     if isinstance(row, dict):
         return {name: row.get(name) for name in names}
     return dict(zip(names, row))
@@ -841,7 +844,7 @@ def search_vectors(*, connection, vector_table: str, distance_function: str,
     relation = (f"(SELECT * FROM {vector_table} WHERE {clause} OFFSET 0) AS permitted"
                 if clause else vector_table)
     sql = ("SELECT " + ", ".join(_READ_COLUMNS) + ", embedding " + operator
-           + " %s::vector AS distance FROM " + relation
+           + " %s::vector AS distance, source_page FROM " + relation
            + " ORDER BY embedding " + operator + " %s::vector LIMIT %s")
     _apply_hnsw_ef_search(connection)
     rows = connection.execute(sql, (literal, *params, literal, limit)).fetchall()
@@ -902,7 +905,7 @@ def read_corpus(*, connection_factory=None, url: str | None = None,
         rows = mirror.connection.execute(_READ_CORPUS_SQL).fetchall()
     finally:
         mirror.close()
-    return [dict(zip(_READ_COLUMNS, row)) for row in rows]
+    return [dict(zip(_READ_CORPUS_COLUMNS, row)) for row in rows]
 
 
 #: Corpus-leg counters, kept apart from the top-k ones on purpose. "How many searches did
@@ -1006,6 +1009,7 @@ def switched_corpus():
             "visibility": row.get("visibility") or "private",
             "index_version_id": row.get("index_version_id"),
             "content_sha256": row.get("content_sha256"),
+            **({"source_page": row["source_page"]} if row.get("source_page") else {}),
         } for row in rows],
     }
     _note_corpus(CORPUS_SOURCE_PGVECTOR, len(rows))
@@ -1065,7 +1069,7 @@ def reset_vector_read_diagnostics() -> None:
 #: （改名要动 migrations 与在册对账件，越出 R60 写域）；读出来摊回 ``hash`` 这个键，两条腿
 #: 对同一个消费方（app/api/v1/chat.py 的 _document_publication）说同一个词。
 _SELECT_DOCUMENT_ROWS_SQL = (
-    "SELECT vector_id, content, chunk_index, classification, department, content_sha256 "
+    "SELECT vector_id, content, chunk_index, classification, department, content_sha256, source_page "
     "FROM chunk_vectors WHERE filename = %s ORDER BY chunk_index, vector_id"
 )
 _SELECT_DOCUMENT_NAMES_SQL = (
@@ -1073,7 +1077,7 @@ _SELECT_DOCUMENT_NAMES_SQL = (
 )
 #: 与 _SELECT_DOCUMENT_ROWS_SQL 的列序逐位对齐；第六位的键名用遗留腿的写法，不用列名。
 _DOCUMENT_ROW_COLUMNS = ("vector_id", "content", "chunk_index", "classification",
-                         "department", "hash")
+                         "department", "hash", "source_page")
 
 
 def _document_leg_connection(*, connection_factory=None, url=None,
@@ -1149,7 +1153,7 @@ class PgVectorCollection:
 
     def get(self, where=None, ids=None, limit=None, offset=0, include=None):
         metadata_columns = ("filename", "chunk_index", "classification", "department", "hash",
-                            "visibility", "index_version_id")
+                            "visibility", "index_version_id", "source_page")
         columns = ("vector_id", "content", *metadata_columns)
         if include and "embeddings" in include:
             columns += ("embedding",)
