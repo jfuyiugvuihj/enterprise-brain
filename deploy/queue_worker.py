@@ -1078,6 +1078,7 @@ def _process_reserved(queue: ReliableQueue, message: QueueMessage) -> bool:
     user_message = str(payload.get("message") or "")
     session_id = str(payload.get("session_id") or "")
     owner_id = _owner_from(payload)
+    evaluation_job = payload.get("task_type") == "synthetic_evaluation"
 
     logger.info(f"[QueueWorker] 处理中 request_id={request_id}: {user_message[:60]}")
 
@@ -1094,6 +1095,10 @@ def _process_reserved(queue: ReliableQueue, message: QueueMessage) -> bool:
         payload
     )
     if identity_refusal:
+        if evaluation_job:
+            from app.quality.evaluation_store import fail_if_unclaimed
+
+            fail_if_unclaimed(payload["evaluation_run_id"], owner_id, identity_refusal)
         logger.error(
             f"[QueueWorker] request_id={request_id} 消费时刻身份不过闸 reason={identity_refusal}"
         )
@@ -1104,6 +1109,19 @@ def _process_reserved(queue: ReliableQueue, message: QueueMessage) -> bool:
             session_id=session_id,
             write_back=bool(payload.get("write_back_session")),
         )
+
+    if evaluation_job:
+        from app.quality.evaluation_store import run_worker
+
+        if principal_payload.get("role") != "admin":
+            queue.fail_or_retry(request_id, "permission_denied", retryable=False)
+        else:
+            try:
+                run_worker(queue, message, owner_id)
+            except Exception as exc:
+                logger.warning("[Evaluation] worker error request_id=%s type=%s", request_id, type(exc).__name__)
+                queue.fail_or_retry(request_id, "evaluation_worker_error")
+        return True
 
     # 缺少 session_id 时使用请求级线程，避免不同用户共享同一个 checkpointer 线程
     thread_id = session_id or f"queue:{request_id}"

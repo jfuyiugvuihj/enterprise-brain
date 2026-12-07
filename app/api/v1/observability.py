@@ -2222,3 +2222,58 @@ async def read_run(run_id: str, request: Request) -> dict[str, Any]:
     bounded["bounds"] = bounds
     bounded["generated_at"] = _now()
     return bounded
+
+
+class EvaluationRunRequest(BaseModel):
+    suite_id: str = ""
+    retry_of: str | None = None
+
+
+def _evaluation_run_call(operation, *args, **kwargs):
+    from app.quality.evaluation_runs import EvaluationRejected
+    from app.quality.evaluation_store import EvaluationStoreUnavailable
+
+    try:
+        return operation(*args, **kwargs)
+    except EvaluationStoreUnavailable as exc:
+        _fail(503, str(exc), "Evaluation store is unavailable.")
+    except EvaluationRejected as exc:
+        code = str(exc)
+        status = {
+            "evaluation_already_running": 409, "evaluation_not_found": 404,
+            "evaluation_suite_not_found": 404, "evaluation_retry_not_needed": 400,
+        }.get(code, 400)
+        _fail(status, code, "Evaluation request could not be accepted.")
+
+
+@router.get("/evaluations/runs")
+def list_evaluation_runs(request: Request):
+    from app.quality.evaluation_runs import SUITE_ID, suite_version
+    from app.quality.evaluation_store import list_runs
+
+    principal = _require_admin(request, ACTION_AUDIT, "evaluations/runs")
+    return {
+        "runs": _evaluation_run_call(list_runs, principal.user_id),
+        "suites": [{"id": SUITE_ID, "name": "经营场景合成题集 · 30 题", "version": suite_version()}],
+    }
+
+
+@router.post("/evaluations/runs", status_code=202)
+def start_evaluation_run(data: EvaluationRunRequest, request: Request):
+    from app.quality.evaluation_store import start_run
+
+    principal = _require_admin(request, ACTION_AUDIT, "evaluations/runs")
+    return _evaluation_run_call(start_run, principal, data.suite_id, retry_of=data.retry_of)
+
+
+@router.get("/evaluations/runs/{run_id}")
+def read_evaluation_run(run_id: str, request: Request, against: str | None = None):
+    from app.quality.evaluation_runs import compare_runs
+    from app.quality.evaluation_store import read_run
+
+    principal = _require_admin(request, ACTION_AUDIT, "evaluations/runs")
+    run = _evaluation_run_call(read_run, run_id, principal.user_id)
+    if against:
+        previous = _evaluation_run_call(read_run, against, principal.user_id)
+        run["comparison"] = {"run_id": against, **compare_runs(run, previous)}
+    return run

@@ -27,6 +27,8 @@ export default { name: 'EvaluationsPanel' }
 </script>
 
 <script setup>
+import EvaluationRuns from './EvaluationRuns.vue'
+import { ROLE_KEY } from '../lib/http'
 import { computed, onMounted, onUnmounted, reactive, ref } from 'vue'
 import {
   EVAL_FACE_EMPTY,
@@ -47,6 +49,7 @@ const busy = ref(false)
 /** 表单里只躺一枚 limit：它是这份回执唯一一枚查询参数，空着就是不带。 */
 const form = reactive({ limit: '' })
 
+const canRun = typeof localStorage !== 'undefined' && localStorage.getItem(ROLE_KEY) === 'admin'
 const loading = computed(() => view.value.face === EVAL_FACE_LOADING)
 const ready = computed(() => view.value.face === EVAL_FACE_READY)
 const isEmpty = computed(() => view.value.face === EVAL_FACE_EMPTY)
@@ -129,6 +132,8 @@ function metricText(metrics) {
         />
       </div>
     </header>
+
+    <EvaluationRuns v-if="canRun" />
 
     <UiLoadingState v-if="loading" :label="EVAL_LOADING_TEXT" :rows="3" data-testid="evaluations-loading" />
 
