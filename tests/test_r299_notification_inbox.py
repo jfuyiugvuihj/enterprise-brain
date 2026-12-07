@@ -409,6 +409,25 @@ def test_the_two_counting_bases_stay_apart_across_pages(client):
     assert (tail["total"], tail["unread_total"]) == (12, 12), "翻页不许改变全集的答案"
 
 
+def test_source_and_unread_filters_apply_before_pages_without_changing_totals(client):
+    for index in range(4):
+        _seed_alert(920 + index, DEPT_FINANCE, minute=index)
+    _seed_alert(999, DEPT_HR, minute=59)
+    _park("sess-r299-filter", FINANCE_MANAGER)
+    assert _mark_read(client, FINANCE_MANAGER, "alert:923").json()["changed"] == 1
+
+    first = _inbox(client, FINANCE_MANAGER, source="alert", state="unread", limit=2)
+    assert first.status_code == 200
+    body = first.json()
+    assert _ids(body) == ["alert:921", "alert:922"]
+    assert (body["total"], body["unread_total"], body["has_more"]) == (5, 4, True)
+
+    tail = _inbox(client, FINANCE_MANAGER, source="alert", state="unread", limit=2, offset=2).json()
+    assert _ids(tail) == ["alert:920"]
+    assert (tail["total"], tail["unread_total"], tail["has_more"]) == (5, 4, False)
+    assert _inbox(client, FINANCE_MANAGER, source="invoice").status_code == 422
+
+
 def test_marking_a_page_read_lowers_the_whole_set_unread_count_not_the_membership(client):
     """read 只降未读数，不把条目从列表里拿掉；两条计数因此各走各的。"""
     for index in range(12):

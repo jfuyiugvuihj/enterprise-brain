@@ -610,7 +610,7 @@ watch(() => route?.query, (query, previous) => {
     alertFilterDraft.value = filtersFromRoute(query)
     alertFilters.value = { ...alertFilterDraft.value }
   }
-  if (!changedFilters && query?.alert === previous?.alert) return
+  if (!changedFilters && !query?.alert && !previous?.alert) return
   loadAlerts()
   focusAlertHeading()
 })

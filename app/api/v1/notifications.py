@@ -43,6 +43,7 @@ from app.common.permissions import ACTION_VIEW
 from app.notifications import states as state_store
 from app.notifications.contracts import (
     MAX_NOTIFICATION_ID_CHARS,
+    NOTIFICATION_SOURCES,
     NotificationIdError,
     parse_notification_id,
 )
@@ -192,16 +193,21 @@ async def list_notifications(
     state: str = 'all',
     limit: int = DEFAULT_LIMIT,
     offset: int = 0,
+    source: str = 'all',
 ) -> dict[str, Any]:
     """读这一位收件人的通知：三本既有账的投影，加上他自己的生命周期。"""
     principal = _principal_or_401(request)
     cleaned_state = _clean_state_filter(state)
+    cleaned_source = source.strip().lower()
+    if cleaned_source not in ('all', *NOTIFICATION_SOURCES):
+        raise HTTPException(status_code=422, detail='invalid_notification_source')
     cleaned_limit, cleaned_offset = _clean_page(limit, offset)
     try:
         return await build_inbox(
             principal,
             request,
             state_filter=cleaned_state,
+            source_filter=cleaned_source,
             limit=cleaned_limit,
             offset=cleaned_offset,
         )

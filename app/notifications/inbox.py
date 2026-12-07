@@ -112,6 +112,7 @@ async def build_inbox(
     request,
     *,
     state_filter: str = 'all',
+    source_filter: str = 'all',
     limit: int = DEFAULT_LIMIT,
     offset: int = 0,
 ) -> dict[str, Any]:
@@ -144,7 +145,10 @@ async def build_inbox(
     # 按 unread / read 过滤时，状态答不上来的那些条目一枚都不进这一页：`unread` 那一档问的是
     # 「有依据说它没读过」，把 unknown 放进来就是替它答一次未读，与上面两枚计数同一把尺。
     page_rows = [
-        pair for pair in merged if state_filter == 'all' or pair[1] == state_filter
+        (item, state)
+        for item, state in merged
+        if (source_filter == 'all' or item.source_type == source_filter)
+        and (state_filter == 'all' or state == state_filter)
     ]
     start = max(0, int(offset))
     bounded = page_rows[start : start + max(1, int(limit))]

@@ -41,6 +41,7 @@ import {
   INBOX_PATH,
   INBOX_PAGE_LIMIT,
   MAX_COLLECTION_PAGES,
+  UNREAD_FILTER,
   bellLabel,
   badgeText,
   collectUnreadIds,
@@ -285,10 +286,10 @@ export function bellAriaLabel(base, lines) {
 /**
  * 一次读取 = 一个请求，交回两样东西：计数账（lib 算）与台账（本件解析）。见上方取证段。
  */
-export async function readInboxPage() {
-  const response = await http.get(INBOX_PATH, {
-    params: { state: ALL_FILTER, limit: INBOX_PAGE_LIMIT, offset: 0 },
-  })
+export async function readInboxPage({ source = ALL_FILTER, state = ALL_FILTER, limit = INBOX_PAGE_LIMIT, offset = 0 } = {}) {
+  const params = { state, limit, offset }
+  if (source !== ALL_FILTER) params.source = source
+  const response = await http.get(INBOX_PATH, { params })
   const payload = response && response.data
   const cells = ledgerCells(payload)
   const stateCell = stateLedgerCell(payload)
@@ -365,6 +366,11 @@ const bulkResult = shallowRef('')
 const busy = shallowRef('')
 const dismissCandidates = shallowRef([])
 const open = shallowRef(false)
+const sourceFilter = shallowRef(ALL_FILTER)
+const unreadOnly = shallowRef(false)
+const offset = shallowRef(0)
+const pageSize = 20
+let readRevision = 0
 
 const bellEl = shallowRef(null)
 const panelEl = shallowRef(null)
@@ -382,13 +388,32 @@ const summary = computed(() => inbox.value ? panelSummary({ ...inbox.value, unre
 const face = computed(() => inboxFace({ loading: loading.value, failure: failure.value, rowCount: rows.value.length }))
 const hasUnread = computed(() => unread.value !== null && unread.value > 0)
 const dismissCandidateCount = computed(() => dismissCandidates.value.length)
+const filtered = computed(() => sourceFilter.value !== ALL_FILTER || unreadOnly.value)
+const canDismissAll = computed(() => Boolean(inbox.value?.total || rows.value.length))
+
+function firstPage() {
+  offset.value = 0
+  return refresh()
+}
+
+function changePage(direction) {
+  offset.value = Math.max(0, offset.value + direction * pageSize)
+  return refresh()
+}
 
 async function refresh() {
+  const readId = ++readRevision
   dismissCandidates.value = []
   loading.value = true
   failure.value = null
   try {
-    const read = await readInboxPage()
+    const read = await readInboxPage({
+      source: sourceFilter.value,
+      state: unreadOnly.value ? UNREAD_FILTER : ALL_FILTER,
+      limit: pageSize,
+      offset: offset.value,
+    })
+    if (readId !== readRevision) return
     const page = read.page
     inbox.value = page
     rows.value = page.rows
@@ -396,6 +421,7 @@ async function refresh() {
     ledger.value = read.ledger
     stateLedger.value = read.stateLedger === undefined ? null : read.stateLedger
   } catch (err) {
+    if (readId !== readRevision) return
     // 读不到就承认读不到：旧数字一律清掉，不许留着上一轮的读数冒充这一次。
     inbox.value = null
     rows.value = []
@@ -404,7 +430,7 @@ async function refresh() {
     stateLedger.value = null
     failure.value = readFailureCard(err)
   } finally {
-    loading.value = false
+    if (readId === readRevision) loading.value = false
   }
 }
 
@@ -413,7 +439,7 @@ async function openPanel() {
   writeFailure.value = null
   await nextTick()
   focusTarget(panelEl.value)
-  if (!loading.value) await refresh()
+  if (!loading.value) await firstPage()
 }
 
 function closePanel() {
@@ -471,7 +497,7 @@ async function onKeydown(event) {
  * 全集未读没动，重读回来的还是同一个数——用例把这条钉成红/绿两态）。
  */
 async function afterWrite() {
-  await refresh()
+  await firstPage()
 }
 
 async function markOne(row, action) {
@@ -520,7 +546,7 @@ function dismissPreparationError(message) {
 }
 
 async function prepareDismissAll() {
-  if (busy.value || loading.value || failure.value || !rows.value.length) return null
+  if (busy.value || loading.value || failure.value || !canDismissAll.value) return null
   busy.value = 'collect-dismiss'
   writeFailure.value = null
   bulkResult.value = ''
@@ -682,6 +708,22 @@ defineExpose({
         >×</UiButton>
       </header>
 
+      <div class="notif__filters">
+        <label>
+          来源
+          <select v-model="sourceFilter" data-testid="notification-source-filter" :disabled="Boolean(busy)" @change="firstPage">
+            <option value="all">全部来源</option>
+            <option value="approval">待确认事项</option>
+            <option value="alert">告警</option>
+            <option value="document">文档</option>
+          </select>
+        </label>
+        <label>
+          <input v-model="unreadOnly" type="checkbox" data-testid="notification-unread-filter" :disabled="Boolean(busy)" @change="firstPage" />
+          仅未读
+        </label>
+      </div>
+
       <p v-if="writeFailure" class="notif__note" role="status" data-testid="notification-write-note">
         {{ writeFailure.title }}：{{ writeFailure.description }}
       </p>
@@ -729,8 +771,8 @@ defineExpose({
       <UiEmptyState
         v-else-if="face === 'empty'"
         dense
-        :title="EMPTY_TITLE"
-        :description="EMPTY_DESCRIPTION"
+        :title="filtered ? '没有符合条件的通知' : EMPTY_TITLE"
+        :description="filtered ? '可调整筛选条件。' : EMPTY_DESCRIPTION"
       />
       <ul v-else class="notif__list" data-testid="notification-list">
         <li v-for="row in rows" :key="row.id" class="notif__row" data-testid="notification-row">
@@ -790,6 +832,11 @@ defineExpose({
         </li>
       </ul>
 
+      <nav v-if="offset > 0 || inbox?.hasMore" class="notif__pages" aria-label="通知分页">
+        <UiButton variant="secondary" size="sm" label="上一页" :disabled="offset === 0 || loading || Boolean(busy)" @click="changePage(-1)" />
+        <span>第 {{ offset / pageSize + 1 }} 页</span>
+        <UiButton variant="secondary" size="sm" label="下一页" :disabled="!inbox?.hasMore || loading || Boolean(busy)" @click="changePage(1)" />
+      </nav>
       <footer v-if="face === 'list' || face === 'empty'" class="notif__foot">
         <UiButton
           variant="secondary"
@@ -822,7 +869,7 @@ defineExpose({
           type="button"
           label="清除全部"
           :loading="busy === 'collect-dismiss'"
-          :disabled="face !== 'list' || Boolean(busy)"
+          :disabled="!canDismissAll || Boolean(busy)"
           data-testid="notification-dismiss-all"
           @click="prepareDismissAll"
         />
@@ -1002,6 +1049,28 @@ defineExpose({
 .notif__row-actions {
   display: flex;
   gap: var(--s-2);
+}
+
+.notif__filters,
+.notif__pages {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--s-2);
+  color: var(--text-2);
+  font-size: var(--t-sm);
+}
+
+.notif__filters select {
+  padding: var(--s-1) var(--s-2);
+  border: 1px solid var(--border-1);
+  border-radius: var(--r-sm);
+  color: var(--text-1);
+  background: var(--surface-1);
+}
+
+.notif__pages {
+  justify-content: center;
 }
 
 .notif__foot {
