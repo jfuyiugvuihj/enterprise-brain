@@ -490,7 +490,10 @@ def _first_selected_document_lookup(state: AgentState, config, question: str) ->
     if not (re.match(r"(?:what (?:is|are|was|were|does|do)|(?:where|which) (?:is|are|does|do))\b", lookup, re.I)
             or re.search(r"(?:是什么|有哪些|在哪里|在哪|哪一[条页行节版]|多少|如何规定|怎么规定|有何规定)$", lookup)):
         return False
-    if (classify_route(lookup).lane != LANE_QA
+    # A reference to an existing PDF is part of the lookup, not an export request.
+    routing_text = re.sub(r"\b(?:in|from)\s+(?:the\s+)?(?:uploaded|selected|attached)\s+PDF\b",
+                          "in the selected document", lookup, flags=re.I)
+    if (classify_route(routing_text).lane != LANE_QA
             or re.search(r"请?(?:帮我|为我)(?:生成|分析|审批)|审批申请|预审|自查|是否超标|通知|发送|修改|删除|上传|下载|"
                          r"\b(?:then|calculate|compute|sum|total|average|count|compare|chart|generate|export|"
                          r"download|upload|approve|email|send|delete|update|change)\b", lookup, re.I)):

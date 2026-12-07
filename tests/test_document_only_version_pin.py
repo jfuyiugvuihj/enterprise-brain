@@ -58,7 +58,7 @@ def test_legacy_document_question_without_a_version_must_start_new_task():
 
 
 @pytest.mark.parametrize("variant", [
-    "xlsx-browser", "chinese-lookup", "other-lane", "auto-lane", "past-turn",
+    "xlsx-browser", "pdf-browser", "pdf-export", "chinese-lookup", "other-lane", "auto-lane", "past-turn",
     "dispatch-in-progress", "worker-already-done", "invalid-version", "revoked",
     "different-selection", "missing-pin", "report-context", "data-context", "xlsx-formula",
     "another-action", "unknown-question", "inactive-identity",
@@ -69,7 +69,11 @@ def test_supervisor_shortcuts_only_a_first_authorized_selected_document_lookup(m
 
     name = "v5-xlsx-source-test.xlsx"
     question = "What is the exact Travel reimbursement verification code in worksheet V5 Citation, row 3? Cite the source."
-    if variant == "chinese-lookup":
+    if variant in {"pdf-browser", "pdf-export"}:
+        name = "v5-citation-evidence-test.pdf"
+        question = ("What is the travel reimbursement verification number in the uploaded PDF, reference EBTEST?"
+                    if variant == "pdf-browser" else "What is the verification number and can you export it as a PDF?")
+    elif variant == "chinese-lookup":
         question = "请问，差旅报销的核验编号是什么？请引用原文。"
     elif variant == "xlsx-formula":
         question = "What is the total if you sum the three cells in row 3?"
@@ -118,7 +122,7 @@ def test_supervisor_shortcuts_only_a_first_authorized_selected_document_lookup(m
 
     update = orchestrator.main_agent_node(state, config)
     response, = update["messages"]
-    if variant in {"xlsx-browser", "chinese-lookup"}:
+    if variant in {"xlsx-browser", "pdf-browser", "chinese-lookup"}:
         assert not calls
         assert looked_up == [name]
         assert response.tool_calls[0]["args"]["workers"] == ["doc"]
