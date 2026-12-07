@@ -52,13 +52,13 @@ def spreadsheet_excerpt(sheet, principal, locator):
     return None
 
 
-def project_spreadsheet_hit(hit, sheet, principal):
+def project_spreadsheet_hit(hit, sheet, principal, *, target=None):
     admin = is_administrator(principal)
     content = str(hit.get("content") or "").strip()
     original = sheet.text
     start = original.find(content) if content else -1
     if start < 0:
-        return hit if admin else None
+        return hit if admin and not target else None
     stop = start + len(content)
     blocks = []
     locations = []
@@ -67,9 +67,9 @@ def project_spreadsheet_hit(hit, sheet, principal):
         rendered = render_tables([block], SEGMENT_CHAR_BUDGET)
         position = original.find(rendered, offset)
         if position < 0:
-            return hit if admin else None
+            return hit if admin and not target else None
         offset = position + len(rendered)
-        if position >= stop or offset <= start:
+        if position >= stop or offset <= start or (target and block.origin_sheet != target['sheet']):
             continue
         visible, origin = _authorized_rows(block, principal)
         row_lines = block.row_lines
@@ -77,6 +77,8 @@ def project_spreadsheet_hit(hit, sheet, principal):
         matching = set(content.splitlines())
         counts = Counter(row_lines)
         visible = visible.loc[visible[origin].map(lambda index: row_lines[index] in matching)]
+        if target:
+            visible = visible.loc[visible[origin].map(lambda index: block.origin_rows[index] == target["row"])]
         if not visible.empty:
             positions = visible[origin].tolist()
             locator = (_sheet_locator(block, positions) if all(counts[row_lines[index]] == 1 for index in positions)
@@ -84,14 +86,16 @@ def project_spreadsheet_hit(hit, sheet, principal):
             locations.append(locator)
             blocks.append(replace(block, rows=tuple(visible.drop(columns=[origin]).itertuples(index=False, name=None)),
                                   captions=(), full_width_rows=(), context=""))
-    safe = content if admin else render_tables(blocks, SEGMENT_CHAR_BUDGET) if blocks else ""
+    safe = content if admin and not target else render_tables(blocks, SEGMENT_CHAR_BUDGET) if blocks else ""
     if not safe.strip():
         return None
     locator = locations[0] if len(locations) == 1 and original.find(content, start + 1) < 0 else {}
+    if target and not locator:
+        return None
     return {**hit, "content": safe, **({"locator": locator} if locator else {})}
 
 
-def spreadsheet_projector(principal, scope):
+def spreadsheet_projector(principal, scope, *, target=None):
     """One request-local parse per source; only catalogued files under storage roots."""
     from app.documents.catalog import latest_document_version
     from app.rag.retriever import DocumentRetriever
@@ -120,9 +124,11 @@ def spreadsheet_projector(principal, scope):
                         parsed[filename] = (sheet, row["version"], DocumentRetriever._file_hash(sheet.text))
             source = parsed[filename]
             if source is None:
-                return hit if admin else None
+                return hit if admin and not target else None
             sheet, version_number, digest = source
-            projected = project_spreadsheet_hit(hit, sheet, principal)
+            if target and hit.get("content_sha256") != digest:
+                return None
+            projected = project_spreadsheet_hit(hit, sheet, principal, target=target)
             if projected is None or not projected.get("locator"):
                 return projected
             if hit.get("content_sha256") != digest:
@@ -130,6 +136,6 @@ def spreadsheet_projector(principal, scope):
             return {**projected, "document_version_id": version_number}
         except Exception as exc:
             logger.warning("Spreadsheet row projection refused: %s", type(exc).__name__)
-            return hit if admin else None
+            return hit if admin and not target else None
 
     return project

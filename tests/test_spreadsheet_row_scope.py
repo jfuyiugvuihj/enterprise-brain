@@ -34,6 +34,15 @@ def test_admin_retains_full_scope(sheet):
     }}
 
 
+def test_explicit_sheet_row_narrows_the_citation_and_preserves_row_access(sheet):
+    hit = {"source": "费用.csv", "content": sheet.text}
+    target = {"sheet": "CSV", "row": 3}
+    projected = project_spreadsheet_hit(hit, sheet, principal("admin"), target=target)
+    assert projected["locator"] == {**target, "column_start": 1, "column_end": 3}
+    assert "480" in projected["content"] and "200" not in projected["content"]
+    assert project_spreadsheet_hit(hit, sheet, principal(), target=target) is None
+
+
 def test_stale_or_unrecognizable_fragment_is_not_emitted(sheet):
     hit = {"source": "费用.csv", "content": "销售 480 旧文件里还有不能解析的内容"}
     assert project_spreadsheet_hit(hit, sheet, principal()) is None

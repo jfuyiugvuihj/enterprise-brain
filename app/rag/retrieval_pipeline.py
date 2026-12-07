@@ -1104,6 +1104,15 @@ class RetrievalPipeline:
         # 决定的是"读哪一份术语目录"，不是"能看哪些文档"：registry 只允许调用者自己的行加
         # system 的共享行，principal 为 None 时退回只读共享行。
         owner_id = str(getattr(principal, "user_id", "") or "").strip() or None
+        target = None
+        if len(document_names or []) == 1 and document_names[0].lower().endswith(".xlsx"):
+            row_mentions = re.findall(r"\brow\s+[1-9][0-9]*\b|第\s*[1-9][0-9]*\s*行", query, re.I)
+            exact_row = (
+                re.search(r'\bworksheet\s+([^,\n]+),\s*row\s+([1-9][0-9]{0,6})\s*[?？]', query, re.I)
+                or re.search(r'工作表\s*[《「“"]([^》」”"\n]+)[》」”"]\s*(?:的\s*)?第\s*([1-9][0-9]{0,6})\s*行', query)
+            )
+            if exact_row and len(row_mentions) == 1:
+                target = {"sheet": exact_row[1].strip().strip('"“”《》'), "row": int(exact_row[2])}
         started = perf_counter()
         with pin_retrieval_config():
             found = self.search(
@@ -1111,7 +1120,8 @@ class RetrievalPipeline:
                 owner_id=owner_id, context_pack=context_pack,
                 # R695 判据① 的调用点：把「这一发检索属于哪一轮、属于谁」交给检索管线自己算。
                 config=retrieval_turn_config(principal),
-                project_hit=spreadsheet_projector(principal, scope),
+                project_hit=(spreadsheet_projector(principal, scope, target=target) if target
+                             else spreadsheet_projector(principal, scope)),
             )
             duration_ms = round((perf_counter() - started) * 1000, 2)
             record_retrieval_scope(principal, scope, hit_count=len(found[0]))
