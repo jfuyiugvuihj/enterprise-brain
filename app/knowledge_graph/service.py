@@ -62,7 +62,8 @@ STATUS_CANDIDATE = "candidate"
 STATUS_CONFIRMED = "confirmed"
 STATUS_PROMOTED = "promoted"
 STATUS_REJECTED = "rejected"
-RELATION_STATUSES = (STATUS_CANDIDATE, STATUS_CONFIRMED, STATUS_PROMOTED, STATUS_REJECTED)
+STATUS_DISABLED = "disabled"
+RELATION_STATUSES = (STATUS_CANDIDATE, STATUS_CONFIRMED, STATUS_PROMOTED, STATUS_REJECTED, STATUS_DISABLED)
 
 UNVERIFIED = "unverified"
 VERIFIED = "verified"
@@ -178,6 +179,7 @@ class Relation:
     verified_at: str = ""
     verification_note: str = ""
     promoted_definition_id: str = ""
+    verified_document_version: int | None = None
 
     @property
     def verified(self) -> bool:
@@ -438,6 +440,7 @@ class KnowledgeGraph:
         document: str = "",
         section: str = "",
         note: str = "",
+        document_version: int | None = None,
     ) -> Relation:
         """Record what a reviewer concluded about one relation's source.
 
@@ -475,6 +478,7 @@ class KnowledgeGraph:
             record.verified_at = datetime.now(timezone.utc).isoformat()
             record.verified_document = checked_document if outcome == VERIFIED else ""
             record.verified_section = checked_section if outcome == VERIFIED else ""
+            record.verified_document_version = document_version if outcome == VERIFIED else None
             record.verification_note = str(note or "").strip()
             if outcome == REJECTED:
                 record.status = STATUS_REJECTED
@@ -520,6 +524,22 @@ class KnowledgeGraph:
             record.version += 1
             self._persist(record)
             return record
+
+    def retire_definition(self, relation_id: str, *, principal: Principal) -> Relation:
+        with self._lock:
+            self._require_approval(principal)
+            record = self._look_up(relation_id)
+            if not self.can_read(record, principal) or record.owner_id == principal.user_id:
+                raise PermissionError("permission_denied")
+            if not record.promoted_definition_id:
+                raise ValueError("relation_not_promoted")
+            if record.status == STATUS_DISABLED:
+                return record
+            self._reject_in_memory_write()
+            updated = replace(record, status=STATUS_DISABLED, version=record.version + 1)
+            self._persist(updated)
+            self._relations[updated.relation_id] = updated
+            return updated
 
     @staticmethod
     def can_read(record: Relation, principal: Principal | None) -> bool:

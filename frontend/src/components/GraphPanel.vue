@@ -1,5 +1,6 @@
 <script setup>
 import { onMounted, ref } from 'vue'
+import { RouterLink } from 'vue-router'
 import { api } from '../lib/api'
 import { errorDetail, isPermissionDenied } from '../lib/http'
 import { UiButton, UiEmptyState, UiErrorState } from './ui'
@@ -27,6 +28,26 @@ const reviewSection = ref('')
 const reviewNote = ref('')
 const reviewBusy = ref(false)
 const reviewError = ref('')
+const definition = ref(newDefinition())
+const definitionNotice = ref('')
+
+function newDefinition() {
+  return { metric_id: '', metric_name: '', definition_version: '', formula: '',
+    unit: '', dataset: '', period_type: 'day', filterField: '', filterValue: '' }
+}
+
+const relationStatuses = {
+  candidate: '候选', confirmed: '已确认', promoted: '已晋升', rejected: '已驳回', disabled: '已停用',
+}
+
+const definitionErrors = {
+  relation_requires_versioned_source: '请先使用已登记的文件复核这条关系。',
+  relation_definition_already_published: '该关系已经发布口径。如需发布新版，请重新提交关系并复核。',
+  relation_definition_disabled: '该关系已停用。新版本需要重新登记并复核。',
+  relation_not_verified: '请先由另一位同事核实来源。',
+  unsupported_metric_formula: '请使用求和、均值、计数或两列求和相除，并核对单位。',
+  metric_definition_conflict: '同一指标和版本已使用。请核对版本后再发布。',
+}
 
 const reviewStatuses = {
   unverified: '待复核',
@@ -44,6 +65,8 @@ function clearReview() {
   reviewDocument.value = ''
   reviewSection.value = ''
   reviewNote.value = ''
+  definition.value = newDefinition()
+  definitionNotice.value = ''
 }
 
 function showReview(data) {
@@ -71,6 +94,30 @@ function reviewListedRelation(relationId) {
   reviewId.value = relationId
   reviewInput.value?.focus()
   return openReview()
+}
+
+async function changeDefinition(retire = false) {
+  if (!review.value || reviewBusy.value) return
+  const { filterField, filterValue, ...fields } = definition.value
+  if (!retire && Boolean(filterField.trim()) !== Boolean(filterValue.trim())) {
+    reviewError.value = '等值条件需要同时填写列名和值。'
+    return
+  }
+  reviewBusy.value = true
+  reviewError.value = ''
+  definitionNotice.value = ''
+  try {
+    const path = `/knowledge-graph/relations/${encodeURIComponent(review.value.relation_id)}/definition`
+    const filters = filterField.trim() ? { [filterField.trim()]: filterValue.trim() } : {}
+    const { data } = await api.post(retire ? path + '/retire' : path, retire ? undefined : { ...fields, filters })
+    showReview(data)
+    definitionNotice.value = retire ? '口径已停用。' : '已晋升为指标口径。'
+    await loadRelations()
+  } catch (err) {
+    reviewError.value = definitionErrors[err?.response?.data?.detail] || errorDetail(err, '口径操作未完成')
+  } finally {
+    reviewBusy.value = false
+  }
 }
 
 async function saveReview(outcome) {
@@ -207,7 +254,7 @@ onMounted(loadRelations)
             </div>
             <div class="relation-meta">
               <span class="relation-id">关系 ID {{ item.relation_id }}</span>
-              <span>{{ reviewStatuses[item.verification_state] }}</span>
+              <span>{{ relationStatuses[item.status] || reviewStatuses[item.verification_state] }}</span>
               <UiButton variant="ghost" size="sm" label="复核" :disabled="reviewBusy" @click="reviewListedRelation(item.relation_id)" />
             </div>
           </article>
@@ -227,16 +274,50 @@ onMounted(loadRelations)
         <div v-if="review" class="review-record">
           <p>{{ review.source_entity }} · {{ review.relation }} · {{ review.target }}</p>
           <p>来源 {{ review.source }}</p>
-          <p role="status">{{ reviewStatuses[review.verification_state] }}</p>
-          <div class="form-grid">
+          <p role="status">{{ relationStatuses[review.status] || reviewStatuses[review.verification_state] }}</p>
+          <RouterLink
+            v-if="review.verified_document_version"
+            :to="{ name: 'docs', query: { document: review.verified_document, version: String(review.verified_document_version) } }"
+          >查看核实原文 · 版本 {{ review.verified_document_version }} · {{ review.verified_section }}</RouterLink>
+          <p v-if="definitionNotice" role="status">{{ definitionNotice }}</p>
+          <div v-if="!review.promoted_definition_id" class="form-grid">
             <label><span>核实文档</span><input v-model="reviewDocument" :disabled="reviewBusy" /></label>
             <label><span>文档章节或页码</span><input v-model="reviewSection" :disabled="reviewBusy" /></label>
             <label><span>复核备注</span><textarea v-model="reviewNote" :disabled="reviewBusy" /></label>
           </div>
           <div class="actions">
-            <UiButton variant="primary" label="核实" :disabled="reviewBusy || !reviewDocument.trim() || !reviewSection.trim()" @click="saveReview('verified')" />
-            <UiButton variant="secondary" label="驳回" :disabled="reviewBusy" @click="saveReview('rejected')" />
+            <UiButton v-if="!review.promoted_definition_id" variant="primary" label="核实" :disabled="reviewBusy || !reviewDocument.trim() || !reviewSection.trim()" @click="saveReview('verified')" />
+            <UiButton v-if="!review.promoted_definition_id" variant="secondary" label="驳回" :disabled="reviewBusy" @click="saveReview('rejected')" />
           </div>
+          <form
+            v-if="review.verification_state === 'verified' && review.verified_document_version && !review.promoted_definition_id"
+            class="form-grid"
+            data-testid="graph-publish-definition"
+            @submit.prevent="changeDefinition()"
+          >
+            <h5>发布指标口径</h5>
+            <label><span>指标编号</span><input v-model.trim="definition.metric_id" required maxlength="100" /></label>
+            <label><span>指标名称</span><input v-model.trim="definition.metric_name" maxlength="200" /></label>
+            <label><span>口径版本</span><input v-model.trim="definition.definition_version" required maxlength="100" /></label>
+            <label><span>公式</span><input v-model.trim="definition.formula" placeholder="SUM(金额)" required maxlength="500" /></label>
+            <label><span>单位</span><input v-model.trim="definition.unit" required maxlength="30" /></label>
+            <label><span>数据文件名</span><input v-model.trim="definition.dataset" required maxlength="250" /></label>
+            <label>
+              <span>周期</span>
+              <select v-model="definition.period_type">
+                <option value="day">日</option>
+                <option value="month">月</option>
+                <option value="quarter">季</option>
+                <option value="year">年</option>
+                <option value="event">事件</option>
+              </select>
+            </label>
+            <label><span>筛选列名（可选）</span><input v-model.trim="definition.filterField" /></label>
+            <label><span>筛选列值（可选）</span><input v-model.trim="definition.filterValue" /></label>
+            <UiButton type="submit" label="晋升口径" :loading="reviewBusy" />
+          </form>
+          <UiButton v-if="review.status === 'promoted'" variant="secondary" label="停用口径" :disabled="reviewBusy" @click="changeDefinition(true)" />
+
         </div>
       </section>
     </div>

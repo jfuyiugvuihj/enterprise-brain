@@ -7,6 +7,7 @@ pre-check reports the caller's own department rather than a claimed one.
 """
 from datetime import date
 from decimal import Decimal
+import math
 from typing import Literal
 
 from fastapi import APIRouter, HTTPException, Request
@@ -87,6 +88,17 @@ class RelationVerificationRequest(BaseModel):
     document: str = ""
     section: str = ""
     note: str = ""
+
+
+class RelationPublicationRequest(BaseModel):
+    metric_id: str = Field(min_length=1, max_length=100)
+    metric_name: str = Field(default="", max_length=200)
+    definition_version: str = Field(min_length=1, max_length=100)
+    formula: str = Field(min_length=1, max_length=500)
+    unit: str = Field(min_length=1, max_length=30)
+    dataset: str = Field(min_length=1, max_length=250)
+    period_type: Literal["day", "month", "quarter", "year", "event"] = "day"
+    filters: dict[str, str | int | float | bool] = Field(default_factory=dict, max_length=12)
 
 
 class ProvenanceRequest(BaseModel):
@@ -314,7 +326,19 @@ def get_relation_for_verification(relation_id: str, request: Request):
 def verify_relation(relation_id: str, data: RelationVerificationRequest, request: Request):
     principal = _authorized(request, ACTION_APPROVE, relation_id)
     try:
-        record = _graph.record_verification(relation_id, principal=principal, **data.model_dump())
+        existing = _graph.get(relation_id, principal=principal)
+        if existing is not None and existing.promoted_definition_id:
+            raise HTTPException(status_code=409, detail="relation_definition_already_published")
+        source = {}
+        if existing is not None and existing.owner_id != principal.user_id and data.outcome == "verified":
+            from app.documents.catalog import latest_document_version
+            from app.api.v1.chat import _document_version_for_read
+
+            named = data.document.strip()
+            if named and latest_document_version(named) is not None:
+                version = _document_version_for_read(request, named, ACTION_VIEW, "", None)
+                source["document_version"] = int(version["version"])
+        record = _graph.record_verification(relation_id, principal=principal, **data.model_dump(), **source)
     except LookupError as exc:
         raise HTTPException(status_code=404, detail="resource_not_found") from exc
     except ValueError as exc:
@@ -322,7 +346,7 @@ def verify_relation(relation_id: str, data: RelationVerificationRequest, request
             "relation_verification_evidence_required": "核实关系时请填写核实文档和章节或页码。",
             "relation_verification_outcome": "请选择核实或驳回。",
         }
-        raise HTTPException(status_code=400, detail={"code": str(exc), "message": messages[str(exc)]}) from exc
+        raise HTTPException(status_code=400, detail={"code": str(exc), "message": messages.get(str(exc), "无法保存复核结果。")}) from exc
     except PermissionError as exc:
         reason = str(exc)
         record_audit(principal, ACTION_APPROVE, "denied", relation_id, reason)
@@ -337,6 +361,74 @@ def verify_relation(relation_id: str, data: RelationVerificationRequest, request
         record_audit(principal, ACTION_APPROVE, "denied", relation_id, reason)
         raise HTTPException(status_code=409 if reason == REASON_UNCONFIGURED else 503, detail=reason) from exc
     record_audit(principal, ACTION_APPROVE, "allowed", record.relation_id, f"relation_{record.verification_state}")
+    return record.to_dict()
+
+
+def _definition_error(exc, principal, relation_id):
+    import psycopg
+
+    if isinstance(exc, LookupError):
+        raise HTTPException(status_code=404, detail="resource_not_found") from exc
+    if isinstance(exc, PermissionError):
+        record_audit(principal, ACTION_APPROVE, "denied", relation_id, str(exc))
+        status = 404 if str(exc) == "permission_denied" else 403
+        raise HTTPException(status_code=status, detail="resource_not_found" if status == 404 else str(exc)) from exc
+    if isinstance(exc, (psycopg.Error, ProductionReadOnlyProtection)) or str(exc) == "metric_definition_unavailable":
+        raise HTTPException(status_code=503, detail="metric_definition_unavailable") from exc
+    if str(exc) in ("relation_definition_already_published", "metric_definition_conflict",
+                    "relation_definition_disabled", "relation_review_changed"):
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+
+@router.post("/knowledge-graph/relations/{relation_id}/definition")
+def publish_relation_definition(relation_id: str, data: RelationPublicationRequest, request: Request):
+    import psycopg
+    from app.api.v1.chat import _document_version_for_read
+    from app.knowledge_graph.promotion import publish_reviewed_definition
+    from app.storage.datasets import dataset_registry
+
+    principal = _authorized(request, ACTION_APPROVE, relation_id)
+    try:
+        record = _graph.reviewable(relation_id, principal=principal)
+        if record.verified_document_version is None:
+            raise ValueError("relation_requires_versioned_source")
+        _document_version_for_read(request, record.verified_document, ACTION_VIEW, "", record.verified_document_version)
+        dataset = dataset_registry.get_active_by_filename(data.dataset)
+        if not dataset or not authorization_decision(
+            principal, dataset.resource_scope, action=ACTION_ANALYZE, require_resource_scope=True,
+        ).allowed:
+            raise LookupError("dataset_not_found")
+        fields = data.model_dump(exclude={"dataset"})
+        for key in ("metric_id", "metric_name", "definition_version", "formula", "unit"):
+            fields[key] = fields[key].strip()
+        if not all(fields[key] for key in ("metric_id", "definition_version", "formula", "unit")) or any(
+            not key.strip() or isinstance(value, float) and not math.isfinite(value)
+            for key, value in fields["filters"].items()
+        ):
+            raise ValueError("invalid_metric_definition")
+        fields["source_scope"] = [dataset.dataset_id]
+        published = publish_reviewed_definition(
+            _graph, relation_id, principal=principal, fields=fields,
+            source_version=(record.verified_document, record.verified_document_version, record.verified_section),
+        )
+    except (LookupError, PermissionError, ValueError, ProductionReadOnlyProtection, psycopg.Error) as exc:
+        _definition_error(exc, principal, relation_id)
+    record_audit(principal, ACTION_APPROVE, "allowed", relation_id, "relation_definition_published")
+    return published.to_dict()
+
+
+@router.post("/knowledge-graph/relations/{relation_id}/definition/retire")
+def retire_relation_definition(relation_id: str, request: Request):
+    import psycopg
+    from app.knowledge_graph.promotion import retire_reviewed_definition
+
+    principal = _authorized(request, ACTION_APPROVE, relation_id)
+    try:
+        record = retire_reviewed_definition(_graph, relation_id, principal=principal)
+    except (LookupError, PermissionError, ValueError, ProductionReadOnlyProtection, psycopg.Error) as exc:
+        _definition_error(exc, principal, relation_id)
+    record_audit(principal, ACTION_APPROVE, "allowed", relation_id, "relation_definition_retired")
     return record.to_dict()
 
 

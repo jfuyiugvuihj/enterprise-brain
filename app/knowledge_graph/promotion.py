@@ -113,3 +113,69 @@ def promote_relation_to_definition(
         "relation_version": updated.version,
         **result,
     }
+
+
+def publish_reviewed_definition(graph, relation_id, *, principal, fields, source_version):
+    """Single publication per reviewed relation, including concurrent retries."""
+    from app.semantics.execution import _formula_columns, _PERCENT_UNITS
+
+    formula = _formula_columns(fields["formula"])
+    if not formula or (formula[0] == "RATIO" and fields["unit"] not in (_PERCENT_UNITS | {"比例"})):
+        raise ValueError("unsupported_metric_formula")
+    with registry._conn() as connection:
+        connection.execute("SELECT pg_advisory_xact_lock(hashtextextended(%s, 0))", (relation_id,))
+        record = graph.reviewable(relation_id, principal=principal)
+        if record.owner_id == principal.user_id:
+            raise PermissionError("self_promotion_refused")
+        if record.status == "disabled":
+            raise ValueError("relation_definition_disabled")
+        reviewed_source = (record.verified_document, record.verified_document_version, record.verified_section)
+        if reviewed_source != source_version:
+            raise ValueError("relation_review_changed")
+        rows = registry._table_definitions(record.owner_id)
+        existing = next((row for row in rows if row.source_relation_id == relation_id
+                         and row.owner_id == record.owner_id), None)
+        verified_document = f"{record.verified_document}#version={record.verified_document_version}"
+        if existing:
+            if existing.verified_document != verified_document or existing.verified_section != record.verified_section:
+                raise ValueError("relation_review_changed")
+            if (existing.metric_id, existing.definition_version, existing.formula, existing.unit,
+                existing.source_scope, existing.filters) != (
+                fields["metric_id"], fields["definition_version"], fields["formula"], fields["unit"],
+                tuple(fields["source_scope"]), fields.get("filters") or {},
+            ):
+                raise ValueError("relation_definition_already_published")
+            if record.promoted_definition_id != existing.definition_id:
+                record = graph.record_promotion(relation_id, principal=principal, definition_id=existing.definition_id)
+            return record
+        created = registry.register_metric_definition(
+            **fields, owner_id=record.owner_id, overwrite=False,
+            verified_document=verified_document,
+            verified_section=record.verified_section, verified_by=record.verified_by,
+            verified_at=record.verified_at, source_relation_id=relation_id,
+        )
+        if created.get("result") in ("failed", "skipped"):
+            raise ValueError("metric_definition_unavailable")
+        definition_id = created.get("definition_id")
+        if created.get("result") != "inserted" or not definition_id:
+            raise ValueError("metric_definition_conflict")
+        return graph.record_promotion(relation_id, principal=principal, definition_id=definition_id)
+
+
+def retire_reviewed_definition(graph, relation_id, *, principal):
+    with registry._conn() as connection:
+        connection.execute("SELECT pg_advisory_xact_lock(hashtextextended(%s, 0))", (relation_id,))
+        record = graph.reviewable(relation_id, principal=principal)
+        if record.owner_id == principal.user_id:
+            raise PermissionError("self_promotion_refused")
+        if not record.promoted_definition_id:
+            raise ValueError("relation_not_promoted")
+        # Reversing the catalog status takes effect before updating the graph pointer.
+        row = connection.execute(
+            "UPDATE metric_definitions SET status='retired' "
+            "WHERE metric_definition_id=%s AND owner_id=%s AND source_relation_id=%s RETURNING metric_definition_id",
+            (record.promoted_definition_id, record.owner_id, relation_id),
+        ).fetchone()
+        if not row:
+            raise ValueError("metric_definition_unavailable")
+        return graph.retire_definition(relation_id, principal=principal)
