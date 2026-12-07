@@ -5898,7 +5898,8 @@ async def upload_document(file: UploadFile = File(...),
             status_code=400, detail=getattr(exc, "code", None) or "unsupported_file"
         ) from exc
 
-    atomic_upload = isinstance(retriever, DocumentRetriever) and catalog_database_available()
+    can_index_locators = isinstance(retriever, DocumentRetriever)
+    atomic_upload = can_index_locators and catalog_database_available()
     existing = latest_document_version(inspection.display_filename) if request is not None or atomic_upload else None
     if request is not None:
         if existing is not None:
@@ -6045,7 +6046,7 @@ async def upload_document(file: UploadFile = File(...),
         else:
             ok, msg = await asyncio.to_thread(
                 retriever.add_document, inspection.display_filename, content, classification, department or None,
-                **index_options,
+                **(index_options if can_index_locators else {}),
             )
     except IndexPublicationError as exc:
         storage_path.unlink(missing_ok=True)

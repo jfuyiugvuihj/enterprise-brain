@@ -53,7 +53,7 @@ def _relation(graph: KnowledgeGraph, *, author: str = "u-1") -> str:
 
 
 def test_the_status_and_verification_domains_are_closed_enumerations():
-    assert RELATION_STATUSES == ("candidate", "confirmed", "promoted", "rejected")
+    assert RELATION_STATUSES == ("candidate", "confirmed", "promoted", "rejected", "disabled")
     assert (UNVERIFIED, VERIFIED, REJECTED) == ("unverified", "verified", "rejected")
     graph = KnowledgeGraph()
     relation_id = _relation(graph)

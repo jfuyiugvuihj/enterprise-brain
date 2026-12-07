@@ -32,6 +32,7 @@ from app.rag import loader
 from app.rag import ocr as ocr_channel
 from app.rag.loader import PAGE_SOURCE_BLANK, PAGE_SOURCE_OCR, PAGE_SOURCE_OCR_DEGRADED
 from app.rag.loader import PAGE_SOURCE_OCR_EMPTY, PAGE_SOURCE_TEXT_LAYER
+from app.rag.retriever import DocumentRetriever
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 MIXED_PDF = REPO_ROOT / "tests" / "fixtures" / "r298_mixed_pages.pdf"
@@ -100,7 +101,7 @@ def _engine_available(monkeypatch, engine: PageAwareEngine) -> PageAwareEngine:
     return engine
 
 
-class RecordingRetriever:
+class RecordingRetriever(DocumentRetriever):
     """只回答预置结果并记录被调用过没有（与 tests/test_r49_upload_contract.py 同一套桩）。"""
 
     def __init__(self, result=(True, "已添加 2 个文本块")):
@@ -108,10 +109,13 @@ class RecordingRetriever:
         self.add_calls = []
         self.indexed_pages = None
 
-    def add_document(self, filename, content, classification, department, *, pdf_pages=None):
+    def add_document(self, filename, content, classification, department, *, pdf_pages=None, text_origins=None):
         self.add_calls.append(filename)
         self.indexed_pages = pdf_pages
         return self.result
+
+    def document_chunks(self, filename):
+        return []
 
     def list_documents(self):
         return list(self.add_calls)
