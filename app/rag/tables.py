@@ -133,6 +133,9 @@ class TableBlock:
     context: str = ""
     captions: tuple[str, ...] = ()
     full_width_rows: tuple[int, ...] = ()
+    origin_rows: tuple[int, ...] = ()
+    origin_columns: tuple[int, ...] = ()
+    origin_sheet: str = ""
 
     @property
     def width(self) -> int:

@@ -46,3 +46,28 @@ def test_xlsx_preview_distinguishes_a_merged_label_from_an_unallocated_value(tmp
     scoped = build_document_preview(str(filename), principal=finance)['text']
     assert '财务,差旅,附件甲,' in scoped and '合并续格' in scoped
     assert 'D2:D3' not in scoped and '附件乙' not in scoped and '100' not in scoped
+
+
+def test_spreadsheet_excerpt_uses_original_worksheet_coordinates(tmp_path):
+    from openpyxl import Workbook
+    from app.rag.row_scope import project_spreadsheet_hit
+    from app.rag.spreadsheets import load_spreadsheet
+
+    path = tmp_path / "coordinate.xlsx"
+    workbook = Workbook()
+    sheet = workbook.active
+    sheet.title = "Expense Rows"
+    sheet.append(["部门", None, "金额"])
+    sheet.append(["销售", None, 600])
+    sheet.append([None, None, None])
+    sheet.append(["财务", None, 2200])
+    workbook.save(path)
+    upload = load_spreadsheet(path)
+    principal = Principal.from_user({"username": "fin", "role": "manager", "department": "财务"})
+    reference = project_spreadsheet_hit({"content": upload.text}, upload, principal)
+    assert reference["locator"] == {"sheet": "Expense Rows", "row": 4, "column_start": 1, "column_end": 3}
+    located = build_document_preview(str(path), principal=principal, text_location=reference["locator"])
+    assert located["locator"] == reference["locator"]
+    assert "2200" in located["text"] and "600" not in located["text"]
+    refused = build_document_preview(str(path), principal=principal, text_location={"sheet": "Expense Rows", "row": 2})
+    assert not refused.get("locator") and "600" not in refused["text"]

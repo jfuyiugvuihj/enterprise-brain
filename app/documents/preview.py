@@ -49,6 +49,17 @@ def build_document_preview(
 
     if extension in {'.csv', '.xlsx'} and principal is not None:
         import pandas as pd
+
+        location = document_locator(text_location)
+        if "sheet" in location:
+            from app.rag.row_scope import spreadsheet_excerpt
+            from app.rag.spreadsheets import load_spreadsheet
+
+            excerpt = spreadsheet_excerpt(load_spreadsheet(path, display_name=display_name), principal, location)
+            if excerpt:
+                text, verified = excerpt
+                return {"filename": display_name, "kind": "text", "locator": verified,
+                        "text": text[:max_chars], "truncated": len(text) > max_chars}
         from app.common.rbac import filter_dataframe_rows_with_scope
         from app.tools.excel import load_excel, merged_value_ranges, merged_values_for_preview, merged_worksheet_frame
         from app.api.v1.data import _row_scope_status

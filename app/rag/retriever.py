@@ -1039,7 +1039,8 @@ class DocumentRetriever:
 
     # ==================== 文档管理 ====================
 
-    def _file_hash(self, content: str) -> str:
+    @staticmethod
+    def _file_hash(content: str) -> str:
         """计算文本 MD5，判断文档是否更新"""
         return hashlib.md5(content.encode()).hexdigest()
 

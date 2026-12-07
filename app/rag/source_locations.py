@@ -38,6 +38,14 @@ class TextOrigins:
 def document_locator(value: object) -> dict:
     if not isinstance(value, dict):
         return {}
+    sheet, row = value.get("sheet"), value.get("row")
+    end_row = value.get("row_end", row)
+    if (isinstance(sheet, str) and 0 < len(sheet) <= 100 and type(row) is int and type(end_row) is int
+            and 0 < row <= end_row < 2**31):
+        first, last = value.get("column_start"), value.get("column_end")
+        return {"sheet": sheet, "row": row, **({"row_end": end_row} if end_row != row else {}),
+                **({"column_start": first, "column_end": last}
+                   if type(first) is int and type(last) is int and 0 < first <= last <= 16384 else {})}
     for key in ("page", "line", "paragraph"):
         number = value.get(key)
         if type(number) is not int or not 0 < number < 2**31:

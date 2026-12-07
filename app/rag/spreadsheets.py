@@ -326,6 +326,8 @@ class _Grid:
 
     values: list[list[str]] = field(default_factory=list)
     flags: list[list[bool]] = field(default_factory=list)
+    row_numbers: list[int] = field(default_factory=list)
+    column_numbers: list[int] = field(default_factory=list)
     rows_total: int = 0
     columns_total: int = 0
     blank_rows: int = 0
@@ -352,7 +354,7 @@ def _normalize_grid(grid: _Grid, *, label: str, max_columns: int) -> _Grid:
 
     kept_rows: list[list[str]] = []
     kept_marks: list[list[bool]] = []
-    for row, mark in zip(rows, marks):
+    for row_number, (row, mark) in enumerate(zip(rows, marks), 1):
         line = list(row[:width]) + [""] * (width - len(row[:width]))
         flags = list(mark[:width]) + [False] * (width - len(mark[:width]))
         if not any(line):
@@ -360,9 +362,11 @@ def _normalize_grid(grid: _Grid, *, label: str, max_columns: int) -> _Grid:
             continue
         kept_rows.append(line)
         kept_marks.append(flags)
+        grid.row_numbers.append(row_number)
 
     live = [position for position in range(width) if any(row[position] for row in kept_rows)]
     grid.empty_columns = width - len(live)
+    grid.column_numbers = [index + 1 for index in live]
     grid.values = [[row[position] for position in live] for row in kept_rows]
     grid.flags = [[mark[position] for position in live] for mark in kept_marks]
     grid.columns_total = seen
@@ -404,6 +408,7 @@ def _emit(
     remaining: int,
     max_columns: int,
     state: str = "visible",
+    sheet_title: str = "",
 ) -> tuple[TableBlock | None, SheetReport]:
     """清洗 -> 交给 tables.py 的那套渲染 -> 裁预算。一张 sheet 只出一枚块。"""
     grid = _normalize_grid(grid, label=label, max_columns=max_columns)
@@ -435,6 +440,10 @@ def _emit(
         )
     if fitted is None:
         return None, report
+    first_data = len(shaped.captions) + 1
+    fitted = replace(fitted, origin_sheet=sheet_title or label,
+        origin_rows=tuple(grid.row_numbers[first_data:first_data + fitted.row_count]),
+        origin_columns=tuple(grid.column_numbers))
     return fitted, replace(report, rows_kept=fitted.row_count, emitted=True)
 
 
@@ -669,6 +678,7 @@ def load_xlsx(
                 remaining=max_chars - used,
                 max_columns=max_columns,
                 state=str(getattr(worksheet, "sheet_state", "visible") or "visible"),
+                sheet_title=worksheet.title,
             )
             truncated = truncated or report.truncated
             if block is not None:

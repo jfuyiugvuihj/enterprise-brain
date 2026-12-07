@@ -6307,11 +6307,16 @@ async def get_document_preview(
     source_line: int | None = None,
     source_paragraph: int | None = None,
     source_end: int | None = None,
+    source_sheet: str | None = None,
+    source_row: int | None = None,
 ):
     version = _document_version_for_read(request, filename, ACTION_VIEW, expected_version, version_number)
     file_path = _document_storage_path(version)
     quality = {"version": version} if Path(file_path).suffix.lower() == ".pdf" else {}
-    if version_number is not None and (source_line is not None or source_paragraph is not None):
+    if version_number is not None and source_sheet is not None and source_row is not None:
+        quality["text_location"] = {"sheet": source_sheet, "row": source_row,
+                                    "row_end": source_row if source_end is None else source_end}
+    elif version_number is not None and (source_line is not None or source_paragraph is not None):
         key = "line" if source_line is not None else "paragraph"
         start = source_line if source_line is not None else source_paragraph
         quality["text_location"] = {key: start, key + "_end": start if source_end is None else source_end}
