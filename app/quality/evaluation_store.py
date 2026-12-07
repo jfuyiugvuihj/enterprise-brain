@@ -79,15 +79,21 @@ def read_run(run_id, owner):
     if not row:
         raise EvaluationRejected("evaluation_not_found")
     if row["status"] in ("queued", "running") and row["queue_request_id"]:
+        code = "evaluation_queue_stopped"
         try:
-            status = connect_reliable_queue().status(row["queue_request_id"])
+            queue = connect_reliable_queue()
+            status = queue.status(row["queue_request_id"])
+            if status == "dead":
+                recorded = queue.dead_verdict(row["queue_request_id"])
+                if recorded and recorded.get("reason"):
+                    code = str(recorded["reason"])[:100]
         except QueueConnectionError:
             status = "unavailable"
         if status in ("dead", "cancelled", None):
             with _connection() as connection:
                 row = connection.execute(
-                    "UPDATE evaluation_runs SET status='failed', error='evaluation_queue_stopped', finished_at=NOW() "
-                    f"WHERE {_WHO} AND status IN ('queued','running') RETURNING {_COLUMNS}", (run_id, owner),
+                    "UPDATE evaluation_runs SET status='failed', error=%s, finished_at=NOW() "
+                    f"WHERE {_WHO} AND status IN ('queued','running') RETURNING {_COLUMNS}", (code, run_id, owner),
                 ).fetchone() or connection.execute(
                     f"SELECT {_COLUMNS} FROM evaluation_runs WHERE {_WHO}", (run_id, owner),
                 ).fetchone()

@@ -1111,9 +1111,12 @@ def _process_reserved(queue: ReliableQueue, message: QueueMessage) -> bool:
         )
 
     if evaluation_job:
-        from app.quality.evaluation_store import run_worker
+        from app.agents.contracts import Principal
+        from app.common.policy import is_administrator
+        from app.quality.evaluation_store import fail_if_unclaimed, run_worker
 
-        if principal_payload.get("role") != "admin":
+        if not is_administrator(Principal.model_validate(principal_payload)):
+            fail_if_unclaimed(payload["evaluation_run_id"], owner_id, "permission_denied")
             queue.fail_or_retry(request_id, "permission_denied", retryable=False)
         else:
             try:
