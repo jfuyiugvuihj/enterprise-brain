@@ -870,7 +870,8 @@ def test_every_static_detail_in_the_module_is_a_ratified_code():
     # A direct form message tells the user which period field to fill in.
     field_message = '开启上期比较时，请填写统计起止日期或月份。'
     assert any(code == field_message for _, _, code in shapes)
-    unaccounted = sorted(resolved - codes - {"dataset_version_changed", field_message})
+    binding_messages = {"metric_definition_changed", "请选择指标口径适用的数据文件。"}
+    unaccounted = sorted(resolved - codes - {"dataset_version_changed", field_message} - binding_messages)
     assert unaccounted == [], f"本模块出现了枚举之外的裸码：{unaccounted}"
     assert STORAGE_CODE in resolved, "闸那一枚码没进对账，本件的钉就是空的"
 
@@ -893,9 +894,8 @@ def test_the_one_interpolated_detail_is_still_only_the_pre_existing_one():
     assert interpolated == {"create_rule"}, (
         f"插值型 detail 长出了第二枚 {sorted(interpolated)}：码表对账会有读不到的洞"
     )
-    # 两处 opaque 都是「码从参数进来」：`decision.reason_code`（授权层，R142 已单独记账）
-    # 与 `_refuse_alert_disposal(code=...)`。名单钉死成这两枚，第三枚隐身就红。
-    assert opaque == {"_require_alert_management", "_refuse_alert_disposal"}, (
+    # 告警创建收到不适用的指标口径时，返回口径校验给用户的说明。
+    assert opaque == {"_require_alert_management", "_refuse_alert_disposal", "create_rule"}, (
         f"静态抠不到的 detail 又多了一处 {sorted(opaque)}：请连同码表一起改口，别让它隐身"
     )
 

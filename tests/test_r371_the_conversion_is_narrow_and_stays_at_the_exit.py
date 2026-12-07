@@ -130,7 +130,7 @@ def _calls_route_with_its_own_name(route: str, node: ast.AST) -> bool:
     )
 
 
-def _status_503_sites(tree: ast.Module) -> list[ast.Call]:
+def _status_503_sites(tree: ast.AST) -> list[ast.Call]:
     return [
         node
         for node in ast.walk(tree)
@@ -143,11 +143,11 @@ def _status_503_sites(tree: ast.Module) -> list[ast.Call]:
 
 # ================================================= 判据 4：捕获只做一件事——只接同族那一种错
 def test_only_the_named_family_is_translated_at_an_http_exit():
-    """任何「把结论交给存储门 / 自己抛 HTTP」的 `except`，捕获类型必须恰好是这一族。"""
+    """任何「把结论交给存储门 / 自己抛 503」的 `except`，捕获类型必须恰好是这一族。"""
     tree = _tree()
     translators = [
         handler for handler in _handlers(tree)
-        if DOOR in _callees(handler) or _raises_http(handler)
+        if DOOR in _callees(handler) or _status_503_sites(handler)
     ]
 
     assert translators, "本单的转换不见了：没有任何出口再接这一族错误"

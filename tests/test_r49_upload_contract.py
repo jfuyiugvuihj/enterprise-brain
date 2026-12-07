@@ -97,7 +97,10 @@ def _wire(monkeypatch, tmp_path, content, retriever, version=1):
     monkeypatch.setattr(chat, "catalog_database_available", lambda: False)
     monkeypatch.setattr(chat, "retriever", retriever)
     monkeypatch.setattr(chat, "peek_next_document_version", lambda filename: version)
-    monkeypatch.setattr(chat, "load_document", lambda path, display_name=None: content)
+    from app.rag.loader import DocumentExtraction, TableExtractionReport
+
+    monkeypatch.setattr(chat, "extract_document_with_reports",
+                        lambda path: DocumentExtraction(str(path), content, TableExtractionReport()))
     return chat, catalog
 
 
@@ -168,7 +171,7 @@ def test_the_excluded_upload_is_still_written_to_disk_and_listed(monkeypatch, tm
     assert row["index_status"] == INDEX_STATUS_EXCLUDED
     assert row["index_reason"] == REASON_OUTLINE_SHELL
     assert row["parse_status"] == "ready"
-    # size_bytes 记的是落盘文件本身的字节数；测试里 load_document 是被桩换掉的，
+    # size_bytes 记的是落盘文件本身的字节数；测试里 extract_document_with_reports 是被桩换掉的，
     # 所以正文长度与文件字节数本来就两回事。
     assert row["size_bytes"] == (tmp_path / response["stored_name"]).stat().st_size
     assert row["version"] == 1

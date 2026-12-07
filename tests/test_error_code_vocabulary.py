@@ -89,6 +89,26 @@ DEFERRED_CODES = {
 # 但"故意留在外面"和"没人记账"是两件事：R142 之前这 17 枚里连一枚都没有后端侧的登记，
 # 于是新增一枚裸码不需要任何人签字。这张表就是那道签字的格子。
 BARE_CODES_OUTSIDE_THE_ENUM = {
+    "invalid_notification_source": {
+        "emitter": "app/api/v1/notifications.py::list_notifications",
+        "folds_into": "validation_error",
+        "why": "此来源筛选项已失效，请重新选择通知来源。",
+    },
+    "metric_definition_changed": {
+        "emitter": "app/api/v1/alerts.py::create_rule",
+        "folds_into": "conflict",
+        "why": "指标口径已更新，请重新选择口径后保存告警规则。",
+    },
+    "relation_definition_already_published": {
+        "emitter": "app/api/v1/intelligence.py::verify_relation",
+        "folds_into": "conflict",
+        "why": "该关系已经发布口径。如需发布新版，请重新提交关系并复核。",
+    },
+    "metric_definition_unavailable": {
+        "emitter": "app/api/v1/intelligence.py::_definition_error",
+        "folds_into": "storage_unavailable",
+        "why": "指标口径暂时无法保存，请稍后重试。",
+    },
     "application_not_found": {
         "emitter": "app/api/v1/open_platform.py::revoke_open_application",
         "folds_into": "resource_not_found",

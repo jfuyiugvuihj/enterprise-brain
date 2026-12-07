@@ -141,6 +141,11 @@ const dataFiles = ref([])
 const dataFilesLoading = ref(false)
 const dataFilesFailure = ref('')
 const ruleVersionStale = ref(false)
+const ruleVersionOptions = [
+  { value: 'fixed', label: '固定当前版本' },
+  { value: 'follow_latest', label: '跟随最新版' },
+]
+
 const dataFileOptions = computed(() => [
   ...(ruleForm.value.versionPolicy === 'follow_latest' ? [{ value: '', label: '全部授权可见资料' }] : []),
   ...dataFiles.value.map(file => ({
@@ -1004,7 +1009,7 @@ watch(() => route?.query, (query, previous) => {
             <UiSelect
               v-model="ruleForm.versionPolicy"
               label="数据版本策略"
-              :options="[{ value: 'fixed', label: '固定当前版本' }, { value: 'follow_latest', label: '跟随最新版' }]"
+              :options="ruleVersionOptions"
               :error="ruleErrors.versionPolicy"
               :disabled="!canManage || savingRule"
               data-testid="rule-version-policy-select"

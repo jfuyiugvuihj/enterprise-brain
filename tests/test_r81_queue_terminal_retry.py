@@ -43,6 +43,8 @@ from tests.test_reliable_queue import FakeRedis
 
 REASON = "non_retryable_terminal"
 ENUM_CODES = set(get_args(ErrorEnvelope.model_fields["code"].annotation))
+# V5 的合成评测在执行前检查管理员权限。
+WORKER_EXPOSED_CODES = {"internal_error", "permission_denied"}
 
 
 # ==================== ① 先红后绿的复现用例 ====================
@@ -354,7 +356,7 @@ def test_the_reason_token_is_not_a_stable_error_code():
     source = Path(queue_worker.__file__).read_text(encoding="utf-8")
     # worker 里出现过的稳定码字面量，改前实测只有兜底的那一枚，本单不许增加。
     codes_in_worker = set(re.findall(r'"([a-z][a-z_]+)"', source)) & ENUM_CODES
-    assert codes_in_worker == {"internal_error"}
+    assert codes_in_worker == WORKER_EXPOSED_CODES
     # 既有的"无授权主体"拒绝码原样保留，既不换新码也不摘掉。
     assert '"authorization_required"' in source
 

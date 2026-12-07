@@ -279,13 +279,15 @@ def world(monkeypatch, tmp_path, *, env, db_ready, versions_present, blip, site,
     monkeypatch.setattr(chat, "retriever", FakeRetriever(
         (False, "embedding backend unavailable") if site == SITE_REFUSED else (True, "indexed")))
     monkeypatch.setattr(tools, "rebuild_bm25", lambda: None)
-    if site == SITE_PARSE_FAILED:
-        def boom(path, display_name=None):
+    from app.rag.loader import DocumentExtraction, TableExtractionReport
+
+    def extract(path):
+        if site == SITE_PARSE_FAILED:
             raise RuntimeError("cannot parse this")
-        monkeypatch.setattr(chat, "load_document", boom)
-    else:
         text = SHORT_TEXT if site == SITE_EXCLUDED else LONG_TEXT
-        monkeypatch.setattr(chat, "load_document", lambda path, display_name=None: text)
+        return DocumentExtraction(str(path), text, TableExtractionReport())
+
+    monkeypatch.setattr(chat, "extract_document_with_reports", extract)
     return root, store, log
 
 

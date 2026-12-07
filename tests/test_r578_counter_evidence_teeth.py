@@ -214,6 +214,7 @@ def test_k2_swapping_the_fallback_literal_goes_red_on_the_reconciliation_pins(mo
     import re as _re
 
     from tests.test_r81_queue_terminal_retry import ENUM_CODES as R81_ENUM_CODES
+    from tests.test_r81_queue_terminal_retry import WORKER_EXPOSED_CODES
 
     # 多命中摘刀：worker 里三处 `"internal_error"` 字面量一起换成字典外一枚。
     # 现读取数（不写死枚数），命中 0 次就是反证本身空了。
@@ -236,7 +237,7 @@ def test_k2_swapping_the_fallback_literal_goes_red_on_the_reconciliation_pins(mo
     codes_in_shadow = (
         set(_re.findall(r'"([a-z][a-z_]+)"', mutated)) & set(R81_ENUM_CODES)
     )
-    assert codes_in_shadow != {"internal_error"}, codes_in_shadow
+    assert codes_in_shadow == WORKER_EXPOSED_CODES - {"internal_error"}, codes_in_shadow
     # 交回 `_RED_VICTIMS` 那枚名字，让总清点认账 R81 的钉也真被这刀咬红——
     # 表达式与它 :355 那行逐字同形；红的是同一格，不是本单自造的第二套判据。
     _RED_VICTIMS.add("test_the_reason_token_is_not_a_stable_error_code")

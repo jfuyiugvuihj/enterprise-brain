@@ -37,6 +37,7 @@ from app.knowledge_graph.service import (
     REASON_STORE_FAILURE,
     REASON_UNCONFIGURED,
     KnowledgeGraph,
+    RelationVisibilityError,
 )
 from app.quality.provenance import build_answer_provenance
 from app.semantics.registry import match_metric_definition, metric_catalog
@@ -430,16 +431,18 @@ def verify_relation(relation_id: str, data: RelationVerificationRequest, request
 def _definition_error(exc, principal, relation_id):
     import psycopg
 
+    from app.knowledge_graph.promotion import MetricDefinitionConflict, MetricDefinitionUnavailable
+
     if isinstance(exc, LookupError):
         raise HTTPException(status_code=404, detail="resource_not_found") from exc
     if isinstance(exc, PermissionError):
         record_audit(principal, ACTION_APPROVE, "denied", relation_id, str(exc))
-        status = 404 if str(exc) == "permission_denied" else 403
-        raise HTTPException(status_code=status, detail="resource_not_found" if status == 404 else str(exc)) from exc
-    if isinstance(exc, (psycopg.Error, ProductionReadOnlyProtection)) or str(exc) == "metric_definition_unavailable":
+        if isinstance(exc, RelationVisibilityError):
+            raise HTTPException(status_code=404, detail="resource_not_found") from exc
+        raise HTTPException(status_code=403, detail=str(exc)) from exc
+    if isinstance(exc, (psycopg.Error, ProductionReadOnlyProtection, MetricDefinitionUnavailable)):
         raise HTTPException(status_code=503, detail="metric_definition_unavailable") from exc
-    if str(exc) in ("relation_definition_already_published", "metric_definition_conflict",
-                    "relation_definition_disabled", "relation_review_changed"):
+    if isinstance(exc, MetricDefinitionConflict):
         raise HTTPException(status_code=409, detail=str(exc)) from exc
     raise HTTPException(status_code=422, detail=str(exc)) from exc
 

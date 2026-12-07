@@ -95,17 +95,17 @@ KNIVES = {
 #: 摘刀要摘**整枚调用语句**：这枚调用是跨行的，只切第一行会把剩下的实参悬在空中，
 #: 影子文件连 `ast.parse` 都过不去（那量到的就不是「调用点没了」，而是「文件坏了」）。
 CALL_ANCHOR = (
-    "        record_retrieval_completed(\n"
-    "            query=query,\n"
-    "            hits=found[0],\n"
-    "            scope=scope,\n"
-    "            principal=principal,\n"
-    "            top_k=top_k,\n"
-    "            rewrites=found[1],\n"
-    "            duration_ms=duration_ms,\n"
-    "        )\n"
+    "            record_retrieval_completed(\n"
+    "                query=query,\n"
+    "                hits=found[0],\n"
+    "                scope=scope,\n"
+    "                principal=principal,\n"
+    "                top_k=top_k,\n"
+    "                rewrites=found[1],\n"
+    "                duration_ms=duration_ms,\n"
+    "            )\n"
 )
-CALL_CUT = "        pass  # 刀下了：调用点摘掉\n"
+CALL_CUT = "            pass  # 刀下了：调用点摘掉\n"
 GATE_ANCHOR = (
     "    context = trace_context if trace_context is not None else current_retrieval_trace_context()\n"
     "    if context is None:\n"

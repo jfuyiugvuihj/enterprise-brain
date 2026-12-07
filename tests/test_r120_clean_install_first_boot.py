@@ -323,6 +323,11 @@ def test_task0_left_the_migrations_directory_alone():
         "0024",
         "0025",
         "0026",
+        "0027",
+        "0028",
+        "0029",
+        "0030",
+        "0031",
     ]
     assert forward[0].name == "document_activity_signals", forward[0].name
     assert forward[1].name == "alert_and_pending_approval_attribution_columns", forward[1].name
@@ -340,6 +345,13 @@ def test_task0_left_the_migrations_directory_alone():
     assert forward[13].name == "alert_close_note", forward[13].name
     assert forward[14].name == "pending_approval_instances", forward[14].name
     assert forward[15].name == "document_feedback_receipts", forward[15].name
+    assert [item.name for item in forward[16:]] == [
+        "indexed_pdf_source_pages",
+        "indexed_text_source_locations",
+        "retrieval_config_revisions",
+        "evaluation_runs",
+        "expense_precheck_receipts",
+    ]
     path_0011 = MIGRATIONS_DIR / "0011_document_activity_signals.sql"
     on_disk_0011 = path_0011.read_text(encoding="utf-8")
     registered_0011 = forward[0].checksum

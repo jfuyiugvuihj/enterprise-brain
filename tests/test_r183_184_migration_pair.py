@@ -376,6 +376,11 @@ def test_the_catalog_gains_exactly_one_version_and_the_loader_accepts_it():
         "0023",
         "0024",
         "0025",
+        "0026",
+        "0027",
+        "0028",
+        "0029",
+        "0030",
         CATALOG_TAIL_VERSION,
     ], (
         "0012 之后只许站着被指名的前滚迁移（R190 的 0013、R251 的 0014、"

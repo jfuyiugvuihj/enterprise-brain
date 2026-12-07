@@ -208,6 +208,10 @@ export const FRONTEND_ONLY_CODES = []
  * 每条都有 app/api/v1 下的实测出处，不发明码名；message 可按语境覆盖。
  */
 export const LEGACY_ALIASES = {
+  invalid_notification_source: { code: 'validation_error', message: '此来源筛选项已失效，请重新选择通知来源。', retryable: false },
+  metric_definition_changed: { code: 'conflict', message: '指标口径已更新，请重新选择口径后保存告警规则。', retryable: false },
+  relation_definition_already_published: { code: 'conflict', message: '该关系已经发布口径。如需发布新版，请重新提交关系并复核。', retryable: false },
+  metric_definition_unavailable: { code: 'storage_unavailable', message: '指标口径暂时无法保存，请稍后重试。', retryable: true },
   application_not_found: { code: 'resource_not_found', message: '找不到要撤销的应用。请刷新应用列表，再选择有效的应用。', retryable: false },
   invalid_date_range: { code: 'validation_error', message: '开始日期不能晚于结束日期。请调整日期范围后重新查询。', retryable: false },
   self_verification_refused: { code: 'permission_denied', message: '请由另一位有审批权限的同事复核这条关系。', retryable: false },

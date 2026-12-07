@@ -103,6 +103,10 @@ def discloses_to(visibility: str, owner_id: str, principal: "Principal | None") 
     return is_administrator(principal)
 
 
+class RelationVisibilityError(PermissionError):
+    """The relation cannot be disclosed to the current reviewer."""
+
+
 def _is_production_environment() -> bool:
     return os.getenv("APP_ENV", "development").strip().lower() in _PRODUCTION_ENVIRONMENTS
 
@@ -426,7 +430,7 @@ class KnowledgeGraph:
             record = self._look_up(relation_id)
             self._require_approval(principal)
             if not self.can_read(record, principal):
-                raise PermissionError("permission_denied")
+                raise RelationVisibilityError("permission_denied")
             if not record.verified:
                 raise ValueError("relation_not_verified")
             return record
@@ -511,7 +515,7 @@ class KnowledgeGraph:
             record = self._look_up(relation_id)
             self._require_approval(principal)
             if not self.can_read(record, principal):
-                raise PermissionError("permission_denied")
+                raise RelationVisibilityError("permission_denied")
             if not record.verified:
                 raise ValueError("relation_not_verified")
             # Re-promotion is allowed and keeps the latest key: a definition revised under a
@@ -530,7 +534,7 @@ class KnowledgeGraph:
             self._require_approval(principal)
             record = self._look_up(relation_id)
             if not self.can_read(record, principal) or record.owner_id == principal.user_id:
-                raise PermissionError("permission_denied")
+                raise RelationVisibilityError("permission_denied")
             if not record.promoted_definition_id:
                 raise ValueError("relation_not_promoted")
             if record.status == STATUS_DISABLED:

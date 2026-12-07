@@ -411,6 +411,9 @@ def test_connection_py_imports_no_call_site():
 
 
 MIGRATED_POLICY_CALL_SITES = {
+    "app/approval/precheck_history.py": ("ConnectPolicy", "connect_with_policy"),
+    "app/quality/evaluation_store.py": ("connect_with_policy",),
+    "app/rag/config_store.py": ("ConnectPolicy", "connect_with_policy"),
     # 账本记的是语义（谁在用、用的是哪几个名字），不是物理行号：搬动这些文件不该咬钉，
     # 但多一枚调用方、少一枚调用方、同一枚换了名字，三样都当场红。
     # 第一枚迁入者 = R299（并树 fa8709c，通知中心落 PG 时选了这一节的有界重试入口），

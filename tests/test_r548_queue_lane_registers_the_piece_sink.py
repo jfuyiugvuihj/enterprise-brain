@@ -26,7 +26,7 @@ from app.agents import nodes, orchestrator
 from app.trace import durability
 from deploy import queue_worker
 from tests.test_r203_sse_progressive_frames import CHUNK_SIZE
-from tests.test_r81_queue_terminal_retry import ENUM_CODES
+from tests.test_r81_queue_terminal_retry import ENUM_CODES, WORKER_EXPOSED_CODES
 from tests.test_r37_report_lane_worker import (
     MESSAGE,
     _install_worker,
@@ -447,7 +447,7 @@ def test_the_worker_still_hands_over_no_new_stable_code():
     表达式与它 ``:355`` 那行逐字同形；红的是同一格，不是本单自造的第二套判据。
     """
     codes_in_worker = set(re.findall(r'"([a-z][a-z_]+)"', worker_source())) & ENUM_CODES
-    assert codes_in_worker == {"internal_error"}, codes_in_worker
+    assert codes_in_worker == WORKER_EXPOSED_CODES, codes_in_worker
     assert '"authorization_required"' in worker_source()
 
 

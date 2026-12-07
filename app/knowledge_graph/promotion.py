@@ -23,6 +23,14 @@ from app.knowledge_graph.service import KnowledgeGraph, Relation
 from app.semantics import registry
 
 
+class MetricDefinitionConflict(ValueError):
+    """A reviewed relation or its definition changed before publication."""
+
+
+class MetricDefinitionUnavailable(ValueError):
+    """The definition could not be written to persistent storage."""
+
+
 def _wording(record: Relation) -> tuple[str, str]:
     """The label and the prose a relation implies when the caller supplied neither.
 
@@ -128,23 +136,23 @@ def publish_reviewed_definition(graph, relation_id, *, principal, fields, source
         if record.owner_id == principal.user_id:
             raise PermissionError("self_promotion_refused")
         if record.status == "disabled":
-            raise ValueError("relation_definition_disabled")
+            raise MetricDefinitionConflict("relation_definition_disabled")
         reviewed_source = (record.verified_document, record.verified_document_version, record.verified_section)
         if reviewed_source != source_version:
-            raise ValueError("relation_review_changed")
+            raise MetricDefinitionConflict("relation_review_changed")
         rows = registry._table_definitions(record.owner_id)
         existing = next((row for row in rows if row.source_relation_id == relation_id
                          and row.owner_id == record.owner_id), None)
         verified_document = f"{record.verified_document}#version={record.verified_document_version}"
         if existing:
             if existing.verified_document != verified_document or existing.verified_section != record.verified_section:
-                raise ValueError("relation_review_changed")
+                raise MetricDefinitionConflict("relation_review_changed")
             if (existing.metric_id, existing.definition_version, existing.formula, existing.unit,
                 existing.source_scope, existing.filters) != (
                 fields["metric_id"], fields["definition_version"], fields["formula"], fields["unit"],
                 tuple(fields["source_scope"]), fields.get("filters") or {},
             ):
-                raise ValueError("relation_definition_already_published")
+                raise MetricDefinitionConflict("relation_definition_already_published")
             if record.promoted_definition_id != existing.definition_id:
                 record = graph.record_promotion(relation_id, principal=principal, definition_id=existing.definition_id)
             return record
@@ -155,10 +163,10 @@ def publish_reviewed_definition(graph, relation_id, *, principal, fields, source
             verified_at=record.verified_at, source_relation_id=relation_id,
         )
         if created.get("result") in ("failed", "skipped"):
-            raise ValueError("metric_definition_unavailable")
+            raise MetricDefinitionUnavailable("metric_definition_unavailable")
         definition_id = created.get("definition_id")
         if created.get("result") != "inserted" or not definition_id:
-            raise ValueError("metric_definition_conflict")
+            raise MetricDefinitionConflict("metric_definition_conflict")
         return graph.record_promotion(relation_id, principal=principal, definition_id=definition_id)
 
 
@@ -177,5 +185,5 @@ def retire_reviewed_definition(graph, relation_id, *, principal):
             (record.promoted_definition_id, record.owner_id, relation_id),
         ).fetchone()
         if not row:
-            raise ValueError("metric_definition_unavailable")
+            raise MetricDefinitionUnavailable("metric_definition_unavailable")
         return graph.retire_definition(relation_id, principal=principal)

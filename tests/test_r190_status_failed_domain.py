@@ -686,6 +686,7 @@ def test_the_vocabulary_is_written_in_sql_exactly_twice_and_both_are_the_same_wo
         (TABLE, BASE_VERSION),
         (TABLE, NEW_VERSION),
         ("alerts", "0014"),
+        ("evaluation_runs", "0030"),
     }, enumerations
 
 

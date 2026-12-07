@@ -168,6 +168,13 @@ def call_positional_int(
             return int(ast.literal_eval(call.args[position])), "direct_call"
         if call.args and _dotted(call.args[0]).endswith(callee_tail) and len(call.args) > position + 1:
             return int(ast.literal_eval(call.args[position + 1])), "submitted_callee"
+        if len(call.args) > position + 2:
+            wrapper = call.args[0]
+            if (isinstance(wrapper, ast.Attribute) and wrapper.attr == "run"
+                    and isinstance(wrapper.value, ast.Call)
+                    and _dotted(wrapper.value.func).endswith("copy_context")
+                    and _dotted(call.args[1]).endswith(callee_tail)):
+                return int(ast.literal_eval(call.args[position + 2])), "submitted_callee"
     raise LookupError(
         f"{func_name} 里既找不到 {callee_tail} 的直接调用，也找不到把它当一等对象提交的调用"
         f"（{path.name}）：真源换了形状，本件要跟着改"

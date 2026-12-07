@@ -30,7 +30,7 @@ from tests.test_r37_report_lane_worker import (
     _request_id,
     _state,
 )
-from tests.test_r81_queue_terminal_retry import ENUM_CODES
+from tests.test_r81_queue_terminal_retry import ENUM_CODES, WORKER_EXPOSED_CODES
 
 
 REPO = Path(__file__).resolve().parents[1]
@@ -262,7 +262,7 @@ def test_the_worker_still_hands_over_no_new_stable_code_literal():
     import re
 
     codes_in_worker = set(re.findall(r'"([a-z][a-z_]+)"', WORKER_PATH.read_text(encoding="utf-8"))) & ENUM_CODES
-    assert codes_in_worker == {"internal_error"}, codes_in_worker
+    assert codes_in_worker == WORKER_EXPOSED_CODES, codes_in_worker
 
 
 # ==================== 借 R548 的夹具再证：报告腿那一步注册点两枚同时到位 ====================

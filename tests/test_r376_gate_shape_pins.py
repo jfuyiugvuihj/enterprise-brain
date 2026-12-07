@@ -52,6 +52,7 @@ PRODUCTION_RULER_DEFS_AT_BASE = 8
 OUTLET_ERROR_FACES = {
     (401, "authentication_required"),
     (422, "validation_error"),
+    (422, "invalid_notification_source"),
     (503, STORAGE_CODE),
     (503, "storage_schema_missing"),
 }

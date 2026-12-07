@@ -90,6 +90,8 @@ SHADOW_MIRROR = (
     "app/common/logger.py",
     "app/common/model_budget.py",
     "app/quality/eval.py",
+    "app/rag/__init__.py",
+    "app/rag/source_locations.py",
 )
 
 VICTIM_SOURCE = '''

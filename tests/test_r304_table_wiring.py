@@ -71,8 +71,8 @@ R304_EXTRACT_DOCUMENT = tables.extract_document
 #   成 LF 的机器读出的是同一个数。
 TABLES_BLOB_PATH = "app/rag/tables.py"
 
-#: 锚点提交 = 最后一次**有意**改动 tables.py 那枚文件（R331：表格装箱预算按实发预留）。
-TABLES_ANCHOR_SHA = "58111c9"
+#: V5 为获得授权的 CSV/XLSX 表格保存原工作表与行列坐标。
+TABLES_ANCHOR_SHA = "4f51ab27"
 #: 漂移对照锚（判据③）：R300 初次进树那枚，**不含** R331 的改动。用来证明锚点是被读的。
 TABLES_PRE_ANCHOR_SHA = "72a9bdc"
 NUL = chr(0)
