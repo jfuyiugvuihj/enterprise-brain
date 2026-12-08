@@ -42,7 +42,7 @@ const PAGE_TITLE_RE = /<header\b[^>]*class="[^"]*\bpanel-head\b[^"]*"[^>]*>[\s\S
 
 const artifactsRoute = routes.find(route => route.name === 'artifacts')
 const navIds = navigation.map(item => item.id)
-const PRIMARY_IDS = ['overview', 'feed', 'chat', 'insights', 'approval', 'artifacts']
+const PRIMARY_IDS = ['overview', 'feed', 'chat', 'insights', 'approval', 'expense-approval', 'artifacts']
 
 async function routerAt(location) {
   const router = createAppRouter({ history: createMemoryHistory() })

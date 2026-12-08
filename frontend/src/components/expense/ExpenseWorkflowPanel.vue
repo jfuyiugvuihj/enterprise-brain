@@ -15,7 +15,7 @@ const createError = shallowRef('')
 const receipt = shallowRef('')
 const form = reactive({ amount: '', expense_type: '', expense_date: '', description: '' })
 const decisions = reactive({})
-const submissionStorageKey = 'eb_expense_pending_' + (localStorage.getItem(USER_KEY) || '')
+const submissionStorageKey = 'eb_expense_pending_' + (globalThis.localStorage?.getItem(USER_KEY) || '')
 let pendingKey = null
 try { pendingKey = sessionStorage.getItem(submissionStorageKey) } catch {}
 
@@ -144,20 +144,11 @@ async function refresh() {
   if (!creating.value) await reconcileSubmission()
 }
 
-onMounted(() => {
-  if (location.hash === '#expense-workflow-title') {
-    document.getElementById('expense-workflow-title')?.scrollIntoView({ block: 'start' })
-  }
-  void refresh()
-})
+onMounted(refresh)
 </script>
 
 <template>
-  <section class="workflow" data-testid="expense-workflow-panel" aria-labelledby="expense-workflow-title">
-    <header class="workflow__header">
-      <h4 id="expense-workflow-title">费用审批</h4>
-      <UiButton label="刷新单据" size="sm" :loading="loading" data-testid="expense-request-refresh" @click="refresh" />
-    </header>
+  <section class="workflow" data-testid="expense-workflow-panel" aria-label="费用审批">
     <ExpenseWorkflowConfig v-if="isAdministrator" />
 
     <form class="workflow__form" data-testid="expense-request-form" @submit.prevent="submit">
@@ -176,14 +167,17 @@ onMounted(() => {
     </form>
 
     <div class="workflow__list" data-testid="expense-request-list">
-      <h5>单据进度</h5>
+      <header class="workflow__header">
+        <h2>单据进度</h2>
+        <UiButton label="刷新单据" size="sm" :loading="loading" data-testid="expense-request-refresh" @click="refresh" />
+      </header>
       <p v-if="listError" role="alert">{{ listError }}</p>
       <p v-else-if="loading" role="status">正在读取费用单据…</p>
       <p v-else-if="listLoaded && !requests.length">暂无费用单据。</p>
       <article v-for="request in requests" :key="request.id" class="workflow__request" data-testid="expense-request-row"
         :data-expense-request-id="request.id">
         <header class="workflow__header">
-          <h6>{{ request.expense_type }} · {{ request.amount }} 元</h6>
+          <h3>{{ request.expense_type }} · {{ request.amount }} 元</h3>
           <strong data-testid="expense-request-status">{{ stateLabel(request.status) }}</strong>
         </header>
         <p>{{ request.expense_date }} · {{ request.department_name || request.department }} · {{ request.applicant }}</p>
@@ -219,8 +213,9 @@ onMounted(() => {
 <style scoped>
 .workflow { display: grid; gap: 1rem; margin-block: 1rem; }
 .workflow__header { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: .5rem; }
-.workflow__header h4, .workflow__header h6 { margin: 0; }
-.workflow__header h6 { font-size: 1rem; }
+.workflow__header h2, .workflow__header h3 { margin: 0; }
+.workflow__header h2 { font-size: 1.125rem; }
+.workflow__header h3 { font-size: 1rem; }
 .workflow__form, .workflow__request { padding: 1rem; border: 1px solid var(--border-1); border-radius: .75rem; }
 .workflow__fields { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 13rem), 1fr)); gap: .75rem; border: 0; padding: 0; }
 .workflow__fields legend { margin-block-end: .35rem; font-weight: 600; }
@@ -228,7 +223,7 @@ onMounted(() => {
 .workflow label { display: grid; gap: .35rem; }
 .workflow input, .workflow textarea { inline-size: 100%; min-inline-size: 0; padding: .65rem; border-radius: .5rem; border: 1px solid var(--border-2); color: inherit; background: var(--surface-1); font: inherit; }
 .workflow__list, .workflow__request { display: grid; gap: .75rem; }
-.workflow__list p, .workflow__list h5, .workflow__list ol { margin-block: 0; }
+.workflow__list p, .workflow__list ol { margin-block: 0; }
 .workflow__note { white-space: pre-wrap; overflow-wrap: anywhere; }
 .workflow__actions { display: flex; flex-wrap: wrap; gap: .5rem; }
 .workflow__actions label, .workflow__actions p { flex: 1 0 100%; }

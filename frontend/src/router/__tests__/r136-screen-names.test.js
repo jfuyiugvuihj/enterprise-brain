@@ -130,7 +130,7 @@ describe('R316 判据⑤ · 追加的那一枚屏不改计划书那笔账，也�
   it('§四 的定名名单没被 admin 挤进去（R315 只加了「交成果」那一行），屏名仍然全站唯一', () => {
     // R316 当年这条钉的是「screenIds 仍是那五枚」；R315 判据④ 把一级入口换成六枚，加的就是 artifacts。
     // 换的是名单本身，不是断言强度：仍然逐字相等、仍然多一枚少一枚都红；admin 那一格两条原样留着。
-    expect(screenIds).toEqual(['overview', 'feed', 'insights', 'approval', 'chat', 'artifacts'])
+    expect(screenIds).toEqual(['overview', 'feed', 'insights', 'approval', 'expense-approval', 'chat', 'artifacts'])
     expect(PLAN_TITLES).not.toHaveProperty('admin')
     const admin = routes.find(route => route.name === 'admin')
     expect(admin.meta.title).toBe('账号与角色')
@@ -148,7 +148,7 @@ describe('R136 判据① · 计划书 §四 的定名落在 meta.title 上', () 
   it('一级屏就这六枚，名字逐字对上计划书（一枚不许多、不许少）', () => {
     // R315 判据④ 往同一枚定长名单里加一项（artifacts），并往 PLAN_TITLES 加那一行出处；
     // 两条 toEqual 的写法一字未改，名字与 meta.title 仍然是逐字对账，没降成包含式。
-    expect(screenIds).toEqual(['overview', 'feed', 'insights', 'approval', 'chat', 'artifacts'])
+    expect(screenIds).toEqual(['overview', 'feed', 'insights', 'approval', 'expense-approval', 'chat', 'artifacts'])
     expect(screenIds.map(id => byName.get(id).meta.title)).toEqual(
       screenIds.map(id => PLAN_TITLES[id]),
     )

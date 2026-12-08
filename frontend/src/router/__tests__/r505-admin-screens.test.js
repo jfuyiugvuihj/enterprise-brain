@@ -119,8 +119,8 @@ describe('R505 · 深链直接进真能渲染（不是只「路由表里有这�
 
 describe('R505 · 入口只由路由表派生：管理员看到三枚，审计人员看到审计事件', () => {
   it('一级屏那六枚一枚未增未减：加这三屏没把任何人的入口挤掉', () => {
-    expect(screenIds).toEqual(['overview', 'feed', 'insights', 'approval', 'chat', 'artifacts'])
-    expect(navigation).toHaveLength(6)
+    expect(screenIds).toEqual(['overview', 'feed', 'insights', 'approval', 'expense-approval', 'chat', 'artifacts'])
+    expect(navigation).toHaveLength(7)
     for (const name of SCREEN_NAMES) {
       expect(screenIds).not.toContain(name)
       expect(nonPrimaryIds).toContain(name)
@@ -129,7 +129,7 @@ describe('R505 · 入口只由路由表派生：管理员看到三枚，审计�
 
   it.each(['staff', 'manager', 'editor', '', undefined, null])('角色 %s：入口清单里三枚管理屏一枚都没有', role => {
     const ids = navigationForRole(role).map(item => item.id)
-    expect(ids).toEqual(['overview', 'feed', 'insights', 'approval', 'chat', 'artifacts'])
+    expect(ids).toEqual(['overview', 'feed', 'insights', 'approval', 'expense-approval', 'chat', 'artifacts'])
     for (const name of SCREEN_NAMES) {
       expect(ids, '侧栏长出了管理员屏入口：' + name).not.toContain(name)
     }
@@ -142,7 +142,7 @@ describe('R505 · 入口只由路由表派生：管理员看到三枚，审计�
   it('系统管理员那一档恰好多这三枚，顺序 = 路由表顺序', () => {
     const forAdmin = navigationForRole(ADMINISTRATOR_ROLE)
     expect(forAdmin.map(item => item.id)).toEqual([
-      'overview', 'feed', 'insights', 'approval', 'chat', 'artifacts',
+      'overview', 'feed', 'insights', 'approval', 'expense-approval', 'chat', 'artifacts',
       'admin', 'traces', 'slo', 'evaluations', 'audit-events',
     ])
     expect(forAdmin).toHaveLength(navigation.length + 5)

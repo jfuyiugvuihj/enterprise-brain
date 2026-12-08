@@ -26,6 +26,7 @@ import { createRouter, createWebHistory } from 'vue-router'
 
 import AdminPanel from '../components/AdminPanel.vue'
 import ApprovalPanel from '../components/ApprovalPanel.vue'
+import ExpenseWorkflowPanel from '../components/expense/ExpenseWorkflowPanel.vue'
 import ArtifactsPanel from '../components/ArtifactsPanel.vue'
 import AuditEventsPanel from '../components/AuditEventsPanel.vue'
 import ChatPanel from '../components/ChatPanel.vue'
@@ -97,10 +98,19 @@ export const routes = [
     meta: { screen: true, title: '待办事项', icon: 'M6 4h12v16H6zM9 9h6M9 13h6M9 17h3M5 12l3 3 6-7' },
   },
   {
+    path: '/expense-approval',
+    name: 'expense-approval',
+    component: ExpenseWorkflowPanel,
+    meta: { screen: true, title: '费用审批', icon: 'M6 3h12v18H6zM9 8h6m-6 4h6m-6 4h3' },
+  },
+  {
     path: '/tools/expense-selfcheck',
     name: 'expense-selfcheck',
     component: ApprovalPanel,
     props: { mode: 'selfcheck' },
+    beforeEnter: to => to.hash === '#expense-workflow-title'
+      ? { name: 'expense-approval', query: to.query, replace: true }
+      : true,
     meta: { title: '费用制度自查' },
   },
 
