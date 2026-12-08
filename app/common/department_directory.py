@@ -65,6 +65,17 @@ def list_departments():
     ]
 
 
+def display_names_for(keys):
+    try:
+        with _connection() as connection:
+            rows = connection.execute('SELECT scope_key, display_name FROM department_directory WHERE scope_key = ANY(%s)',
+                                      (list(keys),)).fetchall()
+    except DirectoryUnavailable:
+        rows = []
+    names = dict(rows)
+    return [{'key': key, 'name': names.get(key, key)} for key in keys]
+
+
 def display_name_for(key):
     if not key:
         return key

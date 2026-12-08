@@ -4,7 +4,7 @@ from fastapi.concurrency import run_in_threadpool
 from pydantic import BaseModel, Field
 from typing import Literal
 from app.common import audit as audit_log
-from app.common import auth, department_directory, job_roles
+from app.common import auth, department_directory, department_memberships, job_roles
 from app.common.no_store import NO_STORE_HEADERS
 from app.common.authorization import DEPARTMENT_SELF_REPORT_DENIED, authorize_request, principal_from_request
 from app.common.permissions import ACTION_MANAGE_USERS, CREATABLE_ROLES
@@ -228,6 +228,40 @@ def assign_user_job_role(data: JobRoleAssign, request: Request):
         audit_log.record_audit(actor, ACTION_MANAGE_USERS, 'allowed', f'users:{data.username}',
                                'user_job_role_assigned', before_summary=before,
                                after_summary={'job_role_id': result['job_role_id'], 'role': result['role']})
+    return result
+
+
+class DepartmentMembershipChange(BaseModel):
+    username: str = Field(min_length=1)
+    department_ids: list[str] = Field(max_length=100)
+    expected_auth_version: int = Field(ge=0, strict=True)
+
+
+@router.get('/admin/department-memberships')
+def list_department_memberships(request: Request, response: Response):
+    authorize_request(request, ACTION_MANAGE_USERS, resource_name='department_memberships')
+    response.headers.update(NO_STORE_HEADERS)
+    try:
+        return {'assignments': department_memberships.roster()}
+    except auth.UserStoreUnavailable as exc:
+        raise HTTPException(status_code=503, detail='账号部门归属暂时无法读取。') from exc
+
+
+@router.put('/users/department-memberships')
+def update_department_memberships(data: DepartmentMembershipChange, request: Request):
+    authorize_request(request, ACTION_MANAGE_USERS, resource_name='department_memberships')
+    principal = principal_from_request(request)
+    try:
+        result, before = department_memberships.assign(data.username, data.department_ids,
+                                                        data.expected_auth_version, principal)
+    except department_directory.DirectoryUnavailable as exc:
+        raise HTTPException(status_code=503, detail='部门目录暂时不可用。') from exc
+    except (job_roles.ActorChanged, auth.UserStoreUnavailable, ValueError) as exc:
+        raise _job_role_error(exc) from exc
+    if before != result['department_ids']:
+        audit_log.record_audit(principal, ACTION_MANAGE_USERS, 'allowed', f'users:{data.username}',
+                               'user_department_memberships_changed', before_summary={'department_ids': before},
+                               after_summary={'department_ids': result['department_ids']})
     return result
 
 
@@ -632,6 +666,9 @@ async def get_my_profile(request: Request):
     role = str(base.get("role") or "").strip()
     if role:
         profile["clearance"] = clearance_for(role)
+    if extra_departments := base.get('department_ids'):
+        labels = await run_in_threadpool(department_directory.display_names_for, extra_departments)
+        profile['additional_departments'] = labels
     job_role_name = await run_in_threadpool(job_roles.name_for, username)
     if job_role_name:
         profile['job_role_name'] = job_role_name

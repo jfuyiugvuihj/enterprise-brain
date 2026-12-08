@@ -82,7 +82,7 @@ def build_document_preview(
         counts = {'rows_in': 0, 'rows_visible': 0, 'reason_code': ''}
         for name, frame, merged in frames:
             visible, info = filter_dataframe_rows_with_scope(frame,
-                role=principal.role, department=principal.department or '', dept_mapping=mapping)
+                role=principal.role, department=principal.department or '', dept_mapping=mapping, department_ids=principal.department_ids)
             counts['rows_in'] += len(frame)
             counts['rows_visible'] += len(visible)
             if info.get('reason_code'):

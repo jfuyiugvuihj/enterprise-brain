@@ -138,6 +138,10 @@ onUnmounted(() => { profileToken += 1 })
           <dt>岗位（只读）</dt>
           <dd class="profile-value">{{ view.row.job_role_name }}</dd>
         </div>
+        <div v-if="view.row?.additional_departments?.length" class="profile-cell" data-testid="cell-additional-departments">
+          <dt>兼任部门（只读）</dt>
+          <dd class="profile-value">{{ view.row.additional_departments.map(dept => dept.name).join('、') }}</dd>
+        </div>
         <div class="profile-cell" data-testid="cell-clearance">
           <dt>文档访问级别</dt>
           <dd class="profile-value" data-testid="cell-clearance-value">{{ cells.clearance.text }}</dd>

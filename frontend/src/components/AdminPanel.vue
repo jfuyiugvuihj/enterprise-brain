@@ -33,6 +33,7 @@ export default { name: 'AdminPanel' }
 <script setup>
 import RetrievalConfigPanel from './RetrievalConfigPanel.vue'
 import DepartmentDirectory from './DepartmentDirectory.vue'
+import DepartmentMembershipDialog from './DepartmentMembershipDialog.vue'
 import JobRoleAssignment from './JobRoleAssignment.vue'
 import JobRoleDirectory from './JobRoleDirectory.vue'
 import { http } from '../lib/http'
@@ -180,6 +181,8 @@ const dlgDepartment = ref(false)
 const dlgRole = ref(false)
 const dlgDelete = ref(false)
 const targetName = ref('')
+const membershipUsername = ref('')
+const membershipReceipt = ref('')
 const busyKind = ref('')
 const fieldErrors = ref({})
 const receipt = ref(null)
@@ -476,6 +479,8 @@ function confirmDelete() {
         />
         <UiButton v-if="currentAssignment && jobRoles.length" size="sm" label="分配岗位"
           data-testid="open-job-role" @click="openJobRole" />
+          <UiButton v-if="hasTarget && departmentStatus === 'ready'" size="sm" label="兼任部门"
+            data-testid="open-membership-dialog" @click="membershipUsername = targetName; membershipReceipt = ''" />
         <UiButton
           size="sm"
           :loading="busyKind === USER_WRITE_ROLE"
@@ -545,6 +550,9 @@ function confirmDelete() {
       删除那一枚的确认步就是对话框本身（判据丁）：确认句里点名被操作的是谁，不用 window.confirm，
       也不自造遮罩——叠层、焦点循环、Esc 收起都由 UiDialog 那一枚原语负责。
     -->
+    <p v-if="membershipReceipt" role="status" data-testid="membership-receipt">{{ membershipReceipt }}</p>
+    <DepartmentMembershipDialog :username="membershipUsername" :departments="departments"
+      @close="membershipUsername = ''" @saved="membershipReceipt = '已保存部门归属。'; loadRoster()" />
     <JobRoleAssignment :target="jobRoleTarget" :job-roles="jobRoles"
       @close="jobRoleTarget = null" @reload="loadJobRoles" @saved="readBackJobRole" />
 

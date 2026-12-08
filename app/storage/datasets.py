@@ -934,13 +934,7 @@ class DatasetRegistry:
         logical_filename = Path(filename or path.name).name
         if not logical_filename or logical_filename in {".", ".."}:
             raise ValueError("dataset filename is required")
-        departments = sorted(
-            {
-                value
-                for value in [principal.department, *principal.department_ids]
-                if value
-            }
-        )
+        departments = [principal.department] if principal.department else sorted(principal.department_ids)
         content_sha256 = _hash_file(path)
 
         with self._lock:

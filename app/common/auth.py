@@ -663,7 +663,7 @@ def create_user(username: str, password: str, role: str = "staff", department: s
 #: 200 + `[]`，所以这条对账由 `tests/test_r495_session_owner_namespace_is_declared.py`
 #: 拿这里的真源现读着盯：要补 `id`，必须与台账迁移、`SESSION_OWNER_NAMESPACE` 改值
 #: 同单进行，否则写腿当场抛 `SessionOwnerNamespaceError`、常驻钉当场红。
-USER_LOOKUP_COLUMNS: tuple[str, ...] = ("username", "role", "department", "auth_version", "must_change_password", "status")
+USER_LOOKUP_COLUMNS: tuple[str, ...] = ("username", "role", "department", "auth_version", "must_change_password", "status", "department_ids")
 USER_LOOKUP_SQL = (
     "SELECT " + ", ".join(USER_LOOKUP_COLUMNS) + " FROM users WHERE username = %s"
 )
@@ -679,7 +679,7 @@ def _project_user_row(row) -> dict | None:
     if row is None:
         return None
     record = dict(row)
-    defaults = {'auth_version': 0, 'must_change_password': False, 'status': 'active'}
+    defaults = {'auth_version': 0, 'must_change_password': False, 'status': 'active', 'department_ids': []}
     return {column: record.get(column, defaults.get(column)) for column in USER_LOOKUP_COLUMNS}
 
 
@@ -964,14 +964,17 @@ def update_department(username: str, department: str | None) -> tuple[bool, str]
         row["department"] = department or ""
         return True, "部门已更新"
     with _get_conn() as conn:
-        row = conn.execute('SELECT department, role, job_role_id FROM users WHERE username = %s FOR UPDATE',
+        row = conn.execute('SELECT department, role, job_role_id, department_ids FROM users WHERE username = %s FOR UPDATE',
                            (username,)).fetchone()
         if row is None:
             return False, USER_NOT_FOUND
+        if row['department_ids'] and not str(department or '').strip():
+            return False, '请先取消兼任部门，再清除主部门。'
         if row['job_role_id'] and row['role'] == 'manager' and not str(department or '').strip():
             return False, '部门负责人需要先分配部门。'
-        cur = conn.execute('UPDATE users SET department = %s, auth_version = auth_version + %s WHERE username = %s',
-                           (department, int((row['department'] or '') != (department or '')), username))
+        cur = conn.execute('UPDATE users SET department = %s, auth_version = auth_version + %s, '
+                           'department_ids = array_remove(department_ids, %s) WHERE username = %s',
+                           (department, int((row['department'] or '') != (department or '')), department, username))
         conn.commit()
         if cur.rowcount == 0:
             return False, USER_NOT_FOUND

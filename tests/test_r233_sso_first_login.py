@@ -518,7 +518,7 @@ def test_the_placeholder_never_leaves_the_user_store(monkeypatch):
     for user in auth.list_users():
         assert "password_hash" not in user
     assert auth.get_user(SSO_USER) == {"username": SSO_USER, "role": "staff", "department": "ops",
-        'auth_version':0,'must_change_password':False,'status':'active'}
+        'auth_version':0,'must_change_password':False,'status':'active','department_ids':[]}
     assert digest not in json.dumps(auth.list_users(), ensure_ascii=False)
     assert digest not in "\n".join(env.logger.records), env.logger.records
 

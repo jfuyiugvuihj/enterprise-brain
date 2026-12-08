@@ -697,6 +697,7 @@ class ArtifactRegistry:
                 "department_ids": departments,
                 "classification": classification,
                 "visibility": visibility,
+                **({'required_department_ids': departments} if principal.department_ids else {}),
             },
         )
         if calculation_run_ids:
@@ -803,6 +804,13 @@ def artifact_sources_allowed(record: ArtifactRecord, principal: Principal, *, _v
     from app.common.policy import authorization_decision, is_administrator
     from app.storage.department_mapping import mapping_for_path, rejected_older_output
 
+    from app.common.departments import canonical_department
+
+    required_departments = record.metadata.get('required_department_ids')
+    if required_departments and not is_administrator(principal):
+        current_departments = {canonical_department(value) for value in (principal.department, *principal.department_ids)}
+        if record.owner_id != principal.user_id or not {canonical_department(value) for value in required_departments}.issubset(current_departments):
+            return False
     visited = set(_visited or ())
     if record.artifact_id in visited:
         return False

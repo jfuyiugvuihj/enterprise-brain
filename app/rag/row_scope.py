@@ -17,7 +17,7 @@ def _authorized_rows(block, principal, mapping):
     frame = pd.DataFrame(block.rows, columns=block.header)
     origin = object()
     frame[origin] = range(len(frame))
-    visible = filter_dataframe_rows(frame, role=principal.role, department=principal.department, dept_mapping=mapping)
+    visible = filter_dataframe_rows(frame, role=principal.role, department=principal.department, dept_mapping=mapping, department_ids=principal.department_ids)
     return visible, origin
 
 

@@ -126,7 +126,7 @@ def _report_hidden_rows(info: dict) -> None:
     )
 
 
-def filter_dataframe_rows(df, role: str, department: str, *, dept_mapping=None):
+def filter_dataframe_rows(df, role: str, department: str, *, dept_mapping=None, department_ids=()):
     """Apply row-level department/classification filtering to tabular data.
 
     密级维度沿用原实现：密级列缺值的行按 1 级（最低公开）参加比较。这一维的口径已于
@@ -148,6 +148,7 @@ def filter_dataframe_rows(df, role: str, department: str, *, dept_mapping=None):
     rows_in = len(df)
     levels = set(allowed_levels(role))
     dept = canonical_department(department)
+    assigned_departments = {dept, *(canonical_department(key) for key in department_ids)} - {''}
 
     class_col = next((col for col in ROW_CLASSIFICATION_COLUMNS if col in scoped.columns), None)
     if class_col:
@@ -166,7 +167,8 @@ def filter_dataframe_rows(df, role: str, department: str, *, dept_mapping=None):
         dept_col = dept_mapping.get('column')
         scope = ROW_DEPARTMENT_SCOPE_FAIL_CLOSED
         permitted = dept_mapping.get('dataset_departments')
-        if not dept or not dept_col or (permitted is not None and dept not in permitted) or list(scoped.columns).count(dept_col) != 1:
+        visible_departments = assigned_departments if permitted is None else assigned_departments & permitted
+        if not visible_departments or not dept_col or list(scoped.columns).count(dept_col) != 1:
             hidden_account = len(scoped)
             scoped = scoped.iloc[0:0]
             reason_code = 'authorization_unavailable'
@@ -174,7 +176,7 @@ def filter_dataframe_rows(df, role: str, department: str, *, dept_mapping=None):
             assignments = dept_mapping['values']
             values = scoped[dept_col].map(lambda value: canonical_department(assignments.get(source_value(value), '')))
             hidden_blank = int((values == '').sum())
-            scoped = scoped[values == dept]
+            scoped = scoped[values.isin(visible_departments)]
             reason_code = 'department_scope'
     elif dept_col:
         aliases = department_aliases()
@@ -184,9 +186,9 @@ def filter_dataframe_rows(df, role: str, department: str, *, dept_mapping=None):
         blank_rows = int((values == "").sum())
         if scope == ROW_DEPARTMENT_SCOPE_LEGACY:
             # 灰度回退：这一行就是改动前的 :51，逐字保留，给现场留一条退路。
-            scoped = scoped[values.isin(("", dept))]
+            scoped = scoped[values.isin(assigned_departments | {""})]
             reason_code = "legacy_open_department_scope"
-        elif not dept:
+        elif not assigned_departments:
             # 非管理员且账号没有部门 ⇒ 一行都不给；必须在 values == dept 之前判掉，见 docstring。
             hidden_blank = blank_rows
             hidden_account = rows_after_clearance - blank_rows
@@ -194,9 +196,9 @@ def filter_dataframe_rows(df, role: str, department: str, *, dept_mapping=None):
             reason_code = "authorization_unavailable"
         else:
             hidden_blank = blank_rows
-            scoped = scoped[values == dept]
+            scoped = scoped[values.isin(assigned_departments)]
             reason_code = "department_scope"
-    elif not dept and scope != ROW_DEPARTMENT_SCOPE_LEGACY:
+    elif not assigned_departments and scope != ROW_DEPARTMENT_SCOPE_LEGACY:
         # 表里根本没有部门列：本单只裁定「部门列为空的行」，有部门的账号维持密级过滤；
         # 但账号没有部门时同样 fail-closed，与文档链在看任何资源之前就把人拒掉是同一个次序。
         hidden_account = rows_after_clearance
@@ -226,7 +228,7 @@ def filter_dataframe_rows(df, role: str, department: str, *, dept_mapping=None):
     return scoped
 
 
-def filter_dataframe_rows_with_scope(df, role: str, department: str, *, dept_mapping=None) -> tuple:
+def filter_dataframe_rows_with_scope(df, role: str, department: str, *, dept_mapping=None, department_ids=()) -> tuple:
     """``filter_dataframe_rows`` 的同一批行，外加一份行级口径元数据。
 
     ``filter_dataframe_rows`` 的签名与返回类型都不许改（两处调用点直接把它当 DataFrame 用），
@@ -234,7 +236,7 @@ def filter_dataframe_rows_with_scope(df, role: str, department: str, *, dept_map
     隐藏行数就不必自己拆 attrs。管理员在早退那一行原样返回帧、不带元数据，这里补齐，
     口径名与 ``app/common/policy.py:202`` 的 ``administrator_scope`` 同名。
     """
-    scoped = filter_dataframe_rows(df, role=role, department=department, dept_mapping=dept_mapping)
+    scoped = filter_dataframe_rows(df, role=role, department=department, dept_mapping=dept_mapping, department_ids=department_ids)
     info = scoped.attrs.get(ROW_SCOPE_ATTR)
     if info is None:
         info = _row_scope_info(

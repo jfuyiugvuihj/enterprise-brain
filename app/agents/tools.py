@@ -37,6 +37,7 @@ def _get_user_context(user: dict | None = None) -> dict:
         "username": principal.username,
         "role": principal.role,
         "department": principal.department,
+        "department_ids": principal.department_ids,
         "permissions": sorted(principal.permissions),
         "clearance": principal.clearance,
     }
@@ -106,6 +107,7 @@ def _tool_context(config) -> dict | None:
             "username": principal.username,
             "role": principal.role,
             "department": principal.department,
+            "department_ids": principal.department_ids,
             "permissions": sorted(principal.permissions),
             "clearance": principal.clearance,
         }
@@ -1956,7 +1958,7 @@ def _analyze_data(query: str, config: RunnableConfig) -> str:
             if access_error:
                 return access_error
             category_frame = df
-            df, scope_info = filter_dataframe_rows_with_scope(df, role=role, department=dept, dept_mapping=mapping)
+            df, scope_info = filter_dataframe_rows_with_scope(df, role=role, department=dept, dept_mapping=mapping, department_ids=context.get('department_ids', ()))
             if mapping is not None:
                 category_frame = df
             if df.empty:
@@ -2249,7 +2251,7 @@ def _query_data(query: str, config: RunnableConfig, *, expression: str | None = 
             if access_error:
                 return access_error
             category_frame = df
-            df, scope_info = filter_dataframe_rows_with_scope(df, role=role, department=dept, dept_mapping=mapping)
+            df, scope_info = filter_dataframe_rows_with_scope(df, role=role, department=dept, dept_mapping=mapping, department_ids=context.get('department_ids', ()))
             if mapping is not None:
                 category_frame = df
             if df.empty:

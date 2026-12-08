@@ -91,7 +91,7 @@ def calculate_finding(frame, rule, *, filename, dataset_id, version_id, sha256, 
     query = str(options.get('query') or '')
     role = principal.role if principal else 'admin'
     department = principal.department or '' if principal else ''
-    visible, _scope = filter_dataframe_rows_with_scope(frame, role=role, department=department, dept_mapping=dept_mapping)
+    visible, _scope = filter_dataframe_rows_with_scope(frame, role=role, department=department, dept_mapping=dept_mapping, department_ids=principal.department_ids if principal else ())
     selected = filter_explicit_categories(visible, query, source_filename=filename)
     if selected.empty:
         raise ValueError('筛选后无记录，无法作阈值判断或确认异常恢复。')

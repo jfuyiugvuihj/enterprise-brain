@@ -385,7 +385,7 @@ def _margin_frame(record, principal, amount_column):
     frame = department_mapping.load_rows(path, mapping=mapping,
         text_columns=(DATE_COLUMN, PRODUCT_COLUMN, amount_column, REFUND_DATE_COLUMN))
     visible, _ = filter_dataframe_rows_with_scope(frame, role=principal.role, department=principal.department,
-                                                  dept_mapping=mapping)
+                                                  dept_mapping=mapping, department_ids=principal.department_ids)
     return visible
 
 
@@ -733,6 +733,7 @@ async def preview_data_file(filename: str, request: Request, response: Response)
             role=getattr(principal, "role", "") or "",
             department=getattr(principal, "department", "") or "",
             dept_mapping=mapping,
+            department_ids=getattr(principal, 'department_ids', ()),
         )
         row_scope = _row_scope_status(scope_info)
         if row_scope["code"] == ROW_SCOPE_DENIED:
@@ -798,6 +799,7 @@ def authorize_raw_table_download(request: Request, path: Path, resource_id: str,
         for frame in frames:
             visible, info = filter_dataframe_rows_with_scope(
                 frame, role=principal.role, department=principal.department or "", dept_mapping=mapping,
+                department_ids=principal.department_ids,
             )
             if len(visible) != len(frame) or info.get("reason_code") == "authorization_unavailable":
                 record_audit(
