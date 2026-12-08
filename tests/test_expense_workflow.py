@@ -26,8 +26,8 @@ def test_two_level_expense_is_private_and_only_the_current_reviewer_can_decide(a
                                                 for username, role, department in users]
     workflow.save_grant(admin, username=first.username, kind='department', department='east', enabled=True)
     workflow.save_grant(admin, username=second.username, kind='finance', department='', enabled=True)
-    rule = workflow.save_rule(admin, department='east', first_approver=first.username, second_approver=second.username,
-                              threshold=Decimal('100.00'), expected_revision=0)
+    workflow.save_process(admin, mode='department', approver=second.username, expected_revision=0)
+    rule = workflow.save_department_reviewer(admin, department='east', approver=first.username, expected_revision=0)
     assert rule['revision'] == 1
     values = {'amount': Decimal('150.00'), 'expense_type': '差旅', 'expense_date': date(2026, 12, 8),
               'description': '验收合成用', 'idempotency_key': 'workflow-150'}

@@ -18,21 +18,14 @@ from app.common.permissions import ACTION_APPROVE, ACTION_MANAGE_USERS, ACTION_U
 router = APIRouter(prefix='/expense-workflows')
 
 
-class RuleInput(BaseModel):
-    department: str = Field(min_length=1, max_length=200)
-    first_approver: str = Field(min_length=1, max_length=200)
-    second_approver: str = Field(min_length=1, max_length=200)
-    threshold: Decimal = Field(ge=0, max_digits=14, decimal_places=2, allow_inf_nan=False)
-    expected_revision: int = Field(ge=0, strict=True)
-
-
 class ReviewerInput(BaseModel):
     approver: str = Field(min_length=1, max_length=200)
     expected_revision: int = Field(ge=0, strict=True)
+    grant_on_save: bool = Field(default=False, strict=True)
 
 
 class ProcessInput(ReviewerInput):
-    mode: Literal['department', 'central']
+    mode: Literal['department']
 
 
 class DepartmentReviewerInput(ReviewerInput):
@@ -110,16 +103,6 @@ def save_grant(body: GrantInput, request: Request, response: Response):
     return grant
 
 
-@router.put('/config')
-def save_configuration(body: RuleInput, request: Request, response: Response):
-    actor = _authorized(request, response, ACTION_MANAGE_USERS)
-    rule = _run(workflow.save_rule, actor=actor, **body.model_dump())
-    record_audit(actor, ACTION_MANAGE_USERS, 'allowed', f"expense_workflow:{rule['department']}",
-                 'expense_approval_rule_updated', before_summary={'revision': body.expected_revision},
-                 after_summary={'revision': rule['revision']})
-    return rule
-
-
 @router.put('/config/process')
 def save_process(body: ProcessInput, request: Request, response: Response):
     actor = _authorized(request, response, ACTION_MANAGE_USERS)
@@ -136,7 +119,7 @@ def save_department_reviewer(body: DepartmentReviewerInput, request: Request, re
     reviewer = _run(workflow.save_department_reviewer, actor=actor, **body.model_dump())
     record_audit(actor, ACTION_MANAGE_USERS, 'allowed', f"expense_workflow:{reviewer['department']}",
                  'expense_approval_department_reviewer_updated', before_summary={'revision': body.expected_revision},
-                 after_summary={'revision': reviewer['revision'], 'approver': reviewer['approver']})
+                 after_summary=reviewer)
     return reviewer
 
 

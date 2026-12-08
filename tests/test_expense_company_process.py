@@ -27,7 +27,7 @@ def test_each_department_has_one_reviewer_and_finance_only_acts_after_first_revi
         for name, role, department in users
     ]
     for user, kind, department in [(reviewer_sales, 'department', 'sales'), (reviewer_research, 'department', 'research'),
-                                   (finance, 'finance', ''), (admin, 'central', '')]:
+                                   (finance, 'finance', '')]:
         workflow.save_grant(admin, username=user.username, kind=kind, department=department, enabled=True)
     config = workflow.save_process(admin, mode='department', approver=finance.username, expected_revision=0)
     assert workflow.configuration(admin)['process'] == config
@@ -43,15 +43,12 @@ def test_each_department_has_one_reviewer_and_finance_only_acts_after_first_revi
     assert [step['approver'] for step in west['steps']] == [reviewer_research.username, finance.username]
     assert not workflow.list_requests(finance)
     with pytest.raises(job_roles.Conflict):
-        workflow.save_process(admin, mode='central', approver=admin.username, expected_revision=0)
+        workflow.save_process(admin, mode='department', approver=finance.username, expected_revision=0)
     for actor in (admin, unrelated, reviewer_research, finance, sales):
         with pytest.raises(workflow.Forbidden):
             workflow.decide(actor, east['id'], decision='approve', expected_step=1, note='')
-    workflow.save_process(admin, mode='central', approver=admin.username, expected_revision=config['revision'])
+    with pytest.raises(ValueError, match='部门一审'):
+        workflow.save_process(admin, mode='central', approver=admin.username, expected_revision=config['revision'])
     assert workflow.decide(reviewer_sales, east['id'], decision='approve', expected_step=1, note='')['status'] == 'pending'
     assert workflow.decide(finance, east['id'], decision='approve', expected_step=2, note='')['status'] == 'approved'
-    central, _ = workflow.submit(research, **{**values, 'idempotency_key': 'central-process'})
-    assert [step['approver'] for step in central['steps']] == [admin.username]
-    with pytest.raises(workflow.Forbidden):
-        workflow.decide(reviewer_research, central['id'], decision='approve', expected_step=1, note='')
-    assert workflow.decide(admin, central['id'], decision='approve', expected_step=1, note='')['status'] == 'approved'
+    assert workflow.decide(reviewer_research, west['id'], decision='approve', expected_step=1, note='')['current_step'] == 2

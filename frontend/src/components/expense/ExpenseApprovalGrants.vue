@@ -14,6 +14,7 @@ const saving = shallowRef(false)
 const error = shallowRef('')
 const receipt = shallowRef('')
 const labels = { department: '部门一审', finance: '财务复核', central: '统一审批' }
+const grantKinds = ['department', 'finance']
 const departmentNames = computed(() => new Map(props.departments.map(row => [row.key, row.name])))
 const visibleAccounts = computed(() => props.accounts.filter(person => {
   if (form.kind !== 'department') return form.kind !== 'finance' || Boolean(person.department)
@@ -49,12 +50,12 @@ async function save(grant, enabled) {
 <template>
   <section class="grant-card" aria-labelledby="expense-grants-heading">
     <h2 id="expense-grants-heading">审批资格</h2>
-    <p>先授予审批资格，再在审批流程中指定人选。</p>
+    <p>可为备用审批人增加资格，或撤销已有资格。</p>
     <form @submit.prevent="save(form, true)">
       <fieldset class="grant-card__fields" :disabled="saving">
         <label>审批职责
           <select v-model="form.kind" data-testid="expense-grant-kind">
-            <option v-for="(label, value) in labels" :key="value" :value="value">{{ label }}</option>
+            <option v-for="kind in grantKinds" :key="kind" :value="kind">{{ labels[kind] }}</option>
           </select>
         </label>
         <label v-if="form.kind === 'department'">授权部门

@@ -101,6 +101,25 @@ def _lock_grants(conn, *, change=False):
                  else "SELECT pg_advisory_xact_lock_shared(hashtext('enterprise-brain:expense-approval-grants'))")
 
 
+def _authorize_grant(conn, user, kind, department):
+    if not _can_hold_grant(user):
+        raise ValueError('请选择可办理费用业务的有效账号。')
+    if kind == 'department' and department not in _department_keys(user):
+        raise ValueError('部门一审授权仅适用于该部门成员。')
+    if kind == 'finance' and not canonical_department(user['department']):
+        raise ValueError('请先为财务复核人设置主部门。')
+    return bool(conn.execute('INSERT INTO expense_approver_grants (user_id,kind,department) VALUES (%s,%s,%s) '
+                             'ON CONFLICT DO NOTHING', (user['id'], kind, department)).rowcount)
+
+
+def _ensure_assignment_grant(conn, user, kind, department, grant_on_save):
+    if _has_grant(user, kind, department):
+        return False
+    if not grant_on_save:
+        raise ValueError('请选择已获得本环节费用审批授权的有效账号。')
+    return _authorize_grant(conn, user, kind, department)
+
+
 def save_grant(actor, *, username, kind, department, enabled):
     if kind not in {'department', 'finance', 'central'} or (kind == 'department') != bool(department):
         raise ValueError('请选择有效的费用审批资格及部门范围。')
@@ -114,79 +133,42 @@ def save_grant(actor, *, username, kind, department, enabled):
             raise job_roles.Missing('账号不存在。')
         key = (user['id'], kind, department)
         if enabled:
-            if not _can_hold_grant(user):
-                raise ValueError('请选择可办理费用业务的有效账号。')
-            if kind == 'department' and department not in _department_keys(user):
-                raise ValueError('部门一审授权仅适用于该部门成员。')
-            if kind == 'finance' and not canonical_department(user['department']):
-                raise ValueError('请先为财务复核人设置主部门。')
-            conn.execute('INSERT INTO expense_approver_grants (user_id,kind,department) VALUES (%s,%s,%s) '
-                         'ON CONFLICT DO NOTHING', key)
+            _authorize_grant(conn, user, kind, department)
         else:
             conn.execute('DELETE FROM expense_approver_grants WHERE user_id = %s AND kind = %s AND department = %s', key)
     return {'username': username, 'kind': kind, 'department': department, 'enabled': enabled}
 
 
-def save_rule(actor, *, department, first_approver, second_approver, threshold, expected_revision):
-    department = _known_department(department)
-    if first_approver == second_approver:
-        raise ValueError('两级审批人须为不同账号。')
+def save_process(actor, *, mode, approver, expected_revision, grant_on_save=False):
+    if mode != 'department':
+        raise ValueError('费用审批使用部门一审、财务复核流程。')
     with job_roles.connection() as conn:
-        _lock_grants(conn)
-        job_roles.verify_actor(conn, actor)
-        conn.execute('LOCK TABLE expense_workflow_rules IN SHARE ROW EXCLUSIVE MODE')
-        first = _user(conn, first_approver)
-        second = _user(conn, second_approver)
-        if not _has_grant(first, 'department', department):
-            raise ValueError('第一审批人须获得该部门的一审授权。')
-        if not _has_grant(second, 'finance'):
-            raise ValueError('第二审批人须获得财务复核授权。')
-        existing = conn.execute('SELECT revision FROM expense_workflow_rules WHERE department = %s', (department,)).fetchone()
-        if expected_revision != (existing['revision'] if existing else 0):
-            raise job_roles.Conflict('该部门审批规则已更新，请重新读取。')
-        row = conn.execute('''
-            INSERT INTO expense_workflow_rules (department, first_approver_id, first_approver,
-                second_approver_id, second_approver, threshold, revision) VALUES (%s,%s,%s,%s,%s,%s,%s)
-            ON CONFLICT (department) DO UPDATE SET first_approver_id=EXCLUDED.first_approver_id,
-                first_approver=EXCLUDED.first_approver, second_approver_id=EXCLUDED.second_approver_id,
-                second_approver=EXCLUDED.second_approver, threshold=EXCLUDED.threshold, revision=EXCLUDED.revision
-            RETURNING *
-        ''', (department, first['id'], first_approver, second['id'], second_approver, threshold, expected_revision + 1)).fetchone()
-        return _rule_view(row)
-
-
-def save_process(actor, *, mode, approver, expected_revision):
-    with job_roles.connection() as conn:
-        _lock_grants(conn)
+        _lock_grants(conn, change=grant_on_save)
         job_roles.verify_actor(conn, actor)
         conn.execute('LOCK TABLE expense_workflow_process IN SHARE ROW EXCLUSIVE MODE')
         current = conn.execute('SELECT revision FROM expense_workflow_process').fetchone()
         if expected_revision != (current['revision'] if current else 0):
             raise job_roles.Conflict('企业审批流程已更新，请重新读取。')
         user = _user(conn, approver)
-        kind = 'finance' if mode == 'department' else 'central'
-        if not _has_grant(user, kind):
-            raise ValueError('请选择已获得本环节费用审批授权的有效账号。')
-        if mode == 'department':
-            if not canonical_department(user['department']):
-                raise ValueError('请为财务复核人的账号设置主部门。')
-            duplicate = conn.execute('SELECT 1 FROM expense_workflow_department_reviewers WHERE approver_id = %s LIMIT 1',
-                                     (user['id'],)).fetchone()
-            if duplicate:
-                raise ValueError('该账号已负责部门一审，请另选一位财务复核人。')
-        return conn.execute('''
+        grant_created = _ensure_assignment_grant(conn, user, 'finance', '', grant_on_save)
+        duplicate = conn.execute('SELECT 1 FROM expense_workflow_department_reviewers WHERE approver_id = %s LIMIT 1',
+                                 (user['id'],)).fetchone()
+        if duplicate:
+            raise ValueError('该账号已负责部门一审，请另选一位财务复核人。')
+        saved = conn.execute('''
             INSERT INTO expense_workflow_process (mode, approver, approver_id, revision)
             VALUES (%s, %s, %s, %s)
             ON CONFLICT (singleton) DO UPDATE SET mode = EXCLUDED.mode, approver = EXCLUDED.approver,
                 approver_id = EXCLUDED.approver_id, revision = EXCLUDED.revision
             RETURNING mode, approver, revision
         ''', (mode, approver, user['id'], expected_revision + 1)).fetchone()
+        return {**saved, 'grant_created': True} if grant_created else saved
 
 
-def save_department_reviewer(actor, *, department, approver, expected_revision):
+def save_department_reviewer(actor, *, department, approver, expected_revision, grant_on_save=False):
     department = _known_department(department)
     with job_roles.connection() as conn:
-        _lock_grants(conn)
+        _lock_grants(conn, change=grant_on_save)
         job_roles.verify_actor(conn, actor)
         conn.execute('LOCK TABLE expense_workflow_process IN SHARE ROW EXCLUSIVE MODE')
         current = conn.execute('SELECT revision FROM expense_workflow_department_reviewers WHERE department = %s',
@@ -194,18 +176,18 @@ def save_department_reviewer(actor, *, department, approver, expected_revision):
         if expected_revision != (current['revision'] if current else 0):
             raise job_roles.Conflict('部门一审人员已更新，请重新读取。')
         user = _user(conn, approver)
-        if not _has_grant(user, 'department', department):
-            raise ValueError('第一审批人须获得该部门的一审授权。')
+        grant_created = _ensure_assignment_grant(conn, user, 'department', department, grant_on_save)
         process = conn.execute('SELECT mode, approver_id FROM expense_workflow_process').fetchone()
         if process and process['mode'] == 'department' and process['approver_id'] == user['id']:
             raise ValueError('请另选一位部门一审人，财务复核由不同账号处理。')
-        return conn.execute('''
+        saved = conn.execute('''
             INSERT INTO expense_workflow_department_reviewers (department, approver, approver_id, revision)
             VALUES (%s, %s, %s, %s)
             ON CONFLICT (department) DO UPDATE SET approver = EXCLUDED.approver,
                 approver_id = EXCLUDED.approver_id, revision = EXCLUDED.revision
             RETURNING department, approver, revision
         ''', (department, approver, user['id'], expected_revision + 1)).fetchone()
+        return {**saved, 'grant_created': True} if grant_created else saved
 
 
 def _step_kind(step):
@@ -299,31 +281,23 @@ def read_submission(actor, idempotency_key):
         return _view(conn, row, user)
 
 
-def _approval_path(conn, department, amount):
+def _approval_path(conn, department):
+    if not department:
+        raise ValueError('请先联系管理员设置主部门。')
     process = conn.execute('''
         SELECT process.mode, process.approver, process.approver_id, process.revision,
                reviewer.approver AS department_approver, reviewer.approver_id AS department_approver_id
         FROM expense_workflow_process AS process
         LEFT JOIN expense_workflow_department_reviewers AS reviewer ON reviewer.department = %s
     ''', (department,)).fetchone()
-    if process and process['mode'] == 'central':
-        return [(process['approver'], process['approver_id'], 'central')], process['revision']
-    if not department:
-        raise ValueError('请先联系管理员设置主部门。')
-    if process:
-        if process['department_approver_id'] is None:
-            raise job_roles.Conflict('该部门尚未指定第一审批人，请联系管理员。')
-        return [
-            (process['department_approver'], process['department_approver_id'], 'department'),
-            (process['approver'], process['approver_id'], 'finance'),
-        ], process['revision']
-    rule = conn.execute('SELECT * FROM expense_workflow_rules WHERE department = %s', (department,)).fetchone()
-    if not rule:
-        raise job_roles.Conflict('该部门尚未配置费用审批，请联系管理员。')
-    path = [(rule['first_approver'], rule['first_approver_id'], 'department')]
-    if amount >= rule['threshold']:
-        path.append((rule['second_approver'], rule['second_approver_id'], 'finance'))
-    return path, rule['revision']
+    if not process or process['mode'] != 'department':
+        raise job_roles.Conflict('请联系管理员设置统一财务复核人。')
+    if process['department_approver_id'] is None:
+        raise job_roles.Conflict('该部门尚未指定第一审批人，请联系管理员。')
+    return [
+        (process['department_approver'], process['department_approver_id'], 'department'),
+        (process['approver'], process['approver_id'], 'finance'),
+    ], process['revision']
 
 
 def submit(actor, *, amount, expense_type, expense_date, description, idempotency_key):
@@ -338,7 +312,7 @@ def submit(actor, *, amount, expense_type, expense_date, description, idempotenc
         prior = conn.execute('SELECT * FROM expense_workflow_requests WHERE applicant_id = %s AND idempotency_key = %s', identity).fetchone()
         if prior:
             return _existing_request(conn, prior, user, (amount, expense_type, expense_date, description)), False
-        path, revision = _approval_path(conn, department, amount)
+        path, revision = _approval_path(conn, department)
         steps = []
         for sequence, (username, approver_id, scope) in enumerate(path, 1):
             approver = _user(conn, username)
