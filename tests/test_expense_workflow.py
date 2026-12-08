@@ -24,6 +24,8 @@ def test_two_level_expense_is_private_and_only_the_current_reviewer_can_decide(a
                          (username, 'fixture', role, department))
     admin, employee, first, second, outsider = [Principal.from_user({'username': username, 'role': role, 'department': department})
                                                 for username, role, department in users]
+    workflow.save_grant(admin, username=first.username, kind='department', department='east', enabled=True)
+    workflow.save_grant(admin, username=second.username, kind='finance', department='', enabled=True)
     rule = workflow.save_rule(admin, department='east', first_approver=first.username, second_approver=second.username,
                               threshold=Decimal('100.00'), expected_revision=0)
     assert rule['revision'] == 1

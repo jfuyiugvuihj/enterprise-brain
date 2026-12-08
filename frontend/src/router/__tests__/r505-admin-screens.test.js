@@ -79,7 +79,7 @@ describe('R505 · 三条路由的形状（字面量、壳、meta、非重定向�
       expect(elder.meta.primary, name + ' 的先例被改写了').toBe(false)
       expect(elder.meta.administratorOnly, name + ' 的先例被改写了').toBe(true)
     }
-    expect(administratorNavigation.map(item => item.id)).toEqual(['admin', 'traces', ...SCREEN_NAMES])
+    expect(administratorNavigation.map(item => item.id)).toEqual(['admin', 'expense-approval-settings', 'traces', ...SCREEN_NAMES])
   })
 })
 
@@ -143,9 +143,9 @@ describe('R505 · 入口只由路由表派生：管理员看到三枚，审计�
     const forAdmin = navigationForRole(ADMINISTRATOR_ROLE)
     expect(forAdmin.map(item => item.id)).toEqual([
       'overview', 'feed', 'insights', 'approval', 'expense-approval', 'chat', 'artifacts',
-      'admin', 'traces', 'slo', 'evaluations', 'audit-events',
+      'admin', 'expense-approval-settings', 'traces', 'slo', 'evaluations', 'audit-events',
     ])
-    expect(forAdmin).toHaveLength(navigation.length + 5)
+    expect(forAdmin).toHaveLength(navigation.length + 6)
     expect(forAdmin.slice(0, navigation.length)).toEqual(navigation)
     for (const { name, title } of SCREENS) {
       const entry = forAdmin.find(item => item.id === name)
@@ -166,6 +166,6 @@ describe('R505 · 壳层没有第二套导航清单', () => {
 
   it('这三枚屏都不在派生之外另开口子：路由表里带这三枚名字的记录总数就是三', () => {
     expect(routes.filter(route => SCREEN_NAMES.includes(String(route.name)))).toHaveLength(3)
-    expect(routes.filter(route => route.meta?.administratorOnly === true)).toHaveLength(4)
+    expect(routes.filter(route => route.meta?.administratorOnly === true)).toHaveLength(5)
   })
 })

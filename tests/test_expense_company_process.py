@@ -26,6 +26,9 @@ def test_each_department_has_one_reviewer_and_finance_only_acts_after_first_revi
         Principal.from_user({'username': name, 'role': role, 'department': department})
         for name, role, department in users
     ]
+    for user, kind, department in [(reviewer_sales, 'department', 'sales'), (reviewer_research, 'department', 'research'),
+                                   (finance, 'finance', ''), (admin, 'central', '')]:
+        workflow.save_grant(admin, username=user.username, kind=kind, department=department, enabled=True)
     config = workflow.save_process(admin, mode='department', approver=finance.username, expected_revision=0)
     assert workflow.configuration(admin)['process'] == config
     workflow.save_department_reviewer(admin, department='sales', approver=reviewer_sales.username,

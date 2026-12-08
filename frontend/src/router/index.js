@@ -27,6 +27,7 @@ import { createRouter, createWebHistory } from 'vue-router'
 import AdminPanel from '../components/AdminPanel.vue'
 import ApprovalPanel from '../components/ApprovalPanel.vue'
 import ExpenseWorkflowPanel from '../components/expense/ExpenseWorkflowPanel.vue'
+import ExpenseWorkflowConfig from '../components/expense/ExpenseWorkflowConfig.vue'
 import ArtifactsPanel from '../components/ArtifactsPanel.vue'
 import AuditEventsPanel from '../components/AuditEventsPanel.vue'
 import ChatPanel from '../components/ChatPanel.vue'
@@ -101,7 +102,7 @@ export const routes = [
     path: '/expense-approval',
     name: 'expense-approval',
     component: ExpenseWorkflowPanel,
-    meta: { screen: true, title: '费用审批', icon: 'M6 3h12v18H6zM9 8h6m-6 4h6m-6 4h3' },
+    meta: { screen: true, title: '费用申请', icon: 'M6 3h12v18H6zM9 8h6m-6 4h6m-6 4h3' },
   },
   {
     path: '/tools/expense-selfcheck',
@@ -159,6 +160,12 @@ export const routes = [
     name: 'admin',
     component: AdminPanel,
     meta: { screen: true, title: '账号与角色', icon: 'M8 11a3 3 0 1 0 0-6 3 3 0 0 0 0 6ZM3 20c0-3 2.2-4.8 5-4.8s5 1.8 5 4.8M15 8h6M15 12h6M15 16h4', primary: false, administratorOnly: true },
+  },
+  {
+    path: '/admin/expense-approval',
+    name: 'expense-approval-settings',
+    component: ExpenseWorkflowConfig,
+    meta: { screen: true, title: '费用审批设置', icon: 'M6 3h12v18H6zM9 8h6m-6 4h6m-6 4h3', primary: false, administratorOnly: true },
   },
   // R399 判据①（甲案）· 「运行留痕」是一屏，写法逐字照上面 /admin 那一枚先例：primary:false 派生不出
   // 一级入口，administratorOnly:true 让它只长进管理员那一份入口清单（administratorNavigation 就是

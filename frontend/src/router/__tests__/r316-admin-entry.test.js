@@ -73,14 +73,14 @@ describe('R316④ · 入口该由谁派生', () => {
   // 断言强度未降：名单仍是定长 toEqual（顺序 = 路由表顺序），
   // 多一枚、少一枚、把别人的入口混进来都当场红，没换成包含式。
   it('管理员独占屏的入口清单就这五枚，字段齐，可及名称取的是同一格 meta.title', () => {
-    expect(administratorNavigation).toHaveLength(5)
-    expect(administratorNavigation.map(item => item.id)).toEqual(['admin', 'traces', 'slo', 'evaluations', 'audit-events'])
+    expect(administratorNavigation).toHaveLength(6)
+    expect(administratorNavigation.map(item => item.id)).toEqual(['admin', 'expense-approval-settings', 'traces', 'slo', 'evaluations', 'audit-events'])
     const item = administratorNavigation[0]
     expect(item).toEqual({ id: 'admin', label: '账号与角色', icon: adminRoute.meta.icon })
     expect(item.label, '入口没有可及名称').toBeTruthy()
     expect(item.icon).toMatch(/^M/)
     const traceRoute = routes.find(route => route.name === 'traces')
-    expect(administratorNavigation[1]).toEqual({ id: 'traces', label: '运行留痕', icon: traceRoute.meta.icon })
+    expect(administratorNavigation.find(item => item.id === 'traces')).toEqual({ id: 'traces', label: '运行留痕', icon: traceRoute.meta.icon })
   })
 
   it('角色不对就一枚都不派生：员工、负责人和未识别角色拿到同一份 navigation', () => {
@@ -100,9 +100,9 @@ describe('R316④ · 入口该由谁派生', () => {
   it('系统管理员那一档只多这五枚：加入口，一级屏那六枚一枚未减', () => {
     // R399 与 R505 往同一份清单里加入口：写法不变，仍是定长 toEqual 与「navigation 那一截原样在前」。
     const forAdmin = navigationForRole(ADMINISTRATOR_ROLE)
-    expect(forAdmin.map(item => item.id)).toEqual([...screenIds, 'admin', 'traces', 'slo', 'evaluations', 'audit-events'])
+    expect(forAdmin.map(item => item.id)).toEqual([...screenIds, 'admin', 'expense-approval-settings', 'traces', 'slo', 'evaluations', 'audit-events'])
     expect(forAdmin.slice(0, navigation.length)).toEqual(navigation)
-    expect(forAdmin).toHaveLength(navigation.length + 5)
+    expect(forAdmin).toHaveLength(navigation.length + 6)
   })
 
   it('ADMINISTRATOR_ROLE 就是后端那枚角色名，不是前端新造的词', () => {

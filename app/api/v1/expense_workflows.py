@@ -39,6 +39,13 @@ class DepartmentReviewerInput(ReviewerInput):
     department: str = Field(min_length=1, max_length=200)
 
 
+class GrantInput(BaseModel):
+    username: str = Field(min_length=1, max_length=200)
+    kind: Literal['department', 'finance', 'central']
+    department: str = Field(default='', max_length=200)
+    enabled: bool = Field(strict=True)
+
+
 class ExpenseInput(BaseModel):
     amount: Decimal = Field(gt=0, max_digits=14, decimal_places=2, allow_inf_nan=False)
     expense_type: str = Field(min_length=1, max_length=100)
@@ -54,6 +61,12 @@ class StepInput(BaseModel):
 
 class DecisionInput(StepInput):
     decision: Literal['approve', 'reject']
+
+
+class ReassignInput(StepInput):
+    approver: str = Field(min_length=1, max_length=200)
+    expected_approver: str = Field(min_length=1, max_length=200)
+    note: str = Field(min_length=1, max_length=1000)
 
 
 def _run(operation, **arguments):
@@ -81,6 +94,20 @@ def _authorized(request, response, action):
 def configuration(request: Request, response: Response):
     actor = _authorized(request, response, ACTION_MANAGE_USERS)
     return _run(workflow.configuration, actor=actor)
+
+
+@router.get('/access')
+def access(request: Request, response: Response):
+    return _run(workflow.access, actor=_authorized(request, response, ACTION_VIEW))
+
+
+@router.put('/config/grants')
+def save_grant(body: GrantInput, request: Request, response: Response):
+    actor = _authorized(request, response, ACTION_MANAGE_USERS)
+    grant = _run(workflow.save_grant, actor=actor, **body.model_dump())
+    record_audit(actor, ACTION_MANAGE_USERS, 'allowed', 'expense_workflow:grant',
+                 'expense_approval_grant_updated', after_summary=grant)
+    return grant
 
 
 @router.put('/config')
@@ -114,9 +141,10 @@ def save_department_reviewer(body: DepartmentReviewerInput, request: Request, re
 
 
 @router.get('/requests')
-def list_requests(request: Request, response: Response, offset: int = Query(default=0, ge=0)):
+def list_requests(request: Request, response: Response, offset: int = Query(default=0, ge=0),
+                  view: Literal['own', 'assigned', 'blocked'] | None = None):
     actor = _authorized(request, response, ACTION_VIEW)
-    rows = _run(workflow.list_requests, actor=actor, offset=offset)
+    rows = _run(workflow.list_requests, actor=actor, offset=offset, view=view)
     return {'requests': rows[:100], 'next_offset': offset + 100 if len(rows) > 100 else None}
 
 
@@ -139,7 +167,7 @@ def submit_expense(body: ExpenseInput, request: Request, response: Response):
 
 @router.put('/requests/{request_id}/decision')
 def decide_expense(request_id: str, body: DecisionInput, request: Request, response: Response):
-    actor = _authorized(request, response, ACTION_APPROVE)
+    actor = _authorized(request, response, ACTION_VIEW)
     try:
         result = _run(workflow.decide, actor=actor, request_id=request_id, **body.model_dump())
     except HTTPException as exc:
@@ -148,6 +176,16 @@ def decide_expense(request_id: str, body: DecisionInput, request: Request, respo
         raise
     record_audit(actor, ACTION_APPROVE, 'allowed', request_id, 'expense_approval_decision',
                  before_summary={'step': body.expected_step}, after_summary={'status': result['status']})
+    return result
+
+
+@router.put('/requests/{request_id}/reassign')
+def reassign(request_id: str, body: ReassignInput, request: Request, response: Response):
+    actor = _authorized(request, response, ACTION_MANAGE_USERS)
+    result, previous = _run(workflow.reassign, actor=actor, request_id=request_id, **body.model_dump())
+    record_audit(actor, ACTION_MANAGE_USERS, 'allowed', request_id, 'expense_approval_reassigned',
+                 before_summary={'step': body.expected_step, 'approver': previous},
+                 after_summary={'approver': body.approver, 'reason': body.note.strip()})
     return result
 
 

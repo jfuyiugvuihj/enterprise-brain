@@ -36,5 +36,6 @@
   "0035_department_hierarchy.sql": "412f5dee10d3d13ae8dc2dc074cb5b10093a059fcd4b70504901b8a01208bf7a",
   "0036_department_memberships.sql": "3fc732765236dbe31c3e5fc35157cec1fefcf179c05e76f30b000f4b11a6f9cf",
   "0037_expense_workflow.sql": "bbbc7b0952714986a8718b301531f09f04188255aede3a688e594331324c8deb",
-  "0038_expense_company_process.sql": "bd3e52605265786a62328c607e521fcace24b1c2e63da1faf1eaa18cdc285de1"
+  "0038_expense_company_process.sql": "bd3e52605265786a62328c607e521fcace24b1c2e63da1faf1eaa18cdc285de1",
+  "0039_expense_approval_grants.sql": "c8a060b281071345de53f7fb980985ac7ef9690b6d24ba9275e4f6e29c60b0cc"
 }

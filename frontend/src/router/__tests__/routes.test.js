@@ -31,6 +31,7 @@ import { renderToString } from '@vue/server-renderer'
 import AdminPanel from '../../components/AdminPanel.vue'
 import ApprovalPanel from '../../components/ApprovalPanel.vue'
 import ExpenseWorkflowPanel from '../../components/expense/ExpenseWorkflowPanel.vue'
+import ExpenseWorkflowConfig from '../../components/expense/ExpenseWorkflowConfig.vue'
 import ArtifactsPanel from '../../components/ArtifactsPanel.vue'
 import AuditEventsPanel from '../../components/AuditEventsPanel.vue'
 import ChatPanel from '../../components/ChatPanel.vue'
@@ -83,6 +84,7 @@ const SCREENS = [
   // R316 追加一枚屏（判据⑤：只准加不许减）——下面两条精确名单里那个数组各多一项，
   // 断言强度一分未降：仍然是逐字 toEqual 的定长名单，多一枚少一枚都红。
   ['/admin', 'admin', AdminPanel],
+  ['/admin/expense-approval', 'expense-approval-settings', ExpenseWorkflowConfig],
   // R399 判据①（甲案）再加一枚屏：与 /admin 同一条形状（是一屏、不是一级入口、只长进管理员那一份
   // 入口清单）。写法不变：仍然只往同一枚定长名单里加一项，多一枚少一枚都红。
   ['/traces', 'traces', TracePanel],
@@ -145,7 +147,7 @@ describe('R104 判据 1 · 一级屏一屏一路由，导航是它的派生视�
     // 管理员屏都不派生一级入口）；屏之外的入口（老屏名）不许被当成屏。原断言 = ['graph', ...LEGACY]，
     // 新断言只是往同一枚定长名单里加项，toEqual 的逐字相等与「不许多一枚」都还在。
     expect(screenRouteIds.filter(id => !screenIds.includes(id))).toEqual(
-      ['profile', 'graph', 'admin', 'traces', 'slo', 'evaluations', 'audit-events', ...LEGACY_FEED_NAMES],
+      ['profile', 'graph', 'admin', 'expense-approval-settings', 'traces', 'slo', 'evaluations', 'audit-events', ...LEGACY_FEED_NAMES],
     )
     expect(LEGACY_FEED_NAMES).toEqual(['docs', 'data'])
     // 一屏一条路由：地址、组件、标题都不许多也不许少
@@ -323,7 +325,7 @@ describe('R104 判据 3 · 切屏不丢会话，也不改别人家的重挂载�
     // R315 加 ArtifactsPanel、R399 加 TracePanel —— 同样只往同一枚定长名单里加一项，没换成包含式：
     // 壳改名、多一枚、少一枚，这条都会红（顺序 = 路由表顺序）。
     // R505 再往这枚定长名单里加三项（顺序 = 路由表顺序），仍然逐字相等，没降成包含式。
-    expect(names).toEqual(['DashboardPanel', 'FeedPanel', 'ChatPanel', 'InsightPanel', 'ApprovalPanel', 'ExpenseWorkflowPanel', 'ArtifactsPanel', 'ProfilePanel', 'GraphPanel', 'AdminPanel', 'TracePanel', 'SloPanel', 'EvaluationsPanel', 'AuditEventsPanel'])
+    expect(names).toEqual(['DashboardPanel', 'FeedPanel', 'ChatPanel', 'InsightPanel', 'ApprovalPanel', 'ExpenseWorkflowPanel', 'ArtifactsPanel', 'ProfilePanel', 'GraphPanel', 'AdminPanel', 'ExpenseWorkflowConfig', 'TracePanel', 'SloPanel', 'EvaluationsPanel', 'AuditEventsPanel'])
     expect(names.filter(name => cachedScreens.includes(name))).toEqual(['ChatPanel'])
   })
 })
@@ -385,7 +387,7 @@ describe('R104 判据 3 · 焦点与键盘可达（复用 ui 那两份，不造�
 
 describe('独立费用审批入口', () => {
   it('侧栏入口直达费用审批，制度自查继续打开自查页', async () => {
-    expect(navigation.find(item => item.id === 'expense-approval')?.label).toBe('费用审批')
+    expect(navigation.find(item => item.id === 'expense-approval')?.label).toBe('费用申请')
     const router = await routerAt('/expense-approval')
     expect(router.currentRoute.value.name).toBe('expense-approval')
     await router.push('/tools/expense-selfcheck')

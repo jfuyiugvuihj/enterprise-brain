@@ -1,9 +1,10 @@
 <script setup>
 import { computed, onMounted, reactive, shallowRef } from 'vue'
-import { ROLE_KEY, USER_KEY, errorDetail, http } from '../../lib/http'
+import { USER_KEY, errorDetail, http } from '../../lib/http'
 import { expenseFormBody, requestDecisionBody, stateLabel } from '../../lib/expense-workflow'
 import { UiButton } from '../ui'
-import ExpenseWorkflowConfig from './ExpenseWorkflowConfig.vue'
+const props = defineProps({ view: { type: String, default: 'own' } })
+const assigned = computed(() => props.view === 'assigned')
 
 const requests = shallowRef([])
 const loading = shallowRef(false)
@@ -19,9 +20,6 @@ const submissionStorageKey = 'eb_expense_pending_' + (globalThis.localStorage?.g
 let pendingKey = null
 try { pendingKey = sessionStorage.getItem(submissionStorageKey) } catch {}
 
-const isAdministrator = computed(() => {
-  try { return localStorage.getItem(ROLE_KEY) === 'admin' } catch (_) { return false }
-})
 const canSubmit = computed(() => Boolean(expenseFormBody(form, '')))
 const stepLabels = { department: '部门一审', finance: '财务复核', central: '公司统一审批' }
 
@@ -45,7 +43,7 @@ async function reload(offset = 0) {
   listError.value = ''
   loading.value = true
   try {
-    const { data } = await http.get('/expense-workflows/requests', { params: { offset } })
+    const { data } = await http.get('/expense-workflows/requests', { params: { offset, view: props.view } })
     if (offset) {
       const combined = new Map([...requests.value, ...data.requests].map(row => [row.id, row]))
       readRequests({ requests: [...combined.values()] })
@@ -117,6 +115,7 @@ async function submit() {
 }
 
 async function decide(request, decision) {
+  if (assigned.value === (decision === 'withdraw')) return
   const state = stateFor(request.id)
   if (state.saving || state.conflict || loading.value) return
   const body = requestDecisionBody(request, decision, state.note)
@@ -141,17 +140,16 @@ async function decide(request, decision) {
 
 async function refresh() {
   await reload()
-  if (!creating.value) await reconcileSubmission()
+  if (!assigned.value && !creating.value) await reconcileSubmission()
 }
 
 onMounted(refresh)
 </script>
 
 <template>
-  <section class="workflow" data-testid="expense-workflow-panel" aria-label="费用审批">
-    <ExpenseWorkflowConfig v-if="isAdministrator" />
-
-    <form class="workflow__form" data-testid="expense-request-form" @submit.prevent="submit">
+  <section class="workflow" :data-testid="assigned ? 'expense-review-panel' : 'expense-workflow-panel'"
+    :aria-label="assigned ? '费用审批待办' : '费用申请'">
+    <form v-if="!assigned" class="workflow__form" data-testid="expense-request-form" @submit.prevent="submit">
       <fieldset class="workflow__fields" :disabled="creating">
         <legend>申请报销</legend>
         <label>金额（元）<input v-model="form.amount" inputmode="decimal" required data-testid="expense-request-amount" /></label>
@@ -168,17 +166,17 @@ onMounted(refresh)
 
     <div class="workflow__list" data-testid="expense-request-list">
       <header class="workflow__header">
-        <h2>单据进度</h2>
+        <h2>{{ assigned ? '分配给我的费用单据' : '我的申请' }}</h2>
         <UiButton label="刷新单据" size="sm" :loading="loading" data-testid="expense-request-refresh" @click="refresh" />
       </header>
       <p v-if="listError" role="alert">{{ listError }}</p>
       <p v-else-if="loading" role="status">正在读取费用单据…</p>
-      <p v-else-if="listLoaded && !requests.length">暂无费用单据。</p>
+      <p v-else-if="listLoaded && !requests.length">{{ assigned ? '暂无分配给你的费用单据。' : '暂无费用申请。' }}</p>
       <article v-for="request in requests" :key="request.id" class="workflow__request" data-testid="expense-request-row"
         :data-expense-request-id="request.id">
         <header class="workflow__header">
           <h3>{{ request.expense_type }} · {{ request.amount }} 元</h3>
-          <strong data-testid="expense-request-status">{{ stateLabel(request.status) }}</strong>
+          <strong data-testid="expense-request-status">{{ request.blocked ? '审批暂停' : stateLabel(request.status) }}</strong>
         </header>
         <p>{{ request.expense_date }} · {{ request.department_name || request.department }} · {{ request.applicant }}</p>
         <p v-if="request.current_approver" data-testid="expense-request-current-approver">
@@ -192,16 +190,16 @@ onMounted(refresh)
             <div v-if="step.note" class="workflow__note">{{ step.note }}</div>
           </li>
         </ol>
-        <div v-if="(request.can_decide || request.can_withdraw) && request.status === 'pending'" class="workflow__actions">
-          <label>审批意见<textarea :value="decisions[request.id]?.note || ''" rows="2" maxlength="1000" data-testid="expense-request-note"
+        <div v-if="(assigned ? request.can_decide : request.can_withdraw) && request.status === 'pending'" class="workflow__actions">
+          <label v-if="assigned">审批意见<textarea :value="decisions[request.id]?.note || ''" rows="2" maxlength="1000" data-testid="expense-request-note"
             :disabled="decisions[request.id]?.saving || decisions[request.id]?.conflict"
             @input="event => { stateFor(request.id).note = event.target.value }" /></label>
           <p v-if="decisions[request.id]?.error" role="alert">{{ decisions[request.id].error }}</p>
-          <UiButton v-if="request.can_decide" label="批准" variant="primary" :loading="decisions[request.id]?.saving"
+          <UiButton v-if="assigned" label="批准" variant="primary" :loading="decisions[request.id]?.saving"
             :disabled="loading || decisions[request.id]?.conflict" data-testid="expense-request-approve" @click="decide(request, 'approve')" />
-          <UiButton v-if="request.can_decide" label="驳回" variant="danger" :disabled="loading || decisions[request.id]?.saving || decisions[request.id]?.conflict"
+          <UiButton v-if="assigned" label="驳回" variant="danger" :disabled="loading || decisions[request.id]?.saving || decisions[request.id]?.conflict"
             data-testid="expense-request-reject" @click="decide(request, 'reject')" />
-          <UiButton v-if="request.can_withdraw" label="撤回申请" :disabled="loading || decisions[request.id]?.saving || decisions[request.id]?.conflict"
+          <UiButton v-else label="撤回申请" :disabled="loading || decisions[request.id]?.saving || decisions[request.id]?.conflict"
             data-testid="expense-request-withdraw" @click="decide(request, 'withdraw')" />
         </div>
       </article>

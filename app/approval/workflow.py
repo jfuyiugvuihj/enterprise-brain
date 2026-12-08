@@ -6,8 +6,7 @@ from uuid import uuid4
 from psycopg.types.json import Jsonb
 
 from app.common import department_directory, job_roles
-from app.common.departments import canonical_department
-from app.common.permissions import ACTION_APPROVE, permissions_for_role
+from app.common.departments import canonical_department, department_aliases
 
 
 class Forbidden(PermissionError):
@@ -15,8 +14,12 @@ class Forbidden(PermissionError):
 
 
 def _user(conn, username):
-    return conn.execute('SELECT id, username, role, department, department_ids, status, auth_version, '
-                        'must_change_password FROM users WHERE username = %s FOR SHARE', (username,)).fetchone()
+    return conn.execute('''
+        SELECT id, username, role, department, department_ids, status, auth_version, must_change_password,
+               COALESCE((SELECT jsonb_agg(jsonb_build_array(kind, department)) FROM expense_approver_grants
+                         WHERE user_id = users.id), '[]') AS expense_grants
+        FROM users WHERE username = %s FOR SHARE
+    ''', (username,)).fetchone()
 
 
 def _active(user):
@@ -30,12 +33,30 @@ def _actor(conn, actor):
     return user
 
 
-def _approval_role(user):
-    return _active(user) and ACTION_APPROVE in permissions_for_role(user['role'])
+def _can_hold_grant(user):
+    return _active(user) and user['role'] in {'staff', 'manager', 'admin'}
 
 
 def _department_keys(user):
     return {canonical_department(key) for key in (user['department'], *user['department_ids'])} - {''}
+
+
+def _has_grant(user, kind, department=''):
+    if not _can_hold_grant(user) or [kind, department] not in user['expense_grants']:
+        return False
+    if kind == 'department':
+        return department in _department_keys(user)
+    return kind != 'finance' or bool(canonical_department(user['department']))
+
+
+def _can_review(user):
+    return _can_hold_grant(user) and any(_has_grant(user, kind, dept) for kind, dept in user['expense_grants'])
+
+
+def access(actor):
+    with job_roles.connection() as conn:
+        user = _actor(conn, actor)
+        return {'can_review': bool(_can_review(user)), 'can_configure': user['role'] == 'admin'}
 
 
 def _rule_view(row):
@@ -52,13 +73,19 @@ def configuration(actor):
                                  'ORDER BY department').fetchall()
         users = conn.execute('SELECT username, role, department, department_ids, status, must_change_password '
                              'FROM users ORDER BY username').fetchall()
-    approvers = [
-        {'username': row['username'], 'role': row['role'], 'department': canonical_department(row['department']),
-         'department_ids': sorted(_department_keys(row))}
-        for row in users if _approval_role(row)
-    ]
+        grants = conn.execute('SELECT username, kind, g.department FROM expense_approver_grants g '
+                              'JOIN users u ON u.id = g.user_id ORDER BY username, kind, g.department').fetchall()
+    accounts = [{'username': row['username'], 'role': row['role'], 'department': canonical_department(row['department']),
+                 'department_ids': sorted(_department_keys(row))} for row in users if _can_hold_grant(row)]
+    by_name = {account['username']: account for account in accounts}
+    eligible_names = {grant['username'] for grant in grants if grant['username'] in by_name and (
+        grant['kind'] == 'central' or
+        (grant['kind'] == 'finance' and by_name[grant['username']]['department']) or
+        grant['department'] in by_name[grant['username']]['department_ids']
+    )}
     return {'departments': department_directory.list_departments(), 'rules': [_rule_view(row) for row in rules],
-            'approvers': approvers, 'process': process, 'department_reviewers': reviewers}
+            'approvers': [account for account in accounts if account['username'] in eligible_names],
+            'eligible_accounts': accounts, 'grants': grants, 'process': process, 'department_reviewers': reviewers}
 
 
 def _known_department(department):
@@ -68,19 +95,52 @@ def _known_department(department):
     return canonical_department(department)
 
 
+def _lock_grants(conn, *, change=False):
+    # A grant change waits for in-flight decisions that already checked the grant.
+    conn.execute("SELECT pg_advisory_xact_lock(hashtext('enterprise-brain:expense-approval-grants'))" if change
+                 else "SELECT pg_advisory_xact_lock_shared(hashtext('enterprise-brain:expense-approval-grants'))")
+
+
+def save_grant(actor, *, username, kind, department, enabled):
+    if kind not in {'department', 'finance', 'central'} or (kind == 'department') != bool(department):
+        raise ValueError('请选择有效的费用审批资格及部门范围。')
+    if kind == 'department':
+        department = _known_department(department) if enabled else canonical_department(department)
+    with job_roles.connection() as conn:
+        _lock_grants(conn, change=True)
+        job_roles.verify_actor(conn, actor)
+        user = _user(conn, username)
+        if not user:
+            raise job_roles.Missing('账号不存在。')
+        key = (user['id'], kind, department)
+        if enabled:
+            if not _can_hold_grant(user):
+                raise ValueError('请选择可办理费用业务的有效账号。')
+            if kind == 'department' and department not in _department_keys(user):
+                raise ValueError('部门一审授权仅适用于该部门成员。')
+            if kind == 'finance' and not canonical_department(user['department']):
+                raise ValueError('请先为财务复核人设置主部门。')
+            conn.execute('INSERT INTO expense_approver_grants (user_id,kind,department) VALUES (%s,%s,%s) '
+                         'ON CONFLICT DO NOTHING', key)
+        else:
+            conn.execute('DELETE FROM expense_approver_grants WHERE user_id = %s AND kind = %s AND department = %s', key)
+    return {'username': username, 'kind': kind, 'department': department, 'enabled': enabled}
+
+
 def save_rule(actor, *, department, first_approver, second_approver, threshold, expected_revision):
     department = _known_department(department)
     if first_approver == second_approver:
         raise ValueError('两级审批人须为不同账号。')
     with job_roles.connection() as conn:
+        _lock_grants(conn)
         job_roles.verify_actor(conn, actor)
         conn.execute('LOCK TABLE expense_workflow_rules IN SHARE ROW EXCLUSIVE MODE')
         first = _user(conn, first_approver)
         second = _user(conn, second_approver)
-        if not _approval_role(first) or department not in _department_keys(first):
-            raise ValueError('第一审批人须为申请部门的有效审批账号。')
-        if not _approval_role(second) or not canonical_department(second['department']):
-            raise ValueError('第二审批人须为已设置主部门的有效审批账号。')
+        if not _has_grant(first, 'department', department):
+            raise ValueError('第一审批人须获得该部门的一审授权。')
+        if not _has_grant(second, 'finance'):
+            raise ValueError('第二审批人须获得财务复核授权。')
         existing = conn.execute('SELECT revision FROM expense_workflow_rules WHERE department = %s', (department,)).fetchone()
         if expected_revision != (existing['revision'] if existing else 0):
             raise job_roles.Conflict('该部门审批规则已更新，请重新读取。')
@@ -97,14 +157,16 @@ def save_rule(actor, *, department, first_approver, second_approver, threshold, 
 
 def save_process(actor, *, mode, approver, expected_revision):
     with job_roles.connection() as conn:
+        _lock_grants(conn)
         job_roles.verify_actor(conn, actor)
         conn.execute('LOCK TABLE expense_workflow_process IN SHARE ROW EXCLUSIVE MODE')
         current = conn.execute('SELECT revision FROM expense_workflow_process').fetchone()
         if expected_revision != (current['revision'] if current else 0):
             raise job_roles.Conflict('企业审批流程已更新，请重新读取。')
         user = _user(conn, approver)
-        if not _approval_role(user):
-            raise ValueError('请选择具备审批权限的有效账号。')
+        kind = 'finance' if mode == 'department' else 'central'
+        if not _has_grant(user, kind):
+            raise ValueError('请选择已获得本环节费用审批授权的有效账号。')
         if mode == 'department':
             if not canonical_department(user['department']):
                 raise ValueError('请为财务复核人的账号设置主部门。')
@@ -124,6 +186,7 @@ def save_process(actor, *, mode, approver, expected_revision):
 def save_department_reviewer(actor, *, department, approver, expected_revision):
     department = _known_department(department)
     with job_roles.connection() as conn:
+        _lock_grants(conn)
         job_roles.verify_actor(conn, actor)
         conn.execute('LOCK TABLE expense_workflow_process IN SHARE ROW EXCLUSIVE MODE')
         current = conn.execute('SELECT revision FROM expense_workflow_department_reviewers WHERE department = %s',
@@ -131,8 +194,8 @@ def save_department_reviewer(actor, *, department, approver, expected_revision):
         if expected_revision != (current['revision'] if current else 0):
             raise job_roles.Conflict('部门一审人员已更新，请重新读取。')
         user = _user(conn, approver)
-        if not _approval_role(user) or department not in _department_keys(user):
-            raise ValueError('第一审批人须为申请部门的有效审批账号。')
+        if not _has_grant(user, 'department', department):
+            raise ValueError('第一审批人须获得该部门的一审授权。')
         process = conn.execute('SELECT mode, approver_id FROM expense_workflow_process').fetchone()
         if process and process['mode'] == 'department' and process['approver_id'] == user['id']:
             raise ValueError('请另选一位部门一审人，财务复核由不同账号处理。')
@@ -145,60 +208,85 @@ def save_department_reviewer(actor, *, department, approver, expected_revision):
         ''', (department, approver, user['id'], expected_revision + 1)).fetchone()
 
 
+def _step_kind(step):
+    return step.get('scope') or ('department' if step['sequence'] == 1 else 'finance')
+
+
 def _eligible(user, step, department):
-    if not _approval_role(user) or user['id'] != step['approver_id']:
-        return False
-    if step.get('scope') == 'central':
-        return True
-    if step['sequence'] == 1:
-        return department in _department_keys(user)
-    return canonical_department(user['department']) == step['approver_department']
+    kind = _step_kind(step)
+    return bool(user and user['id'] == step['approver_id']
+                and _has_grant(user, kind, department if kind == 'department' else '')
+                and (kind != 'finance' or canonical_department(user['department']) == step['approver_department']))
 
 
-def _request_view(row, user, department_name):
+def _request_view(row, user, department_name, *, blocked=False):
     steps = row['steps']
     current = steps[row['current_step'] - 1]
     pending = row['status'] == 'pending'
     fields = ('id', 'department', 'applicant', 'amount', 'expense_type', 'expense_date', 'description',
               'status', 'current_step', 'created_at', 'rule_revision')
     return {**{field: row[field] for field in fields}, 'department_name': department_name,
-            'steps': [{key: step.get(key) for key in ('sequence', 'approver', 'scope', 'status', 'note', 'decided_at')}
-                      for step in steps],
+            'steps': [{**{key: step.get(key) for key in ('sequence', 'approver', 'status', 'note', 'decided_at')},
+                       'scope': _step_kind(step)} for step in steps],
+            'blocked': blocked,
             'current_approver': current['approver'] if pending else None,
             'can_withdraw': pending and row['applicant_id'] == user['id'],
             'can_decide': pending and row['applicant_id'] != user['id'] and _eligible(user, current, row['department'])}
 
 
-def _view(row, user):
-    return _request_view(row, user, department_directory.display_name_for(row['department']))
+def _view(conn, row, user):
+    blocked = False
+    if row['status'] == 'pending':
+        step = row['steps'][row['current_step'] - 1]
+        blocked = not _eligible(_user(conn, step['approver']), step, row['department'])
+    return _request_view(row, user, department_directory.display_name_for(row['department']), blocked=blocked)
 
 
-def list_requests(actor, offset=0):
+def list_requests(actor, offset=0, view=None):
     with job_roles.connection() as conn:
         user = _actor(conn, actor)
-        if user['role'] == 'admin':
-            rows = conn.execute("SELECT * FROM expense_workflow_requests "
-                                "ORDER BY (status = 'pending') DESC, created_at DESC, id LIMIT 101 OFFSET %s",
-                                (offset,)).fetchall()
-        else:
-            rows = conn.execute('''
-                SELECT * FROM expense_workflow_requests WHERE applicant_id = %s
-                    OR (%s AND steps @> %s::jsonb AND EXISTS (
-                        SELECT 1 FROM jsonb_array_elements(steps) AS item(step)
-                        WHERE step->>'approver_id' = %s
-                          AND step->>'status' IN ('pending', 'approved', 'rejected', 'withdrawn')
-                          AND ((step->>'scope' = 'central')
-                               OR (step->>'sequence' = '1' AND department = ANY(%s))
-                               OR (step->>'sequence' = '2' AND step->>'approver_department' = %s))
-                    ))
-                ORDER BY (status = 'pending' AND steps->(current_step - 1)->>'approver_id' = %s) DESC,
-                         (status = 'pending') DESC, created_at DESC, id LIMIT 101 OFFSET %s
-            ''', (user['id'], bool(_approval_role(user)), Jsonb([{'approver_id': user['id']}]),
-                  str(user['id']), sorted(_department_keys(user)), canonical_department(user['department']),
-                  str(user['id']), offset)).fetchall()
+        if view == 'blocked' and user['role'] != 'admin':
+            raise Forbidden('仅管理员可以查看受阻单据。')
+        if view == 'assigned' and not _can_review(user):
+            raise Forbidden('当前账号没有费用审批资格。')
+        own = view is None or view == 'own'
+        assigned = view is None or view == 'assigned'
+        all_requests = view is None and user['role'] == 'admin'
+        rows = conn.execute('''
+            SELECT r.*, (r.status = 'pending' AND NOT matched.eligible) AS blocked
+            FROM expense_workflow_requests AS r
+            CROSS JOIN LATERAL (SELECT steps->(r.current_step - 1) AS step) AS node
+            CROSS JOIN LATERAL (SELECT COALESCE(node.step->>'scope',
+                CASE r.current_step WHEN 1 THEN 'department' ELSE 'finance' END) AS kind) AS scope
+            LEFT JOIN users AS reviewer ON reviewer.id = (node.step->>'approver_id')::BIGINT
+                AND reviewer.username = node.step->>'approver'
+                AND reviewer.status = 'active' AND NOT reviewer.must_change_password
+                AND reviewer.role IN ('staff', 'manager', 'admin')
+            LEFT JOIN expense_approver_grants AS grant_row ON grant_row.user_id = reviewer.id
+                AND grant_row.kind = scope.kind
+                AND grant_row.department = CASE WHEN scope.kind = 'department' THEN r.department ELSE '' END
+            CROSS JOIN LATERAL (SELECT (
+                grant_row.user_id IS NOT NULL AND CASE scope.kind
+                    WHEN 'department' THEN EXISTS (
+                        SELECT 1 FROM unnest(ARRAY[reviewer.department] || reviewer.department_ids) AS member(key)
+                        WHERE COALESCE(%(aliases)s::JSONB->>btrim(member.key), btrim(member.key)) = r.department
+                    )
+                    WHEN 'finance' THEN COALESCE(%(aliases)s::JSONB->>btrim(reviewer.department),
+                                                  btrim(reviewer.department)) = node.step->>'approver_department'
+                        AND btrim(reviewer.department) <> ''
+                    ELSE true END
+                ) AS eligible) AS matched
+            WHERE %(all_requests)s OR (%(own)s AND r.applicant_id = %(user_id)s)
+                OR (%(assigned)s AND r.status = 'pending' AND matched.eligible AND reviewer.id = %(user_id)s
+                    AND r.applicant_id <> %(user_id)s)
+                OR (%(blocked)s AND r.status = 'pending' AND NOT matched.eligible)
+            ORDER BY (r.status = 'pending') DESC, r.created_at DESC, r.id
+            LIMIT 101 OFFSET %(offset)s
+        ''', {'user_id': user['id'], 'aliases': Jsonb(department_aliases()), 'own': own, 'assigned': assigned,
+              'blocked': view == 'blocked', 'all_requests': all_requests, 'offset': offset}).fetchall()
     keys = sorted({row['department'] for row in rows})
     names = {entry['key']: entry['name'] for entry in department_directory.display_names_for(keys)} if keys else {}
-    return [_request_view(row, user, names[row['department']]) for row in rows]
+    return [_request_view(row, user, names[row['department']], blocked=row['blocked']) for row in rows]
 
 
 def read_submission(actor, idempotency_key):
@@ -206,9 +294,9 @@ def read_submission(actor, idempotency_key):
         user = _actor(conn, actor)
         row = conn.execute('SELECT * FROM expense_workflow_requests WHERE applicant_id = %s AND idempotency_key = %s',
                            (user['id'], idempotency_key)).fetchone()
-    if row is None:
-        raise job_roles.Missing('暂未查到这次提交的单据。')
-    return _view(row, user)
+        if row is None:
+            raise job_roles.Missing('暂未查到这次提交的单据。')
+        return _view(conn, row, user)
 
 
 def _approval_path(conn, department, amount):
@@ -243,12 +331,13 @@ def submit(actor, *, amount, expense_type, expense_date, description, idempotenc
     if not expense_type or not description:
         raise ValueError('请填写费用类型和用途说明。')
     with job_roles.connection() as conn:
+        _lock_grants(conn)
         user = _actor(conn, actor)
         department = canonical_department(user['department'])
         identity = (user['id'], idempotency_key)
         prior = conn.execute('SELECT * FROM expense_workflow_requests WHERE applicant_id = %s AND idempotency_key = %s', identity).fetchone()
         if prior:
-            return _existing_request(prior, user, (amount, expense_type, expense_date, description)), False
+            return _existing_request(conn, prior, user, (amount, expense_type, expense_date, description)), False
         path, revision = _approval_path(conn, department, amount)
         steps = []
         for sequence, (username, approver_id, scope) in enumerate(path, 1):
@@ -257,7 +346,7 @@ def submit(actor, *, amount, expense_type, expense_date, description, idempotenc
                     'status': 'pending' if sequence == 1 else 'waiting', 'note': '', 'decided_at': None,
                     'approver_department': canonical_department(approver['department']) if approver else ''}
             if not _eligible(approver, step, department):
-                raise job_roles.Conflict('审批人当前不可用，请联系管理员调整规则。')
+                raise job_roles.Conflict('审批人当前不可用或已失去授权，请联系管理员调整规则。')
             if user['id'] == approver['id']:
                 raise job_roles.Conflict('申请人不能审批自己的单据，请联系管理员调整规则。')
             steps.append(step)
@@ -270,19 +359,20 @@ def submit(actor, *, amount, expense_type, expense_date, description, idempotenc
               expense_date, description, revision, Jsonb(steps))).fetchone()
         if inserted is None:
             prior = conn.execute('SELECT * FROM expense_workflow_requests WHERE applicant_id = %s AND idempotency_key = %s', identity).fetchone()
-            return _existing_request(prior, user, (amount, expense_type, expense_date, description)), False
-    return _view(inserted, user), True
+            return _existing_request(conn, prior, user, (amount, expense_type, expense_date, description)), False
+        return _view(conn, inserted, user), True
 
 
-def _existing_request(row, user, payload):
+def _existing_request(conn, row, user, payload):
     if tuple(row[key] for key in ('amount', 'expense_type', 'expense_date', 'description')) != payload:
         raise job_roles.Conflict('该提交编号已用于另一份申请，请重新提交。')
-    return _view(row, user)
+    return _view(conn, row, user)
 
 
 def decide(actor, request_id, *, decision, expected_step, note):
     note = note.strip()
     with job_roles.connection() as conn:
+        _lock_grants(conn)
         user = _actor(conn, actor)
         row = conn.execute('SELECT * FROM expense_workflow_requests WHERE id = %s FOR UPDATE', (request_id,)).fetchone()
         if row is None:
@@ -305,8 +395,6 @@ def decide(actor, request_id, *, decision, expected_step, note):
         next_step = row['current_step']
         if decision == 'approve' and next_step < len(steps):
             following = steps[next_step]
-            if not _eligible(_user(conn, following['approver']), following, row['department']):
-                raise job_roles.Conflict('下一位审批人当前不可用，请通知申请人撤回后重新提交。')
             following['status'] = 'pending'
             next_step += 1
             final_status = 'pending'
@@ -315,4 +403,39 @@ def decide(actor, request_id, *, decision, expected_step, note):
                 future['status'] = 'skipped'
         updated = conn.execute('UPDATE expense_workflow_requests SET steps = %s, status = %s, current_step = %s '
                                'WHERE id = %s RETURNING *', (Jsonb(steps), final_status, next_step, request_id)).fetchone()
-    return _view(updated, user)
+        return _view(conn, updated, user)
+
+
+def reassign(actor, request_id, *, approver, expected_step, expected_approver, note):
+    note = note.strip()
+    if not note:
+        raise ValueError('请填写改派原因。')
+    with job_roles.connection() as conn:
+        _lock_grants(conn)
+        job_roles.verify_actor(conn, actor)
+        user = _actor(conn, actor)
+        row = conn.execute('SELECT * FROM expense_workflow_requests WHERE id = %s FOR UPDATE', (request_id,)).fetchone()
+        if row is None:
+            raise job_roles.Missing('申请不存在。')
+        steps = row['steps']
+        step = steps[row['current_step'] - 1]
+        previous = step['approver']
+        if row['status'] != 'pending' or expected_step != row['current_step'] or previous != expected_approver:
+            raise job_roles.Conflict('单据状态或审批人已变化，请重新读取。')
+        if _eligible(_user(conn, previous), step, row['department']):
+            raise job_roles.Conflict('当前审批人仍可处理该单据。')
+        replacement = _user(conn, approver)
+        kind = _step_kind(step)
+        department = row['department'] if kind == 'department' else ''
+        if not _has_grant(replacement, kind, department):
+            raise ValueError('候选人须具备当前环节及部门范围的审批授权。')
+        if replacement['id'] == row['applicant_id'] or any(
+                item is not step and item['approver_id'] == replacement['id'] for item in steps):
+            raise ValueError('改派人选不能是申请人或同一单据的另一环节审批人。')
+        step.setdefault('reassignments', []).append({'from': previous, 'to': approver, 'by': actor.username,
+                                                    'note': note, 'at': datetime.now(timezone.utc).isoformat()})
+        step.update(approver=approver, approver_id=replacement['id'],
+                    approver_department=canonical_department(replacement['department']))
+        updated = conn.execute('UPDATE expense_workflow_requests SET steps = %s WHERE id = %s RETURNING *',
+                               (Jsonb(steps), request_id)).fetchone()
+        return _view(conn, updated, user), previous

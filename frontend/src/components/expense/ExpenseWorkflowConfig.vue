@@ -1,7 +1,9 @@
 <script setup>
-import { computed, reactive, shallowRef, watch } from 'vue'
-import { errorDetail, http } from '../../lib/http'
+import { computed, onMounted, reactive, shallowRef, watch } from 'vue'
+import { errorDetail, http, isPermissionDenied } from '../../lib/http'
 import { UiButton } from '../ui'
+import ExpenseApprovalGrants from './ExpenseApprovalGrants.vue'
+import ExpenseBlockedRequests from './ExpenseBlockedRequests.vue'
 
 const config = shallowRef(null)
 const loading = shallowRef(false)
@@ -9,19 +11,20 @@ const saving = shallowRef(false)
 const error = shallowRef('')
 const receipt = shallowRef('')
 const conflict = shallowRef(false)
+const denied = shallowRef(false)
 const process = reactive({ mode: 'department', approver: '', expected_revision: 0 })
 const reviewer = reactive({ department: '', approver: '', expected_revision: 0 })
 
-const availableForProcess = computed(() => (config.value?.approvers || []).filter(person =>
-  process.mode === 'central' || person.department))
+const grants = computed(() => config.value?.grants || [])
+const availableForProcess = computed(() => grants.value.filter(grant =>
+  grant.kind === (process.mode === 'central' ? 'central' : 'finance')))
 const finance = computed(() => config.value?.process?.mode === 'department' ? config.value.process.approver : '')
-const availableForDepartment = computed(() => (config.value?.approvers || []).filter(person =>
-  person.username !== finance.value
-  && (person.department === reviewer.department || person.department_ids?.includes(reviewer.department))))
+const availableForDepartment = computed(() => grants.value.filter(grant =>
+  grant.username !== finance.value && grant.kind === 'department' && grant.department === reviewer.department))
 
 function loadReviewer() {
   const current = config.value?.department_reviewers.find(row => row.department === reviewer.department)
-  reviewer.approver = current?.approver || ''
+  reviewer.approver = availableForDepartment.value.some(person => person.username === current?.approver) ? current.approver : ''
   reviewer.expected_revision = current?.revision || 0
 }
 
@@ -32,18 +35,26 @@ async function reload() {
   receipt.value = ''
   try {
     const { data } = await http.get('/expense-workflows/config')
-    if (![data?.departments, data?.approvers, data?.department_reviewers].every(Array.isArray)) {
+    if (![data?.departments, data?.eligible_accounts, data?.grants, data?.department_reviewers].every(Array.isArray)) {
       throw new Error('不完整的规则回包')
     }
+    denied.value = false
     config.value = data
     Object.assign(process, {
-      mode: data.process?.mode || 'department', approver: data.process?.approver || '',
+      mode: data.process?.mode || 'department',
       expected_revision: data.process?.revision || 0,
     })
+    process.approver = availableForProcess.value.some(person => person.username === data.process?.approver)
+      ? data.process.approver : ''
     loadReviewer()
     conflict.value = false
   } catch (failure) {
-    error.value = errorDetail(failure, '暂时无法读取审批规则。')
+    if (isPermissionDenied(failure)) {
+      denied.value = true
+      config.value = null
+    } else {
+      error.value = errorDetail(failure, '暂时无法读取审批规则。')
+    }
   } finally {
     loading.value = false
   }
@@ -78,17 +89,20 @@ async function save(section) {
 }
 
 watch(() => reviewer.department, loadReviewer)
+onMounted(reload)
 </script>
 
 <template>
-  <details class="workflow-config" data-testid="expense-workflow-config"
-    @toggle="event => { if (event.target.open && !config) reload() }">
-    <summary>部门审批规则</summary>
-    <p v-if="loading" role="status">正在读取审批规则…</p>
+  <div class="workflow-config">
+    <p v-if="denied" role="alert">费用审批设置仅向系统管理员开放。</p>
+    <p v-if="loading && !config" role="status">正在读取审批设置…</p>
     <p v-if="error" role="alert">{{ error }}</p>
     <p v-if="receipt" role="status">{{ receipt }}</p>
     <UiButton v-if="error && (!config || conflict)" label="重新读取规则" size="sm" @click="reload" />
-    <template v-if="config">
+    <template v-if="config && !denied">
+      <ExpenseApprovalGrants :departments="config.departments" :accounts="config.eligible_accounts" :grants="grants" @changed="reload" />
+      <section class="workflow-config__card" data-testid="expense-workflow-config" aria-labelledby="expense-rules-heading">
+      <h2 id="expense-rules-heading">审批流程</h2>
       <form class="workflow-config__form" @submit.prevent="save('process')">
         <fieldset class="workflow-config__fields" :disabled="loading || saving || conflict">
           <label>企业审批流程
@@ -106,8 +120,11 @@ watch(() => reviewer.department, loadReviewer)
             </select>
           </label>
         </fieldset>
-        <p v-if="process.mode === 'department'">每张单据先由所属部门一审，通过后转给财务复核。启用前可先配置各部门一审人员。</p>
-        <p v-else>新单据由公司指定的同一位审批人处理。</p>
+        <p v-if="config.process && !availableForProcess.some(person => person.username === config.process.approver)
+          && config.process.mode === process.mode" role="status">
+          当前审批人 {{ config.process.approver }} 已失去资格，请指定接手人员。
+        </p>
+        <p v-else-if="!availableForProcess.length">请先授予相应的审批资格。</p>
         <UiButton label="保存企业审批流程" type="submit" variant="primary" :disabled="!process.approver || loading || conflict"
           :loading="saving" data-testid="expense-process-save" />
       </form>
@@ -135,14 +152,20 @@ watch(() => reviewer.department, loadReviewer)
           :disabled="!reviewer.department || !reviewer.approver || loading || conflict" :loading="saving"
           data-testid="expense-dept-reviewer-save" />
       </form>
+      </section>
+      <ExpenseBlockedRequests :grants="grants" />
     </template>
-  </details>
+  </div>
 </template>
 
 <style scoped>
-.workflow-config { border-block-end: 1px solid var(--border-1); padding-block: 0.75rem; }
-.workflow-config summary { cursor: pointer; font-weight: 600; }
-.workflow-config__form { margin-block: 0.75rem; }
+.workflow-config { display: grid; gap: 1rem; margin-block: 1rem; }
+.workflow-config__card { display: grid; gap: 1rem; padding: 1rem; border: 1px solid var(--border-1); border-radius: .75rem; }
+.workflow-config__card h2 { margin: 0; font-size: 1.125rem; }
+.workflow-config__form { display: grid; justify-items: start; gap: .75rem; }
+.workflow-config__form p { margin: 0; }
 .workflow-config__fields { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 13rem), 1fr)); gap: .75rem; border: 0; padding: 0; }
+.workflow-config__fields { width: 100%; }
 .workflow-config label { display: grid; gap: .35rem; }
+.workflow-config select { width: 100%; min-height: 2.5rem; padding: .4rem .65rem; border: 1px solid var(--border-2); border-radius: .5rem; background: var(--surface-1); color: inherit; font: inherit; }
 </style>
