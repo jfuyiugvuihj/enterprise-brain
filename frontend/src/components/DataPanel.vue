@@ -11,6 +11,7 @@ import DocumentPreviewModal from './DocumentPreviewModal.vue'
 import { rowScopeVisibleNote } from './DocumentPreviewModal.vue'
 // 产物列表（W2-2 挂载）与两步删除状态机共用一份实现：两处删除入口的确认行为不许各写一遍
 import ArtifactList, { advanceDelete, deleteButtonLabel, deleteErrorView, isPendingDelete } from './ArtifactList.vue'
+import DatasetDepartmentMapping from './DatasetDepartmentMapping.vue'
 import DatasetVersionPanel from './DatasetVersionPanel.vue'
 import GrossMarginPanel from './GrossMarginPanel.vue'
 
@@ -89,6 +90,10 @@ watch(allowedUploadLevels, levels => {
 const listClassification = ref('')
 const filteredDataFiles = computed(() => filterFileClassification(dataFiles.value, listClassification.value))
 const selectedDataFile = computed(() => dataFiles.value.find(file => file.filename === dataFile.value) || null)
+const mappingFilename = shallowRef('')
+const canMapSelectedFile = computed(() => props.userRole === 'admin'
+  && /\.(csv|xlsx)$/i.test(selectedDataFile.value?.filename || ''))
+
 const filesLoading = ref(false)
 const filesError = ref('')
 // 行级判定的两份原始载荷：预览那一屏的 row_scope 与列表那一屏的 restricted，各自随请求重置。
@@ -586,6 +591,11 @@ onUnmounted(() => {
         </UiButton>
       </div>
 
+      <div v-if="canMapSelectedFile" class="data-file-actions">
+        <UiButton label="设置部门映射" data-testid="open-department-mapping"
+          @click="mappingFilename = dataFile" />
+      </div>
+
       <!-- R186：后端在成功体里已经说了「有 N 个数据文件存在，但不在当前账号的可见范围内」
            （app/api/v1/data.py:240-249），这一屏此前一个字都不提，员工看到的仍是「没有文件」。
            原句照搬，不点名文件；列表有货时同样要说，所以它站在那条三张脸链之外单独一枚。 -->
@@ -749,6 +759,9 @@ onUnmounted(() => {
     </div>
 
     <GrossMarginPanel v-if="dataFiles.length && !filesError" :files="dataFiles" />
+
+    <DatasetDepartmentMapping v-if="props.userRole === 'admin'" :filename="mappingFilename"
+      @close="mappingFilename = ''" @saved="reloadUpdatedDataFile" />
 
     <DocumentPreviewModal
       :open="previewOpen"
