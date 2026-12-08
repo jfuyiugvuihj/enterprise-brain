@@ -104,6 +104,8 @@ def record_document_hits(bag: dict[str, Any] | None, *, query: str, hits: list[d
                     "classification": hit.get("classification"),
                     "department": hit.get("department"),
                     "visibility": hit.get("visibility") or "private",
+                    **({'department_mapping_revision': hit['department_mapping_revision']}
+                       if hit.get('department_mapping_revision') else {}),
                     "content_sha256": hashlib.sha256(str(hit.get("content") or "").encode("utf-8")).hexdigest(),
                 },
             }

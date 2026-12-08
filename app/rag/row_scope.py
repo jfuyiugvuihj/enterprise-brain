@@ -130,6 +130,9 @@ def spreadsheet_projector(principal, scope, *, target=None):
             if (target or mapping is not None) and hit.get("content_sha256") != digest:
                 return None
             projected = project_spreadsheet_hit(hit, sheet, principal, target=target, mapping=mapping)
+            if projected is not None and mapping:
+                projected['department_mapping_revision'] = mapping['revision']
+                projected['document_version_id'] = version_number
             if projected is None or not projected.get("locator"):
                 return projected
             if hit.get("content_sha256") != digest:

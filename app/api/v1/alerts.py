@@ -1240,6 +1240,8 @@ def evaluate_all(principal=None, scan_summary: dict | None = None, rule_ids: lis
                     evidence = calculate_finding(frame, resolved_rule, filename=dataset_name, dataset_id=dataset.dataset_id,
                         version_id=dataset.version_id, sha256=dataset.content_sha256, principal=effective_actor,
                         system_department=system_department, dept_mapping=mapping)
+                    if not department_mapping.observation_allowed(dataset.version_id, evidence.get('department_mapping_revision')):
+                        raise ValueError('部门映射在巡检期间更新，请重新巡检。')
                     evidence['version_policy'] = options.get('version_policy', 'follow_latest')
                     if effective_actor:
                         from app.storage.calculations import calculation_storage

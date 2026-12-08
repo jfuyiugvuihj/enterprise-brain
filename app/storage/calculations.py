@@ -149,8 +149,11 @@ class CalculationStorage:
                     or not all(isinstance(value, str) and value for value in version_ids)
                     or version_ids[0] != record["dataset_version_id"] or version_ids[0] == version_ids[1]):
                 return False
-        from app.storage.department_mapping import rejected_older_output
+        from app.storage.department_mapping import observation_allowed, rejected_older_output
 
+        revision = parameters.get('department_mapping_revision')
+        if not is_administrator(principal) and revision is not None and not observation_allowed(version_ids[0], revision):
+            return False
         if not is_administrator(principal) and any(
             rejected_older_output(version_id, record.get('started_at') or record.get('created_at'))
             for version_id in version_ids
@@ -225,6 +228,13 @@ class CalculationStorage:
             "AND split_part(COALESCE(parameters->>'session_id',''),':',1)=%s AND status='completed' "
             "ORDER BY created_at,calculation_run_id", (owner_id, request_id, session_id),
         )
+
+    def turn_visible_datasets(self, principal: Principal, session_id: str, request_id: str) -> set[str]:
+        if getattr(self.persistence, "connection_factory", None) is None:
+            return set()
+        return {str(row['parameters']['filename'])
+                for row in self._completed_for_turn(principal.user_id, session_id, request_id)
+                if row['parameters'].get('filename') and self.can_view(row, principal)}
 
     def turn_access_denied(self, principal: Principal, session_id: str, request_id: str) -> bool:
         if getattr(self.persistence, "connection_factory", None) is None:

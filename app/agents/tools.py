@@ -558,7 +558,7 @@ class _CalculationPersistenceError(RuntimeError):
     pass
 
 
-def _start_calculation(config, filename: str, query: str, *, operation: str):
+def _start_calculation(config, filename: str, query: str, *, operation: str, mapping=None):
     from app.storage.datasets import dataset_registry
     from app.storage.calculations import calculation_storage
 
@@ -567,7 +567,11 @@ def _start_calculation(config, filename: str, query: str, *, operation: str):
     session, request = _tool_turn(config)
     if dataset is None or not dataset.version_id:
         raise _CalculationPersistenceError("数据版本未登记，无法保存可回查的计算记录。")
+    if mapping and mapping.get('dataset_version_id') != dataset.version_id:
+        raise _CalculationPersistenceError('数据版本在计算前已变化，请重新选择。')
     from app.semantics.execution import binding_from_config, validate_binding
+    from app.storage.artifacts import owner_department_scope
+
     binding = binding_from_config(config)
     if binding:
         validate_binding(binding, principal.user_id, dataset)
@@ -585,11 +589,12 @@ def _start_calculation(config, filename: str, query: str, *, operation: str):
                 "filename": filename,
                 "query": query,
                 "operation": operation,
+                **({'department_mapping_revision': mapping['revision']} if mapping else {}),
                 "role": principal.role,
                 "department": principal.department,
                 "clearance": principal.clearance,
                 "authorization_department_ids": sorted(principal.department_ids),
-                "scope": {"department_ids": list(dataset.department_ids),
+                "scope": {"department_ids": owner_department_scope(principal) if mapping else list(dataset.department_ids),
                           "classification": dataset.classification, "visibility": "private"},
             },
         )["calculation_run_id"]
@@ -600,7 +605,14 @@ def _start_calculation(config, filename: str, query: str, *, operation: str):
 def _finish_calculation(calculation_id, result):
     from app.storage.calculations import calculation_storage
 
+    from app.storage.department_mapping import observation_allowed
+
     try:
+        running = calculation_storage.get(calculation_id)
+        if running and not observation_allowed(running['dataset_version_id'],
+                                               running['parameters'].get('department_mapping_revision')):
+            calculation_storage.fail_run(calculation_id, 'department_mapping_changed')
+            raise _CalculationPersistenceError('部门映射在计算期间更新，请重新运行。')
         calculation_storage.complete_run(calculation_id, result)
     except Exception as exc:
         raise _CalculationPersistenceError("计算结果未能保存，本轮没有可回查的计算结果，请稍后重试。") from exc
@@ -1930,10 +1942,10 @@ def _analyze_data(query: str, config: RunnableConfig) -> str:
         calculation_id = None
         try:
             question = str(conf.get("data_question") or "")
-            calculation_id = _start_calculation(config, fname, question or query, operation="analyze_data")
             from app.storage import department_mapping
 
             mapping = department_mapping.mapping_for_path(file_path, enforce_dataset_grant=True)
+            calculation_id = _start_calculation(config, fname, question or query, operation="analyze_data", mapping=mapping)
             if mapping:
                 df = department_mapping.load_rows(file_path, mapping=mapping, query=question)
             else:
@@ -1945,6 +1957,8 @@ def _analyze_data(query: str, config: RunnableConfig) -> str:
                 return access_error
             category_frame = df
             df, scope_info = filter_dataframe_rows_with_scope(df, role=role, department=dept, dept_mapping=mapping)
+            if mapping is not None:
+                category_frame = df
             if df.empty:
                 _fail_calculation(calculation_id, _row_scope_code(scope_info))
                 # 码与文案同判据源：一个给机器，一个给人看，同一条 reason_code。
@@ -2221,10 +2235,10 @@ def _query_data(query: str, config: RunnableConfig, *, expression: str | None = 
         calculation_id = None
         try:
             question = str(conf.get("data_question") or "")
-            calculation_id = _start_calculation(config, fname, question or query, operation="query_data")
             from app.storage import department_mapping
 
             mapping = department_mapping.mapping_for_path(file_path, enforce_dataset_grant=True)
+            calculation_id = _start_calculation(config, fname, question or query, operation="query_data", mapping=mapping)
             if mapping:
                 df = department_mapping.load_rows(file_path, mapping=mapping, query=question)
             else:
@@ -2236,6 +2250,8 @@ def _query_data(query: str, config: RunnableConfig, *, expression: str | None = 
                 return access_error
             category_frame = df
             df, scope_info = filter_dataframe_rows_with_scope(df, role=role, department=dept, dept_mapping=mapping)
+            if mapping is not None:
+                category_frame = df
             if df.empty:
                 _fail_calculation(calculation_id, _row_scope_code(scope_info))
                 reason = _row_scope_reason(scope_info)

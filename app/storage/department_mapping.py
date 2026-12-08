@@ -1,16 +1,14 @@
 """Published row-to-department assignments for registered dataset versions."""
 
 import hashlib
-import os
 from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
 
 import pandas as pd
 import psycopg
+from psycopg.rows import tuple_row
 from psycopg.types.json import Jsonb
-
-from app.db.connection import ConnectPolicy, connect_with_policy
 
 
 class MappingUnavailable(RuntimeError):
@@ -23,18 +21,27 @@ class MappingConflict(ValueError):
 
 @contextmanager
 def _connection():
-    url = os.getenv('DATABASE_URL', '').strip()
-    if not url:
+    store = _postgres_store()
+    if store is None:
         raise MappingUnavailable('部门映射存储未就绪。')
     try:
-        connection = connect_with_policy(url, policy=ConnectPolicy(connect_timeout=2))
+        connection = store._connect()
     except (ValueError, psycopg.Error) as exc:
         raise MappingUnavailable('部门映射存储未就绪。') from exc
     try:
-        with connection:
-            yield connection
+        with connection.transaction(), connection.cursor(row_factory=tuple_row) as cursor:
+            yield cursor
     except psycopg.Error as exc:
         raise MappingUnavailable('部门映射读取或保存失败。') from exc
+    finally:
+        store._close(connection)
+
+
+def _postgres_store():
+    from app.storage.datasets import PostgresDatasetTableStore, dataset_registry
+
+    store = dataset_registry.store
+    return store if isinstance(store, PostgresDatasetTableStore) else None
 
 
 def source_value(value):
@@ -90,7 +97,7 @@ def read_mapping(version_id):
 
 def mapping_for_path(path, *, version_id=None, enforce_dataset_grant=False):
     """Find the mapping for the actual immutable bytes the caller selected."""
-    if not os.getenv('DATABASE_URL', '').strip():
+    if _postgres_store() is None:
         return None
     with _connection() as connection:
         rows = connection.execute('''
@@ -120,11 +127,11 @@ def mapping_for_path(path, *, version_id=None, enforce_dataset_grant=False):
             {canonical_department(key) for key in current_departments}
             & {canonical_department(key) for key in historical_departments}
         )
-    return entry
+    return {**entry, 'dataset_version_id': matched_version}
 
 
 def shared_departments(version_id):
-    if not version_id or not os.getenv('DATABASE_URL', '').strip():
+    if not version_id or _postgres_store() is None:
         return set()
     try:
         entry = read_mapping(version_id)
@@ -134,7 +141,7 @@ def shared_departments(version_id):
 
 
 def rejected_older_output(version_id, created_at):
-    if not version_id or not os.getenv('DATABASE_URL', '').strip():
+    if not version_id or _postgres_store() is None:
         return False
     try:
         entry = read_mapping(version_id)
@@ -153,7 +160,7 @@ def rejected_older_output(version_id, created_at):
 
 
 def observation_allowed(version_id, revision):
-    if not version_id or not os.getenv('DATABASE_URL', '').strip():
+    if not version_id or _postgres_store() is None:
         return True
     try:
         entry = read_mapping(version_id)

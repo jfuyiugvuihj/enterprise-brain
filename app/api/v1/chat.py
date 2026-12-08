@@ -441,6 +441,8 @@ def _document_source_row(worker: str, evidence: dict) -> dict | None:
         "document_version_id": evidence.get("document_version_id"),
         "index_version_id": evidence.get("index_version_id"),
         "content_sha256": metadata.get("content_sha256"),
+        **({'department_mapping_revision': metadata['department_mapping_revision']}
+           if metadata.get('department_mapping_revision') else {}),
         # 这两项就是 ``scope.allows`` 的判据，留在事件里是为了"这条为什么能看"可复核。
         "classification": metadata.get("classification"),
         "department": metadata.get("department"),
@@ -1174,6 +1176,8 @@ def _steps_with_history_sources(steps, sources, *, request_id: str = ""):
         reference = {"type": _HISTORY_SOURCE_STEP, "filename": filename,
                      "document_version_id": source.get("document_version_id"),
                      "index_version_id": source.get("index_version_id")}
+        if source.get('department_mapping_revision'):
+            reference['department_mapping_revision'] = source['department_mapping_revision']
         if location := document_locator(source.get("locator")):
             reference["locator"] = location
         if "#version=" in str(source.get("source_id") or ""):
@@ -5118,6 +5122,21 @@ def _cited_document_rows(content: str, catalog: list[dict]) -> list[dict]:
     return cited
 
 
+def _spreadsheet_source_current(row, revision, principal) -> bool:
+    if is_administrator(principal):
+        return True
+    path = str(row.get('storage_path') or '')
+    if Path(path).suffix.lower() not in {'.csv', '.xlsx'}:
+        return True
+    from app.storage.department_mapping import MappingUnavailable, mapping_for_path
+
+    try:
+        mapping = mapping_for_path(path)
+    except (MappingUnavailable, OSError):
+        return False
+    return mapping is None or bool(mapping and mapping['revision'] == revision)
+
+
 def _current_document_sources_allowed(sources, principal) -> bool:
     catalog = {str(row.get("filename")): row for row in _history_catalog_rows()}
     try:
@@ -5125,7 +5144,9 @@ def _current_document_sources_allowed(sources, principal) -> bool:
     except RetrievalScopeError:
         return False
     return all((row := catalog.get(str(source.get("source") or ""))) is not None
-               and scope.allows(row) for source in sources)
+               and scope.allows(row)
+               and _spreadsheet_source_current(row, source.get('department_mapping_revision'), principal)
+               for source in sources)
 
 
 def _legacy_hidden_row_totals(content, principal) -> bool:
@@ -5205,6 +5226,7 @@ def _history_scope_face(messages, principal, session_id: str) -> tuple[list[dict
         row = dict(message)
         steps = row.get("steps") or []
         answer_request = None
+        dataset_names = set()
         if row.get("role") == "assistant":
             named = {str(step["filename"]) for step in steps if isinstance(step, dict)
                      and step.get("type") == _HISTORY_SOURCE_STEP and step.get("filename")}
@@ -5213,13 +5235,26 @@ def _history_scope_face(messages, principal, session_id: str) -> tuple[list[dict
             row["steps"] = [step for step in steps if not isinstance(step, dict)
                             or step.get("type") not in {_HISTORY_SOURCE_STEP, _HISTORY_REQUEST_STEP}]
             cited = _cited_document_rows(row.get("content"), catalog)
+            # A workbook may also have a separately authorized document copy.
+            # A calculation mentioning the file is evidence of a data read, unless
+            # the turn actually recorded that file as a document source as well.
+            if answer_request:
+                try:
+                    dataset_names = calculation_storage.turn_visible_datasets(principal, session_id, answer_request)
+                except Exception:
+                    dataset_names = set()
+                cited = [item for item in cited if item.get('filename') not in dataset_names or item.get('filename') in named]
             cited.extend(item for item in catalog if item.get("filename") in named and item not in cited)
         else:
             named, cited = set(), []
-        blocked = [item for item in cited if scope is None or not scope.allows(item)]
+        source_revisions = {step.get('filename'): step.get('department_mapping_revision') for step in steps
+                            if isinstance(step, dict) and step.get('type') == _HISTORY_SOURCE_STEP}
+        blocked = [item for item in cited if scope is None or not scope.allows(item)
+                   or not _spreadsheet_source_current(item, source_revisions.get(item.get('filename')), principal)]
         # A deleted source or unreadable catalog must not erase the permission check.
-        named.update(re.findall(r'《([^》]+\.(?:pdf|docx?|xlsx?|csv|txt|md))》',
-                                str(row.get("content") or ""), re.I))
+        bracketed = re.findall(r'《([^》]+\.(?:pdf|docx?|xlsx?|csv|txt|md))》',
+                                str(row.get("content") or ""), re.I)
+        named.update(name for name in bracketed if name not in dataset_names)
         missing_source = row.get("role") == "assistant" and any(
             not any(item.get("filename") == name for item in catalog) for name in named)
         protected_data = row.get("role") == "assistant" and (
