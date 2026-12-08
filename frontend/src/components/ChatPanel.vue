@@ -310,7 +310,7 @@ import { ANALYSIS_TEMPLATES } from '../lib/analysis-templates'
 import { documentQuestion, normalizeDocumentNames } from '../lib/document-selection'
 
 const input = ref('')
-const browsingAnalysisTemplates = ref(false)
+const analysisDraftOpen = ref(false)
 const analysisTemplateHeading = ref(null)
 const { busy: reportDownloading, error: reportDownloadError, onClick: downloadReport } = useChatArtifactDownload()
 const chatEl = ref(null)
@@ -323,7 +323,7 @@ const metricBinding = shallowRef(null)
 watch(activeId, () => {
   taskOrigin.value = null
   metricBinding.value = null
-  browsingAnalysisTemplates.value = false
+  analysisDraftOpen.value = false
 }, { flush: 'sync' })
 watch([activeId, () => messages.value.findLast(message => message.taskSelection)?.taskSelection],
   ([sessionId, selection]) => {
@@ -897,7 +897,7 @@ async function onChatAsk(e) {
   } else if (previousFilename !== activeDataFilename.value) {
     metricBinding.value = null
   }
-  browsingAnalysisTemplates.value = false
+  analysisDraftOpen.value = true
   input.value = query
   referenceDocuments.value = normalizeDocumentNames(detail?.documentFilenames || [detail?.documentFilename])
   syncActive()
@@ -913,17 +913,13 @@ async function onChatAsk(e) {
   send(activeDataFilename.value)
 }
 function returnToAnalysisTemplates() {
-  browsingAnalysisTemplates.value = true
+  input.value = ''
+  analysisDraftOpen.value = false
   nextTick(() => analysisTemplateHeading.value?.focus())
 }
 
-function continueAnalysisDraft() {
-  browsingAnalysisTemplates.value = false
-  nextTick(focusQuestion)
-}
-
 function prepareAnalysisTemplate(template) {
-  browsingAnalysisTemplates.value = false
+  analysisDraftOpen.value = true
   input.value = template.query
   chooseLane('analysis')
   nextTick(() => {
@@ -2908,13 +2904,12 @@ function renderMd(raw) {
           <UiButton v-if="deepFace.retry" class="deep-link-retry" size="sm"
                     data-testid="deep-link-retry" @click="applyDeepLink()">重试</UiButton>
         </div>
-        <div v-if="messages.length === 0 && !deepBlocked && (!input.trim() || browsingAnalysisTemplates)" class="welcome-screen">
+        <div v-if="messages.length === 0 && !deepBlocked && !analysisDraftOpen && !input.trim()" class="welcome-screen">
           <div class="welcome-glow"></div>
           <div class="welcome-card">
             <h1 ref="analysisTemplateHeading" tabindex="-1">想查什么？</h1>
             <p class="wc-sub">直接提问，或先选资料和分析模板。</p>
             <div class="analysis-start-links">
-              <UiButton v-if="input.trim()" variant="secondary" @click="continueAnalysisDraft">继续编辑草稿</UiButton>
               <UiButton variant="secondary" @click="router?.push({ name: 'feed', query: { tab: 'docs' } })">选择文档</UiButton>
               <UiButton variant="secondary" @click="router?.push({ name: 'feed', query: { tab: 'data' } })">选择数据</UiButton>
             </div>
@@ -3193,7 +3188,7 @@ function renderMd(raw) {
             v-model="input"
             placeholder="输入您的问题… (Enter 发送, Shift+Enter 换行)"
             @keydown="handleKeydown"
-            @input="browsingAnalysisTemplates = false"
+            @input="analysisDraftOpen = true"
             :disabled="loading || !!hitl"
             :rows="input.length > 100 || input.includes('\n') ? 6 : 1"
           />
