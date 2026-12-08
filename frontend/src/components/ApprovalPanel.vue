@@ -11,10 +11,10 @@ const precheckMemo = new WeakMap()
 <script setup>
 import { computed, getCurrentInstance, onMounted, ref, watch } from 'vue'
 import { api } from '../lib/api'
-import { DEPARTMENT_KEY, errorDetail, isPermissionDenied } from '../lib/http'
+import { DEPARTMENT_KEY, ROLE_KEY, errorDetail, isPermissionDenied } from '../lib/http'
 import { errorCodeOf, isRetryable, normalizeError } from '../lib/errcodes'
 import { demoForm } from '../devFixtures/approval-demo'
-import { UiButton, UiEmptyState, UiErrorState } from './ui'
+import { UiButton, UiEmptyState, UiErrorState, UiSelect } from './ui'
 import HitlPendingPanel from './hitl/HitlPendingPanel.vue'
 
 const props = defineProps({ mode: { type: String, default: 'all' } })
@@ -38,29 +38,62 @@ const KB_UNAVAILABLE_CODE = 'retrieval_unavailable'
 // 请求，不是一格可计算的范围，也不是一句「你没权限」。
 const DEPARTMENT_OVERRIDE_CODE = 'department_override_denied'
 
-// 表单会改写这些值，所以拷一份，避免面板把模块常量改掉。
-// evidence 不再种子假文件名：auto 口径下服务端用检索出处整条覆盖它，填了也上不了屏。
-//
-// 🔴 缺口 G09 的根就在这枚播种上：上一版常量里连部门一起填好，而且填的是【别人的】部门
-// （演示值写死一枚），于是一个不属于它的账号一进这一屏就换来一次 403，界面再把那枚 403 画成
-// 「没有权限做审批预审」。部门现在只可能是两样东西：登录响应里那枚本人部门（lib/http.js 存成
-// DEPARTMENT_KEY），或者空着 —— 后端 verify_department_self_report 放行这两条，空着由服务端
-// 按 principal 定，界面从此不替员工挑部门。
-function ownDepartment() {
+function storedAccountValue(key) {
   try {
-    return localStorage.getItem(DEPARTMENT_KEY) || ''
+    return localStorage.getItem(key) || ''
   } catch (_) {
-    // 读不到存储不等于「这个账号没有部门」：SSR 首屏与隐私模式都会走到这里。留空是后端
-    // 明确放行的一条路，所以宁可空着让服务端补，也不拿一枚猜来的部门去撞那道闸。
     return ''
   }
 }
+
+const isAdministrator = storedAccountValue(ROLE_KEY) === 'admin'
+const ownDepartment = ref(storedAccountValue(DEPARTMENT_KEY))
+const departmentName = ref(ownDepartment.value)
+const departments = ref(null)
+const directoryUnavailable = ref(false)
+const selectedDepartment = ref('')
+const departmentOptions = computed(() => [
+  { value: '', label: '本人部门' },
+  ...(departments.value || []).map(({ key, name }) => ({ value: key, label: name })),
+])
+
+async function readOwnDepartment() {
+  try {
+    const { data } = await api.get('/profile')
+    const profile = data?.profile
+    if (typeof profile?.department !== 'string') return
+    ownDepartment.value = profile.department
+    departmentName.value = profile.department_name || profile.department
+  } catch (_) {
+    // The initial check can continue using the caller's current server-side identity.
+  }
+}
+
+async function readDepartmentOptions() {
+  try {
+    const { data } = await api.get('/admin/departments')
+    if (!Array.isArray(data?.departments)) throw new Error()
+    departments.value = data.departments
+    directoryUnavailable.value = false
+  } catch (_) {
+    departments.value = null
+    selectedDepartment.value = ''
+    directoryUnavailable.value = true
+  }
+}
+
+async function enterSelfcheck() {
+  if (isAdministrator) void readDepartmentOptions()
+  await readOwnDepartment()
+  if (showSelfcheck.value) void submitCheck()
+}
+
 const expenseMaterials = {
   receipt: '原始凭证',
   business_purpose: '业务用途说明',
   approval: '批准材料',
 }
-const form = ref({ ...demoForm, department: ownDepartment(), expense_date: '', materials: [] })
+const form = ref({ ...demoForm, expense_date: '', materials: [] })
 const result = ref(null)
 const previousChecks = ref([])
 const historyError = ref('')
@@ -190,10 +223,14 @@ function applyReusedReading(hit) {
 }
 
 async function submitCheck(force = false) {
-  const payload = { ...form.value, expense_date: form.value.expense_date || null,
+  if (loading.value) return
+  const departmentKey = isAdministrator ? selectedDepartment.value : ''
+  const payload = { ...form.value, department: '',
+    ...(departmentKey ? { department_key: departmentKey } : {}),
+    expense_date: form.value.expense_date || null,
     materials: [...form.value.materials].sort(), standard_source: STANDARD_SOURCE_AUTO }
   showingHistory.value = false
-  const signature = JSON.stringify(payload)
+  const signature = JSON.stringify([ownDepartment.value, departmentName.value, payload])
   if (force !== true) {
     const hit = memoBucket()?.get(signature)
     if (hit) {
@@ -246,8 +283,8 @@ async function submitCheck(force = false) {
   }
 }
 
-onMounted(() => { if (showSelfcheck.value) submitCheck() })
-watch(() => props.mode, mode => { if (mode === 'selfcheck') submitCheck() })
+onMounted(() => { if (showSelfcheck.value) void enterSelfcheck() })
+watch(showSelfcheck, enabled => { if (enabled) void enterSelfcheck() })
 </script>
 
 <template>
@@ -267,7 +304,7 @@ watch(() => props.mode, mode => { if (mode === 'selfcheck') submitCheck() })
     <!-- 这一行以下才是一台拿演示初始值预演的计算器：上方那一块待办不是它的一部分。 -->
     <aside class="demo-flag-row" data-testid="approval-demo-flag">
       <span class="demo-flag">演示数据</span>
-      <span class="demo-note">请把示例金额、费用类型改为实际值，并核对部门。</span>
+      <span class="demo-note">请把示例金额和费用类型改为实际值。</span>
     </aside>
 
     <!-- F4（checklist L111）当年裁定：这一屏只做「自查」，工单模型 C-1 没建，所以这里既没有
@@ -286,7 +323,19 @@ watch(() => props.mode, mode => { if (mode === 'selfcheck') submitCheck() })
         <div class="section-head"><h4>自查参数</h4></div>
         <div class="form-grid">
           <label><span>金额</span><input v-model.number="form.amount" type="number" /></label>
-          <label><span>部门</span><input v-model="form.department" /></label>
+          <UiSelect
+            v-if="isAdministrator && departments"
+            v-model="selectedDepartment"
+            label="部门"
+            :options="departmentOptions"
+            :disabled="loading"
+            data-testid="selfcheck-department-select"
+          />
+          <div v-else>
+            <span>部门</span>
+            <p data-testid="selfcheck-department">{{ departmentName || '未分配部门' }}</p>
+            <p v-if="isAdministrator && directoryUnavailable">部门目录暂时不可用，可继续按本人部门自查。</p>
+          </div>
           <label><span>费用类型</span><input v-model="form.expense_type" /></label>
           <label><span>费用发生日期</span><input v-model="form.expense_date" type="date" /></label>
         </div>
@@ -329,6 +378,7 @@ watch(() => props.mode, mode => { if (mode === 'selfcheck') submitCheck() })
           </div>
           <p v-if="readingLine" class="reading-age" data-testid="approval-reading-age">{{ readingLine }}</p>
           <div class="result-grid">
+            <span v-if="result.department_name || result.department">部门 {{ result.department_name || result.department }}</span>
             <span>金额：{{ result.amount }}</span>
             <span data-testid="approval-standard">标准：{{ standardLabel }}</span>
             <span data-testid="approval-excess">超出：{{ result.excess_amount == null ? '算不出' : result.excess_amount }}</span>

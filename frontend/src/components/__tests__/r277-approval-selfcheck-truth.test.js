@@ -30,7 +30,7 @@ vi.mock('../../lib/http', async (importOriginal) => {
 })
 
 import ApprovalPanel from '../ApprovalPanel.vue'
-import { DEPARTMENT_KEY, http } from '../../lib/http'
+import { DEPARTMENT_KEY, ROLE_KEY, http } from '../../lib/http'
 
 const MYSELF = '研发部'
 const DEMO_DEPARTMENT = '市场部'
@@ -135,9 +135,13 @@ async function settle() {
 }
 
 /** 真挂一次这一屏：storedDepartment 就是登录响应里那枚部门（undefined = 账号压根没登记）。 */
-async function mountPanel(reply, storedDepartment) {
-  installStorage(storedDepartment === undefined ? {} : { [DEPARTMENT_KEY]: storedDepartment })
-  http.get.mockResolvedValue(PENDING_EMPTY)
+async function mountPanel(reply, storedDepartment, { role = 'staff', profile, directory } = {}) {
+  installStorage({ [ROLE_KEY]: role, ...(storedDepartment === undefined ? {} : { [DEPARTMENT_KEY]: storedDepartment }) })
+  http.get.mockImplementation(async (path) => {
+    if (path === '/profile' && profile) return { data: { profile } }
+    if (path === '/admin/departments' && directory) return { data: { departments: directory } }
+    return PENDING_EMPTY
+  })
   http.post.mockImplementation(async () => reply)
   let instance = null
   const app = createApp({
@@ -222,15 +226,39 @@ describe('R277① · 部门那一格不再替员工填别人的部门', () => {
 
   it('①-2 账号登记了部门（非市场部）⇒ 格子里是本人的部门，发出去的也是它', async () => {
     const state = await mountPanel(okReply(), MYSELF)
-    expect(state.form.department).toBe(MYSELF)
+    expect(state.departmentName).toBe(MYSELF)
     const body = precheckCalls()[0][1]
-    expect(body.department).toBe(MYSELF)
-    expect(await screenHtml()).toContain('value="' + MYSELF + '"')
+    expect(body.department).toBe('')
+    expect(await screenHtml()).toContain(MYSELF)
+  })
+
+  it('员工只能查看目录名，自查由服务端按本人归属处理', async () => {
+    await mountPanel(okReply(), 'old-local-dept', {
+      profile: { department: 'dept-rd', department_name: '研发与产品部' },
+    })
+    const html = await screenHtml()
+    expect(html).toContain('研发与产品部')
+    expect(html).not.toContain('old-local-dept')
+    expect(html).not.toMatch(/<input[^>]*data-testid="selfcheck-department"/)
+    expect(precheckCalls()[0][1].department).toBe('')
+    expect(http.get).not.toHaveBeenCalledWith('/admin/departments')
+  })
+
+  it('管理员目录用名称显示部门，提交时传所选的稳定编号', async () => {
+    const state = await mountPanel(okReply(), 'dept-hq', {
+      role: 'admin', profile: { department: 'dept-hq', department_name: '总部' },
+      directory: [{ key: 'dept-finance', name: '财务与预算部' }],
+    })
+    expect(await screenHtml()).toContain('data-testid="selfcheck-department-select"')
+    state.selectedDepartment = 'dept-finance'
+    expect(await screenHtml()).toContain('财务与预算部')
+    await state.submitCheck(true)
+    expect(precheckCalls().at(-1)[1]).toMatchObject({ department: '', department_key: 'dept-finance' })
   })
 
   it('①-3 🔴 归真不是靠取消自动预审：部门空着也照样真发那一发，且整屏只有这一发写请求', async () => {
     const state = await mountPanel(okReply())
-    expect(state.form.department).toBe('')
+    expect(state.departmentName).toBe('')
     const calls = precheckCalls()
     expect(calls, '挂载即自动预审是 R237 的行为契约，不许用「不发了」躲开 G09').toHaveLength(1)
     expect(calls[0][1].department, '留空 = 交给服务端按账号补，界面不许猜一枚部门').toBe('')

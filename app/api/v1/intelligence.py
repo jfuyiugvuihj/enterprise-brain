@@ -25,11 +25,12 @@ from app.approval.assistant import (
     resolve_standard_source,
     to_decimal,
 )
+from app.common import department_directory
 from app.common.audit import record_audit
 from app.common.monitoring import ProductionReadOnlyProtection
 from app.common.authorization import principal_from_request, verify_department_self_report
 from app.common.permissions import ACTION_ANALYZE, ACTION_APPROVE, ACTION_UPLOAD, ACTION_VIEW
-from app.common.policy import authorization_decision
+from app.common.policy import authorization_decision, is_administrator
 from app.common.logger import logger
 from app.dashboard.service import build_dashboard
 from app.insights.rules import detect_insights
@@ -62,14 +63,15 @@ _EXPENSE_MATERIALS = ("receipt", "business_purpose", "approval")
 class ApprovalRequest(BaseModel):
     """One expense pre-check request.
 
-    ``department`` is optional and is not an input to the conclusion: the server answers
-    for the authenticated principal's own department and refuses a claim for another one.
+    Employees use their authenticated primary department. Administrators can specify a
+    current directory key. Older clients can continue using the legacy department field.
     ``standard_source`` says where the compared number comes from, and ``standard`` is
     only consulted in ``explicit`` mode.
     """
     amount: Decimal
     standard: Decimal | None = None
     department: str = ""
+    department_key: str | None = Field(default=None, max_length=100)
     expense_type: str
     evidence: list[str] = Field(default_factory=list)
     standard_source: str = STANDARD_SOURCE_EXPLICIT
@@ -155,14 +157,34 @@ async def insights_detect(data: InsightsRequest, request: Request):
     return {"insights": detect_insights(data.rows), "row_count": len(data.rows)}
 
 
+def _precheck_department(data: ApprovalRequest, principal) -> tuple[str, str]:
+    key = (data.department_key or "").strip()
+    if key and is_administrator(principal):
+        try:
+            entries = department_directory.list_departments()
+        except department_directory.DirectoryUnavailable as exc:
+            raise HTTPException(status_code=503, detail="部门目录暂时不可用。") from exc
+        for entry in entries:
+            if entry["key"] == key:
+                return key, entry["name"]
+        raise HTTPException(status_code=400, detail={
+            "code": "validation_error", "message": "所选部门已不在目录中，请刷新后重新选择。",
+        })
+
+    scope = {"action": ACTION_VIEW, "resource_name": "approval_precheck"}
+    department = verify_department_self_report(principal, data.department, **scope)
+    if key:
+        verify_department_self_report(principal, key, **scope)
+    return department, department_directory.display_name_for(department)
+
+
 @router.post("/approval/precheck")
 async def approval_precheck(data: ApprovalRequest, request: Request):
     """Pre-check one expense against a standard the server can account for.
 
-    Two inputs are not taken on trust. The department is the caller's own: repeating it
-    is allowed, naming another one is refused with ``department_override_denied``, so a
-    conclusion cannot be filed against a scope the caller has no standing for. The
-    standard either arrives as ``explicit`` -- the caller's own number, the historical
+    Employees can repeat their department or let the server use the authenticated
+    primary department. Administrators can select a department from the directory.
+    The standard either arrives as ``explicit`` -- the caller's own number, the historical
     behaviour -- or is retrieved and read out of the policy text this principal may see,
     in which case the request's number is not a fallback and an index that cannot be
     asked answers 503 rather than continuing with a guess.
@@ -172,9 +194,7 @@ async def approval_precheck(data: ApprovalRequest, request: Request):
     # decide for itself is only what silence means, and it means the settled R40 default --
     # a client written before ``standard_source`` existed sends a number and expects it used.
     requested_source = resolve_standard_source(data.standard_source, silent_default=STANDARD_SOURCE_EXPLICIT)
-    department = verify_department_self_report(
-        principal, data.department, action=ACTION_VIEW, resource_name="approval_precheck"
-    )
+    department, department_name = await run_in_threadpool(_precheck_department, data, principal)
 
     standard = data.standard
     evidence = data.evidence
@@ -220,6 +240,8 @@ async def approval_precheck(data: ApprovalRequest, request: Request):
             status_code=400, detail={"code": "validation_error", "message": str(exc)}
         ) from exc
     payload = precheck_payload(result, requested_by=str(principal.user_id))
+    if department_name != department:
+        payload["department_name"] = department_name
     payload["standard_source"] = requested_source
     # Provenance this server verified, never the caller's own text: the list stays empty
     # in explicit mode because no retrieved passage stood behind that number.
@@ -238,7 +260,9 @@ async def approval_precheck(data: ApprovalRequest, request: Request):
         payload["policy_deadline"] = resolved.get("policy_deadline")
         try:
             snapshot = {**payload, "evidence": payload["standard_evidence"]}
-            receipt = await run_in_threadpool(save_receipt, principal.user_id, department, snapshot)
+            # History is indexed by the caller's assignment. The selected reporting
+            # department and its display name are recorded in the receipt payload.
+            receipt = await run_in_threadpool(save_receipt, principal.user_id, principal.department or "", snapshot)
             payload.update(receipt, history_status="saved")
         except PrecheckHistoryUnavailable:
             payload["history_status"] = "unavailable"
