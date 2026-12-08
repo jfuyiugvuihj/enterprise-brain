@@ -32,6 +32,8 @@ export default { name: 'AdminPanel' }
 
 <script setup>
 import RetrievalConfigPanel from './RetrievalConfigPanel.vue'
+import DepartmentDirectory from './DepartmentDirectory.vue'
+import { http } from '../lib/http'
 import { computed, onMounted, onUnmounted, reactive, ref, watch } from 'vue'
 import {
   USER_COLUMNS,
@@ -106,8 +108,36 @@ function invalidateRoster() {
   usersToken += 1
 }
 
-onMounted(loadRoster)
-onUnmounted(invalidateRoster)
+const departmentStatus = ref('legacy')
+const departments = ref([])
+let directoryToken = 0
+
+async function loadDepartments() {
+  const token = ++directoryToken
+  departmentStatus.value = 'loading'
+  try {
+    const { data } = await http.get('/admin/departments')
+    if (token !== directoryToken) return
+    if (!Array.isArray(data?.departments)) {
+      departmentStatus.value = 'unavailable'
+      return
+    }
+    departments.value = data.departments
+    departmentStatus.value = 'ready'
+  } catch (error) {
+    if (token !== directoryToken) return
+    departmentStatus.value = error.response?.status === 404 ? 'legacy' : 'unavailable'
+  }
+}
+
+onMounted(() => {
+  loadRoster()
+  loadDepartments()
+})
+onUnmounted(() => {
+  invalidateRoster()
+  directoryToken += 1
+})
 
 // ── 写：对话框与表单状态 ────────────────────────────────────────────────────
 const dlgCreate = ref(false)
@@ -136,7 +166,19 @@ const form = reactive({
 /** 能创建的角色只有后端那三枚（lib 的账对 app/common/auth.py:606 的 CREATABLE_ROLES 闸）；标签仍走 userRoleLabel 这一处。 */
 const roleOptions = USER_CREATABLE_ROLES.map(role => ({ value: role, label: userRoleLabel(role) }))
 /** 操作对象只从名册那几行里长出来：一行回包一个选项，前端不补名单、也不替后端猜谁存在。 */
-const targetOptions = computed(() => rows.value.map(row => ({
+const departmentLabels = computed(() => new Map(departments.value.map(({ key, name }) => [key, name])))
+const departmentLabel = key => departmentLabels.value.get(key?.trim()) ?? key
+const displayRows = computed(() => rows.value.map(row => ({ ...row, department: departmentLabel(row.department) })))
+const unassignedLabel = '移除部门归属（未分配）'
+const departmentOptions = computed(() => [
+  { value: '', label: unassignedLabel },
+  ...departments.value.map(({ key, name }) => ({
+    value: key,
+    label: name === unassignedLabel ? `${name}（已有部门）` : name,
+  })),
+])
+const canSetDepartment = computed(() => ['ready', 'legacy'].includes(departmentStatus.value))
+const targetOptions = computed(() => displayRows.value.map(row => ({
   value: row.username,
   label: `${row.username} · ${userRoleLabel(row.role)} · ${departmentText(row.department)}`,
 })))
@@ -230,6 +272,7 @@ async function runWrite(kind, body, send) {
 
 /** 四枚出口的四个提交点：每一枚只发自己那一枚，路径与请求体都在 lib 那层定死。 */
 function submitCreate() {
+  if (!canSetDepartment.value) return
   return runWrite(USER_WRITE_CREATE, createBody(form), () => submitCreateUser(form))
 }
 
@@ -248,6 +291,7 @@ function submitStatus(status) {
 }
 
 function submitDepartment() {
+  if (!canSetDepartment.value) return
   return runWrite(USER_WRITE_DEPARTMENT, departmentBody(form), () => submitDepartmentChange(form))
 }
 
@@ -278,6 +322,7 @@ function confirmDelete() {
     </header>
 
     <RetrievalConfigPanel />
+    <DepartmentDirectory v-if="canAct" :status="departmentStatus" :departments="departments" @reload="loadDepartments" />
 
     <!--
       动作条：只在后端真的答了这枚 GET 的那两张脸上出现（ready / empty）。
@@ -399,7 +444,7 @@ function confirmDelete() {
       </div>
 
       <div v-else data-testid="admin-users-rows">
-        <UiTable :columns="USER_COLUMNS" :rows="rows" row-key="id" aria-label="账号名册" dense />
+        <UiTable :columns="USER_COLUMNS" :rows="displayRows" row-key="id" aria-label="账号名册" dense />
       </div>
     </section>
 
@@ -441,18 +486,30 @@ function confirmDelete() {
         />
         <p class="demo-note">{{ USER_RULE_HINTS.roleUnknown }}</p>
         <UiField
+          v-if="departmentStatus === 'legacy'"
           v-model="form[USER_FORM_FIELDS.department]"
           label="部门归属"
           :error="fieldErrors[USER_FORM_FIELDS.department]"
           hint="可留空，表示暂未分配部门。"
           data-testid="create-department"
         />
+        <UiSelect
+          v-else
+          v-model="form[USER_FORM_FIELDS.department]"
+          label="部门归属"
+          :options="departmentOptions"
+          :disabled="!canSetDepartment"
+          :error="fieldErrors[USER_FORM_FIELDS.department]"
+          data-testid="create-department"
+        />
+        <p v-if="!canSetDepartment" class="demo-note">部门目录就绪后可保存。</p>
       </div>
       <template #footer="{ close }">
         <UiButton variant="ghost" label="取消" data-testid="cancel-create" @click="close" />
         <UiButton
           variant="primary"
           :loading="busyKind === USER_WRITE_CREATE"
+          :disabled="!canSetDepartment"
           label="开通账号"
           data-testid="submit-create"
           @click="submitCreate"
@@ -579,18 +636,30 @@ function confirmDelete() {
           data-testid="department-username"
         />
         <UiField
+          v-if="departmentStatus === 'legacy'"
           v-model="form[USER_FORM_FIELDS.department]"
           label="部门归属"
           :error="fieldErrors[USER_FORM_FIELDS.department]"
           hint="未分配部门的非管理员账号无法检索文档或访问成果。"
           data-testid="department-value"
         />
+        <UiSelect
+          v-else
+          v-model="form[USER_FORM_FIELDS.department]"
+          label="部门归属"
+          :options="departmentOptions"
+          :disabled="!canSetDepartment"
+          :error="fieldErrors[USER_FORM_FIELDS.department]"
+          data-testid="department-value"
+        />
+        <p v-if="!canSetDepartment" class="demo-note">部门目录就绪后可保存。</p>
       </div>
       <template #footer="{ close }">
         <UiButton variant="ghost" label="取消" data-testid="cancel-department" @click="close" />
         <UiButton
           variant="primary"
           :loading="busyKind === USER_WRITE_DEPARTMENT"
+          :disabled="!canSetDepartment"
           label="保存部门"
           data-testid="submit-department"
           @click="submitDepartment"

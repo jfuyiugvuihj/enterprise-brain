@@ -1,9 +1,10 @@
 """Day 19: 登录 + 用户管理 API"""
 from fastapi import APIRouter, HTTPException, Request
+from fastapi.concurrency import run_in_threadpool
 from pydantic import BaseModel, Field
 from typing import Literal
 from app.common import audit as audit_log
-from app.common import auth
+from app.common import auth, department_directory
 from app.common.authorization import DEPARTMENT_SELF_REPORT_DENIED, authorize_request, principal_from_request
 from app.common.permissions import ACTION_MANAGE_USERS, CREATABLE_ROLES
 from app.common.rbac import clearance_for
@@ -64,6 +65,59 @@ def publish_retrieval_config(payload: RetrievalConfigPublish, request: Request):
 @router.post("/admin/retrieval-config/rollback")
 def rollback_retrieval_config(payload: RetrievalConfigRollback, request: Request):
     return _change_retrieval_config(request, **payload.model_dump())
+
+
+class DepartmentCreate(BaseModel):
+    name: str = Field(min_length=1, max_length=100)
+
+
+class DepartmentRename(DepartmentCreate):
+    key: str = Field(min_length=1)
+    expected_name: str = Field(min_length=1)
+
+
+@router.get("/admin/departments")
+def get_departments(request: Request):
+    authorize_request(request, ACTION_MANAGE_USERS, resource_name="departments")
+    try:
+        return {"departments": department_directory.list_departments()}
+    except department_directory.DirectoryUnavailable as exc:
+        raise HTTPException(status_code=503, detail="部门目录暂时不可用。") from exc
+
+
+def _save_department(request: Request, name: str, *, key=None, expected_name=None):
+    authorize_request(request, ACTION_MANAGE_USERS, resource_name="departments")
+    try:
+        entry = department_directory.save_department(name, key=key, expected_name=expected_name)
+    except department_directory.DepartmentConflict as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    except department_directory.DepartmentMissing as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except department_directory.DirectoryUnavailable as exc:
+        raise HTTPException(status_code=503, detail="部门目录暂时不可用。") from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    if entry["name"] != expected_name:
+        audit_log.record_audit(
+            principal_from_request(request),
+            ACTION_MANAGE_USERS,
+            "allowed",
+            f"departments:{entry['key']}",
+            "department_renamed" if key else "department_created",
+            before_summary={"name": expected_name} if key else None,
+            after_summary={"name": entry["name"]},
+        )
+    return entry
+
+
+@router.post("/admin/departments", status_code=201)
+def create_department(data: DepartmentCreate, request: Request):
+    return _save_department(request, data.name)
+
+
+@router.put("/admin/departments")
+def rename_department(data: DepartmentRename, request: Request):
+    return _save_department(request, data.name, key=data.key, expected_name=data.expected_name)
 
 
 class LoginRequest(BaseModel):
@@ -454,6 +508,11 @@ async def get_my_profile(request: Request):
     username = getattr(request.state, "username", "")
     base = auth.get_user(username) or {"username": username}
     profile = get_profile(username, fallback=base)
+    department = profile.get("department")
+    if department:
+        label = await run_in_threadpool(department_directory.display_name_for, department)
+        if label != department:
+            profile["department_name"] = label
     role = str(base.get("role") or "").strip()
     if role:
         profile["clearance"] = clearance_for(role)

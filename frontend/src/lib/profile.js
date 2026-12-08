@@ -118,7 +118,7 @@ export function profileCells(row) {
     username: String(source.username ?? ''),
     role: String(source.role ?? ''),
     roleText: userRoleLabel(source.role ?? ''),
-    department: departmentText(source.department ?? ''),
+    department: departmentText(source.department_name ?? source.department ?? ''),
     position: String(source.position ?? ''),
     preferences: preferenceLines(source.preferences).join(PREFERENCE_LINE_SEPARATOR),
     clearance: clearanceView(source),
