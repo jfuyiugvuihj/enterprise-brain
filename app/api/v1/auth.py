@@ -121,6 +121,34 @@ def rename_department(data: DepartmentRename, request: Request):
     return _save_department(request, data.name, key=data.key, expected_name=data.expected_name)
 
 
+class DepartmentParentChange(BaseModel):
+    key: str = Field(min_length=1)
+    parent_key: str | None = Field(min_length=1)
+    expected_parent_key: str | None = Field(min_length=1)
+
+
+@router.put('/admin/departments/parent')
+def change_department_parent(data: DepartmentParentChange, request: Request):
+    authorize_request(request, ACTION_MANAGE_USERS, resource_name='departments')
+    principal = principal_from_request(request)
+    try:
+        entry, previous = department_directory.set_parent(data.key, data.parent_key,
+            expected_parent_key=data.expected_parent_key, actor=principal)
+    except department_directory.DirectoryActorChanged as exc:
+        raise HTTPException(status_code=403, detail='管理员权限已变化，请重新登录。') from exc
+    except department_directory.DepartmentMissing as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except department_directory.DepartmentConflict as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    except department_directory.DirectoryUnavailable as exc:
+        raise HTTPException(status_code=503, detail='部门目录暂时不可用。') from exc
+    if entry['parent_key'] != previous:
+        audit_log.record_audit(principal, ACTION_MANAGE_USERS, 'allowed', f'departments:{data.key}',
+                               'department_parent_changed', before_summary={'parent_key': previous},
+                               after_summary={'parent_key': entry['parent_key']})
+    return entry
+
+
 class JobRoleCreate(BaseModel):
     name: str = Field(min_length=1, max_length=100)
     role: str = Field(min_length=1, max_length=32)

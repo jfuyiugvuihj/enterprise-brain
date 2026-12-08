@@ -58,8 +58,9 @@ def _entries(connection):
 def list_departments():
     with _connection() as connection:
         entries = _entries(connection)
+        parents = _parent_keys(connection)
     return [
-        {"key": key, "name": name}
+        {"key": key, "name": name, **({"parent_key": parents[key]} if key in parents else {})}
         for key, name in sorted(entries.items(), key=lambda item: (_name_token(item[1]), item[0]))
     ]
 
@@ -109,3 +110,46 @@ def save_department(name, *, key=None, expected_name=None):
             SET display_name = EXCLUDED.display_name, name_token = EXCLUDED.name_token
         """, (key, name, token))
     return {"key": key, "name": name}
+
+
+class DirectoryActorChanged(PermissionError):
+    pass
+
+
+def _parent_keys(connection):
+    return dict(connection.execute('SELECT scope_key, parent_key FROM department_directory WHERE parent_key IS NOT NULL').fetchall())
+
+
+def _check_parent_chain(parents, key, parent_key):
+    ancestors = {key}
+    while parent_key is not None:
+        if parent_key in ancestors:
+            raise DepartmentConflict('上级部门不能是当前部门或它的下属部门。')
+        ancestors.add(parent_key)
+        parent_key = parents.get(parent_key)
+
+
+def set_parent(key, parent_key, *, expected_parent_key, actor):
+    with _connection() as connection:
+        connection.execute('LOCK TABLE department_directory IN SHARE ROW EXCLUSIVE MODE')
+        user = connection.execute('SELECT role, status, auth_version, must_change_password FROM users '
+                                  'WHERE username = %s FOR SHARE', (actor.username,)).fetchone()
+        if not user or user != ('admin', 'active', actor.auth_version, False):
+            raise DirectoryActorChanged
+        entries = _entries(connection)
+        if key not in entries or (parent_key is not None and parent_key not in entries):
+            raise DepartmentMissing('部门不存在，请刷新后重试。')
+        parents = _parent_keys(connection)
+        current_parent = parents.get(key)
+        if current_parent != expected_parent_key:
+            raise DepartmentConflict('上级部门已变化，请刷新后重试。')
+        _check_parent_chain(parents, key, parent_key)
+        if current_parent != parent_key:
+            for scope_key in (parent_key, key):
+                if scope_key is not None:
+                    connection.execute('INSERT INTO department_directory (scope_key, display_name) '
+                                       'VALUES (%s, %s) ON CONFLICT (scope_key) DO NOTHING',
+                                       (scope_key, entries[scope_key]))
+            connection.execute('UPDATE department_directory SET parent_key = %s WHERE scope_key = %s',
+                               (parent_key, key))
+    return {'key': key, 'parent_key': parent_key}, current_parent
