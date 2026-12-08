@@ -149,6 +149,13 @@ class CalculationStorage:
                     or not all(isinstance(value, str) and value for value in version_ids)
                     or version_ids[0] != record["dataset_version_id"] or version_ids[0] == version_ids[1]):
                 return False
+        from app.storage.department_mapping import rejected_older_output
+
+        if not is_administrator(principal) and any(
+            rejected_older_output(version_id, record.get('started_at') or record.get('created_at'))
+            for version_id in version_ids
+        ):
+            return False
         return all(authorization_decision(
             principal, dataset_registry.scope_for_version(version_id),
             action=ACTION_VIEW, require_resource_scope=True,

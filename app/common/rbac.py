@@ -126,7 +126,7 @@ def _report_hidden_rows(info: dict) -> None:
     )
 
 
-def filter_dataframe_rows(df, role: str, department: str):
+def filter_dataframe_rows(df, role: str, department: str, *, dept_mapping=None):
     """Apply row-level department/classification filtering to tabular data.
 
     密级维度沿用原实现：密级列缺值的行按 1 级（最低公开）参加比较。这一维的口径已于
@@ -160,7 +160,23 @@ def filter_dataframe_rows(df, role: str, department: str):
     hidden_blank = 0
     hidden_account = 0
 
-    if dept_col:
+    if dept_mapping is not None:
+        from app.storage.department_mapping import source_value
+
+        dept_col = dept_mapping.get('column')
+        scope = ROW_DEPARTMENT_SCOPE_FAIL_CLOSED
+        permitted = dept_mapping.get('dataset_departments')
+        if not dept or not dept_col or (permitted is not None and dept not in permitted) or list(scoped.columns).count(dept_col) != 1:
+            hidden_account = len(scoped)
+            scoped = scoped.iloc[0:0]
+            reason_code = 'authorization_unavailable'
+        else:
+            assignments = dept_mapping['values']
+            values = scoped[dept_col].map(lambda value: canonical_department(assignments.get(source_value(value), '')))
+            hidden_blank = int((values == '').sum())
+            scoped = scoped[values == dept]
+            reason_code = 'department_scope'
+    elif dept_col:
         aliases = department_aliases()
         values = scoped[dept_col].fillna("").astype(str).str.strip().map(
             lambda value: aliases.get(value, value)
@@ -210,7 +226,7 @@ def filter_dataframe_rows(df, role: str, department: str):
     return scoped
 
 
-def filter_dataframe_rows_with_scope(df, role: str, department: str) -> tuple:
+def filter_dataframe_rows_with_scope(df, role: str, department: str, *, dept_mapping=None) -> tuple:
     """``filter_dataframe_rows`` 的同一批行，外加一份行级口径元数据。
 
     ``filter_dataframe_rows`` 的签名与返回类型都不许改（两处调用点直接把它当 DataFrame 用），
@@ -218,7 +234,7 @@ def filter_dataframe_rows_with_scope(df, role: str, department: str) -> tuple:
     隐藏行数就不必自己拆 attrs。管理员在早退那一行原样返回帧、不带元数据，这里补齐，
     口径名与 ``app/common/policy.py:202`` 的 ``administrator_scope`` 同名。
     """
-    scoped = filter_dataframe_rows(df, role=role, department=department)
+    scoped = filter_dataframe_rows(df, role=role, department=department, dept_mapping=dept_mapping)
     info = scoped.attrs.get(ROW_SCOPE_ATTR)
     if info is None:
         info = _row_scope_info(

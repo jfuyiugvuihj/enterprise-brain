@@ -30,9 +30,11 @@ from app.tools.export import generate_pdf_report, export_to_excel
 from app.common.logger import logger
 from app.api.v1.restricted import DATA_FILE_TEMPLATE, restricted_summary
 from app.common.audit import record_audit, record_resource_denials
-from app.common.authorization import principal_from_request
+from app.common import department_directory
+from app.common.authorization import authorize_request, principal_from_request
 from app.common.permissions import (
     ACTION_ANALYZE,
+    ACTION_MANAGE_USERS,
     ACTION_DELETE,
     ACTION_DOWNLOAD,
     ACTION_EXPORT,
@@ -49,7 +51,7 @@ from app.documents.file_security import (
     sanitize_upload_filename,
 )
 from app.documents.knowledge_ingest import index_dataset_copy
-from app.storage import artifacts as artifact_storage
+from app.storage import artifacts as artifact_storage, department_mapping
 from app.storage.calculations import calculation_storage
 from app.storage.datasets import DatasetOwnerScopeMissing, DatasetRowConflict, dataset_registry
 from app.storage.persistence import PersistenceWriteError
@@ -262,6 +264,88 @@ def _authorized_dataset(request: Request, filename: str, action: str):
     return record
 
 
+class DatasetDepartmentMapping(BaseModel):
+    expected_version_id: str = Field(min_length=1)
+    expected_revision: int = Field(ge=0)
+    column: str = Field(min_length=1, max_length=512)
+    values: dict[str, str] = Field(max_length=5000)
+    grant_access: bool = False
+
+
+def _mapping_preview(record, column, entry):
+    import hashlib
+
+    with open(record.storage_path, 'rb') as stream:
+        if hashlib.file_digest(stream, 'sha256').hexdigest() != record.content_sha256:
+            raise department_mapping.MappingConflict('文件内容与登记版本不一致，请重新上传。')
+    selected = column if column is not None else (entry or {}).get('column', '')
+    columns, frames = department_mapping.inspect_frames(record.storage_path, selected)
+    counts = {}
+    total = missing = 0
+    for frame in frames:
+        total += len(frame)
+        if not selected or selected not in frame:
+            missing += len(frame)
+            continue
+        for raw in frame[selected]:
+            value = department_mapping.source_value(raw)
+            if value:
+                counts[value] = counts.get(value, 0) + 1
+            else:
+                missing += 1
+    mapping = {key: entry[key] for key in ('column', 'values', 'grant_access')} if entry else None
+    assignments = mapping['values'] if mapping and mapping['column'] == selected else {}
+    return {'version_id': record.version_id, 'revision': entry['revision'] if entry else 0,
+            'columns': columns, 'values': [{'value': value, 'rows': counts[value]} for value in sorted(counts)],
+            'unassigned_rows': missing + sum(count for value, count in counts.items() if value not in assignments),
+            'total_rows': total, 'mapping': mapping, 'departments': department_directory.list_departments()}
+
+
+@router.get('/data-files/{filename}/department-mapping')
+def get_dataset_department_mapping(filename: str, request: Request, response: Response, column: str | None = None):
+    authorize_request(request, ACTION_MANAGE_USERS, resource_name='dataset_department_mapping')
+    record = _authorized_dataset(request, filename, ACTION_VIEW)
+    response.headers.update(NO_STORE_HEADERS)
+    try:
+        return _mapping_preview(record, column, department_mapping.read_mapping(record.version_id))
+    except department_mapping.MappingConflict as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    except (department_mapping.MappingUnavailable, department_directory.DirectoryUnavailable, OSError) as exc:
+        raise HTTPException(status_code=503, detail='部门映射暂时无法读取。') from exc
+
+
+@router.put('/data-files/{filename}/department-mapping')
+def put_dataset_department_mapping(filename: str, payload: DatasetDepartmentMapping, request: Request, response: Response):
+    authorize_request(request, ACTION_MANAGE_USERS, resource_name='dataset_department_mapping')
+    record = _authorized_dataset(request, filename, ACTION_VIEW)
+    response.headers.update(NO_STORE_HEADERS)
+    if payload.expected_version_id != record.version_id:
+        raise HTTPException(status_code=409, detail='数据文件版本已变化，请刷新后重试。')
+    try:
+        previous = department_mapping.read_mapping(record.version_id)
+        preview = _mapping_preview(record, payload.column, previous)
+        if payload.column not in preview['columns'] or not payload.values:
+            raise HTTPException(status_code=422, detail='请选择部门列，并至少为一个值分配部门。')
+        if set(payload.values) - {row['value'] for row in preview['values']}:
+            raise HTTPException(status_code=422, detail='映射包含表格里没有的值，请重新读取。')
+        if set(payload.values.values()) - {row['key'] for row in preview['departments']}:
+            raise HTTPException(status_code=422, detail='映射包含无效部门，请重新选择。')
+        mapping = {'column': payload.column, 'values': payload.values, 'grant_access': payload.grant_access}
+        department_mapping.save_mapping(record, payload.expected_revision, mapping)
+        entry = department_mapping.read_mapping(record.version_id)
+        updated = _mapping_preview(record, payload.column, entry)
+        record_audit(principal_from_request(request), ACTION_MANAGE_USERS, 'allowed', record.dataset_id,
+                     'dataset_department_mapping_published', after_summary={
+                         'version_id': record.version_id, 'revision': updated['revision'],
+                         'mapped_value_count': len(payload.values), 'grant_access': payload.grant_access,
+                     })
+        return updated
+    except department_mapping.MappingConflict as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    except (department_mapping.MappingUnavailable, department_directory.DirectoryUnavailable, OSError) as exc:
+        raise HTTPException(status_code=503, detail='部门映射暂时无法保存，请刷新核对。') from exc
+
+
 class GrossMarginSource(BaseModel):
     filename: str = Field(min_length=1)
     version_id: str = Field(min_length=1)
@@ -297,8 +381,11 @@ def _margin_frame(record, principal, amount_column):
     with path.open('rb') as data:
         if hashlib.file_digest(data, 'sha256').hexdigest() != record.content_sha256:
             raise GrossMarginInputError('资料内容与登记版本不一致，请重新上传或更新版本。')
-    frame = load_excel(str(path), text_columns=(DATE_COLUMN, PRODUCT_COLUMN, amount_column, REFUND_DATE_COLUMN))
-    visible, _ = filter_dataframe_rows_with_scope(frame, role=principal.role, department=principal.department)
+    mapping = department_mapping.mapping_for_path(path, version_id=record.version_id, enforce_dataset_grant=True)
+    frame = department_mapping.load_rows(path, mapping=mapping,
+        text_columns=(DATE_COLUMN, PRODUCT_COLUMN, amount_column, REFUND_DATE_COLUMN))
+    visible, _ = filter_dataframe_rows_with_scope(frame, role=principal.role, department=principal.department,
+                                                  dept_mapping=mapping)
     return visible
 
 
@@ -628,7 +715,9 @@ async def preview_data_file(filename: str, request: Request, response: Response)
     # 不许顺着 `except Exception` 滑成 500 dataset_preview_failed（那是把拒绝伪装成故障）。
     _refuse_unreadable_data_file(record.filename)
     try:
-        df = await asyncio.to_thread(load_excel, str(path))
+        mapping = await asyncio.to_thread(department_mapping.mapping_for_path, path,
+                                           version_id=record.version_id, enforce_dataset_grant=True)
+        df = await asyncio.to_thread(department_mapping.load_rows, path, mapping=mapping)
         # R180: the preview is a structured excerpt channel, so it must apply the same
         # row-level scope app/agents/tools.py uses on the tool leg, not only the file-level
         # grant above. `_authorized_dataset` (file level) already ran and, for a
@@ -643,6 +732,7 @@ async def preview_data_file(filename: str, request: Request, response: Response)
             df,
             role=getattr(principal, "role", "") or "",
             department=getattr(principal, "department", "") or "",
+            dept_mapping=mapping,
         )
         row_scope = _row_scope_status(scope_info)
         if row_scope["code"] == ROW_SCOPE_DENIED:
@@ -678,7 +768,7 @@ async def get_data_file(filename: str, request: Request, inline: bool = False):
     record = _authorized_dataset(request, filename, ACTION_DOWNLOAD)
     path = Path(record.storage_path)
     await asyncio.to_thread(
-        authorize_raw_table_download, request, path, record.dataset_id
+        authorize_raw_table_download, request, path, record.dataset_id, version_id=record.version_id
     )
     media_type, _ = mimetypes.guess_type(record.filename)
     return FileResponse(
@@ -690,7 +780,7 @@ async def get_data_file(filename: str, request: Request, inline: bool = False):
     )
 
 
-def authorize_raw_table_download(request: Request, path: Path, resource_id: str) -> None:
+def authorize_raw_table_download(request: Request, path: Path, resource_id: str, *, version_id=None) -> None:
     """Raw bytes cannot apply row filtering; refuse if any sheet contains hidden rows.
 
     The data and document routes share this check. Checking only the preview sheet
@@ -703,14 +793,11 @@ def authorize_raw_table_download(request: Request, path: Path, resource_id: str)
         return
     _refuse_unreadable_data_file(str(path))
     try:
-        if path.suffix.lower() == ".xlsx":
-            with pd.ExcelFile(path, engine="openpyxl") as workbook:
-                frames = [workbook.parse(sheet) for sheet in workbook.sheet_names]
-        else:
-            frames = [load_excel(str(path))]
+        mapping = department_mapping.mapping_for_path(path, version_id=version_id, enforce_dataset_grant=bool(version_id))
+        _, frames = department_mapping.inspect_frames(path, (mapping or {}).get('column', ''))
         for frame in frames:
             visible, info = filter_dataframe_rows_with_scope(
-                frame, role=principal.role, department=principal.department or ""
+                frame, role=principal.role, department=principal.department or "", dept_mapping=mapping,
             )
             if len(visible) != len(frame) or info.get("reason_code") == "authorization_unavailable":
                 record_audit(

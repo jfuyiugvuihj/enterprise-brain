@@ -1223,6 +1223,13 @@ def evaluate_all(principal=None, scan_summary: dict | None = None, rule_ids: lis
             frames = [('', df)]
             for system_department, frame in frames:
                 try:
+                    from app.storage import department_mapping
+
+                    mapping = department_mapping.mapping_for_path(dataset.storage_path,
+                        version_id=dataset.version_id, enforce_dataset_grant=True)
+                    if mapping:
+                        frame = department_mapping.load_rows(dataset.storage_path, mapping=mapping,
+                                                             query=options.get('query') or '')
                     resolved_rule = rule
                     if metric_ref:
                         binding = alert_metric_binding(
@@ -1232,7 +1239,7 @@ def evaluate_all(principal=None, scan_summary: dict | None = None, rule_ids: lis
                         resolved_rule = {**rule, 'options': {**options, 'metric_binding': binding}}
                     evidence = calculate_finding(frame, resolved_rule, filename=dataset_name, dataset_id=dataset.dataset_id,
                         version_id=dataset.version_id, sha256=dataset.content_sha256, principal=effective_actor,
-                        system_department=system_department)
+                        system_department=system_department, dept_mapping=mapping)
                     evidence['version_policy'] = options.get('version_policy', 'follow_latest')
                     if effective_actor:
                         from app.storage.calculations import calculation_storage
@@ -1288,6 +1295,10 @@ def daily_report() -> str:
         lines.append("  · 未配置可用的租户 DATA_DIR，本期日报无经营数据")
     for data_path in data_paths:
         try:
+            from app.storage import department_mapping
+
+            if department_mapping.mapping_for_path(data_path) is not None:
+                continue
             df = load_excel(str(data_path))
         except Exception as exc:
             # R345 同一格: 日报今天不改文案（那是另一枚单的口径），但不再一声不响地少一份数据。

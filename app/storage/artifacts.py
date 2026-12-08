@@ -800,7 +800,8 @@ def artifact_sources_allowed(record: ArtifactRecord, principal: Principal, *, _v
     from app.storage.calculations import calculation_storage
     from app.storage.datasets import dataset_registry
     from app.common.permissions import ACTION_VIEW
-    from app.common.policy import authorization_decision
+    from app.common.policy import authorization_decision, is_administrator
+    from app.storage.department_mapping import mapping_for_path, rejected_older_output
 
     visited = set(_visited or ())
     if record.artifact_id in visited:
@@ -815,6 +816,8 @@ def artifact_sources_allowed(record: ArtifactRecord, principal: Principal, *, _v
             return False
 
     if record.source_version_id:
+        if not is_administrator(principal) and rejected_older_output(record.source_version_id, record.created_at):
+            return False
         source = dataset_registry.scope_for_version(record.source_version_id)
         if not authorization_decision(principal, source, action=ACTION_VIEW, require_resource_scope=True).allowed:
             return False
@@ -840,6 +843,14 @@ def artifact_sources_allowed(record: ArtifactRecord, principal: Principal, *, _v
             index = indexes.get(source.get("index_version_id"))
             if historical is None or not scope.allows(historical):
                 return False
+            path = str(historical.get('storage_path') or '')
+            if (not is_administrator(principal) and Path(path).suffix.lower() in {'.csv', '.xlsx'}):
+                try:
+                    mapping = mapping_for_path(path)
+                except (RuntimeError, OSError):
+                    return False
+                if mapping is not None and (not mapping or record.created_at < mapping['published_at'].isoformat()):
+                    return False
             if index is None or index.index_id != document_index_id(source["source_name"]) or index.status not in {"published", "superseded"}:
                 return False
     return True

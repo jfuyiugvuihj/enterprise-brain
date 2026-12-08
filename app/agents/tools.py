@@ -1931,14 +1931,20 @@ def _analyze_data(query: str, config: RunnableConfig) -> str:
         try:
             question = str(conf.get("data_question") or "")
             calculation_id = _start_calculation(config, fname, question or query, operation="analyze_data")
-            df = load_excel(file_path, query=question) if question else load_excel(file_path)
+            from app.storage import department_mapping
+
+            mapping = department_mapping.mapping_for_path(file_path, enforce_dataset_grant=True)
+            if mapping:
+                df = department_mapping.load_rows(file_path, mapping=mapping, query=question)
+            else:
+                df = load_excel(file_path, query=question) if question else load_excel(file_path)
             access_error = _require_current_principal(
                 config, tool="analyze_data", calculation_id=calculation_id
             )
             if access_error:
                 return access_error
             category_frame = df
-            df, scope_info = filter_dataframe_rows_with_scope(df, role=role, department=dept)
+            df, scope_info = filter_dataframe_rows_with_scope(df, role=role, department=dept, dept_mapping=mapping)
             if df.empty:
                 _fail_calculation(calculation_id, _row_scope_code(scope_info))
                 # 码与文案同判据源：一个给机器，一个给人看，同一条 reason_code。
@@ -2216,14 +2222,20 @@ def _query_data(query: str, config: RunnableConfig, *, expression: str | None = 
         try:
             question = str(conf.get("data_question") or "")
             calculation_id = _start_calculation(config, fname, question or query, operation="query_data")
-            df = load_excel(file_path, query=question) if question else load_excel(file_path)
+            from app.storage import department_mapping
+
+            mapping = department_mapping.mapping_for_path(file_path, enforce_dataset_grant=True)
+            if mapping:
+                df = department_mapping.load_rows(file_path, mapping=mapping, query=question)
+            else:
+                df = load_excel(file_path, query=question) if question else load_excel(file_path)
             access_error = _require_current_principal(
                 config, tool="query_data", calculation_id=calculation_id
             )
             if access_error:
                 return access_error
             category_frame = df
-            df, scope_info = filter_dataframe_rows_with_scope(df, role=role, department=dept)
+            df, scope_info = filter_dataframe_rows_with_scope(df, role=role, department=dept, dept_mapping=mapping)
             if df.empty:
                 _fail_calculation(calculation_id, _row_scope_code(scope_info))
                 reason = _row_scope_reason(scope_info)

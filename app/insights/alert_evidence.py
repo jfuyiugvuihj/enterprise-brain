@@ -86,12 +86,12 @@ def _comparison(visible, selected, query, filename, metric, group, current, bind
             'contributions': [] if binding else _comparison_contributions(selected, previous, metric, group)}
 
 
-def calculate_finding(frame, rule, *, filename, dataset_id, version_id, sha256, principal, system_department=''):
+def calculate_finding(frame, rule, *, filename, dataset_id, version_id, sha256, principal, system_department='', dept_mapping=None):
     options = rule.get('options') or {}
     query = str(options.get('query') or '')
     role = principal.role if principal else 'admin'
     department = principal.department or '' if principal else ''
-    visible, _scope = filter_dataframe_rows_with_scope(frame, role=role, department=department)
+    visible, _scope = filter_dataframe_rows_with_scope(frame, role=role, department=department, dept_mapping=dept_mapping)
     selected = filter_explicit_categories(visible, query, source_filename=filename)
     if selected.empty:
         raise ValueError('筛选后无记录，无法作阈值判断或确认异常恢复。')
@@ -144,6 +144,7 @@ def calculate_finding(frame, rule, *, filename, dataset_id, version_id, sha256, 
            'owner_id': principal.user_id if principal else ''}
     return {'filename': filename, 'dataset_id': dataset_id, 'version_id': version_id, 'sha256': sha256,
         'owner_id': principal.user_id if principal else '', 'scope': scope,
+        **({'department_mapping_revision': dept_mapping['revision']} if dept_mapping and 'revision' in dept_mapping else {}),
         'finding_key': hashlib.sha256(json.dumps(key, ensure_ascii=False, sort_keys=True).encode()).hexdigest(),
         'metric': metric, 'current': current, 'threshold': threshold, 'op': op, 'breached': breached,
         'rows': len(selected), 'non_null': non_null, 'missing': len(selected) - non_null,
@@ -185,7 +186,7 @@ def explain_finding(evidence):
 def observation_update(prior, evidence, now):
     history = list(prior.get('observations') or [prior.get('evidence') or {}])
     previous = history[-1] if history else {}
-    identity = ('version_id', 'sha256', 'current', 'threshold', 'rows', 'breached', 'comparison', 'metric_definition')
+    identity = ('version_id', 'sha256', 'current', 'threshold', 'rows', 'breached', 'comparison', 'metric_definition', 'department_mapping_revision')
     if any(previous.get(key) != evidence.get(key) for key in identity):
         history.append(evidence)
     recovered = now if not evidence['breached'] and not prior.get('recovered_at') else prior.get('recovered_at', '')
@@ -203,6 +204,10 @@ def source_allowed(principal, row):
     # Disposal already authorizes department peers. Evidence can be shared only
     # under the identical calculation scope and current source permission below.
     if not is_administrator(principal):
+        from app.storage.department_mapping import observation_allowed
+
+        if not observation_allowed(evidence.get('version_id'), evidence.get('department_mapping_revision')):
+            return False
         snapshot = evidence.get('scope') or {}
         if (snapshot.get('role') != principal.role or snapshot.get('department') != (principal.department or '')
                 or snapshot.get('department_ids', []) != sorted(principal.department_ids)):
@@ -219,10 +224,12 @@ def visible_observations(principal, row):
     for observation in row.get('observations') or []:
         version = observation.get('version_id')
         observed_scope = observation.get('scope')
-        if version == latest.get('version_id') and observed_scope == latest.get('scope'):
+        revision = observation.get('department_mapping_revision')
+        if (version == latest.get('version_id') and observed_scope == latest.get('scope')
+                and revision == latest.get('department_mapping_revision')):
             result.append(observation)
             continue
-        key = (version, json.dumps(observed_scope, sort_keys=True))
+        key = (version, json.dumps(observed_scope, sort_keys=True), revision)
         if key not in evaluations:
             evaluations[key] = source_allowed(principal, {'evidence': observation})
         if evaluations[key]:

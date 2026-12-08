@@ -225,6 +225,12 @@ def authorization_decision(
             ("enterprise_shared",),
         )
 
+    if (str(resource.get('resource_type')) == 'dataset' and action in {ACTION_VIEW, ACTION_ANALYZE, ACTION_DOWNLOAD}
+            and not resource_departments.intersection(principal_departments)):
+        from app.storage.department_mapping import shared_departments
+
+        resource_departments.update(canonical_department(value) for value in shared_departments(resource.get('version_id')))
+
     if not resource_departments.intersection(principal_departments):
         if action in _CONTROLLING_ACTIONS:
             return _decision(False, "permission_denied", ("department_scope_mismatch",))

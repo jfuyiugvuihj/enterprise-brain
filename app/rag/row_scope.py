@@ -13,11 +13,11 @@ from app.rag.spreadsheets import SEGMENT_CHAR_BUDGET, load_spreadsheet
 from app.rag.tables import render_tables
 
 
-def _authorized_rows(block, principal):
+def _authorized_rows(block, principal, mapping):
     frame = pd.DataFrame(block.rows, columns=block.header)
     origin = object()
     frame[origin] = range(len(frame))
-    visible = filter_dataframe_rows(frame, role=principal.role, department=principal.department)
+    visible = filter_dataframe_rows(frame, role=principal.role, department=principal.department, dept_mapping=mapping)
     return visible, origin
 
 
@@ -34,13 +34,13 @@ def _sheet_locator(block, positions):
     }
 
 
-def spreadsheet_excerpt(sheet, principal, locator):
+def spreadsheet_excerpt(sheet, principal, locator, *, mapping=None):
     for block in sheet.blocks:
         if block.origin_sheet != locator["sheet"]:
             continue
         first = locator["row"]
         last = locator.get("row_end", first)
-        visible, origin = _authorized_rows(block, principal)
+        visible, origin = _authorized_rows(block, principal, mapping)
         selected = visible.loc[
             visible[origin].map(lambda index: first <= block.origin_rows[index] <= last)
         ]
@@ -52,7 +52,7 @@ def spreadsheet_excerpt(sheet, principal, locator):
     return None
 
 
-def project_spreadsheet_hit(hit, sheet, principal, *, target=None):
+def project_spreadsheet_hit(hit, sheet, principal, *, target=None, mapping=None):
     admin = is_administrator(principal)
     content = str(hit.get("content") or "").strip()
     original = sheet.text
@@ -71,7 +71,7 @@ def project_spreadsheet_hit(hit, sheet, principal, *, target=None):
         offset = position + len(rendered)
         if position >= stop or offset <= start or (target and block.origin_sheet != target['sheet']):
             continue
-        visible, origin = _authorized_rows(block, principal)
+        visible, origin = _authorized_rows(block, principal, mapping)
         row_lines = block.row_lines
         # A clipped or repeated row has no unambiguous original coordinate.
         matching = set(content.splitlines())
@@ -99,6 +99,7 @@ def spreadsheet_projector(principal, scope, *, target=None):
     """One request-local parse per source; only catalogued files under storage roots."""
     from app.documents.catalog import latest_document_version
     from app.rag.retriever import DocumentRetriever
+    from app.storage.department_mapping import mapping_for_path
 
     parsed = {}
     roots = [Path(os.getenv(key, default)).resolve()
@@ -121,14 +122,14 @@ def spreadsheet_projector(principal, scope, *, target=None):
                         parsed[filename] = None
                     else:
                         sheet = load_spreadsheet(path, display_name=filename)
-                        parsed[filename] = (sheet, row["version"], DocumentRetriever._file_hash(sheet.text))
+                        parsed[filename] = (sheet, row["version"], DocumentRetriever._file_hash(sheet.text), mapping_for_path(path))
             source = parsed[filename]
             if source is None:
                 return hit if admin and not target else None
-            sheet, version_number, digest = source
-            if target and hit.get("content_sha256") != digest:
+            sheet, version_number, digest, mapping = source
+            if (target or mapping is not None) and hit.get("content_sha256") != digest:
                 return None
-            projected = project_spreadsheet_hit(hit, sheet, principal, target=target)
+            projected = project_spreadsheet_hit(hit, sheet, principal, target=target, mapping=mapping)
             if projected is None or not projected.get("locator"):
                 return projected
             if hit.get("content_sha256") != digest:
