@@ -1,7 +1,6 @@
 <script setup>
 import { computed, reactive, shallowRef, watch } from 'vue'
 import { errorDetail, http } from '../../lib/http'
-import { decimalAmount } from '../../lib/expense-workflow'
 import { UiButton } from '../ui'
 
 const config = shallowRef(null)
@@ -10,32 +9,39 @@ const saving = shallowRef(false)
 const error = shallowRef('')
 const receipt = shallowRef('')
 const conflict = shallowRef(false)
-const form = reactive({ department: '', first_approver: '', second_approver: '', threshold: '', expected_revision: 0 })
+const process = reactive({ mode: 'department', approver: '', expected_revision: 0 })
+const reviewer = reactive({ department: '', approver: '', expected_revision: 0 })
 
-const firstApprovers = computed(() => (config.value?.approvers || []).filter(person =>
-  person.department === form.department || person.department_ids?.includes(form.department)))
-const secondApprovers = computed(() => (config.value?.approvers || []).filter(person =>
-  person.department && person.username !== form.first_approver))
-const canSave = computed(() => !!form.department && !!form.first_approver && !!form.second_approver
-  && form.first_approver !== form.second_approver && !!decimalAmount(form.threshold, { allowZero: true }) && !conflict.value)
+const availableForProcess = computed(() => (config.value?.approvers || []).filter(person =>
+  process.mode === 'central' || person.department))
+const finance = computed(() => config.value?.process?.mode === 'department' ? config.value.process.approver : '')
+const availableForDepartment = computed(() => (config.value?.approvers || []).filter(person =>
+  person.username !== finance.value
+  && (person.department === reviewer.department || person.department_ids?.includes(reviewer.department))))
 
-function loadRule() {
-  const current = config.value?.rules.find(rule => rule.department === form.department)
-  Object.assign(form, { first_approver: current?.first_approver || '', second_approver: current?.second_approver || '',
-    threshold: current?.threshold == null ? '' : String(current.threshold), expected_revision: current?.revision || 0 })
-  receipt.value = ''
+function loadReviewer() {
+  const current = config.value?.department_reviewers.find(row => row.department === reviewer.department)
+  reviewer.approver = current?.approver || ''
+  reviewer.expected_revision = current?.revision || 0
 }
 
 async function reload() {
   if (loading.value || saving.value) return
-  error.value = ''
   loading.value = true
+  error.value = ''
+  receipt.value = ''
   try {
     const { data } = await http.get('/expense-workflows/config')
-    if (![data?.departments, data?.approvers, data?.rules].every(Array.isArray)) throw new Error('不完整的规则回包')
+    if (![data?.departments, data?.approvers, data?.department_reviewers].every(Array.isArray)) {
+      throw new Error('不完整的规则回包')
+    }
     config.value = data
+    Object.assign(process, {
+      mode: data.process?.mode || 'department', approver: data.process?.approver || '',
+      expected_revision: data.process?.revision || 0,
+    })
+    loadReviewer()
     conflict.value = false
-    loadRule()
   } catch (failure) {
     error.value = errorDetail(failure, '暂时无法读取审批规则。')
   } finally {
@@ -43,16 +49,26 @@ async function reload() {
   }
 }
 
-async function save() {
-  if (saving.value || loading.value || !canSave.value) return
+async function save(section) {
+  if (loading.value || saving.value || conflict.value) return
   saving.value = true
   error.value = ''
   receipt.value = ''
+  const isProcess = section === 'process'
   try {
-    const { data } = await http.put('/expense-workflows/config', { ...form, threshold: decimalAmount(form.threshold, { allowZero: true }) })
-    config.value = { ...config.value, rules: [...config.value.rules.filter(rule => rule.department !== data.department), data] }
-    loadRule()
-    receipt.value = '审批规则已保存。'
+    const path = isProcess ? 'process' : 'department-reviewer'
+    const { data } = await http.put(`/expense-workflows/config/${path}`, isProcess ? { ...process } : { ...reviewer })
+    if (isProcess) {
+      config.value = { ...config.value, process: data }
+      process.expected_revision = data.revision
+      receipt.value = '企业审批流程已保存。'
+    } else {
+      config.value = { ...config.value, department_reviewers: [
+        ...config.value.department_reviewers.filter(row => row.department !== data.department), data,
+      ] }
+      reviewer.expected_revision = data.revision
+      receipt.value = '部门一审人员已保存。'
+    }
   } catch (failure) {
     conflict.value = !failure.response || failure.response.status === 409
     error.value = errorDetail(failure, '保存结果未确认，请重新读取。')
@@ -61,7 +77,7 @@ async function save() {
   }
 }
 
-watch(() => form.department, loadRule)
+watch(() => reviewer.department, loadReviewer)
 </script>
 
 <template>
@@ -70,37 +86,56 @@ watch(() => form.department, loadRule)
     <summary>部门审批规则</summary>
     <p v-if="loading" role="status">正在读取审批规则…</p>
     <p v-if="error" role="alert">{{ error }}</p>
+    <p v-if="receipt" role="status">{{ receipt }}</p>
     <UiButton v-if="error && (!config || conflict)" label="重新读取规则" size="sm" @click="reload" />
-    <form v-if="config" class="workflow-config__form" @submit.prevent="save">
-      <fieldset class="workflow-config__fields" :disabled="loading || saving || conflict">
-        <label>申请部门
-          <select v-model="form.department" required data-testid="expense-rule-department">
-            <option value="" disabled>选择部门</option>
-            <option v-for="department in config.departments" :key="department.key" :value="department.key">{{ department.name }}</option>
-          </select>
-        </label>
-        <label>第一审批人
-          <select v-model="form.first_approver" :disabled="!form.department" required data-testid="expense-rule-first-approver"
-            @change="() => { if (form.first_approver === form.second_approver) form.second_approver = '' }">
-            <option value="" disabled>选择本部门审批人</option>
-            <option v-for="person in firstApprovers" :key="person.username" :value="person.username">{{ person.username }}</option>
-          </select>
-        </label>
-        <label>第二审批人
-          <select v-model="form.second_approver" :disabled="!form.department" required data-testid="expense-rule-second-approver">
-            <option value="" disabled>选择第二审批人</option>
-            <option v-for="person in secondApprovers" :key="person.username" :value="person.username">{{ person.username }}</option>
-          </select>
-        </label>
-        <label>二审金额门槛（元）
-          <input v-model="form.threshold" inputmode="decimal" required data-testid="expense-rule-threshold" />
-        </label>
-      </fieldset>
-      <p>达到金额门槛的申请在一审批准后进入二审。</p>
-      <UiButton label="保存审批规则" type="submit" variant="primary" :disabled="!canSave || loading" :loading="saving"
-        data-testid="expense-rule-save" />
-      <p v-if="receipt" role="status">{{ receipt }}</p>
-    </form>
+    <template v-if="config">
+      <form class="workflow-config__form" @submit.prevent="save('process')">
+        <fieldset class="workflow-config__fields" :disabled="loading || saving || conflict">
+          <label>企业审批流程
+            <select v-model="process.mode" data-testid="expense-process-mode" @change="process.approver = ''">
+              <option value="department">部门一审，财务复核</option>
+              <option value="central">公司统一审批</option>
+            </select>
+          </label>
+          <label>{{ process.mode === 'department' ? '统一财务复核人' : '公司统一审批人' }}
+            <select v-model="process.approver" required data-testid="expense-process-approver">
+              <option value="" disabled>选择审批账号</option>
+              <option v-for="person in availableForProcess" :key="person.username" :value="person.username">
+                {{ person.username }}
+              </option>
+            </select>
+          </label>
+        </fieldset>
+        <p v-if="process.mode === 'department'">每张单据先由所属部门一审，通过后转给财务复核。启用前可先配置各部门一审人员。</p>
+        <p v-else>新单据由公司指定的同一位审批人处理。</p>
+        <UiButton label="保存企业审批流程" type="submit" variant="primary" :disabled="!process.approver || loading || conflict"
+          :loading="saving" data-testid="expense-process-save" />
+      </form>
+      <form v-if="process.mode === 'department'" class="workflow-config__form" @submit.prevent="save('department')">
+        <fieldset class="workflow-config__fields" :disabled="loading || saving || conflict">
+          <label>申请部门
+            <select v-model="reviewer.department" required data-testid="expense-dept-reviewer-department">
+              <option value="" disabled>选择部门</option>
+              <option v-for="department in config.departments" :key="department.key" :value="department.key">
+                {{ department.name }}
+              </option>
+            </select>
+          </label>
+          <label>部门第一审批人
+            <select v-model="reviewer.approver" required :disabled="!reviewer.department"
+              data-testid="expense-dept-reviewer-approver">
+              <option value="" disabled>选择本部门审批账号</option>
+              <option v-for="person in availableForDepartment" :key="person.username" :value="person.username">
+                {{ person.username }}
+              </option>
+            </select>
+          </label>
+        </fieldset>
+        <UiButton label="保存部门一审人员" type="submit" variant="primary"
+          :disabled="!reviewer.department || !reviewer.approver || loading || conflict" :loading="saving"
+          data-testid="expense-dept-reviewer-save" />
+      </form>
+    </template>
   </details>
 </template>
 
@@ -110,5 +145,4 @@ watch(() => form.department, loadRule)
 .workflow-config__form { margin-block: 0.75rem; }
 .workflow-config__fields { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 13rem), 1fr)); gap: .75rem; border: 0; padding: 0; }
 .workflow-config label { display: grid; gap: .35rem; }
-.workflow-config select, .workflow-config input { inline-size: 100%; min-inline-size: 0; padding: .65rem; border-radius: .5rem; border: 1px solid var(--border-2); color: inherit; background: var(--surface-1); font: inherit; }
 </style>

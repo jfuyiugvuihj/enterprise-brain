@@ -26,6 +26,19 @@ class RuleInput(BaseModel):
     expected_revision: int = Field(ge=0, strict=True)
 
 
+class ReviewerInput(BaseModel):
+    approver: str = Field(min_length=1, max_length=200)
+    expected_revision: int = Field(ge=0, strict=True)
+
+
+class ProcessInput(ReviewerInput):
+    mode: Literal['department', 'central']
+
+
+class DepartmentReviewerInput(ReviewerInput):
+    department: str = Field(min_length=1, max_length=200)
+
+
 class ExpenseInput(BaseModel):
     amount: Decimal = Field(gt=0, max_digits=14, decimal_places=2, allow_inf_nan=False)
     expense_type: str = Field(min_length=1, max_length=100)
@@ -78,6 +91,26 @@ def save_configuration(body: RuleInput, request: Request, response: Response):
                  'expense_approval_rule_updated', before_summary={'revision': body.expected_revision},
                  after_summary={'revision': rule['revision']})
     return rule
+
+
+@router.put('/config/process')
+def save_process(body: ProcessInput, request: Request, response: Response):
+    actor = _authorized(request, response, ACTION_MANAGE_USERS)
+    process = _run(workflow.save_process, actor=actor, **body.model_dump())
+    record_audit(actor, ACTION_MANAGE_USERS, 'allowed', 'expense_workflow:company',
+                 'expense_approval_process_updated', before_summary={'revision': body.expected_revision},
+                 after_summary=process)
+    return process
+
+
+@router.put('/config/department-reviewer')
+def save_department_reviewer(body: DepartmentReviewerInput, request: Request, response: Response):
+    actor = _authorized(request, response, ACTION_MANAGE_USERS)
+    reviewer = _run(workflow.save_department_reviewer, actor=actor, **body.model_dump())
+    record_audit(actor, ACTION_MANAGE_USERS, 'allowed', f"expense_workflow:{reviewer['department']}",
+                 'expense_approval_department_reviewer_updated', before_summary={'revision': body.expected_revision},
+                 after_summary={'revision': reviewer['revision'], 'approver': reviewer['approver']})
+    return reviewer
 
 
 @router.get('/requests')

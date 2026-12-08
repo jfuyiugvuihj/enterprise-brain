@@ -23,6 +23,7 @@ const isAdministrator = computed(() => {
   try { return localStorage.getItem(ROLE_KEY) === 'admin' } catch (_) { return false }
 })
 const canSubmit = computed(() => Boolean(expenseFormBody(form, '')))
+const stepLabels = { department: '部门一审', finance: '财务复核', central: '公司统一审批' }
 
 function stateFor(id) {
   if (!decisions[id]) decisions[id] = { note: '', saving: false, conflict: false, error: '' }
@@ -167,7 +168,7 @@ onMounted(() => {
         <label>发生日期<input v-model="form.expense_date" type="date" required data-testid="expense-request-date" /></label>
         <label class="workflow__full">费用用途<textarea v-model="form.description" rows="3" maxlength="1000" required data-testid="expense-request-description" /></label>
       </fieldset>
-      <p>以账号的主部门提交，审批通过后由企业办理后续报销。</p>
+      <p>系统按企业审批规则分配审批人。审批通过后由企业办理后续报销。</p>
       <p v-if="createError" role="alert">{{ createError }}</p>
       <UiButton type="submit" label="提交费用申请" variant="primary" :loading="creating" :disabled="!canSubmit"
         data-testid="expense-request-submit" />
@@ -186,10 +187,14 @@ onMounted(() => {
           <strong data-testid="expense-request-status">{{ stateLabel(request.status) }}</strong>
         </header>
         <p>{{ request.expense_date }} · {{ request.department_name || request.department }} · {{ request.applicant }}</p>
+        <p v-if="request.current_approver" data-testid="expense-request-current-approver">
+          当前审批人 {{ request.current_approver }}
+        </p>
         <p class="workflow__note">{{ request.description }}</p>
         <ol>
           <li v-for="step in request.steps" :key="step.sequence" data-testid="expense-request-step">
-            第{{ step.sequence }}级 · {{ step.approver ? step.approver + ' · ' : '' }}{{ stateLabel(step.status) }}
+            {{ stepLabels[step.scope] || `第${step.sequence}级` }} ·
+            {{ step.approver ? step.approver + ' · ' : '' }}{{ stateLabel(step.status) }}
             <div v-if="step.note" class="workflow__note">{{ step.note }}</div>
           </li>
         </ol>

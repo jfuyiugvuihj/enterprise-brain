@@ -47,6 +47,9 @@ def configuration(actor):
     with job_roles.connection() as conn:
         job_roles.verify_actor(conn, actor)
         rules = conn.execute('SELECT * FROM expense_workflow_rules ORDER BY department').fetchall()
+        process = conn.execute('SELECT mode, approver, revision FROM expense_workflow_process').fetchone()
+        reviewers = conn.execute('SELECT department, approver, revision FROM expense_workflow_department_reviewers '
+                                 'ORDER BY department').fetchall()
         users = conn.execute('SELECT username, role, department, department_ids, status, must_change_password '
                              'FROM users ORDER BY username').fetchall()
     approvers = [
@@ -55,14 +58,18 @@ def configuration(actor):
         for row in users if _approval_role(row)
     ]
     return {'departments': department_directory.list_departments(), 'rules': [_rule_view(row) for row in rules],
-            'approvers': approvers}
+            'approvers': approvers, 'process': process, 'department_reviewers': reviewers}
 
 
-def save_rule(actor, *, department, first_approver, second_approver, threshold, expected_revision):
+def _known_department(department):
     valid = {entry['key'] for entry in department_directory.list_departments()}
     if department not in valid:
         raise ValueError('请选择有效的申请部门。')
-    department = canonical_department(department)
+    return canonical_department(department)
+
+
+def save_rule(actor, *, department, first_approver, second_approver, threshold, expected_revision):
+    department = _known_department(department)
     if first_approver == second_approver:
         raise ValueError('两级审批人须为不同账号。')
     with job_roles.connection() as conn:
@@ -88,9 +95,61 @@ def save_rule(actor, *, department, first_approver, second_approver, threshold, 
         return _rule_view(row)
 
 
+def save_process(actor, *, mode, approver, expected_revision):
+    with job_roles.connection() as conn:
+        job_roles.verify_actor(conn, actor)
+        conn.execute('LOCK TABLE expense_workflow_process IN SHARE ROW EXCLUSIVE MODE')
+        current = conn.execute('SELECT revision FROM expense_workflow_process').fetchone()
+        if expected_revision != (current['revision'] if current else 0):
+            raise job_roles.Conflict('企业审批流程已更新，请重新读取。')
+        user = _user(conn, approver)
+        if not _approval_role(user):
+            raise ValueError('请选择具备审批权限的有效账号。')
+        if mode == 'department':
+            if not canonical_department(user['department']):
+                raise ValueError('请为财务复核人的账号设置主部门。')
+            duplicate = conn.execute('SELECT 1 FROM expense_workflow_department_reviewers WHERE approver_id = %s LIMIT 1',
+                                     (user['id'],)).fetchone()
+            if duplicate:
+                raise ValueError('该账号已负责部门一审，请另选一位财务复核人。')
+        return conn.execute('''
+            INSERT INTO expense_workflow_process (mode, approver, approver_id, revision)
+            VALUES (%s, %s, %s, %s)
+            ON CONFLICT (singleton) DO UPDATE SET mode = EXCLUDED.mode, approver = EXCLUDED.approver,
+                approver_id = EXCLUDED.approver_id, revision = EXCLUDED.revision
+            RETURNING mode, approver, revision
+        ''', (mode, approver, user['id'], expected_revision + 1)).fetchone()
+
+
+def save_department_reviewer(actor, *, department, approver, expected_revision):
+    department = _known_department(department)
+    with job_roles.connection() as conn:
+        job_roles.verify_actor(conn, actor)
+        conn.execute('LOCK TABLE expense_workflow_process IN SHARE ROW EXCLUSIVE MODE')
+        current = conn.execute('SELECT revision FROM expense_workflow_department_reviewers WHERE department = %s',
+                               (department,)).fetchone()
+        if expected_revision != (current['revision'] if current else 0):
+            raise job_roles.Conflict('部门一审人员已更新，请重新读取。')
+        user = _user(conn, approver)
+        if not _approval_role(user) or department not in _department_keys(user):
+            raise ValueError('第一审批人须为申请部门的有效审批账号。')
+        process = conn.execute('SELECT mode, approver_id FROM expense_workflow_process').fetchone()
+        if process and process['mode'] == 'department' and process['approver_id'] == user['id']:
+            raise ValueError('请另选一位部门一审人，财务复核由不同账号处理。')
+        return conn.execute('''
+            INSERT INTO expense_workflow_department_reviewers (department, approver, approver_id, revision)
+            VALUES (%s, %s, %s, %s)
+            ON CONFLICT (department) DO UPDATE SET approver = EXCLUDED.approver,
+                approver_id = EXCLUDED.approver_id, revision = EXCLUDED.revision
+            RETURNING department, approver, revision
+        ''', (department, approver, user['id'], expected_revision + 1)).fetchone()
+
+
 def _eligible(user, step, department):
     if not _approval_role(user) or user['id'] != step['approver_id']:
         return False
+    if step.get('scope') == 'central':
+        return True
     if step['sequence'] == 1:
         return department in _department_keys(user)
     return canonical_department(user['department']) == step['approver_department']
@@ -103,7 +162,8 @@ def _request_view(row, user, department_name):
     fields = ('id', 'department', 'applicant', 'amount', 'expense_type', 'expense_date', 'description',
               'status', 'current_step', 'created_at', 'rule_revision')
     return {**{field: row[field] for field in fields}, 'department_name': department_name,
-            'steps': [{key: step.get(key) for key in ('sequence', 'approver', 'status', 'note', 'decided_at')} for step in steps],
+            'steps': [{key: step.get(key) for key in ('sequence', 'approver', 'scope', 'status', 'note', 'decided_at')}
+                      for step in steps],
             'current_approver': current['approver'] if pending else None,
             'can_withdraw': pending and row['applicant_id'] == user['id'],
             'can_decide': pending and row['applicant_id'] != user['id'] and _eligible(user, current, row['department'])}
@@ -127,7 +187,8 @@ def list_requests(actor, offset=0):
                         SELECT 1 FROM jsonb_array_elements(steps) AS item(step)
                         WHERE step->>'approver_id' = %s
                           AND step->>'status' IN ('pending', 'approved', 'rejected', 'withdrawn')
-                          AND ((step->>'sequence' = '1' AND department = ANY(%s))
+                          AND ((step->>'scope' = 'central')
+                               OR (step->>'sequence' = '1' AND department = ANY(%s))
                                OR (step->>'sequence' = '2' AND step->>'approver_department' = %s))
                     ))
                 ORDER BY (status = 'pending' AND steps->(current_step - 1)->>'approver_id' = %s) DESC,
@@ -150,6 +211,33 @@ def read_submission(actor, idempotency_key):
     return _view(row, user)
 
 
+def _approval_path(conn, department, amount):
+    process = conn.execute('''
+        SELECT process.mode, process.approver, process.approver_id, process.revision,
+               reviewer.approver AS department_approver, reviewer.approver_id AS department_approver_id
+        FROM expense_workflow_process AS process
+        LEFT JOIN expense_workflow_department_reviewers AS reviewer ON reviewer.department = %s
+    ''', (department,)).fetchone()
+    if process and process['mode'] == 'central':
+        return [(process['approver'], process['approver_id'], 'central')], process['revision']
+    if not department:
+        raise ValueError('请先联系管理员设置主部门。')
+    if process:
+        if process['department_approver_id'] is None:
+            raise job_roles.Conflict('该部门尚未指定第一审批人，请联系管理员。')
+        return [
+            (process['department_approver'], process['department_approver_id'], 'department'),
+            (process['approver'], process['approver_id'], 'finance'),
+        ], process['revision']
+    rule = conn.execute('SELECT * FROM expense_workflow_rules WHERE department = %s', (department,)).fetchone()
+    if not rule:
+        raise job_roles.Conflict('该部门尚未配置费用审批，请联系管理员。')
+    path = [(rule['first_approver'], rule['first_approver_id'], 'department')]
+    if amount >= rule['threshold']:
+        path.append((rule['second_approver'], rule['second_approver_id'], 'finance'))
+    return path, rule['revision']
+
+
 def submit(actor, *, amount, expense_type, expense_date, description, idempotency_key):
     expense_type, description = expense_type.strip(), description.strip()
     if not expense_type or not description:
@@ -157,20 +245,15 @@ def submit(actor, *, amount, expense_type, expense_date, description, idempotenc
     with job_roles.connection() as conn:
         user = _actor(conn, actor)
         department = canonical_department(user['department'])
-        if not department:
-            raise ValueError('请先联系管理员设置主部门。')
         identity = (user['id'], idempotency_key)
         prior = conn.execute('SELECT * FROM expense_workflow_requests WHERE applicant_id = %s AND idempotency_key = %s', identity).fetchone()
         if prior:
             return _existing_request(prior, user, (amount, expense_type, expense_date, description)), False
-        rule = conn.execute('SELECT * FROM expense_workflow_rules WHERE department = %s', (department,)).fetchone()
-        if not rule:
-            raise job_roles.Conflict('该部门尚未配置费用审批，请联系管理员。')
+        path, revision = _approval_path(conn, department, amount)
         steps = []
-        names = ['first', 'second'] if amount >= rule['threshold'] else ['first']
-        for sequence, name in enumerate(names, 1):
-            approver = _user(conn, rule[name + '_approver'])
-            step = {'sequence': sequence, 'approver': rule[name + '_approver'], 'approver_id': rule[name + '_approver_id'],
+        for sequence, (username, approver_id, scope) in enumerate(path, 1):
+            approver = _user(conn, username)
+            step = {'sequence': sequence, 'approver': username, 'approver_id': approver_id, 'scope': scope,
                     'status': 'pending' if sequence == 1 else 'waiting', 'note': '', 'decided_at': None,
                     'approver_department': canonical_department(approver['department']) if approver else ''}
             if not _eligible(approver, step, department):
@@ -184,7 +267,7 @@ def submit(actor, *, amount, expense_type, expense_date, description, idempotenc
             VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,'pending',1,%s,%s)
             ON CONFLICT (applicant_id, idempotency_key) DO NOTHING RETURNING *
         ''', (uuid4().hex, user['id'], actor.username, department, idempotency_key, amount, expense_type,
-              expense_date, description, rule['revision'], Jsonb(steps))).fetchone()
+              expense_date, description, revision, Jsonb(steps))).fetchone()
         if inserted is None:
             prior = conn.execute('SELECT * FROM expense_workflow_requests WHERE applicant_id = %s AND idempotency_key = %s', identity).fetchone()
             return _existing_request(prior, user, (amount, expense_type, expense_date, description)), False
