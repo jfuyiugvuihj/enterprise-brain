@@ -413,12 +413,13 @@ class _Result:
 
 
 class _TempUsers:
-    """一张只认归属那一句 UPDATE 的临时 users 表（写法照 tests/test_auth.py:195）。"""
+    """一张记录调岗与会话版本的临时 users 表（写法照 tests/test_auth.py:195）。"""
 
-    STATEMENT = "update users set department = %s where username = %s"
+    STATEMENT = "update users set department = %s, auth_version = auth_version + %s where username = %s"
 
     def __init__(self, rows: dict[str, str | None]):
         self.rows = dict(rows)
+        self.versions = dict.fromkeys(rows, 0)
         self.statements: list[tuple[str, tuple]] = []
         self.commits = 0
 
@@ -440,12 +441,17 @@ class _TempUsers:
     def execute(self, sql, params=()):
         statement = " ".join(sql.split()).lower()
         self.statements.append((statement, tuple(params)))
+        if statement == 'select department, role, job_role_id from users where username = %s for update':
+            username, = params
+            row = {'department': self.rows[username], 'role': 'staff', 'job_role_id': None} if username in self.rows else None
+            return _Result(rows=[row] if row is not None else [])
         if statement != self.STATEMENT:
             raise AssertionError(f"the temporary users table does not speak: {statement}")
-        department, username = params
+        department, bump, username = params
         if username not in self.rows:
             return _Result(rowcount=0)
         self.rows[username] = department
+        self.versions[username] += bump
         return _Result(rowcount=1)
 
 
@@ -485,9 +491,10 @@ def test_the_pg_branch_writes_the_named_row_only(pg_users):
     assert ok is True, message
     assert table.rows == {VICTIM: RESEARCH, "someone-else": RESEARCH}
     assert table.commits == 1
-    statement, params = table.statements[0]
+    statement, params = table.statements[-1]
+    assert table.versions == {VICTIM: 1, "someone-else": 0}
     assert statement == _TempUsers.STATEMENT, statement
-    assert params == (RESEARCH, VICTIM), params
+    assert params == (RESEARCH, 1, VICTIM), params
     assert "like" not in statement, "R20 删掉的扫荡不许从生产侧长回来"
 
 
@@ -499,7 +506,7 @@ def test_the_pg_branch_stores_null_for_a_cleared_department(pg_users):
     ok, _ = auth.update_department(VICTIM, None)
 
     assert ok is True
-    assert table.statements[0][1] == (None, VICTIM), table.statements
+    assert table.statements[-1][1] == (None, 1, VICTIM), table.statements
     assert table.rows[VICTIM] is None
 
 

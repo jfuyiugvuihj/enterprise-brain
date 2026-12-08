@@ -1,10 +1,11 @@
 """Day 19: 登录 + 用户管理 API"""
-from fastapi import APIRouter, HTTPException, Request
+from fastapi import APIRouter, HTTPException, Request, Response
 from fastapi.concurrency import run_in_threadpool
 from pydantic import BaseModel, Field
 from typing import Literal
 from app.common import audit as audit_log
-from app.common import auth, department_directory
+from app.common import auth, department_directory, job_roles
+from app.common.no_store import NO_STORE_HEADERS
 from app.common.authorization import DEPARTMENT_SELF_REPORT_DENIED, authorize_request, principal_from_request
 from app.common.permissions import ACTION_MANAGE_USERS, CREATABLE_ROLES
 from app.common.rbac import clearance_for
@@ -120,6 +121,88 @@ def rename_department(data: DepartmentRename, request: Request):
     return _save_department(request, data.name, key=data.key, expected_name=data.expected_name)
 
 
+class JobRoleCreate(BaseModel):
+    name: str = Field(min_length=1, max_length=100)
+    role: str = Field(min_length=1, max_length=32)
+
+
+class JobRoleRename(BaseModel):
+    id: str = Field(min_length=1, max_length=100)
+    name: str = Field(min_length=1, max_length=100)
+    expected_name: str = Field(min_length=1, max_length=100)
+
+
+class JobRoleAssign(BaseModel):
+    username: str = Field(min_length=1)
+    job_role_id: str = Field(min_length=1, max_length=100)
+    expected_auth_version: int = Field(ge=0, strict=True)
+
+
+def _job_role_error(exc):
+    if isinstance(exc, job_roles.ActorChanged):
+        return HTTPException(status_code=403, detail='管理员权限已变化，请重新登录。')
+    if isinstance(exc, auth.UserStoreUnavailable):
+        return HTTPException(status_code=503, detail='岗位目录暂时不可用。')
+    if isinstance(exc, job_roles.Missing):
+        return HTTPException(status_code=404, detail=str(exc))
+    if isinstance(exc, (job_roles.Conflict, auth.LastAdministratorError)):
+        return HTTPException(status_code=409, detail=str(exc))
+    return HTTPException(status_code=422, detail=str(exc))
+
+
+@router.get('/admin/job-roles')
+def list_job_roles(request: Request, response: Response):
+    authorize_request(request, ACTION_MANAGE_USERS, resource_name='job_roles')
+    response.headers.update(NO_STORE_HEADERS)
+    try:
+        return job_roles.directory()
+    except auth.UserStoreUnavailable as exc:
+        raise _job_role_error(exc) from exc
+
+
+@router.post('/admin/job-roles', status_code=201)
+def create_job_role(data: JobRoleCreate, request: Request):
+    authorize_request(request, ACTION_MANAGE_USERS, resource_name='job_roles')
+    actor = principal_from_request(request)
+    try:
+        entry = job_roles.create(data.name, data.role, actor)
+    except (job_roles.ActorChanged, auth.UserStoreUnavailable, ValueError) as exc:
+        raise _job_role_error(exc) from exc
+    audit_log.record_audit(actor, ACTION_MANAGE_USERS, 'allowed', f"job_roles:{entry['id']}",
+                           'job_role_created', after_summary={'name': entry['name'], 'role': entry['role']})
+    return entry
+
+
+@router.put('/admin/job-roles')
+def rename_job_role(data: JobRoleRename, request: Request):
+    authorize_request(request, ACTION_MANAGE_USERS, resource_name='job_roles')
+    actor = principal_from_request(request)
+    try:
+        entry = job_roles.rename(data.id, data.name, data.expected_name, actor)
+    except (job_roles.ActorChanged, auth.UserStoreUnavailable, ValueError) as exc:
+        raise _job_role_error(exc) from exc
+    if entry['name'] != data.expected_name:
+        audit_log.record_audit(actor, ACTION_MANAGE_USERS, 'allowed', f"job_roles:{entry['id']}",
+                               'job_role_renamed', before_summary={'name': data.expected_name},
+                               after_summary={'name': entry['name']})
+    return entry
+
+
+@router.put('/users/job-role')
+def assign_user_job_role(data: JobRoleAssign, request: Request):
+    authorize_request(request, ACTION_MANAGE_USERS, resource_name='users')
+    actor = principal_from_request(request)
+    try:
+        result, before = job_roles.assign(data.username, data.job_role_id, data.expected_auth_version, actor)
+    except (job_roles.ActorChanged, auth.UserStoreUnavailable, ValueError) as exc:
+        raise _job_role_error(exc) from exc
+    if result['changed']:
+        audit_log.record_audit(actor, ACTION_MANAGE_USERS, 'allowed', f'users:{data.username}',
+                               'user_job_role_assigned', before_summary=before,
+                               after_summary={'job_role_id': result['job_role_id'], 'role': result['role']})
+    return result
+
+
 class LoginRequest(BaseModel):
     username: str
     password: str
@@ -130,6 +213,7 @@ class CreateUserRequest(BaseModel):
     password: str
     role: str = "staff"
     department: str = ""
+    job_role_id: str | None = Field(default=None, min_length=1, max_length=100)
 
 
 class ChangePasswordRequest(BaseModel):
@@ -282,14 +366,18 @@ async def list_users(request: Request):
 def create_user(data: CreateUserRequest, request: Request):
     """创建新用户"""
     authorize_request(request, ACTION_MANAGE_USERS, resource_name="users")
-    ok, msg = auth.create_user(
-        data.username,
-        data.password,
-        role=data.role,
-        department=data.department or None,
-    )
+    options = {'role': data.role, 'department': data.department or None}
+    if data.job_role_id:
+        options.update(job_role_id=data.job_role_id, actor=principal_from_request(request))
+    try:
+        ok, msg = auth.create_user(data.username, data.password, **options)
+    except (job_roles.Missing, job_roles.ActorChanged, auth.UserStoreUnavailable, ValueError) as exc:
+        raise _job_role_error(exc) from exc
     if not ok:
         raise HTTPException(status_code=400, detail=msg)
+    if data.job_role_id:
+        audit_log.record_audit(options['actor'], ACTION_MANAGE_USERS, 'allowed', f'users:{data.username}',
+                               'user_created_with_job_role', after_summary={'job_role_id': data.job_role_id})
     return {"status": "ok", "message": msg}
 
 
@@ -469,15 +557,15 @@ async def sso_login(request: Request):
     )
     if not ok:
         raise HTTPException(status_code=500, detail=msg)
-    token = auth.create_token(identity["username"])
-    user = auth.get_user(identity['username']) or {}
-    if user.get('status', 'active') != 'active':
+    user = auth.get_user(identity['username'])
+    if not user or user.get('status') != 'active':
         raise HTTPException(status_code=403, detail='account_unavailable')
+    token = auth.create_token(identity['username'], user=user)
     return {
         "token": token,
         "username": identity["username"],
-        "role": identity["role"],
-        "department": identity["department"],
+        "role": user['role'],
+        "department": user['department'] or '',
         "display_name": identity["display_name"],
         "must_change_password": bool(user.get('must_change_password')),
         "expires_in": auth._EXPIRE_HOURS * 3600,
@@ -516,6 +604,9 @@ async def get_my_profile(request: Request):
     role = str(base.get("role") or "").strip()
     if role:
         profile["clearance"] = clearance_for(role)
+    job_role_name = await run_in_threadpool(job_roles.name_for, username)
+    if job_role_name:
+        profile['job_role_name'] = job_role_name
     return {"profile": profile}
 
 
