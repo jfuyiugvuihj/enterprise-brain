@@ -108,9 +108,6 @@ export const routes = [
     name: 'expense-selfcheck',
     component: ApprovalPanel,
     props: { mode: 'selfcheck' },
-    beforeEnter: to => to.hash === '#expense-workflow-title'
-      ? { name: 'expense-approval', query: to.query, replace: true }
-      : true,
     meta: { title: '费用制度自查' },
   },
 
@@ -292,5 +289,8 @@ export const cachedScreens = routes
  */
 export function createAppRouter({ history } = {}) {
   const router = createRouter({ history: history || createWebHistory(), routes })
+  router.beforeEach(to => to.name === 'expense-selfcheck' && to.hash === '#expense-workflow-title'
+    ? { name: 'expense-approval', query: to.query, replace: true }
+    : true)
   return router
 }
