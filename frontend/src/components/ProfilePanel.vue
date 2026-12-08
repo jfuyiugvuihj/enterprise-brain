@@ -134,6 +134,10 @@ onUnmounted(() => { profileToken += 1 })
           <dd class="profile-value">{{ cells.department }}</dd>
           <dd class="profile-note">{{ DEPARTMENT_READ_ONLY_NOTE }}</dd>
         </div>
+        <div v-if="view.row?.job_role_name" class="profile-cell" data-testid="cell-job-role">
+          <dt>岗位（只读）</dt>
+          <dd class="profile-value">{{ view.row.job_role_name }}</dd>
+        </div>
         <div class="profile-cell" data-testid="cell-clearance">
           <dt>文档访问级别</dt>
           <dd class="profile-value" data-testid="cell-clearance-value">{{ cells.clearance.text }}</dd>

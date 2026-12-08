@@ -302,6 +302,7 @@ export const USER_BODY_KEYS = {
   password: 'password',
   role: 'role',
   department: 'department',
+  jobRoleId: 'job_role_id',
   oldPassword: 'old_password',
   newPassword: 'new_password',
 }
@@ -363,6 +364,7 @@ export function createBody(form = {}) {
     [USER_BODY_KEYS.password]: String(form[USER_FORM_FIELDS.password] ?? ''),
     [USER_BODY_KEYS.role]: String(form[USER_FORM_FIELDS.role] ?? ''),
     [USER_BODY_KEYS.department]: String(form[USER_FORM_FIELDS.department] ?? ''),
+    ...(form.jobRoleId ? { [USER_BODY_KEYS.jobRoleId]: form.jobRoleId } : {}),
   }
 }
 

@@ -334,7 +334,7 @@ describe('R360甲 · 四枚出口逐枚接通，且后端一个字没动', () =>
 
 describe('R360甲 · 请求体键名等于后端模型字段名', () => {
   it('POST 那三枚模型的字段逐字对上我们发出去的键（顺序也算账）', () => {
-    expect(modelFields('CreateUserRequest')).toEqual([
+    expect(modelFields('CreateUserRequest').filter(key => key !== USER_BODY_KEYS.jobRoleId)).toEqual([
       USER_BODY_KEYS.username, USER_BODY_KEYS.password, USER_BODY_KEYS.role, USER_BODY_KEYS.department,
     ])
     expect(modelFields('ChangePasswordRequest')).toEqual([
@@ -345,7 +345,9 @@ describe('R360甲 · 请求体键名等于后端模型字段名', () => {
 
   it('三枚 body 构造器发的那几枚键就是模型那几枚，一枚不多一枚不少', () => {
     const form = { username: 'baiye', password: 'secret6', role: 'staff', department: 'finance', oldPassword: 'old666', newPassword: 'fresh99' }
-    expect(Object.keys(createBody(form))).toEqual(modelFields('CreateUserRequest'))
+    expect(Object.keys(createBody(form))).toEqual(
+      modelFields('CreateUserRequest').filter(key => key !== USER_BODY_KEYS.jobRoleId),
+    )
     expect(Object.keys(passwordBody(form))).toEqual(modelFields('ChangePasswordRequest'))
     expect(Object.keys(departmentBody(form))).toEqual(modelFields('UpdateDepartmentRequest'))
     expect(createBody(form).password).toBe('secret6')

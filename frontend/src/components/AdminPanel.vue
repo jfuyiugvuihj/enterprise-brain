@@ -33,6 +33,8 @@ export default { name: 'AdminPanel' }
 <script setup>
 import RetrievalConfigPanel from './RetrievalConfigPanel.vue'
 import DepartmentDirectory from './DepartmentDirectory.vue'
+import JobRoleAssignment from './JobRoleAssignment.vue'
+import JobRoleDirectory from './JobRoleDirectory.vue'
 import { http } from '../lib/http'
 import { computed, onMounted, onUnmounted, reactive, ref, watch } from 'vue'
 import {
@@ -102,6 +104,7 @@ async function loadRoster() {
   const next = await loadUsers()
   if (mine !== usersToken) return
   view.value = next
+  if (jobRoleStatus.value === 'ready') await loadJobRoles()
 }
 
 function invalidateRoster() {
@@ -130,13 +133,42 @@ async function loadDepartments() {
   }
 }
 
+const jobRoleStatus = ref('legacy')
+const jobRoles = ref([])
+const assignments = ref([])
+const createJobRoleId = ref('')
+const jobRoleTarget = ref(null)
+const jobRoleReceipt = ref('')
+let jobRoleToken = 0
+
+async function loadJobRoles() {
+  const token = ++jobRoleToken
+  jobRoleStatus.value = 'loading'
+  try {
+    const { data } = await http.get('/admin/job-roles')
+    if (token !== jobRoleToken) return
+    if (!Array.isArray(data?.job_roles) || !Array.isArray(data?.assignments)) {
+      jobRoleStatus.value = 'unavailable'
+      return
+    }
+    jobRoles.value = data.job_roles
+    assignments.value = data.assignments
+    jobRoleStatus.value = 'ready'
+  } catch (error) {
+    if (token !== jobRoleToken) return
+    jobRoleStatus.value = error.response?.status === 404 ? 'legacy' : 'unavailable'
+  }
+}
+
 onMounted(() => {
   loadRoster()
   loadDepartments()
+  loadJobRoles()
 })
 onUnmounted(() => {
   invalidateRoster()
   directoryToken += 1
+  jobRoleToken += 1
 })
 
 // ── 写：对话框与表单状态 ────────────────────────────────────────────────────
@@ -168,7 +200,23 @@ const roleOptions = USER_CREATABLE_ROLES.map(role => ({ value: role, label: user
 /** 操作对象只从名册那几行里长出来：一行回包一个选项，前端不补名单、也不替后端猜谁存在。 */
 const departmentLabels = computed(() => new Map(departments.value.map(({ key, name }) => [key, name])))
 const departmentLabel = key => departmentLabels.value.get(key?.trim()) ?? key
-const displayRows = computed(() => rows.value.map(row => ({ ...row, department: departmentLabel(row.department) })))
+const jobRolesById = computed(() => new Map(jobRoles.value.map(job => [job.id, job])))
+const assignmentsByUser = computed(() => new Map(assignments.value.map(row => [row.username, row])))
+const createJobRole = computed(() => jobRolesById.value.get(createJobRoleId.value))
+const jobRoleOptions = computed(() => [
+  { value: '', label: '暂不分配岗位' },
+  ...jobRoles.value.map(job => ({ value: job.id, label: `${job.name} · ${userRoleLabel(job.role)}` })),
+])
+const rosterColumns = computed(() => jobRoleStatus.value === 'ready'
+  ? [...USER_COLUMNS, { key: 'jobRole', label: '岗位' }]
+  : USER_COLUMNS)
+const displayRows = computed(() => rows.value.map(row => ({
+  ...row,
+  department: departmentLabel(row.department),
+  jobRole: assignmentsByUser.value.has(row.username)
+    ? jobRolesById.value.get(assignmentsByUser.value.get(row.username).job_role_id)?.name || '未分配'
+    : '未读取',
+})))
 const unassignedLabel = '移除部门归属（未分配）'
 const departmentOptions = computed(() => [
   { value: '', label: unassignedLabel },
@@ -184,6 +232,35 @@ const targetOptions = computed(() => displayRows.value.map(row => ({
 })))
 const chosenRow = computed(() => rows.value.find(row => row.username === targetName.value) || null)
 const hasTarget = computed(() => Boolean(chosenRow.value))
+const currentAssignment = computed(() => jobRoleStatus.value === 'ready'
+  ? assignmentsByUser.value.get(targetName.value)
+  : null)
+
+function openJobRole() {
+  if (!currentAssignment.value) return
+  jobRoleReceipt.value = ''
+  jobRoleTarget.value = { ...currentAssignment.value }
+}
+
+async function readBackJobRole(result) {
+  jobRoleTarget.value = null
+  await loadRoster()
+  const persisted = jobRoleStatus.value === 'ready'
+    ? assignmentsByUser.value.get(result.username)
+    : null
+  if (persisted?.username !== result.username || persisted.job_role_id !== result.job_role_id
+      || persisted.role !== result.role || persisted.auth_version !== result.auth_version) {
+    jobRoleReceipt.value = '岗位分配已返回，请重新读取名册核对。'
+  } else {
+    jobRoleReceipt.value = result.changed ? '岗位已分配。' : '该账号已属于所选岗位。'
+  }
+}
+
+function selectCreateJobRole(id) {
+  createJobRoleId.value = id
+  form[USER_FORM_FIELDS.role] = createJobRole.value?.role ?? USER_CREATE_DEFAULTS.role
+  fieldErrors.value = {}
+}
 const knownTargetStatus = computed(() => chosenRow.value?.status === 'active' || chosenRow.value?.status === 'disabled')
 /** 删除按编号走（app/api/v1/auth.py:131 的路径参数就是编号）；这一行没编号就如实说删不了，不替它猜一个。 */
 const deletePath = computed(() => (chosenRow.value ? userDeletePath(chosenRow.value) : ''))
@@ -209,6 +286,7 @@ function closeDialogs() {
 function openDialog(kind) {
   closeDialogs()
   receipt.value = null
+  jobRoleReceipt.value = ''
   busyKind.value = ''
   const row = chosenRow.value
   form[USER_FORM_FIELDS.role] = USER_CREATE_DEFAULTS.role
@@ -218,6 +296,7 @@ function openDialog(kind) {
   form[USER_FORM_FIELDS.resetPassword] = ''
   form[USER_FORM_FIELDS.resetPasswordConfirm] = ''
   if (kind === USER_WRITE_CREATE) {
+    createJobRoleId.value = ''
     form[USER_FORM_FIELDS.username] = ''
     form[USER_FORM_FIELDS.department] = USER_CREATE_DEFAULTS.department
     dlgCreate.value = true
@@ -273,7 +352,16 @@ async function runWrite(kind, body, send) {
 /** 四枚出口的四个提交点：每一枚只发自己那一枚，路径与请求体都在 lib 那层定死。 */
 function submitCreate() {
   if (!canSetDepartment.value) return
-  return runWrite(USER_WRITE_CREATE, createBody(form), () => submitCreateUser(form))
+  if (createJobRoleId.value && (jobRoleStatus.value !== 'ready' || !createJobRole.value)) {
+    fieldErrors.value = { jobRoleId: '请重新读取岗位目录并选择岗位。' }
+    return
+  }
+  if (createJobRole.value?.role === 'manager' && !form[USER_FORM_FIELDS.department].trim()) {
+    fieldErrors.value = { [USER_FORM_FIELDS.department]: '请为部门负责人选择部门。' }
+    return
+  }
+  const createForm = { ...form, jobRoleId: createJobRoleId.value }
+  return runWrite(USER_WRITE_CREATE, createBody(createForm), () => submitCreateUser(createForm))
 }
 
 function submitPassword() {
@@ -323,6 +411,7 @@ function confirmDelete() {
 
     <RetrievalConfigPanel />
     <DepartmentDirectory v-if="canAct" :status="departmentStatus" :departments="departments" @reload="loadDepartments" />
+    <JobRoleDirectory v-if="canAct" :status="jobRoleStatus" :job-roles="jobRoles" @reload="loadJobRoles" />
 
     <!--
       动作条：只在后端真的答了这枚 GET 的那两张脸上出现（ready / empty）。
@@ -385,6 +474,8 @@ function confirmDelete() {
           data-testid="open-department"
           @click="openDialog(USER_WRITE_DEPARTMENT)"
         />
+        <UiButton v-if="currentAssignment && jobRoles.length" size="sm" label="分配岗位"
+          data-testid="open-job-role" @click="openJobRole" />
         <UiButton
           size="sm"
           :loading="busyKind === USER_WRITE_ROLE"
@@ -404,6 +495,7 @@ function confirmDelete() {
       <p v-else-if="!isEmpty" class="demo-note">
         请先选择账号，再修改密码、重置密码、调整部门或删除。
       </p>
+      <p v-if="jobRoleReceipt" class="demo-note" role="status">{{ jobRoleReceipt }}</p>
       <p v-if="chosenRow?.must_change_password" class="demo-note">此账号下次登录后必须先更改临时密码。</p>
 
       <!-- 回执：成功那一支是名册旁边一句话，失败那一支是一张独立的脸（判据丙），都不挂重试。 -->
@@ -444,7 +536,7 @@ function confirmDelete() {
       </div>
 
       <div v-else data-testid="admin-users-rows">
-        <UiTable :columns="USER_COLUMNS" :rows="displayRows" row-key="id" aria-label="账号名册" dense />
+        <UiTable :columns="rosterColumns" :rows="displayRows" row-key="id" aria-label="账号名册" dense />
       </div>
     </section>
 
@@ -453,6 +545,9 @@ function confirmDelete() {
       删除那一枚的确认步就是对话框本身（判据丁）：确认句里点名被操作的是谁，不用 window.confirm，
       也不自造遮罩——叠层、焦点循环、Esc 收起都由 UiDialog 那一枚原语负责。
     -->
+    <JobRoleAssignment :target="jobRoleTarget" :job-roles="jobRoles"
+      @close="jobRoleTarget = null" @reload="loadJobRoles" @saved="readBackJobRole" />
+
     <UiDialog
       v-model="dlgCreate"
       title="开通新账号"
@@ -478,13 +573,24 @@ function confirmDelete() {
           data-testid="create-password"
         />
         <UiSelect
+          v-if="(jobRoleStatus === 'ready' && jobRoles.length) || createJobRoleId"
+          :model-value="createJobRoleId"
+          label="岗位"
+          :options="jobRoleOptions"
+          :disabled="jobRoleStatus !== 'ready'"
+          :error="fieldErrors.jobRoleId"
+          data-testid="create-job-role"
+          @update:model-value="selectCreateJobRole"
+        />
+        <p v-if="createJobRole" class="demo-note">该岗位使用{{ userRoleLabel(createJobRole.role) }}权限。</p>
+        <UiSelect
+          v-else
           v-model="form[USER_FORM_FIELDS.role]"
           label="角色"
           :options="roleOptions"
           :error="fieldErrors[USER_FORM_FIELDS.role]"
           data-testid="create-role"
         />
-        <p class="demo-note">{{ USER_RULE_HINTS.roleUnknown }}</p>
         <UiField
           v-if="departmentStatus === 'legacy'"
           v-model="form[USER_FORM_FIELDS.department]"
@@ -674,6 +780,7 @@ function confirmDelete() {
       :busy="busyKind === USER_WRITE_ROLE"
     >
       <div class="panel-shell">
+        <p v-if="currentAssignment?.job_role_id" class="demo-note">直接调整角色会解除现有岗位归属。</p>
         <UiField
           :model-value="form[USER_FORM_FIELDS.username]"
           label="账号名"
