@@ -131,15 +131,12 @@ export const routes = [
     component: ProfilePanel,
     meta: { screen: true, title: '我的账号', primary: false },
   },
-  // D13①（计划书 §6.1）撤的是图谱的一级入口，不是功能：它的定位早已裁定为「候选断言采集表」
-  // 而非推理引擎（docs/design/knowledge-graph-positioning.md），摆在侧栏一级就是误导使用者。
-  // primary:false 让它派生不出导航项，但 /graph 是真地址：这一条就是 §44.1 留给 R104 的
-  // 「非一级落点」，图谱屏从此既能被深链转发，也不会再出现在侧栏里。
+  // 图谱治理从管理员的系统管理菜单进入，已有深链继续可用。资料权限由服务端校验。
   {
     path: '/graph',
     name: 'graph',
     component: GraphPanel,
-    meta: { screen: true, title: '知识图谱', primary: false },
+    meta: { screen: true, title: '知识图谱', icon: 'M5 5h4v4H5zM15 5h4v4h-4zM10 15h4v4h-4zM9 7h6M7 9l5 6m5-6-5 6', primary: false, administratorOnly: true },
   },
   // R316 判据① · 「账号与角色」是一屏，但今天不派生一级入口：判据④ 要求员工侧看不见它，
   // 而侧栏是 navigation 的派生视图 —— 壳层认得出角色这一条今天已经接上了：App.vue 侧栏那枚

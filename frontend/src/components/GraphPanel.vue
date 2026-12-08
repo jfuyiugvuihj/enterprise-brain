@@ -1,9 +1,10 @@
 <script setup>
-import { onMounted, ref } from 'vue'
+import { computed, onMounted, ref } from 'vue'
 import { RouterLink } from 'vue-router'
 import { api } from '../lib/api'
 import { errorDetail, isPermissionDenied } from '../lib/http'
 import { UiButton, UiEmptyState, UiErrorState } from './ui'
+import GraphDiagram from './GraphDiagram.vue'
 
 // 表单不再预填示例关系：写死的「差旅费 / 属于 / 费用科目 / 差旅费报销制度.pdf」
 // 会和真数据混在同一屏里，老板分不出哪条是库里来的。
@@ -13,6 +14,8 @@ function emptyForm() {
 
 const form = ref(emptyForm())
 const relations = ref([])
+const selectedRelationId = ref('')
+const selectedRelation = computed(() => relations.value.find(item => item.relation_id === selectedRelationId.value))
 const loading = ref(false)
 const saving = ref(false)
 const error = ref('')
@@ -90,7 +93,7 @@ async function openReview() {
   }
 }
 
-function reviewListedRelation(relationId) {
+function reviewSelectedRelation(relationId) {
   reviewId.value = relationId
   reviewInput.value?.focus()
   return openReview()
@@ -140,9 +143,7 @@ async function saveReview(outcome) {
   }
 }
 
-// 关系列表的唯一来源是 GET /api/v1/knowledge-graph/relations；后端按 Principal
-// 收窄部门与密级（app/api/v1/intelligence.py:133）。取不到就摆失败态，
-// 绝不回落到任何常量——失败态与空态必须是两件事。
+// 接口只返回当前账号可查看的关系；读取失败与空结果分别展示。
 async function loadRelations() {
   loading.value = true
   loadError.value = ''
@@ -198,6 +199,42 @@ onMounted(loadRelations)
     </header>
 
     <div class="panel-grid">
+      <section class="panel-card graph-overview">
+        <div class="section-head">
+          <h4>关系图<span v-if="relations.length && !loading">（{{ relations.length }} 条可查看）</span></h4>
+          <UiButton class="ghost-btn" type="button" variant="ghost" :loading="loading" :label="loading ? '加载中' : '刷新'" data-testid="reload-relations" @click="loadRelations" />
+        </div>
+        <UiErrorState
+          v-if="loadError"
+          :title="loadDenied ? '没有权限查看关系列表' : '关系列表没加载出来'"
+          :description="loadError"
+          :retryable="!loadDenied"
+          retry-text="重新加载"
+          :busy="loading"
+          @retry="loadRelations"
+        />
+        <UiEmptyState
+          v-else-if="!relations.length"
+          title="当前账号没有可查看的关系"
+          description="这里只展示当前账号有权查看的已登记关系。如需查找已有关系，请联系管理员核对资料归属和访问权限。"
+        />
+        <template v-else>
+          <p class="graph-hint">点连线上的关系名称，查看来源和状态。</p>
+          <GraphDiagram :relations="relations" :selected-id="selectedRelationId" @select="selectedRelationId = $event" />
+          <div v-if="selectedRelation" class="graph-detail" data-testid="graph-relation-detail">
+            <div class="graph-detail-text" aria-live="polite">
+              <strong>{{ selectedRelation.source_entity }} → {{ selectedRelation.relation }} → {{ selectedRelation.target }}</strong>
+              <dl>
+                <dt>来源</dt><dd>{{ selectedRelation.source || '未填写' }}</dd>
+                <dt>状态</dt><dd>{{ relationStatuses[selectedRelation.status] || reviewStatuses[selectedRelation.verification_state] || '未记录' }}</dd>
+              </dl>
+            </div>
+            <UiButton variant="secondary" size="sm" label="复核这条关系" :disabled="reviewBusy"
+              @click="reviewSelectedRelation(selectedRelation.relation_id)" />
+          </div>
+        </template>
+      </section>
+
       <section class="panel-card">
         <div class="section-head"><h4>新增关系</h4></div>
         <div class="form-grid">
@@ -220,45 +257,6 @@ onMounted(loadRelations)
           dense
           @retry="saveRelation"
         />
-      </section>
-
-      <section class="panel-card">
-        <div class="section-head">
-          <h4>关系列表</h4>
-          <UiButton class="ghost-btn" type="button" variant="ghost" :loading="loading" :label="loading ? '加载中' : '刷新'" data-testid="reload-relations" @click="loadRelations" />
-        </div>
-        <UiErrorState
-          v-if="loadError"
-          :title="loadDenied ? '没有权限查看关系列表' : '关系列表没加载出来'"
-          :description="loadError"
-          :retryable="!loadDenied"
-          retry-text="重新加载"
-          :busy="loading"
-          @retry="loadRelations"
-        />
-        <UiEmptyState
-          v-else-if="!relations.length"
-          title="知识库里还没有已登记的关系"
-          description="这一格列的是已登记的关系；要添一条，用上面「新增关系」。"
-        />
-        <div v-else class="relation-list">
-          <article v-for="item in relations" :key="item.relation_id" class="relation-item">
-            <div class="relation-main">
-              <strong>{{ item.source_entity }}</strong>
-              <span>{{ item.relation }}</span>
-              <strong>{{ item.target }}</strong>
-            </div>
-            <div class="relation-meta">
-              <span>{{ item.source }}</span>
-              <span :class="['state', item.status]">{{ item.status }}</span>
-            </div>
-            <div class="relation-meta">
-              <span class="relation-id">关系 ID {{ item.relation_id }}</span>
-              <span>{{ relationStatuses[item.status] || reviewStatuses[item.verification_state] }}</span>
-              <UiButton variant="ghost" size="sm" label="复核" :disabled="reviewBusy" @click="reviewListedRelation(item.relation_id)" />
-            </div>
-          </article>
-        </div>
       </section>
 
       <section class="panel-card">
@@ -351,44 +349,26 @@ label {
   margin-top: 16px;
 }
 
-.relation-list {
-  display: grid;
-  gap: 10px;
-}
-
-.relation-item {
-  padding: 13px;
-}
-
-.relation-main,
-.relation-meta {
+.graph-overview { grid-column: 1 / -1; min-width: 0; }
+.graph-hint { margin: 0 0 12px; color: var(--muted); }
+.graph-detail {
   display: flex;
-  align-items: center;
-  gap: 10px;
+  flex-wrap: wrap;
+  align-items: start;
+  justify-content: space-between;
+  gap: 12px;
+  margin-top: 14px;
+  padding: 12px 14px;
+  border-radius: 10px;
+  background: #f2f7fb;
 }
+.graph-detail-text { min-width: 0; overflow-wrap: anywhere; }
+.graph-detail dl { display: grid; grid-template-columns: max-content 1fr; gap: 3px 10px; margin: 6px 0 0; }
+.graph-detail dt { color: var(--muted); }
+.graph-detail dd { margin: 0; }
 
 .review-record {
   margin-top: 16px;
-}
-
-.relation-id {
-  overflow-wrap: anywhere;
-}
-
-.relation-main {
-  color: var(--cyan);
-  font-size: 12px;
-}
-
-.relation-main span {
-  color: var(--muted);
-}
-
-.relation-meta {
-  justify-content: space-between;
-  margin-top: 8px;
-  color: var(--muted);
-  font-size: 10px;
 }
 
 @media (max-width: 760px) {

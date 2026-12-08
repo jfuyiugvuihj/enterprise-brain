@@ -203,7 +203,7 @@ describe('R315 判据⑥ · 六枚一级屏真的可达', () => {
   // R505 再往同一档加三枚（服务等级目标 / 评测报告 / 审计事件）：走的还是上面那条先例 ——
   // 加长的是名单本身，断言一字不降（仍是定长逐字相等 + 定长计数 + 逐枚 not.toContain），
   // 没有一枚换成包含式；非管理员那一档仍然一枚管理员屏都拿不到。
-  const ADMIN_ONLY_SCREEN_IDS = ['admin', 'traces', 'slo', 'evaluations', 'audit-events']
+  const ADMIN_ONLY_SCREEN_IDS = ['graph', 'admin', 'traces', 'slo', 'evaluations', 'audit-events']
   it('按角色派生入口那把尺子带上它：其余角色就这六枚，管理员那一档只多管理员屏那一族', () => {
     for (const role of ['staff', 'manager', 'editor', '', undefined, null]) {
       expect(navigationForRole(role).map(item => item.id), '角色 ' + String(role) + ' 看到的入口不是这六枚').toEqual(PRIMARY_IDS)

@@ -30,7 +30,7 @@ describe('GraphPanel · V7-1 不变量 + A-3-1 接线', () => {
   it('SSR 首屏画的是原语空态，不是手搓 div', async () => {
     const html = await render(GraphPanel)
     expect(html).toContain('data-testid="ui-empty-state"')
-    expect(html).toContain('知识库里还没有已登记的关系')
+    expect(html).toContain('当前账号没有可查看的关系')
     expect(html).not.toContain('class="empty-state"')
   })
 

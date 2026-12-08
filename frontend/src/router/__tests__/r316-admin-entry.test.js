@@ -72,15 +72,15 @@ describe('R316④ · 入口该由谁派生', () => {
   // administratorOnly 声明；R505 判据 A/B/C 再交出三枚（目标账 / 评测报告 / 审计事件），形状一字未改。
   // 断言强度未降：名单仍是定长 toEqual（顺序 = 路由表顺序），
   // 多一枚、少一枚、把别人的入口混进来都当场红，没换成包含式。
-  it('管理员独占屏的入口清单就这五枚，字段齐，可及名称取的是同一格 meta.title', () => {
-    expect(administratorNavigation).toHaveLength(5)
-    expect(administratorNavigation.map(item => item.id)).toEqual(['admin', 'traces', 'slo', 'evaluations', 'audit-events'])
-    const item = administratorNavigation[0]
+  it('管理员独占屏的入口清单就这六枚，字段齐，可及名称取的是同一格 meta.title', () => {
+    expect(administratorNavigation).toHaveLength(6)
+    expect(administratorNavigation.map(item => item.id)).toEqual(['graph', 'admin', 'traces', 'slo', 'evaluations', 'audit-events'])
+    const item = administratorNavigation[1]
     expect(item).toEqual({ id: 'admin', label: '账号与角色', icon: adminRoute.meta.icon })
     expect(item.label, '入口没有可及名称').toBeTruthy()
     expect(item.icon).toMatch(/^M/)
     const traceRoute = routes.find(route => route.name === 'traces')
-    expect(administratorNavigation[1]).toEqual({ id: 'traces', label: '运行留痕', icon: traceRoute.meta.icon })
+    expect(administratorNavigation[2]).toEqual({ id: 'traces', label: traceRoute.meta.title, icon: traceRoute.meta.icon })
   })
 
   it('角色不对就一枚都不派生：员工、负责人和未识别角色拿到同一份 navigation', () => {
@@ -97,12 +97,12 @@ describe('R316④ · 入口该由谁派生', () => {
     }
   })
 
-  it('系统管理员那一档只多这五枚：加入口，一级屏那六枚一枚未减', () => {
+  it('系统管理员那一档只多这六枚：加入口，一级屏那六枚一枚未减', () => {
     // R399 与 R505 往同一份清单里加入口：写法不变，仍是定长 toEqual 与「navigation 那一截原样在前」。
     const forAdmin = navigationForRole(ADMINISTRATOR_ROLE)
-    expect(forAdmin.map(item => item.id)).toEqual([...screenIds, 'admin', 'traces', 'slo', 'evaluations', 'audit-events'])
+    expect(forAdmin.map(item => item.id)).toEqual([...screenIds, 'graph', 'admin', 'traces', 'slo', 'evaluations', 'audit-events'])
     expect(forAdmin.slice(0, navigation.length)).toEqual(navigation)
-    expect(forAdmin).toHaveLength(navigation.length + 5)
+    expect(forAdmin).toHaveLength(navigation.length + 6)
   })
 
   it('ADMINISTRATOR_ROLE 就是后端那枚角色名，不是前端新造的词', () => {
@@ -118,20 +118,12 @@ describe('R316④ · 入口该由谁派生', () => {
 })
 
 describe('R316④ · 接线缺口与后门', () => {
-  it('壳层真的按角色派生入口：import 认得到，v-for 吃的就是 navigationForRole(userRole)', () => {
-    // R316 判据④ 接线的账（总控 2026-09-27 批准动 App.vue:4 与 :472 这两行，本单内补完）。
-    // 这枚钉原来钉的是「还没接」，接线之后按同一强度改口成「真的接了，而且仍只从一处派生」，
-    // 三种倒退各自撞哪一种：
-    //   · v-for 改回 navigation（不分角色，员工侧也长出这一枚入口）→ 本条第二行红；
-    //   · navigationForRole 的 admin 分支被摘（不分角色 / 管理员那档不再多一枚）→ 本文件
-    //     「角色不对就一枚都不派生」与「系统管理员那一档只多这一枚」两条红；
-    //   · 在 App.vue 里再抄一份侧栏清单（第二套真源）→ 下面「v-for 一处都不许多」红。
+  it('壳层把按角色派生的唯一一份入口交给 WorkspaceNavigation', () => {
     expect(app).toMatch(/import \{[^}]*\bnavigationForRole\b[^}]*\} from '\.\/router'/)
-    expect(app).toMatch(/v-for="item in navigationForRole\(userRole\)"/)
-    const loops = app.match(/v-for="item in [^"]*"/g) || []
-    expect(loops, '侧栏清单换了画法，量具得先跟着改，不许放过第二处入口清单').toHaveLength(1)
-    expect(loops[0]).toBe('v-for="item in navigationForRole(userRole)"')
-    // 派生吃的是登录回包里那枚角色态（App.vue:27 的 userRole，lib/http 存的 eb_role），不是写死的名单
+    const menus = app.match(/<WorkspaceNavigation\b[^>]*>/g) || []
+    expect(menus).toHaveLength(1)
+    expect(menus[0]).toContain(':items="navigationForRole(userRole)"')
+    expect(app).not.toMatch(/const navigation\s*=\s*\[/)
     expect(app).toMatch(/const userRole = shallowRef\('staff'\)/)
     expect(app).not.toContain('nav-admin')
   })

@@ -17,7 +17,7 @@
  */
 import { existsSync, readFileSync } from 'node:fs'
 import { describe, expect, it } from 'vitest'
-import { navigation, routes, screenRouteIds } from '../router'
+import { navigation, navigationForRole, routes, screenRouteIds } from '../router'
 import AdminPanel from '../components/AdminPanel.vue'
 import GraphPanel from '../components/GraphPanel.vue'
 
@@ -63,11 +63,13 @@ describe('R103 · 图谱的一级入口已撤下', () => {
     expect(existsSync(new URL('../components/__tests__/panel-states.test.js', import.meta.url))).toBe(true)
   })
 
-  it('除深链之外没有任何路径能进图谱屏：导航与每个 goto 落点都不指向它', () => {
+  it('图谱可从管理员的系统管理菜单进入，一级导航与工作台快捷入口保持原有入口', () => {
     expect(gotoTargets.length).toBeGreaterThan(0)
     expect(new Set(gotoTargets)).not.toContain('graph')
     expect(new Set(navigationIds)).not.toContain('graph')
-    // 落点必须落在真实存在的屏上，否则「无入口」这条结论本身就不可信。
+    expect(navigationForRole('admin').map(item => item.id)).toContain('graph')
+    expect(navigationForRole('staff').map(item => item.id)).not.toContain('graph')
+    // 落点必须落在真实存在的屏上，否则「无额外业务入口」这条结论本身就不可信。
     for (const target of gotoTargets) {
       expect(screenRouteIds, `${target} 不是一屏路由`).toContain(target)
     }
