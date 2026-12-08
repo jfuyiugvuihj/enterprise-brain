@@ -16,6 +16,7 @@ import { errorCodeOf, isRetryable, normalizeError } from '../lib/errcodes'
 import { demoForm } from '../devFixtures/approval-demo'
 import { UiButton, UiEmptyState, UiErrorState, UiSelect } from './ui'
 import HitlPendingPanel from './hitl/HitlPendingPanel.vue'
+import ExpenseWorkflowPanel from './expense/ExpenseWorkflowPanel.vue'
 
 const props = defineProps({ mode: { type: String, default: 'all' } })
 const showPending = computed(() => props.mode !== 'selfcheck')
@@ -297,6 +298,8 @@ watch(showSelfcheck, enabled => { if (enabled) void enterSelfcheck() })
 
     <!-- 这句话已经过时：R13 那半条端点早就落了地，R168 把「等你拍板」那一问从对话流里抽出来，
          接的就是 GET /hitl/pending + POST /approve 两条真端点 —— 也就是下面这一整块。 -->
+    <a v-if="showPending" href="/tools/expense-selfcheck#expense-workflow-title"
+      data-testid="expense-workflow-entry">费用审批</a>
     <HitlPendingPanel v-if="showPending" />
 
     <template v-if="showSelfcheck">
@@ -315,7 +318,7 @@ watch(showSelfcheck, enabled => { if (enabled) void enterSelfcheck() })
          下面「自查参数 / 自查结论」那一块仍然不办理审批，F4 那半条裁定照旧有效。 -->
     <aside class="scope-note" data-testid="approval-scope-note">
       <strong>自查范围</strong>
-      <p>按知识库标准检查费用是否超标。结果仅供参考，单据状态不变。请在「待办事项」处理需要确认的操作。正式审批请走企业流程。</p>
+      <p>按知识库标准检查费用是否超标。结果仅供参考，单据状态不变。请在「待办事项」处理需要确认的操作。正式申请可在本页的“费用审批”提交。</p>
     </aside>
 
     <div class="panel-grid">
@@ -428,6 +431,7 @@ watch(showSelfcheck, enabled => { if (enabled) void enterSelfcheck() })
       </section>
     </div>
     </template>
+    <ExpenseWorkflowPanel v-if="!showPending" />
   </div>
 </template>
 
