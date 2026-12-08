@@ -5189,6 +5189,11 @@ def _history_version_sources(steps, scope, version_rows=None):
     return sources
 
 
+def _history_source_revisions(steps):
+    return {step.get('filename'): step.get('department_mapping_revision') for step in steps
+            if isinstance(step, dict) and step.get('type') == _HISTORY_SOURCE_STEP}
+
+
 def _history_scope_face(messages, principal, session_id: str) -> tuple[list[dict], int]:
     """回读时把每一轮重新过一遍检索闸门（app/rag/filters.py 的 ``scope.allows``）。
 
@@ -5247,8 +5252,7 @@ def _history_scope_face(messages, principal, session_id: str) -> tuple[list[dict
             cited.extend(item for item in catalog if item.get("filename") in named and item not in cited)
         else:
             named, cited = set(), []
-        source_revisions = {step.get('filename'): step.get('department_mapping_revision') for step in steps
-                            if isinstance(step, dict) and step.get('type') == _HISTORY_SOURCE_STEP}
+        source_revisions = _history_source_revisions(steps)
         blocked = [item for item in cited if scope is None or not scope.allows(item)
                    or not _spreadsheet_source_current(item, source_revisions.get(item.get('filename')), principal)]
         # A deleted source or unreadable catalog must not erase the permission check.
