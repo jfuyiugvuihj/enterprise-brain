@@ -659,18 +659,31 @@ watch([graphOpen, filename, () => navCitation.value?.version ?? (navActive.value
   extraction.value = null
   if (!active || !name) return
   const controller = new AbortController()
-  onCleanup(() => controller.abort())
-  try {
-    const { data } = await api.request({
-      method: 'get',
-      url: '/knowledge-graph/document-extraction',
-      params: { document: name, version: version || undefined },
-      signal: controller.signal,
-    })
-    if (!controller.signal.aborted && extractionLabels[data?.status]) extraction.value = data
-  } catch {
-    if (!controller.signal.aborted) extraction.value = { status: 'unavailable' }
+  let refresh = null
+  onCleanup(() => {
+    controller.abort()
+    clearTimeout(refresh)
+  })
+
+  async function readExtraction() {
+    try {
+      const { data } = await api.request({
+        method: 'get',
+        url: '/knowledge-graph/document-extraction',
+        params: { document: name, version: version || undefined },
+        signal: controller.signal,
+      })
+      if (controller.signal.aborted || !extractionLabels[data?.status]) return
+      extraction.value = data
+      if (data.status === 'queued' || data.status === 'running') {
+        refresh = setTimeout(readExtraction, 2500)
+      }
+    } catch {
+      if (!controller.signal.aborted) extraction.value = { status: 'unavailable' }
+    }
   }
+
+  await readExtraction()
 })
 
 // 弹窗开一次读一次：这一格不缓存上一轮的结论，也不在一篇文档的名字下面摆另一篇的关系。

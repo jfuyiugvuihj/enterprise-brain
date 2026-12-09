@@ -41,7 +41,9 @@ def collect_organization(principal) -> tuple[list[Node], list[Edge]]:
             if department and user:
                 edges.append(Edge(department, user, "department_membership", "归属部门", "账号主部门"))
     else:
-        current = Node("user", str(principal.user_id), "", principal.username)
+        with job_roles.connection() as connection:
+            account = workflow._actor(connection, principal)
+        current = Node("user", str(account["id"]), "", principal.username)
         users[principal.username] = current
         nodes.append(current)
         for department in departments.values():
