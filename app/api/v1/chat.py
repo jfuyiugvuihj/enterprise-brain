@@ -6157,6 +6157,13 @@ async def upload_document(file: UploadFile = File(...),
                 "index publication failed; the stored file and its catalog row remain",
             ) from exc
     if ok:
+        if owner_id and index_publication.get("status") == "published":
+            from app.api.v1.intelligence import _graph
+            from app.knowledge_graph.document_extraction import schedule_document_extraction
+
+            await asyncio.to_thread(
+                schedule_document_extraction, inspection.display_filename, version_meta["version"], graph=_graph,
+            )
         from app.agents.tools import rebuild_bm25
         rebuild_future = _executor.submit(rebuild_bm25)
         rebuild_future.add_done_callback(

@@ -184,6 +184,12 @@ class Relation:
     verification_note: str = ""
     promoted_definition_id: str = ""
     verified_document_version: int | None = None
+    source_document_version: int | None = None
+    source_document_created_at: str = ""
+    target_document_version: int | None = None
+    target_document_created_at: str = ""
+    source_quote: str = ""
+    source_locator: dict[str, int] = field(default_factory=dict)
 
     @property
     def verified(self) -> bool:
@@ -207,6 +213,15 @@ class Relation:
 
     def to_dict(self) -> dict:
         payload = asdict(self)
+        payload.pop("source_document_created_at")
+        payload.pop("target_document_created_at")
+        if self.source_document_version is None:
+            for key in ("source_document_version", "target_document_version", "source_quote", "source_locator"):
+                payload.pop(key)
+        else:
+            from app.knowledge_graph.document_extraction import document_relation_evidence_href
+
+            payload["source_href"] = document_relation_evidence_href(self)
         payload["version_id"] = f"v{self.version}"
         return payload
 
@@ -374,6 +389,37 @@ class KnowledgeGraph:
             self._persist(record)
         return record
 
+    def document_extraction_store(self):
+        """The same durable journal used by the existing review service."""
+        return self._store
+
+    def add_document_candidate(self, record: Relation) -> None:
+        """Resume an extraction without changing an existing review decision."""
+        with self._lock:
+            self._sync_from_store()
+            self._reject_in_memory_write()
+            if self._store_error:
+                raise ProductionReadOnlyProtection("knowledge_graph_store_read_failed")
+            if record.relation_id not in self._relations:
+                self._persist(record)
+                self._relations[record.relation_id] = record
+
+    def document_relations(self, principal, *, verified_only=False, relation_ids=None, documents=None) -> list[Relation]:
+        if relation_ids == set():
+            return []
+        with self._lock:
+            self._sync_from_store()
+            records = list(self._relations.values())
+        return [
+            record for record in records
+            if record.source_document_version is not None
+            and (not verified_only or record.verified and record.status == STATUS_CONFIRMED)
+            and (relation_ids is None or record.relation_id in relation_ids)
+            and (documents is None or (record.source_entity, record.source_document_version) in documents
+                 or (record.target, record.target_document_version) in documents)
+            and self.can_read(record, principal)
+        ]
+
     def get(self, relation_id: str, *, principal: Principal | None = None) -> Relation | None:
         """One readable relation, or None. An unreadable id and an unknown id look alike."""
         with self._lock:
@@ -433,6 +479,8 @@ class KnowledgeGraph:
                 raise RelationVisibilityError("permission_denied")
             if not record.verified:
                 raise ValueError("relation_not_verified")
+            if record.source_document_version is not None:
+                raise ValueError("relation_definition_disabled")
             return record
 
     def record_verification(
@@ -473,6 +521,12 @@ class KnowledgeGraph:
                 raise PermissionError("self_verification_refused")
             checked_document = str(document or "").strip()
             checked_section = str(section or "").strip()
+            if outcome == VERIFIED and record.source_document_version is not None:
+                from app.knowledge_graph.document_extraction import locator_section
+
+                checked_document = record.source_entity
+                checked_section = locator_section(record.source_locator)
+                document_version = record.source_document_version
             if outcome == VERIFIED and not (checked_document and checked_section):
                 raise ValueError("relation_verification_evidence_required")
             self._reject_in_memory_write()
@@ -551,6 +605,10 @@ class KnowledgeGraph:
 
         if principal is None:
             return False
+        if record.source_document_version is not None:
+            from app.knowledge_graph.document_extraction import relation_documents_readable
+
+            return relation_documents_readable(record, principal)
         decision = authorization_decision(
             principal,
             record.resource_scope,
@@ -580,6 +638,10 @@ class KnowledgeGraph:
         """
         if not KnowledgeGraph.can_read(record, principal):
             return False
+        if record.source_document_version is not None:
+            from app.common.permissions import ACTION_APPROVE
+
+            return record.verified or record.owner_id == principal.user_id or ACTION_APPROVE in principal.permissions
         return discloses_to(record.visibility, record.owner_id, principal)
 
     def query(
@@ -650,6 +712,10 @@ class KnowledgeGraph:
                 return True
             if not document_key:
                 return False
+            if item.source_document_version is not None:
+                return item.verified and item.status == STATUS_CONFIRMED and document in (
+                    item.source_entity, item.target,
+                )
             return (
                 document_identity_key(item.source_entity) == document_key
                 or document_identity_key(item.target) == document_key

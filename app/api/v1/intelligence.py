@@ -5,12 +5,14 @@ the same default-deny policy used by the resource routes, and writes an audit re
 Nothing here infers an identity from a client-supplied field, and the approval
 pre-check reports the caller's own department rather than a claimed one.
 """
+import asyncio
+from contextlib import asynccontextmanager, suppress
 from datetime import date
 from decimal import Decimal
 import math
 from typing import Literal
 
-from fastapi import APIRouter, HTTPException, Request
+from fastapi import APIRouter, HTTPException, Query, Request, Response
 from fastapi.concurrency import run_in_threadpool
 from pydantic import BaseModel, Field
 
@@ -43,8 +45,23 @@ from app.knowledge_graph.service import (
 from app.quality.provenance import build_answer_provenance
 from app.semantics.registry import match_metric_definition, metric_catalog
 
-router = APIRouter()
 _graph = KnowledgeGraph()
+
+
+@asynccontextmanager
+async def _document_extraction_lifespan(_app):
+    from app.knowledge_graph.document_extraction import recover_document_extractions
+
+    recovery = asyncio.create_task(recover_document_extractions(_graph))
+    try:
+        yield
+    finally:
+        recovery.cancel()
+        with suppress(asyncio.CancelledError):
+            await recovery
+
+
+router = APIRouter(lifespan=_document_extraction_lifespan)
 
 
 class DashboardRequest(BaseModel):
@@ -396,6 +413,20 @@ async def list_relations(
     return {"relations": _graph.browse(source_entity, relation, document=document, principal=principal)}
 
 
+@router.get("/knowledge-graph/document-extraction")
+def document_extraction_status(
+    request: Request, response: Response, document: str, version: int | None = Query(default=None, ge=1),
+):
+    from app.knowledge_graph.document_extraction import status_for_document
+
+    principal = _authorized(request, ACTION_VIEW, "document_extraction")
+    status = status_for_document(document, version, principal, graph=_graph)
+    if status is None:
+        raise HTTPException(status_code=404, detail="resource_not_found", headers={"Cache-Control": "no-store"})
+    response.headers["Cache-Control"] = "no-store"
+    return status
+
+
 @router.get("/knowledge-graph/relations/{relation_id}/verification")
 def get_relation_for_verification(relation_id: str, request: Request):
     principal = _authorized(request, ACTION_APPROVE, relation_id)
@@ -418,7 +449,8 @@ def verify_relation(relation_id: str, data: RelationVerificationRequest, request
         if existing is not None and existing.promoted_definition_id:
             raise HTTPException(status_code=409, detail="relation_definition_already_published")
         source = {}
-        if existing is not None and existing.owner_id != principal.user_id and data.outcome == "verified":
+        if (existing is not None and existing.source_document_version is None
+                and existing.owner_id != principal.user_id and data.outcome == "verified"):
             from app.documents.catalog import latest_document_version
             from app.api.v1.chat import _document_version_for_read
 
