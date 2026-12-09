@@ -35,6 +35,7 @@ import DashboardPanel from '../components/DashboardPanel.vue'
 import EvaluationsPanel from '../components/EvaluationsPanel.vue'
 import FeedPanel from '../components/FeedPanel.vue'
 import GraphPanel from '../components/GraphPanel.vue'
+const ProjectGraphPanel = () => import('../components/project-graph/ProjectGraphPanel.vue')
 import InsightPanel from '../components/InsightPanel.vue'
 import ProfilePanel from '../components/ProfilePanel.vue'
 import SloPanel from '../components/SloPanel.vue'
@@ -82,6 +83,12 @@ export const routes = [
     name: 'chat',
     component: ChatPanel,
     meta: { screen: true, title: '智能助手', icon: 'M5 6h14v10H9l-4 4zM8 10h8M8 13h5', keepAlive: true },
+  },
+  {
+    path: '/project-graph',
+    name: 'project-graph',
+    component: ProjectGraphPanel,
+    meta: { screen: true, title: '关系探索', icon: 'M7 6h.01M17 7h.01M12 18h.01M9 7l6 0M8 8l3 8m5-7-3 7M9 6a2 2 0 1 1-4 0 2 2 0 0 1 4 0Zm10 1a2 2 0 1 1-4 0 2 2 0 0 1 4 0Zm-5 11a2 2 0 1 1-4 0 2 2 0 0 1 4 0Z' },
   },
   {
     path: '/insights',

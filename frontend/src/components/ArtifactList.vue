@@ -223,12 +223,17 @@ export function openButtonLabel(state) {
 <script setup>
 import { computed, defineAsyncComponent, onBeforeUnmount, onMounted, ref } from 'vue'
 import { useRouter } from 'vue-router'
+import { projectGraphLocation } from '../lib/project-graph'
 const PdfPages = defineAsyncComponent(() => import('./PdfPages.vue'))
 import { errorDetail, http, isPermissionDenied } from '../lib/http'
 import { fetchArtifactBlob } from '../lib/artifacts'
 import { UiButton, UiEmptyState, UiErrorState, UiLoadingState } from './ui'
 
 const router = useRouter()
+const targetedArtifactId = computed(() => {
+  const route = router?.currentRoute.value
+  return route?.name === 'artifacts' && typeof route.query?.artifact === 'string' ? route.query.artifact : ''
+})
 const rows = ref([])
 const total = ref(0)
 const offset = ref(0)
@@ -302,7 +307,7 @@ async function loadArtifacts(options) {
   try {
     // _ts 沿用 DataPanel 读列表的防缓存写法；后端多余查询参数不校验，不影响 limit/offset 判定。
     const res = await http.get('/artifacts', {
-      params: { limit: ARTIFACT_PAGE_SIZE, offset: requestOffset, _ts: Date.now(), ...filters.value },
+      params: { limit: ARTIFACT_PAGE_SIZE, offset: requestOffset, _ts: Date.now(), ...filters.value, artifact_id: targetedArtifactId.value || undefined },
     })
     const page = Array.isArray(res.data.artifacts) ? res.data.artifacts : []
     const mapped = page.map(mapArtifactRow)
@@ -509,7 +514,8 @@ defineExpose({ loadArtifacts, reload })
       </div>
     </div>
 
-    <form class="artifact-filters" @submit.prevent="applyFilters">
+    <RouterLink v-if="targetedArtifactId" class="artifact-graph-link" :to="{ name: 'artifacts' }">返回全部成果</RouterLink>
+    <form v-else class="artifact-filters" @submit.prevent="applyFilters">
       <label>成果名称<input v-model="search" type="search" maxlength="120" placeholder="如销售周报" /></label>
       <label>期间开始<input v-model="periodFrom" type="date" /></label>
       <label>期间结束<input v-model="periodTo" type="date" /></label>
@@ -536,8 +542,8 @@ defineExpose({ loadArtifacts, reload })
     />
     <UiEmptyState
       v-else-if="face === 'empty'"
-      :title="filtering ? '没有符合条件的成果' : '暂无分析产物'"
-      :description="filtering ? '可调整名称或业务期间，也可清除筛选。' : '在智能助手中生成图表或报告。'"
+      :title="targetedArtifactId ? '此成果不可用' : filtering ? '没有符合条件的成果' : '暂无分析产物'"
+      :description="targetedArtifactId ? '请返回成果列表。' : filtering ? '可调整名称或业务期间，也可清除筛选。' : '在智能助手中生成图表或报告。'"
       dense
     />
 
@@ -581,6 +587,8 @@ defineExpose({ loadArtifacts, reload })
             </details>
           </div>
           <span class="artifact-actions">
+            <RouterLink v-if="item.typeRaw === 'report' && item.artifactId" class="artifact-graph-link"
+              :to="projectGraphLocation('report', item.artifactId, '', 'upstream', 'list')">查看计算依据</RouterLink>
             <UiButton v-if="item.sessionId" variant="secondary" size="sm" data-testid="artifact-return-analysis"
               @click="router?.push({ name: 'chat', query: { session: item.sessionId } })"
             >返回分析会话</UiButton>
@@ -773,6 +781,7 @@ defineExpose({ loadArtifacts, reload })
 .artifact-desktop-provenance { display: flex; flex-direction: column; gap: var(--s-1); }
 .artifact-mobile-provenance { display: none; }
 
+.artifact-graph-link { color: inherit; font-weight: 650; text-decoration: underline; align-self: center; }
 .artifact-actions {
   display: flex;
   flex: 0 0 auto;

@@ -41,6 +41,7 @@ import DocPanel from '../../components/DocPanel.vue'
 import EvaluationsPanel from '../../components/EvaluationsPanel.vue'
 import FeedPanel from '../../components/FeedPanel.vue'
 import GraphPanel from '../../components/GraphPanel.vue'
+import ProjectGraphPanel from '../../components/project-graph/ProjectGraphPanel.vue'
 import InsightPanel from '../../components/InsightPanel.vue'
 import ProfilePanel from '../../components/ProfilePanel.vue'
 import SloPanel from '../../components/SloPanel.vue'
@@ -69,6 +70,7 @@ const SCREENS = [
   // R136：文档与数据并成一屏两标签，挂的是 FeedPanel（两块面板由 feed-tabs.js 那张表带来）
   ['/feed', 'feed', FeedPanel],
   ['/chat', 'chat', ChatPanel],
+  ['/project-graph', 'project-graph', ProjectGraphPanel],
   ['/insights', 'insights', InsightPanel],
   ['/approval', 'approval', ApprovalPanel],
   ['/expense-approval', 'expense-approval', ExpenseWorkflowPanel],
@@ -142,7 +144,7 @@ describe('R104 判据 1 · 一级屏一屏一路由，导航是它的派生视�
     // R136 判据② · 一级屏五枚：文档 + 数据 合成「喂料」，侧栏于是少一项，不是多一项。
     // R315 判据④ 换号理由：「交成果」进一级入口，名单加一项就是六枚；断言强度未降——
     // 仍然逐字相等，多一枚、少一枚、换顺序三种走法都当场红，没有改成 toContain / >=。
-    expect(screenIds).toEqual(['overview', 'feed', 'chat', 'insights', 'approval', 'expense-approval', 'artifacts'])
+    expect(screenIds).toEqual(['overview', 'feed', 'chat', 'project-graph', 'insights', 'approval', 'expense-approval', 'artifacts'])
     // 屏的全集比一级多图谱、「账号与角色」、「运行留痕」与 R505 那三枚管理屏（R316 / R399 / R505：
     // 管理员屏都不派生一级入口）；屏之外的入口（老屏名）不许被当成屏。原断言 = ['graph', ...LEGACY]，
     // 新断言只是往同一枚定长名单里加项，toEqual 的逐字相等与「不许多一枚」都还在。
@@ -168,7 +170,7 @@ describe('R104 判据 1 · 一级屏一屏一路由，导航是它的派生视�
   it('R316 的「账号与角色」仍不派生一级入口；第六枚是 R315 的「交成果」', () => {
     // 这条原钉「screenIds 一枚未增」（五枚）。R315 补进第六枚是判据④ 要求的加，不是放宽：
     // 名单换成六枚后仍逐字相等，admin 那四条断言一字未动 —— 它依旧 primary:false、依旧不在导航里。
-    expect(screenIds).toEqual(['overview', 'feed', 'chat', 'insights', 'approval', 'expense-approval', 'artifacts'])
+    expect(screenIds).toEqual(['overview', 'feed', 'chat', 'project-graph', 'insights', 'approval', 'expense-approval', 'artifacts'])
     expect(navigation.map(item => item.id)).not.toContain('admin')
     expect(screenRouteIds).toContain('admin')
     const admin = screenRoutes.find(route => route.name === 'admin')
@@ -325,7 +327,7 @@ describe('R104 判据 3 · 切屏不丢会话，也不改别人家的重挂载�
     // R315 加 ArtifactsPanel、R399 加 TracePanel —— 同样只往同一枚定长名单里加一项，没换成包含式：
     // 壳改名、多一枚、少一枚，这条都会红（顺序 = 路由表顺序）。
     // R505 再往这枚定长名单里加三项（顺序 = 路由表顺序），仍然逐字相等，没降成包含式。
-    expect(names).toEqual(['DashboardPanel', 'FeedPanel', 'ChatPanel', 'InsightPanel', 'ApprovalPanel', 'ExpenseWorkflowPanel', 'ArtifactsPanel', 'ProfilePanel', 'GraphPanel', 'AdminPanel', 'ExpenseWorkflowConfig', 'TracePanel', 'SloPanel', 'EvaluationsPanel', 'AuditEventsPanel'])
+    expect(names).toEqual(['DashboardPanel', 'FeedPanel', 'ChatPanel', 'ProjectGraphPanel', 'InsightPanel', 'ApprovalPanel', 'ExpenseWorkflowPanel', 'ArtifactsPanel', 'ProfilePanel', 'GraphPanel', 'AdminPanel', 'ExpenseWorkflowConfig', 'TracePanel', 'SloPanel', 'EvaluationsPanel', 'AuditEventsPanel'])
     expect(names.filter(name => cachedScreens.includes(name))).toEqual(['ChatPanel'])
   })
 })

@@ -99,7 +99,7 @@ describe('R399 甲 · /traces 是一屏，写法逐字照 /admin 先例', () => 
   })
 
   it('一级屏那六枚一枚未增未减：加这一屏没有把任何人的入口挤掉', () => {
-    expect(screenIds).toEqual(['overview', 'feed', 'chat', 'insights', 'approval', 'expense-approval', 'artifacts'])
+    expect(screenIds).toEqual(['overview', 'feed', 'chat', 'project-graph', 'insights', 'approval', 'expense-approval', 'artifacts'])
   })
 })
 

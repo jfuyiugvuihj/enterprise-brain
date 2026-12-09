@@ -1,5 +1,6 @@
 <script setup>
 import { computed, onMounted, onUnmounted, ref, shallowRef, watch } from 'vue'
+import { projectGraphLocation } from '../lib/project-graph'
 import { useRoute } from 'vue-router'
 import { ANALYSIS_TEMPLATES } from '../lib/analysis-templates'
 import { FILE_CLASSIFICATION_LEVELS, fileAccessLabel, filterFileClassification } from '../lib/file-access'
@@ -183,6 +184,10 @@ async function loadMetricDefinitions() {
     const response = await http.get('/semantics/metrics', { signal: controller.signal })
     if (controller.signal.aborted || requestId !== metricRequestId) return
     metricDefinitions.value = Array.isArray(response.data?.metrics) ? response.data.metrics : []
+    const requested = route?.query?.metric
+    if (route?.query?.filename === dataFile.value && applicableMetrics.value.some(metric => metric.provenance?.definition_id === requested)) {
+      selectedMetricDefinitionId.value = requested
+    }
   } catch (error) {
     if (!controller.signal.aborted && requestId === metricRequestId) {
       metricDefinitionsError.value = errorDetail(error, '指标口径目录读取失败')
@@ -737,6 +742,9 @@ onUnmounted(() => {
         <span>{{ selectedMetric.definition }}</span>
         <span>公式：{{ selectedMetric.formula || '未登记' }} · 版本：{{ selectedMetric.definition_version || '未标版本' }} · 单位：{{ selectedMetric.unit || '未登记' }}</span>
         <span>登记核对：{{ selectedMetric.provenance?.verified_document || '未登记文档' }} / {{ selectedMetric.provenance?.verified_section || '未登记章节' }}</span>
+        <RouterLink v-if="selectedMetric.provenance?.definition_id"
+          :to="projectGraphLocation('metric', selectedMetric.provenance.definition_id, selectedMetric.definition_version, 'downstream', 'list')"
+          class="metric-impact-link">查看影响</RouterLink>
       </div>
       <p v-else-if="metricDefinitionsLoading" class="analysis-template-note" role="status">正在读取指标口径…</p>
       <div v-else-if="metricDefinitionsError" class="metric-error" role="status">
@@ -796,6 +804,7 @@ onUnmounted(() => {
 .metric-label { display: block; margin-top: 10px; font-size: 12px; font-weight: 600; color: var(--legacy-ink-strong); }
 .metric-select { display: block; width: 100%; min-width: 0; margin-top: 5px; padding: 8px; border: 1px solid var(--legacy-fill-cool); border-radius: 7px; background: var(--legacy-paper); color: var(--legacy-ink-strong); }
 .metric-definition { display: grid; gap: 4px; min-width: 0; margin-top: 8px; padding: 9px; border-radius: 7px; background: var(--legacy-emerald-pale); overflow-wrap: anywhere; font-size: 12px; }
+.metric-impact-link { width: fit-content; color: inherit; font-weight: 650; text-decoration: underline; }
 .metric-error { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 6px; margin-top: 6px; color: var(--legacy-ink-soft); font-size: 12px; }
 
 /* 上传 */

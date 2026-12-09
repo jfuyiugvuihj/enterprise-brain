@@ -496,6 +496,8 @@ const preview = reactive({
   error: '',
   truncated: false,
   parseQuality: null,
+  pageNumber: null,
+  textLocationNotice: '',
 })
 const route = useRoute()
 const router = useRouter()
@@ -640,7 +642,7 @@ async function fetchDocumentBlob(filename, inline = false, version = null) {
   return res.data
 }
 
-async function openDocument(filename, version = null) {
+async function openDocument(filename, version = null, { pageNumber = null, section = '' } = {}) {
   resetDocumentPreview()
   const request = previewRequest
   preview.open = true
@@ -657,12 +659,14 @@ async function openDocument(filename, version = null) {
     })
     if (request !== previewRequest) return
     preview.kind = res.data.kind || 'text'
+    preview.pageNumber = pageNumber
+    preview.textLocationNotice = section ? '依据位置：' + section : ''
     preview.text = res.data.text || ''
     preview.truncated = Boolean(res.data.truncated)
     if (preview.kind === 'pdf') {
       preview.parseQuality = res.data.parse_quality ?? null
       const observedVersion = preview.parseQuality?.version
-      if (Number.isInteger(observedVersion) && observedVersion > 0) preview.version = observedVersion
+      if (version === null && Number.isInteger(observedVersion) && observedVersion > 0) preview.version = observedVersion
       const blob = await fetchDocumentBlob(filename, true, preview.version)
       if (request !== previewRequest) return
       preview.blobUrl = URL.createObjectURL(blob)
@@ -678,6 +682,8 @@ function resetDocumentPreview() {
   previewRequest += 1
   preview.open = false
   preview.parseQuality = null
+  preview.pageNumber = null
+  preview.textLocationNotice = ''
   if (preview.blobUrl) {
     URL.revokeObjectURL(preview.blobUrl)
     preview.blobUrl = ''
@@ -690,14 +696,27 @@ function closeDocumentPreview() {
   const query = { ...route.query }
   delete query.document
   delete query.version
+  delete query.page
+  delete query.section
   router.replace({ query, hash: route.hash })
 }
 
-watch([() => route?.query.document, () => route?.query.version], ([filename, version]) => {
-  // A malformed version link must never open the latest version of the document.
-  if (typeof filename === 'string' && filename.trim() && typeof version === 'string'
-      && /^[1-9]\d*$/.test(version) && Number.isSafeInteger(Number(version))) {
-    openDocument(filename, version)
+function positiveQueryInteger(value) {
+  return typeof value === 'string' && /^[1-9]\d*$/.test(value) && Number.isSafeInteger(Number(value))
+}
+
+watch([
+  () => route?.query.document,
+  () => route?.query.version,
+  () => route?.query.page,
+  () => route?.query.section,
+], ([filename, version, page, section]) => {
+  // A malformed version link must never open the latest version.
+  if (typeof filename === 'string' && filename.trim() && positiveQueryInteger(version)) {
+    openDocument(filename, version, {
+      pageNumber: positiveQueryInteger(page) ? Number(page) : null,
+      section: typeof section === 'string' ? section.trim().slice(0, 300) : '',
+    })
   } else if (preview.version !== null) {
     resetDocumentPreview()
   }
@@ -1433,6 +1452,8 @@ onDeactivated(stopUploadPoll)
       :open="preview.open"
       :filename="preview.filename"
       :document-version="preview.version"
+      :page-number="preview.pageNumber"
+      :text-location-notice="preview.textLocationNotice"
       :kind="preview.kind"
       :text="preview.text"
       :blob-url="preview.blobUrl"

@@ -65,3 +65,51 @@ test('opens the cited version at its page in a reopened conversation', async ({ 
   })).toBeLessThan(3)
   expect(requestedVersions).toEqual(['7', '7'])
 })
+
+test('opens versioned graph evidence at the linked page or text locator', async ({ page }, testInfo) => {
+  if (testInfo.project.name === 'tablet-768') await page.setViewportSize({ width: 390, height: 844 })
+  await hostDistFromDisk(page.context(), { apiReply: { status: 200, body: '{}' } })
+  await page.addInitScript(() => {
+    localStorage.setItem('eb_token', 'citation-fixture')
+    localStorage.setItem('eb_user', 'citation-tester')
+    localStorage.setItem('eb_role', 'manager')
+  })
+  const requestedVersions = []
+  await page.route('**/api/v1/**', route => {
+    const { pathname, searchParams } = new URL(route.request().url())
+    if (pathname.endsWith('/account')) {
+      return route.fulfill({ json: { username: 'citation-tester', role: 'manager', must_change_password: false } })
+    }
+    if (pathname.endsWith('/documents/policy.pdf/preview')) {
+      requestedVersions.push(searchParams.get('version_number'))
+      return route.fulfill({ json: { kind: 'pdf' } })
+    }
+    if (pathname.endsWith('/documents/policy.pdf/file')) {
+      requestedVersions.push(searchParams.get('version_number'))
+      return route.fulfill({ body: threePagePdf(), contentType: 'application/pdf' })
+    }
+    if (pathname.endsWith('/documents/instructions.txt/preview')) {
+      requestedVersions.push(searchParams.get('version_number'))
+      return route.fulfill({ json: { kind: 'text', text: '第 8 条　填写费用单。' } })
+    }
+    return route.fallback()
+  })
+
+  await page.goto('/docs?document=policy.pdf&version=7&page=2')
+  const pdf = page.getByRole('dialog', { name: 'policy.pdf' })
+  await expect(pdf).toContainText('版本 7')
+  await expect(pdf).toContainText('引用位置：第 2 页')
+  const sheet = pdf.getByTestId('pdf-sheet-scroll')
+  await expect.poll(() => sheet.evaluate(element => {
+    const pageTop = element.querySelector('[data-pdf-page="2"]').getBoundingClientRect().top
+    return Math.abs(pageTop - element.getBoundingClientRect().top)
+  })).toBeLessThan(3)
+  await pdf.getByTestId('preview-close-x').click()
+  await expect(page).toHaveURL(/\/feed\?tab=docs$/)
+
+  await page.goto('/docs?' + new URLSearchParams({ document: 'instructions.txt', version: '3', section: '第 8 条' }))
+  const text = page.getByRole('dialog', { name: 'instructions.txt' })
+  await expect(text).toContainText('版本 3')
+  await expect(text.getByTestId('document-text-location')).toHaveText('依据位置：第 8 条')
+  expect(requestedVersions).toEqual(['7', '7', '3'])
+})

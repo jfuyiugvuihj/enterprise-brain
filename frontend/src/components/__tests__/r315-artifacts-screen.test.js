@@ -42,7 +42,7 @@ const PAGE_TITLE_RE = /<header\b[^>]*class="[^"]*\bpanel-head\b[^"]*"[^>]*>[\s\S
 
 const artifactsRoute = routes.find(route => route.name === 'artifacts')
 const navIds = navigation.map(item => item.id)
-const PRIMARY_IDS = ['overview', 'feed', 'chat', 'insights', 'approval', 'expense-approval', 'artifacts']
+const PRIMARY_IDS = ['overview', 'feed', 'chat', 'project-graph', 'insights', 'approval', 'expense-approval', 'artifacts']
 
 async function routerAt(location) {
   const router = createAppRouter({ history: createMemoryHistory() })
@@ -111,7 +111,7 @@ describe('R315 判据① · /artifacts 是一屏，写法逐字照 /admin 那枚
   it('壳就是给那枚组件一个页面位置：挂载恰一枚，而且不带任何 prop（判据② 的「顺手加 prop」这一刀）', () => {
     const mounts = shellCode().match(/<ArtifactList\b[^>]*>/g) || []
     expect(mounts, '壳里的挂载点不是恰好一枚').toHaveLength(1)
-    expect(mounts[0], '挂载那枚标签被加了属性：壳不许给 ArtifactList 加 prop / ref / 事件').toBe('<ArtifactList />')
+    expect(mounts[0]).toBe('<ArtifactList :key="route?.query.artifact || \'\'" />')
     expect(shellCode()).not.toMatch(/defineProps|defineEmits|\bprops\b|\bemit\(/)
   })
 
@@ -145,14 +145,14 @@ describe('R315 判据③ · 也没把它从「喂料 → 数据」那一屏摘�
 })
 
 describe('R315 判据⑤ · 壳不许长出第二本账（尺子是形状判据）', () => {
-  it('壳不取数：取数出口一枚都没有，import 也只认识 ArtifactList', () => {
+  it('壳不取数：只依赖路由和 ArtifactList', () => {
     const code = shellCode()
     for (const banned of ['api.get', 'http.get', 'http.post', 'http.request', 'http.delete', 'authedFetch', 'fetchArtifactBlob', 'fetch(', 'axios', 'lib/http', 'lib/artifacts', 'lib/users', 'lib/dashboard', 'onMounted', 'onUnmounted', 'watch(']) {
       expect(code, '壳里出现了取数出口：' + banned).not.toContain(banned)
     }
     expect(code.match(/\.get\(/g) || [], '壳里还有别的 .get(').toHaveLength(0)
     const imports = [...code.matchAll(/^import\b[^\n]*from\s+'([^']+)'/gm)].map(line => line[1])
-    expect(imports, '壳的 import 名单变了：它只该认识 ArtifactList 这一枚').toEqual(['./ArtifactList.vue'])
+    expect(imports).toEqual(['vue-router', './ArtifactList.vue'])
   })
 
   it('壳不数账：不数条数、不判分页到底、一个动态值都不画上屏', () => {
@@ -280,4 +280,3 @@ describe('R315 交付卫生 · 换行符', () => {
     }
   })
 })
-

@@ -37,6 +37,7 @@ export default { name: 'InsightPanel' }
 import { computed, nextTick, onMounted, ref, watch } from 'vue'
 import { RouterLink, useRoute, useRouter } from 'vue-router'
 import { http } from '../lib/http'
+import { projectGraphLocation } from '../lib/project-graph'
 import { useChatArtifactDownload } from '../composables/useChatArtifactDownload'
 import { loading as analysisLoading, hitl } from '../lib/sessions'
 import {
@@ -126,6 +127,11 @@ const alertStatusFilters = [
 ]
 
 const rules = ref([])
+const rulesHeading = ref(null)
+const targetedRuleId = computed(() => typeof route?.query?.rule === 'string' ? route.query.rule : '')
+const visibleRules = computed(() => targetedRuleId.value
+  ? rules.value.filter(rule => String(rule.id) === targetedRuleId.value)
+  : rules.value)
 const rulesLoading = ref(true)
 const rulesFailure = ref(null)
 
@@ -668,6 +674,9 @@ onMounted(() => {
   loadRuleDataFiles()
   focusAlertHeading()
 })
+watch(targetedRuleId, id => {
+  if (id) nextTick(() => rulesHeading.value?.focus())
+}, { immediate: true })
 watch(() => route?.query, (query, previous) => {
   if (route?.name !== 'insights') return
   const changedFilters = query?.assignee !== previous?.assignee || query?.unresolved !== previous?.unresolved
@@ -757,6 +766,7 @@ watch(() => route?.query, (query, previous) => {
                 <p v-if="item.closeNote" class="alert-close-note" data-testid="alert-close-note"><strong>关闭说明</strong> {{ item.closeNote }}</p>
                 <p v-if="item.recoveredAt" data-testid="alert-recovered">{{ item.recoveredAt }} 恢复正常。</p>
               </div>
+              <RouterLink v-if="item.id" class="graph-entry-link" :to="projectGraphLocation('alert', item.id, '', 'upstream')">追溯告警依据</RouterLink>
               <details v-if="item.evidence || item.analysis" data-testid="alert-evidence">
                 <summary>计算依据与历次观察</summary>
                 <p v-if="item.analysis" class="record-analysis">{{ item.analysis }}</p>
@@ -939,7 +949,8 @@ watch(() => route?.query, (query, previous) => {
 
         <section class="panel-card" data-testid="rules-card" :data-face="rulesFace">
           <div class="section-head">
-            <h4>告警规则</h4>
+            <h4 ref="rulesHeading" tabindex="-1">{{ targetedRuleId ? '告警规则详情' : '告警规则' }}</h4>
+            <RouterLink v-if="targetedRuleId" :to="{ name: 'insights' }" class="ui-button ui-button--ghost ui-button--sm">返回全部规则</RouterLink>
             <UiButton
               size="sm"
               variant="ghost"
@@ -963,19 +974,20 @@ watch(() => route?.query, (query, previous) => {
             @retry="loadRules"
           />
           <UiEmptyState
-            v-else-if="rulesFace === 'empty'"
-            :title="RULES_EMPTY_TITLE"
-            :description="RULES_EMPTY_DESCRIPTION"
+            v-else-if="!visibleRules.length"
+            :title="targetedRuleId ? '这条告警规则不可用' : RULES_EMPTY_TITLE"
+            :description="targetedRuleId ? '' : RULES_EMPTY_DESCRIPTION"
             dense
           />
           <div v-else class="record-list" data-testid="rule-rows">
-            <article v-for="item in rules" :key="item.id" class="rule-item">
+            <article v-for="item in visibleRules" :key="item.id" class="rule-item">
               <div class="record-body">
                 <strong>{{ item.name }}</strong>
                 <p class="rule-rule">{{ item.metricText }} {{ item.opLabel }} {{ item.thresholdText }}</p>
                 <p class="rule-version" data-testid="rule-version-policy">{{ item.versionPolicyText }}</p>
                 <p v-if="item.options.metric_reference" class="rule-version">指标口径版本 {{ item.options.metric_reference.definition_version }}</p>
                 <p v-if="item.options.compare_previous" class="rule-version">已开启上期比较</p>
+                <RouterLink v-if="item.id" class="graph-entry-link" :to="projectGraphLocation('rule', item.id, '', 'upstream')">追溯规则依据</RouterLink>
               </div>
               <div class="record-meta">
                 <span v-if="!item.enabled" class="chip">已停用</span>
@@ -1126,6 +1138,7 @@ watch(() => route?.query, (query, previous) => {
 </template>
 
 <style scoped>
+.graph-entry-link { display: inline-block; margin: 4px 0; color: inherit; font-weight: 650; text-decoration: underline; }
 .head-stats {
   display: grid;
   grid-template-columns: repeat(2, minmax(90px, 1fr));
