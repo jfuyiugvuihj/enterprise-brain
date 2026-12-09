@@ -541,6 +541,15 @@ const relatedMessage = computed(() => relatedDocs.state.value.message)
 const relatedDenied = computed(() => relatedDocs.state.value.denied)
 const relatedBusy = computed(() => relatedFace.value === 'loading')
 const graphOpen = ref(false)
+const extraction = ref(null)
+const extractionLabels = {
+  queued: '正在排队提取关系',
+  running: '正在提取资料关系',
+  complete: '关系提取已完成',
+  failed: '本次资料关系提取失败',
+  missing: '这份资料没有关系提取记录',
+  unavailable: '关系提取状态暂时不可用',
+}
 
 // R343 · 目录名单：「对端确实是一篇文档」的唯一凭据。界面不按名字形状猜它是文档还是人名，
 // 只把对端整名与这份服务端裁过的名单用 R314 那枚尺子逐字比（判据①⑥）。
@@ -646,6 +655,24 @@ function readRelatedDocs() {
   relatedDocs.load(filename.value)
 }
 
+watch([graphOpen, filename, () => navCitation.value?.version ?? (navActive.value ? null : props.documentVersion)], async ([active, name, version], _, onCleanup) => {
+  extraction.value = null
+  if (!active || !name) return
+  const controller = new AbortController()
+  onCleanup(() => controller.abort())
+  try {
+    const { data } = await api.request({
+      method: 'get',
+      url: '/knowledge-graph/document-extraction',
+      params: { document: name, version: version || undefined },
+      signal: controller.signal,
+    })
+    if (!controller.signal.aborted && extractionLabels[data?.status]) extraction.value = data
+  } catch {
+    if (!controller.signal.aborted) extraction.value = { status: 'unavailable' }
+  }
+})
+
 // 弹窗开一次读一次：这一格不缓存上一轮的结论，也不在一篇文档的名字下面摆另一篇的关系。
 // 关掉即清空（重开先回到「未加载」），换文档时 store 里的 token 会把迟到的回包丢掉。
 // 两枚源分开写：watch 一个每次新建的数组等于每次都算「变了」，预览的 loading/text 一变就重发一发。
@@ -725,6 +752,15 @@ onMounted(() => {
 
           <slot v-if="!graphOpen && !navActive && !loading && !error" name="quality" />
           <section v-if="graphOpen" class="preview-graph" aria-label="资料关系图">
+            <div class="preview-graph-actions">
+              <RouterLink
+                :to="{ name: 'project-graph', query: { kind: 'document', id: filename, version: navCitation?.version ?? (!navActive && documentVersion || undefined) } }"
+              >在全局关系中探索</RouterLink>
+              <span v-if="extraction" role="status">
+                {{ extractionLabels[extraction.status] }}
+                <template v-if="extraction.status === 'complete' && extraction.candidate_count"> · 提取 {{ extraction.candidate_count }} 条候选</template>
+              </span>
+            </div>
             <UiLoadingState v-if="loading || relatedFace === 'loading' || relatedFace === 'idle'" label="正在加载资料关系..." dense />
             <UiErrorState
               v-else-if="relatedFace === 'failed'"
@@ -1001,6 +1037,21 @@ onMounted(() => {
   overflow: auto;
   padding: 12px;
   background: var(--surface-1);
+}
+
+.preview-graph-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 10px;
+  color: var(--text-2);
+  font-size: 12px;
+}
+
+.preview-graph-actions a {
+  color: var(--accent-hover);
 }
 
 .graph-source-location {

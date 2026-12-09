@@ -69,10 +69,16 @@ function clearReview() {
   definitionNotice.value = ''
 }
 
+function candidateLocation(data) {
+  const labels = { page: '页', line: '行', paragraph: '段' }
+  const [unit, value] = Object.entries(data.source_locator || {})[0] || []
+  return labels[unit] && value ? '第 ' + value + ' ' + labels[unit] : ''
+}
+
 function showReview(data) {
   review.value = data
-  reviewDocument.value = data.verified_document
-  reviewSection.value = data.verified_section
+  reviewDocument.value = data.source_document_version ? data.source_entity : data.verified_document
+  reviewSection.value = data.source_document_version ? candidateLocation(data) : data.verified_section
   reviewNote.value = data.verification_note
 }
 
@@ -274,15 +280,20 @@ onMounted(loadRelations)
         <div v-if="review" class="review-record">
           <p>{{ review.source_entity }} · {{ review.relation }} · {{ review.target }}</p>
           <p>来源 {{ review.source }}</p>
+          <blockquote v-if="review.source_quote">{{ review.source_quote }}</blockquote>
+          <RouterLink
+            v-if="review.source_document_version && !review.verified_document_version"
+            :to="{ name: 'docs', query: { document: review.source_entity, version: String(review.source_document_version), page: review.source_locator?.page, section: candidateLocation(review) } }"
+          >查看候选关系原文</RouterLink>
           <p role="status">{{ relationStatuses[review.status] || reviewStatuses[review.verification_state] }}</p>
           <RouterLink
             v-if="review.verified_document_version"
-            :to="{ name: 'docs', query: { document: review.verified_document, version: String(review.verified_document_version) } }"
+            :to="{ name: 'docs', query: { document: review.verified_document, version: String(review.verified_document_version), page: review.source_locator?.page, section: review.verified_section } }"
           >查看核实原文 · 版本 {{ review.verified_document_version }} · {{ review.verified_section }}</RouterLink>
           <p v-if="definitionNotice" role="status">{{ definitionNotice }}</p>
           <div v-if="!review.promoted_definition_id" class="form-grid">
-            <label><span>核实文档</span><input v-model="reviewDocument" :disabled="reviewBusy" /></label>
-            <label><span>文档章节或页码</span><input v-model="reviewSection" :disabled="reviewBusy" /></label>
+            <label><span>核实文档</span><input v-model="reviewDocument" :disabled="reviewBusy" :readonly="Boolean(review.source_document_version)" /></label>
+            <label><span>文档章节或页码</span><input v-model="reviewSection" :disabled="reviewBusy" :readonly="Boolean(review.source_document_version)" /></label>
             <label><span>复核备注</span><textarea v-model="reviewNote" :disabled="reviewBusy" /></label>
           </div>
           <div class="actions">
@@ -290,7 +301,7 @@ onMounted(loadRelations)
             <UiButton v-if="!review.promoted_definition_id" variant="secondary" label="驳回" :disabled="reviewBusy" @click="saveReview('rejected')" />
           </div>
           <form
-            v-if="review.verification_state === 'verified' && review.verified_document_version && !review.promoted_definition_id"
+            v-if="!review.source_document_version && review.verification_state === 'verified' && review.verified_document_version && !review.promoted_definition_id"
             class="form-grid"
             data-testid="graph-publish-definition"
             @submit.prevent="changeDefinition()"

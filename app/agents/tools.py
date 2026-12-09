@@ -1699,6 +1699,12 @@ def search_docs(query: str, config: RunnableConfig) -> str:
                 # R112：这条腿的结果直接拼进 prompt，所以最终 top-k 先按 room 裁一刀。
                 retrieval_kwargs["context_pack"] = True
             docs, rewrites = pipeline.search_for_principal(query, principal, **retrieval_kwargs)
+            if not selected_names:
+                from app.knowledge_graph.project_retrieval import supplement_for_principal
+                try:
+                    docs = supplement_for_principal(pipeline, principal, query, original_question, docs)
+                except Exception as graph_error:
+                    logger.warning("[Tool] scoped graph supplement unavailable: %s", type(graph_error).__name__)
         except Exception as exc:
             # 上游异常能塞任意 code：先过枚举，落到枚举内才开始说话（R65 判据②）。
             code = _public_error_code(getattr(exc, "code", ""), "retrieval_unavailable")
