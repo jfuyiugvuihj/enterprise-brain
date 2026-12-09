@@ -85,6 +85,12 @@ def test_versioned_provenance_rechecks_retained_inputs_and_ignores_unrelated_rep
     assert ("rule", "1", "", "2") in pairs
     assert ("dataset", first.dataset_id, first.version_id, "2") in pairs
 
+    # Some older or imported records retain output rows without a named result.
+    # The saved parameter binding remains the exact source for this calculation.
+    run["result"]["metric_result"] = [{"value": 10}]
+    _, edges = collect_provenance(None, owner)
+    assert any(edge.source.id == first_metric.definition_id and edge.target.id == report.artifact_id for edge in edges)
+
     revised_policy = tmp_path / "policy-v2.md"
     revised_policy.write_text("Restricted policy update.", encoding="utf-8")
     catalog.record_local_document_version(policy.name, 1, "hr", str(revised_policy), 2,

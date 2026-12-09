@@ -127,7 +127,9 @@ def collect_provenance(request, principal: Principal) -> tuple[list[Node], list[
             ]
             for version_id in versions:
                 connect(dataset(version_id), node, "reads_dataset", "读取数据", "计算记录保存的实际数据版本")
-            metric_result = row["result"].get("metric_result") or {}
+            metric_result = row["result"].get("metric_result")
+            if not isinstance(metric_result, Mapping):
+                metric_result = {}
             if parameters.get("operation") == "alert_threshold":
                 binding = row["result"].get("metric_definition")
             else:
