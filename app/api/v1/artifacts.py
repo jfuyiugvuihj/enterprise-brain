@@ -324,6 +324,7 @@ async def list_artifacts(
     search: str = Query("", max_length=120),
     period_from: date | None = None,
     period_to: date | None = None,
+    artifact_id: str | None = None,
 ):
     """Page through the artifacts this caller may open, newest first (R2).
 
@@ -346,6 +347,8 @@ async def list_artifacts(
     end_day = period_to.isoformat() if period_to else None
     visible = []
     for record in artifact_storage.artifact_registry.list_active(artifact_type=artifact_type):
+        if artifact_id and record.artifact_id != artifact_id:
+            continue
         if needle and needle not in record.filename.casefold():
             continue
         allowed = authorization_decision(

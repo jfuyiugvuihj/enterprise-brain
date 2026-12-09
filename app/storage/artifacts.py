@@ -547,9 +547,10 @@ class ArtifactRegistry:
                 scope[key] = metadata[key]
             elif key in raw:
                 scope[key] = raw[key]
-        calculation_ids = metadata.get("calculation_run_ids")
-        if isinstance(calculation_ids, list) and all(isinstance(item, str) and item for item in calculation_ids):
-            scope["calculation_run_ids"] = calculation_ids
+        for key in ("calculation_run_ids", "source_version_ids"):
+            identifiers = metadata.get(key)
+            if isinstance(identifiers, list) and all(isinstance(item, str) and item for item in identifiers):
+                scope[key] = identifiers
         for key in ("source_documents", "source_artifact_ids"):
             if key in metadata:
                 scope[key] = metadata[key]
@@ -657,6 +658,7 @@ class ArtifactRegistry:
         source_artifact_ids: list[str] | None = None,
         source_alert_id: int | None = None,
         report_part_key: str = '',
+        source_version_ids: list[str] | None = None,
     ) -> ArtifactRecord:
         """Store the bytes' row, and - when the caller knows them - the turn that made them.
 
@@ -710,6 +712,8 @@ class ArtifactRegistry:
             record.metadata['source_alert_id'] = int(source_alert_id)
         if report_part_key:
             record.metadata['report_part_key'] = str(report_part_key)
+        if source_version_ids is not None:
+            record.metadata["source_version_ids"] = list(dict.fromkeys(source_version_ids))
         with self._lock:
             return self._write(record)
 
@@ -823,10 +827,11 @@ def artifact_sources_allowed(record: ArtifactRecord, principal: Principal, *, _v
         if not artifact_sources_allowed(source_artifact, principal, _visited=visited):
             return False
 
-    if record.source_version_id:
-        if not is_administrator(principal) and rejected_older_output(record.source_version_id, record.created_at):
+    version_ids = dict.fromkeys([record.source_version_id, *record.metadata.get("source_version_ids", [])])
+    for version_id in filter(None, version_ids):
+        if not is_administrator(principal) and rejected_older_output(version_id, record.created_at):
             return False
-        source = dataset_registry.scope_for_version(record.source_version_id)
+        source = dataset_registry.scope_for_version(version_id)
         if not authorization_decision(principal, source, action=ACTION_VIEW, require_resource_scope=True).allowed:
             return False
     for run_id in record.metadata.get("calculation_run_ids", []):
@@ -880,6 +885,7 @@ def register_artifact(
     source_artifact_ids: list[str] | None = None,
     source_alert_id: int | None = None,
     report_part_key: str = '',
+    source_version_ids: list[str] | None = None,
 ) -> ArtifactRecord:
     return artifact_registry.register(
         storage_path,
@@ -896,4 +902,5 @@ def register_artifact(
         source_artifact_ids=source_artifact_ids,
         source_alert_id=source_alert_id,
         report_part_key=report_part_key,
+        source_version_ids=source_version_ids,
     )

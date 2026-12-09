@@ -27,6 +27,13 @@ def _base_session(value: Any) -> str:
     return str(value or "").split(":", 1)[0]
 
 
+def artifact_matches_run(artifact, record: dict) -> bool:
+    session_id = _base_session(record["parameters"].get("session_id"))
+    return bool(artifact.owner_id == record["owner_id"] and record["request_id"]
+                and artifact.request_id == record["request_id"] and session_id
+                and _base_session(artifact.session_id) == session_id)
+
+
 def _record(row: Any) -> dict[str, Any] | None:
     if row is None:
         return None
@@ -168,15 +175,12 @@ class CalculationStorage:
         from app.storage.artifacts import artifact_sources_allowed
         candidates = (artifact_registry.list_active(owner_id=record["owner_id"])
                       if candidates is None else candidates)
-        session_id = _base_session(record["parameters"].get("session_id"))
         artifacts = []
         for artifact in candidates:
             ids = artifact.metadata.get("calculation_run_ids", [])
             if not isinstance(ids, list) or record["calculation_run_id"] not in ids:
                 continue
-            if (artifact.owner_id != record["owner_id"] or not record["request_id"]
-                    or artifact.request_id != record["request_id"] or not session_id
-                    or _base_session(artifact.session_id) != session_id):
+            if not artifact_matches_run(artifact, record):
                 continue
             if authorization_decision(principal, artifact.resource_scope, action=ACTION_VIEW,
                                       require_resource_scope=True).allowed and artifact_sources_allowed(artifact, principal):
@@ -186,6 +190,19 @@ class CalculationStorage:
 
     def list_for(self, principal: Principal, *, request_id: str | None = None,
                  trace_id: str | None = None, limit: int = 50) -> list[dict]:
+        from itertools import islice
+
+        limit = max(1, min(int(limit), 100))
+        candidates = artifact_registry.list_active()
+        return [
+            self.with_artifacts(row, principal, candidates=candidates)
+            for row in islice(self.iter_for(principal, request_id=request_id, trace_id=trace_id), limit)
+        ]
+
+    def iter_for(self, principal: Principal, *, request_id: str | None = None,
+                 trace_id: str | None = None, provenance_ids: set[str] | None = None,
+                 provenance_dataset_version: str = ""):
+        """Read visible calculations, optionally scoped to the graph's known inputs and outputs."""
         where, params = [], []
         if not is_administrator(principal):
             where.append("owner_id=%s")
@@ -196,11 +213,19 @@ class CalculationStorage:
         if trace_id:
             where.append("parameters->>'trace_id'=%s")
             params.append(trace_id)
+        if provenance_ids is not None:
+            linked = ["metric_definition_id IS NOT NULL"]
+            if provenance_ids:
+                linked.append("calculation_run_id=ANY(%s::text[])")
+                params.append(sorted(provenance_ids))
+            if provenance_dataset_version:
+                linked.extend(("dataset_version_id=%s",
+                               "(parameters->>'operation'='gross_margin' AND parameters->'source_version_ids' ? %s)"))
+                params.extend((provenance_dataset_version, provenance_dataset_version))
+            where.extend(("status='completed'", "(" + " OR ".join(linked) + ")"))
         condition = " WHERE " + " AND ".join(where) if where else ""
-        limit = max(1, min(int(limit), 100))
-        visible, offset = [], 0
-        candidates = artifact_registry.list_active()
-        while len(visible) < limit:
+        offset = 0
+        while True:
             rows = self._query(
                 f"SELECT {_SELECT} FROM calculation_runs{condition} "
                 "ORDER BY created_at DESC,calculation_run_id DESC LIMIT 100 OFFSET %s",
@@ -208,13 +233,10 @@ class CalculationStorage:
             )
             for row in rows:
                 if self.can_view(row, principal):
-                    visible.append(self.with_artifacts(row, principal, candidates=candidates))
-                    if len(visible) == limit:
-                        break
+                    yield row
             if len(rows) < 100:
                 break
             offset += 100
-        return visible
 
     def ids_for_turn(self, owner_id: str, session_id: str | None, request_id: str | None) -> list[str]:
         return [row["calculation_run_id"] for row in self._completed_for_turn(owner_id, session_id, request_id)]

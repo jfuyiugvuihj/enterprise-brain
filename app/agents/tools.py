@@ -339,10 +339,16 @@ def _register_artifact(path: str, artifact_type: str, config):
                         or ((config or {}).get('configurable') or {}).get('data_context') or {})
                 from app.storage.datasets import dataset_registry
                 source = _calculation_dataset(config, task["filename"]) if task.get('filename') else None
-                calculation_ids = calculation_storage.ids_for_turn(
-                    owner_id=principal.user_id, session_id=turn_session, request_id=turn_request
-                )
-                if report_part:
+                report_inputs = ((config or {}).get("configurable") or {}).get("report_inputs")
+                if report_inputs is not None:
+                    calculation_ids = report_inputs["calculation_run_ids"]
+                    source_version_id = next(iter(report_inputs["source_version_ids"]), None)
+                else:
+                    calculation_ids = calculation_storage.ids_for_turn(
+                        owner_id=principal.user_id, session_id=turn_session, request_id=turn_request
+                    )
+                    source_version_id = task.get("version_id") if source else None
+                if report_part and report_inputs is None:
                     question = ((config or {}).get('configurable') or {}).get('data_question')
                     calculation_ids = [row['calculation_run_id'] for row in calculation_storage.list_for(principal, request_id=turn_request)
                         if row['calculation_run_id'] in calculation_ids and row['parameters'].get('query') == question]
@@ -363,8 +369,10 @@ def _register_artifact(path: str, artifact_type: str, config):
                     source_artifact_ids=parents,
                     source_alert_id=(((config or {}).get('configurable') or {}).get('data_context') or {}).get('alert_id'),
                     **({'report_part_key': report_part} if report_part else {}),
+                    source_version_ids=report_inputs["source_version_ids"] if report_inputs is not None else None,
                     source_documents=task.get('policy_sources') or ((config or {}).get('configurable') or {}).get('report_source_documents') or [],
-                    **({"source_version_id": task.get("version_id"), "classification": source.classification} if source else {}),
+                    source_version_id=source_version_id,
+                    **({"classification": source.classification} if source else {}),
                 )
                 from app.common.audit import record_audit
                 record_audit(principal, ACTION_EXPORT if artifact_type == "report" else ACTION_ANALYZE,
@@ -532,7 +540,8 @@ def _authorized_dataset_files(
     return permitted, None
 
 
-def _record_dataset_evidence(config, filename: str, df, *, query_input: bool = False) -> None:
+def _record_dataset_evidence(config, filename: str, df, *, query_input: bool = False,
+                             calculation_run_id: str | None = None) -> None:
     """Attach the real dataset identity behind an analysis result."""
     from app.storage import datasets as dataset_storage
 
@@ -541,10 +550,11 @@ def _record_dataset_evidence(config, filename: str, df, *, query_input: bool = F
     if bag is None:
         return
     question = str(((config or {}).get("configurable") or {}).get("data_question") or "")
-    bag.setdefault("report_facts", []).append(_report_data_facts(
-        filename, df, question, version_id=getattr(record, "version_id", ""),
-        sha256=getattr(record, "content_sha256", ""), query_input=query_input,
-    ))
+    fact = _report_data_facts(filename, df, question, version_id=getattr(record, "version_id", ""),
+                              sha256=getattr(record, "content_sha256", ""), query_input=query_input)
+    if calculation_run_id:
+        fact["calculation_run_id"] = calculation_run_id
+    bag.setdefault("report_facts", []).append(fact)
     record_dataset(
         bag,
         filename=filename,
@@ -1944,8 +1954,7 @@ def _analyze_data(query: str, config: RunnableConfig) -> str:
     parts = []
     scope_codes: list[str] = []
     produced = 0
-    #: (文件名, 该文件过滤后的帧, 它进 prompt 的第一段下标)：装箱证明送出去了才记证据袋
-    pending_datasets: "list[tuple[str, object, int]]" = []
+    pending_datasets: list[tuple[str, object, int, str | None]] = []
     for fname, file_path in files:
         calculation_id = None
         try:
@@ -1988,7 +1997,7 @@ def _analyze_data(query: str, config: RunnableConfig) -> str:
                 _fail_calculation(calculation_id, "validation_error")
                 return _denial_text(config, tool="analyze_data", code="validation_error",
                                     head=f"筛选条件无法执行：{exc}")
-            pending_datasets.append((fname, df, len(parts)))
+            pending_datasets.append((fname, df, len(parts), calculation_id))
             if df.attrs.get("filter_note"):
                 parts.append(f"📁 {fname}: {df.attrs['filter_note']}")
             if df.empty and not df.attrs.get('metric_result'):
@@ -2114,9 +2123,9 @@ def _analyze_data(query: str, config: RunnableConfig) -> str:
     # 那一段，前缀长度当场认错文件，所以改按 ``source_indexes`` 判"它的第一段真被送出去了"。
     # 前缀填装那一支里两种读法逐字等价（名次就是下标）。
     _kept_indexes = set(fitted.source_indexes)
-    for _ds_fname, _ds_df, _ds_index in pending_datasets:
+    for _ds_fname, _ds_df, _ds_index, run_id in pending_datasets:
         if _ds_index in _kept_indexes:
-            _record_dataset_evidence(config, _ds_fname, _ds_df)
+            _record_dataset_evidence(config, _ds_fname, _ds_df, calculation_run_id=run_id)
         else:
             logger.info(
                 "[PromptPack] leg=data dataset=%s recorded=false（装箱未送出，证据袋不记）", _ds_fname
@@ -3653,6 +3662,22 @@ def _policy_review_sections(review: str, filename: str) -> list[dict]:
     return sections
 
 
+def _verified_report_inputs(bag, principal):
+    from app.storage.calculations import calculation_storage
+
+    replayed = bag.get("verified_queries", [])
+    replayed_questions = {row["parameters"].get("query", "").strip() for row in replayed}
+    run_ids = [row["calculation_run_id"] for row in replayed]
+    run_ids.extend(fact["calculation_run_id"] for fact in bag.get("report_facts", [])
+                   if fact.get("calculation_run_id") and fact.get("question", "").strip() not in replayed_questions)
+    rows = [calculation_storage.get(run_id) for run_id in dict.fromkeys(run_ids)]
+    rows = [row for row in rows if row and row["status"] == "completed" and calculation_storage.can_view(row, principal)]
+    return {
+        "calculation_run_ids": [row["calculation_run_id"] for row in rows],
+        "source_version_ids": list(dict.fromkeys(row["dataset_version_id"] for row in rows)),
+    }
+
+
 def _export_report(report_title: str, sections_json: str,
                     config: RunnableConfig, include_charts: str = "") -> str:
     from app.storage.artifacts import ArtifactOwnerScopeMissing, owner_can_register_artifact
@@ -3852,6 +3877,9 @@ def _export_report(report_title: str, sections_json: str,
             charts = []
         asked = [item.strip() for item in re.split(r"[,;，；\n]", str(include_charts or "")) if item.strip()]
         logger.info("[R726ExportCharts] leg=export round_charts=%d asked=%d", len(charts), len(asked))
+        if filename:
+            config = {**config, "configurable": {**config["configurable"],
+                      "report_inputs": _verified_report_inputs(verified_bag, principal)}}
         path = generate_pdf_report(title=report_title, sections=sections, chart_paths=charts)
 
         try:

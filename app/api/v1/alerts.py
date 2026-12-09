@@ -1020,6 +1020,36 @@ def _rule_visible(rule, principal):
     return True
 
 
+def graph_rule_records(principal):
+    """Rule registry rows authorized by the same resource and row gates as the rules API."""
+    if not authorization_decision(principal, None, action=ACTION_MANAGE_ALERTS).allowed:
+        return []
+    _require_ready_store("list_rules")
+    if _database_available():
+        with _migrations_first_at_http_exit("list_rules"):
+            with _conn() as conn:
+                rows = conn.execute("SELECT * FROM alert_rules ORDER BY id").fetchall()
+    else:
+        rows = _MEM_RULES
+    return [dict(row) for row in rows if _rule_visible(row, principal)]
+
+
+def graph_alert_records(principal):
+    """Read the complete scoped ledger so graph pagination can happen after authorization."""
+    if not authorization_decision(principal, None, action=ACTION_MANAGE_ALERTS).allowed:
+        return []
+    _require_ready_store("list_alerts")
+    if _database_available():
+        predicate, params = alert_row_scope_sql(principal)
+        sql = " ".join(part for part in ("SELECT * FROM alerts", predicate, "ORDER BY id DESC") if part)
+        with _migrations_first_at_http_exit("list_alerts"):
+            with _conn() as conn:
+                rows = conn.execute(sql, params).fetchall()
+    else:
+        rows = _MEM_ALERTS
+    return [dict(row) for row in rows if alert_row_visible(principal, row)]
+
+
 def _with_linked_artifacts(rows, principal):
     from app.insights.alert_evidence import visible_observations
     from app.storage.artifacts import artifact_registry, artifact_sources_allowed
@@ -1251,6 +1281,8 @@ def evaluate_all(principal=None, scan_summary: dict | None = None, rule_ids: lis
                         run = calculation_storage.start_run(effective_actor.user_id, dataset.version_id, None,
                             {'filename': dataset_name, 'operation': 'alert_threshold', 'query': evidence['query'],
                              'rule_id': rule['id'], 'role': effective_actor.role, 'department': effective_actor.department,
+                             **({'department_mapping_revision': evidence['department_mapping_revision']}
+                                if 'department_mapping_revision' in evidence else {}),
                              'clearance': effective_actor.clearance, 'authorization_department_ids': sorted(effective_actor.department_ids),
                              'scope': {'department_ids': owner_department_scope(effective_actor), 'classification': dataset.classification}},
                             formula=f"{formula} {rule['op']} {rule['threshold']}",
