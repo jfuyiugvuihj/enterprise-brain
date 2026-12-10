@@ -7,6 +7,24 @@ export function stateLabel(status) {
   return Object.hasOwn(labels, status) ? labels[status] : '状态待核对'
 }
 
+const steps = { department: '部门一审', finance: '财务复核', central: '公司统一审批' }
+const yuan = new Intl.NumberFormat('zh-CN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })
+const timestamp = new Intl.DateTimeFormat('zh-CN', { dateStyle: 'medium', timeStyle: 'short', hour12: false })
+
+export function expenseStepLabel(step) {
+  return step ? Object.hasOwn(steps, step.scope) ? steps[step.scope] : `第 ${step.sequence} 级` : ''
+}
+
+export function expenseAmount(amount) {
+  return amount != null && String(amount).trim() && Number.isFinite(Number(amount)) ? yuan.format(Number(amount)) : '—'
+}
+
+export function expenseTime(value) {
+  if (!value) return ''
+  const date = new Date(value)
+  return Number.isNaN(date.getTime()) ? '' : timestamp.format(date)
+}
+
 export function decimalAmount(value, { allowZero = false } = {}) {
   const amount = String(value).trim()
   if (!/^\d{1,12}(?:\.\d{1,2})?$/.test(amount) || (!allowZero && !/[1-9]/.test(amount))) return ''

@@ -8,7 +8,7 @@ const canReview = shallowRef(false)
 const active = shallowRef('confirmation')
 const tabs = [
   { id: 'confirmation', label: '待确认操作' },
-  { id: 'expense-review', label: '待我审批' },
+  { id: 'expense-review', label: '费用审批' },
 ]
 
 onMounted(async () => {
@@ -24,7 +24,7 @@ onMounted(async () => {
 <template>
   <UiTabs v-if="canReview" v-model="active" :items="tabs" aria-label="待办类型">
     <template #label-expense-review>
-      <span data-testid="expense-review-tab">待我审批</span>
+      <span data-testid="expense-review-tab">费用审批</span>
     </template>
     <template #panel-confirmation><slot /></template>
     <template #panel-expense-review="{ active: reviewActive }">
