@@ -15,6 +15,7 @@ class Node:
     version: str
     label: str
     href: str | None = None
+    owner: str = ""
 
     @property
     def key(self) -> str:
@@ -24,6 +25,7 @@ class Node:
         return {
             "key": self.key, "kind": self.kind, "id": str(self.id),
             "version": str(self.version or ""), "label": self.label, "href": self.href,
+            **({"owner": self.owner} if self.owner else {}),
         }
 
 

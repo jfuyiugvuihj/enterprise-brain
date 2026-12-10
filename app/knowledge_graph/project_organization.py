@@ -54,7 +54,7 @@ def collect_organization(principal) -> tuple[list[Node], list[Edge]]:
         rows = workflow.list_requests(principal, offset=offset)
         for row in rows[:100]:
             expense = Node("expense", str(row["id"]), "", f"{row['expense_type']} · {row['expense_date']}",
-                           "/expense-approval")
+                           "/expense-approval", owner=row.get("current_approver") or "")
             nodes.append(expense)
             department = departments.get(row["department"])
             if department:

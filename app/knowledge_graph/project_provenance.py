@@ -146,9 +146,10 @@ def collect_provenance(request, principal: Principal) -> tuple[list[Node], list[
     rules, alert_nodes = {}, {}
     for row in alerts.graph_rule_records(principal):
         rule_id = str(row["id"])
-        node = add(Node("rule", rule_id, "", row["name"], _detail("/insights", rule=rule_id)))
-        rules[rule_id] = node
         options = row.get("options") or {}
+        node = add(Node("rule", rule_id, "", row["name"], _detail("/insights", rule=rule_id),
+                        owner=options.get("owner_username") or ""))
+        rules[rule_id] = node
         connect(metric(options.get("metric_reference")), node, "uses_metric", "使用口径", "规则配置登记的指标口径版本")
         if options.get("version_policy") == "fixed" and options.get("version_id"):
             version = datasets.dataset_registry.version_row(options["version_id"])
@@ -159,7 +160,8 @@ def collect_provenance(request, principal: Principal) -> tuple[list[Node], list[
         alert_id = str(row["id"])
         rule = rules.get(str(row.get("rule_id") or ""))
         label = f"{rule.label} · 告警 {alert_id}" if rule else f"告警 {alert_id}"
-        node = add(Node("alert", alert_id, "", label, _detail("/insights", alert=alert_id)))
+        node = add(Node("alert", alert_id, "", label, _detail("/insights", alert=alert_id),
+                        owner=row.get("assignee") or ""))
         alert_nodes[alert_id] = node
         connect(rule, node, "triggers_alert", "触发告警", "告警台账记录的触发规则")
         for observed in observations[row["id"]]:
@@ -177,7 +179,8 @@ def collect_provenance(request, principal: Principal) -> tuple[list[Node], list[
 
     for record in reports:
         node = add(Node("report", record.artifact_id, "", record.filename,
-                        _detail("/artifacts", artifact=record.artifact_id)))
+                        _detail("/artifacts", artifact=record.artifact_id),
+                        owner=principal.username if record.owner_id == principal.user_id else ""))
         metadata = record.metadata
         for version_id in dict.fromkeys([record.source_version_id, *metadata.get("source_version_ids", [])]):
             connect(dataset(version_id), node, "reads_dataset", "读取数据", "报告生成记录保存的数据版本")

@@ -7,8 +7,8 @@ function node(kind, id, version, label, href = null) {
 
 const metric = node('metric', 'expense-rate', 'v3', '费用超标率', '/data?filename=expense.csv')
 const policy = node('document', 'expense-policy.pdf', '2', '费用管理制度.pdf', '/docs?document=expense-policy.pdf&version=2')
-const rule = node('rule', 'rule-4', '', '月度超标预警')
-const report = node('report', 'report-9', '', '八月费用报告', '/artifacts?artifact=report-9')
+const rule = { ...node('rule', 'rule-4', '', '月度超标预警'), owner: 'finance-a' }
+const report = { ...node('report', 'report-9', '', '八月费用报告', '/artifacts?artifact=report-9'), owner: 'finance-b' }
 
 function edge(source, target, relation, label, text, href = null) {
   return { key: JSON.stringify([source.key, target.key, relation]), source: source.key, target: target.key, relation, label, evidence: { text, href } }
@@ -90,6 +90,11 @@ test('从工作区查口径影响、沿规则展开并回到起点', async ({ pa
   await page.getByRole('button', { name: '展开 月度超标预警' }).click()
   await expect(page.getByText('八月费用报告', { exact: true })).toBeVisible()
   await expect(page.getByRole('link', { name: '打开原页', exact: true }).last()).toHaveAttribute('href', report.href)
+  const owner = page.getByLabel('清单负责人')
+  await owner.selectOption('finance-b')
+  await expect(page.getByText('八月费用报告', { exact: true })).toBeVisible()
+  await expect(page.getByRole('button', { name: '展开 月度超标预警' })).toHaveCount(0)
+  await owner.selectOption('')
   await page.getByLabel('关系类型').selectOption('uses')
   await expect(page.getByText('八月费用报告', { exact: true })).toHaveCount(0)
   await page.getByRole('button', { name: '回到起点' }).click()

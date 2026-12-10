@@ -1,5 +1,7 @@
 """Source records, rather than labels, drive project graph discovery."""
+from contextlib import nullcontext
 from dataclasses import replace
+from types import SimpleNamespace
 
 from app.agents.contracts import Principal
 from app.api.v1 import alerts
@@ -102,3 +104,19 @@ def test_versioned_provenance_rechecks_retained_inputs_and_ignores_unrelated_rep
     visible, hidden_edges = collect_provenance(None, outsider)
     assert not {node.id for node in visible}.intersection((first.dataset_id, report.artifact_id, first_metric.definition_id))
     assert not any(edge.target.id == report.artifact_id for edge in hidden_edges)
+
+
+def test_database_alert_graph_rechecks_source_version_permissions(monkeypatch):
+    principal = Principal.from_user({"username": "manager", "role": "manager", "department": "finance"})
+    allowed = {"id": 1, "department": "finance"}
+    hidden = {"id": 2, "department": "finance", "evidence": {"version_id": "withdrawn"},
+              "assignee": "private-assignee"}
+
+    def execute(_sql, params):
+        assert params == (["finance"],)
+        return SimpleNamespace(fetchall=lambda: [allowed, hidden])
+
+    monkeypatch.setattr(alerts, "_require_ready_store", lambda _operation: None)
+    monkeypatch.setattr(alerts, "_database_available", lambda: True)
+    monkeypatch.setattr(alerts, "_conn", lambda: nullcontext(SimpleNamespace(execute=execute)))
+    assert alerts.graph_alert_records(principal) == [allowed]
