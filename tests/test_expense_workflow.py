@@ -56,6 +56,40 @@ def test_two_level_expense_is_private_and_only_the_current_reviewer_can_decide(a
         successful = [result for result in pool.map(approve_first, range(2)) if result is not None]
     assert len(successful) == 1 and successful[0]['current_step'] == 2
     assert workflow.list_requests(second)[0]['can_decide']
+    [processed] = workflow.list_requests(first, view='handled')
+    assert processed['id'] == submitted['id'] and processed['status'] == 'pending'
+    assert processed['handled_step'] == 1
+    assert [step['note'] for step in processed['steps']] == ['已核对']
+    assert not processed['can_decide'] and not processed['can_withdraw']
+    assert processed['current_approver'] is None
+    assert workflow.list_requests(second, view='handled') == []
     final = workflow.decide(second, submitted['id'], decision='approve', expected_step=2, note='财务通过')
     assert final['status'] == 'approved' and [step['status'] for step in final['steps']] == ['approved', 'approved']
     assert workflow.list_requests(employee)[0]['status'] == 'approved'
+
+    [processed] = workflow.list_requests(first, view='handled')
+    assert processed['status'] == 'approved'
+    assert len(processed['steps']) == 1
+    assert workflow.list_requests(second, view='handled')[0]['handled_step'] == 2
+    withdrawn, _ = workflow.submit(employee, **{**values, 'idempotency_key': 'workflow-withdrawn'})
+    workflow.decide(employee, withdrawn['id'], decision='withdraw', expected_step=1, note='')
+    declined, _ = workflow.submit(employee, **{**values, 'idempotency_key': 'workflow-declined'})
+    workflow.decide(first, declined['id'], decision='reject', expected_step=1, note='缺少用途说明')
+    assert [row['id'] for row in workflow.list_requests(first, view='handled')] == [declined['id'], submitted['id']]
+    assert workflow.list_requests(first, offset=1, view='handled')[0]['id'] == submitted['id']
+    with pytest.raises(workflow.Forbidden):
+        workflow.list_requests(outsider, view='handled')
+
+    workflow.save_grant(admin, username=first.username, kind='finance', department='', enabled=True)
+    workflow.save_grant(admin, username=first.username, kind='department', department='east', enabled=False)
+    assert workflow.access(first)['can_review']
+    assert workflow.list_requests(first, view='handled') == []
+
+    with alert_pg() as conn:
+        conn.execute('UPDATE users SET department = %s, auth_version = auth_version + 1 WHERE username = %s',
+                     ('west', second.username))
+    with pytest.raises(workflow.Forbidden):
+        workflow.list_requests(second, view='handled')
+    transferred = Principal.from_user(auth.get_user(second.username))
+    assert workflow.access(transferred)['can_review']
+    assert workflow.list_requests(transferred, view='handled') == []

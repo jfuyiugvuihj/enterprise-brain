@@ -125,7 +125,7 @@ def save_department_reviewer(body: DepartmentReviewerInput, request: Request, re
 
 @router.get('/requests')
 def list_requests(request: Request, response: Response, offset: int = Query(default=0, ge=0),
-                  view: Literal['own', 'assigned', 'blocked'] | None = None):
+                  view: Literal['own', 'assigned', 'handled', 'blocked'] | None = None):
     actor = _authorized(request, response, ACTION_VIEW)
     rows = _run(workflow.list_requests, actor=actor, offset=offset, view=view)
     return {'requests': rows[:100], 'next_offset': offset + 100 if len(rows) > 100 else None}

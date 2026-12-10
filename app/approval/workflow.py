@@ -224,13 +224,65 @@ def _view(conn, row, user):
     return _request_view(row, user, department_directory.display_name_for(row['department']), blocked=blocked)
 
 
+def _handled_rows(conn, user, offset):
+    # JSONB containment uses the existing steps index before inspecting the decision itself.
+    identity = {'approver_id': user['id'], 'approver': user['username']}
+    department_grants = sorted(department for kind, department in user['expense_grants']
+                               if kind == 'department' and _has_grant(user, kind, department))
+    finance_department = canonical_department(user['department']) if _has_grant(user, 'finance') else ''
+    return conn.execute('''
+        SELECT r.*, FALSE AS blocked, handled.position AS handled_position
+        FROM expense_workflow_requests AS r
+        CROSS JOIN LATERAL (
+            SELECT item.position, item.step->>'decided_at' AS decided_at
+            FROM jsonb_array_elements(r.steps) WITH ORDINALITY AS item(step, position)
+            CROSS JOIN LATERAL (SELECT COALESCE(item.step->>'scope',
+                CASE item.position WHEN 1 THEN 'department' ELSE 'finance' END) AS kind) AS scope
+            WHERE item.step @> %(identity)s
+                AND item.step->>'status' IN ('approved', 'rejected')
+                AND NULLIF(item.step->>'decided_at', '') IS NOT NULL
+                AND CASE scope.kind
+                    WHEN 'department' THEN r.department = ANY(%(department_grants)s)
+                    WHEN 'finance' THEN item.step->>'approver_department' = NULLIF(%(finance_department)s, '')
+                    WHEN 'central' THEN %(central_grant)s
+                    ELSE FALSE
+                END
+            ORDER BY decided_at DESC, item.position DESC
+            LIMIT 1
+        ) AS handled
+        WHERE r.steps @> %(assignment)s AND r.applicant_id <> %(user_id)s
+        ORDER BY handled.decided_at DESC, r.id
+        LIMIT 101 OFFSET %(offset)s
+    ''', {'identity': Jsonb(identity), 'assignment': Jsonb([identity]), 'user_id': user['id'],
+          'department_grants': department_grants, 'finance_department': finance_department,
+          'central_grant': _has_grant(user, 'central'), 'offset': offset}).fetchall()
+
+
+def _request_views(rows, user):
+    keys = sorted({row['department'] for row in rows})
+    names = {entry['key']: entry['name'] for entry in department_directory.display_names_for(keys)} if keys else {}
+    result = []
+    for row in rows:
+        view = _request_view(row, user, names[row['department']], blocked=row['blocked'])
+        if (position := row.get('handled_position')) is not None:
+            steps = view['steps'][:position]
+            view.update(handled_step=steps[-1]['sequence'], steps=steps, current_approver=None,
+                        can_withdraw=False, can_decide=False)
+        result.append(view)
+    return result
+
+
 def list_requests(actor, offset=0, view=None):
     with job_roles.connection() as conn:
+        if view == 'handled':
+            _lock_grants(conn)
         user = _actor(conn, actor)
         if view == 'blocked' and user['role'] != 'admin':
             raise Forbidden('仅管理员可以查看受阻单据。')
-        if view == 'assigned' and not _can_review(user):
+        if view in {'assigned', 'handled'} and not _can_review(user):
             raise Forbidden('当前账号没有费用审批资格。')
+        if view == 'handled':
+            return _request_views(_handled_rows(conn, user, offset), user)
         own = view is None or view == 'own'
         assigned = view is None or view == 'assigned'
         all_requests = view is None and user['role'] == 'admin'
@@ -266,9 +318,7 @@ def list_requests(actor, offset=0, view=None):
             LIMIT 101 OFFSET %(offset)s
         ''', {'user_id': user['id'], 'aliases': Jsonb(department_aliases()), 'own': own, 'assigned': assigned,
               'blocked': view == 'blocked', 'all_requests': all_requests, 'offset': offset}).fetchall()
-    keys = sorted({row['department'] for row in rows})
-    names = {entry['key']: entry['name'] for entry in department_directory.display_names_for(keys)} if keys else {}
-    return [_request_view(row, user, names[row['department']], blocked=row['blocked']) for row in rows]
+    return _request_views(rows, user)
 
 
 def read_submission(actor, idempotency_key):
