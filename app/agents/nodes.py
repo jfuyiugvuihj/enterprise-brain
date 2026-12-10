@@ -3167,6 +3167,11 @@ def synthesize(state, config=None) -> dict:
                     final = m.content
                     break
 
+        from app.semantics.result_cache import shared_example
+
+        if shared_example(state.get("data_context") or {}):
+            return {"final_answer": final}
+
         # R206（A④ 判据④那枚真退化）：被引证片段里的那句口径原话必须逐字进正文。
         # 它排在记忆沉淀**之前**：值得沉淀的是交回客户的那一份文字，不是补写前的半成品。
         # 整条守卫炸了也不能带走终答——这一腿是 END 前最后一站。

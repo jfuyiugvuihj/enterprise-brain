@@ -23,6 +23,11 @@ const props = defineProps({
 const emit = defineEmits(['preview', 'goto', 'focus', 'report', 'remove-reference', 'clear-references', 'reuse', 'weekly-reuse'])
 const isQueryInput = row => row.parameters?.operation === 'query_data'
   || row.result?.analysis_scope?.kind === 'query_input'
+function calculationLabel(row) {
+  if (row.status !== 'completed') return '未完成'
+  return row.parameters?.result_reused === true ? '已复用结果' : '已计算'
+}
+
 const calculationRows = computed(() => {
   const seen = new Set()
   return props.calculations.filter(row => {
@@ -69,7 +74,7 @@ const calculationRows = computed(() => {
       <p v-else-if="calculationStatus === 'unavailable'" role="status">本轮计算记录暂时无法读取，分析范围尚未核实。请稍后重新打开任务。</p>
       <template v-if="calculationRows.length">
         <details v-for="(row, index) in calculationRows" :key="row.calculation_run_id" :open="calculationRows.length === 1" data-testid="calculation-scope">
-          <summary>{{ calculationRows.length > 1 ? `第 ${index + 1} 项 · ` : '' }}{{ row.parameters?.filename || '计算记录' }} · {{ row.status === 'completed' ? '已计算' : '未完成' }}</summary>
+          <summary>{{ calculationRows.length > 1 ? `第 ${index + 1} 项 · ` : '' }}{{ row.parameters?.filename || '计算记录' }} · {{ calculationLabel(row) }}</summary>
           <p>{{ row.parameters?.query }}</p>
           <p v-if="isQueryInput(row)" class="analysis-context__note">以下是查询前的输入范围。查询可能继续筛选或汇总，输入记录数和字段单位不代表查询结果的行数或单位。</p>
           <dl class="analysis-context__scope">

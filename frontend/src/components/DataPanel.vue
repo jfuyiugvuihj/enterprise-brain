@@ -119,6 +119,7 @@ const applicableMetrics = computed(() => metricDefinitions.value.filter(metric =
   const scopes = Array.isArray(metric.source_scope) ? metric.source_scope : []
   return scopes.includes(dataFile.value) || (previewDatasetId.value && scopes.includes(previewDatasetId.value))
 }))
+const ORDINARY_ANALYSIS = 'ordinary-analysis'
 const selectedMetric = computed(() => applicableMetrics.value.find(metric =>
   metric?.provenance?.definition_id === selectedMetricDefinitionId.value
 ) || null)
@@ -477,11 +478,11 @@ function askQuestion(q) {
     query: q,
     filename: dataFile.value,
     expectedDataVersionId: previewVersionId.value,
-    metricDefinitionId: selectedMetric.value?.provenance?.definition_id || '',
-    metricBindingSha256: selectedMetric.value?.binding_sha256 || '',
-    metricLabel: selectedMetric.value
-      ? `${selectedMetric.value.metric_name} · ${selectedMetric.value.formula || ''} · 版本 ${selectedMetric.value.definition_version || '未标版本'}`
-      : '',
+    ...(selectedMetric.value ? {
+      metricDefinitionId: selectedMetric.value.provenance.definition_id,
+      metricBindingSha256: selectedMetric.value.binding_sha256 || '',
+      metricLabel: `${selectedMetric.value.metric_name} · ${selectedMetric.value.formula || ''} · 版本 ${selectedMetric.value.definition_version || '未标版本'}`,
+    } : selectedMetricDefinitionId.value === ORDINARY_ANALYSIS ? { metricDefinitionId: '' } : {}),
     prepare: true,
   })
 }
@@ -732,9 +733,10 @@ onUnmounted(() => {
         data-testid="data-metric-select"
         :disabled="!previewVersionId || selectingFile || metricDefinitionsLoading || !applicableMetrics.length"
       >
-        <option value="">普通分析（不绑定指标）</option>
+        <option value="">自动匹配已核对口径</option>
+        <option :value="ORDINARY_ANALYSIS">普通分析（不绑定指标）</option>
         <option v-for="metric in applicableMetrics" :key="metric.provenance?.definition_id" :value="metric.provenance?.definition_id">
-          {{ metric.metric_name }} · 版本 {{ metric.definition_version || '未标版本' }}
+          {{ metric.metric_name }} · 版本 {{ metric.definition_version || '未标版本' }}{{ metric.sharing === 'authorized' ? ' · 共享' : '' }}
         </option>
       </select>
       <div v-if="selectedMetric" class="metric-definition" data-testid="selected-metric-definition">

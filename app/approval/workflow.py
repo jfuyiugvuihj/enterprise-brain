@@ -272,7 +272,7 @@ def _request_views(rows, user):
     return result
 
 
-def list_requests(actor, offset=0, view=None):
+def list_requests(actor, offset=0, view=None, *, request_id=None):
     with job_roles.connection() as conn:
         if view == 'handled':
             _lock_grants(conn)
@@ -310,15 +310,24 @@ def list_requests(actor, offset=0, view=None):
                         AND btrim(reviewer.department) <> ''
                     ELSE true END
                 ) AS eligible) AS matched
-            WHERE %(all_requests)s OR (%(own)s AND r.applicant_id = %(user_id)s)
+            WHERE (%(request_id)s::text IS NULL OR r.id = %(request_id)s)
+              AND (%(all_requests)s OR (%(own)s AND r.applicant_id = %(user_id)s)
                 OR (%(assigned)s AND r.status = 'pending' AND matched.eligible AND reviewer.id = %(user_id)s
                     AND r.applicant_id <> %(user_id)s)
-                OR (%(blocked)s AND r.status = 'pending' AND NOT matched.eligible)
+                OR (%(blocked)s AND r.status = 'pending' AND NOT matched.eligible))
             ORDER BY (r.status = 'pending') DESC, r.created_at DESC, r.id
             LIMIT 101 OFFSET %(offset)s
         ''', {'user_id': user['id'], 'aliases': Jsonb(department_aliases()), 'own': own, 'assigned': assigned,
-              'blocked': view == 'blocked', 'all_requests': all_requests, 'offset': offset}).fetchall()
+              'blocked': view == 'blocked', 'all_requests': all_requests, 'offset': offset,
+              'request_id': request_id}).fetchall()
     return _request_views(rows, user)
+
+
+def read_request(actor, request_id):
+    rows = list_requests(actor, request_id=request_id)
+    if not rows:
+        raise job_roles.Missing('无法查看这份费用单据。')
+    return {**rows[0], "can_decide": False, "can_withdraw": False}
 
 
 def read_submission(actor, idempotency_key):

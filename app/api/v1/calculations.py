@@ -1,4 +1,6 @@
 """Authorized independent calculation history and its explicitly linked outputs."""
+import re
+
 from fastapi import APIRouter, HTTPException, Request, Response
 
 from app.common.audit import record_audit
@@ -52,6 +54,55 @@ def _authorized_calculation(calculation_run_id, principal):
     return record
 
 
+def prepare_metric_refresh(calculation_run_id, request, principal):
+    """Resolve a completed, authorized monthly aggregate against today's source version."""
+    from app.api.v1 import data
+    from app.semantics.execution import validate_binding
+
+    old = _authorized_calculation(calculation_run_id, principal)
+    parameters = old["parameters"]
+    result = old["result"]
+    binding = parameters.get("metric_binding") or {}
+    metric_result = result.get("metric_result") or {}
+    query = parameters.get("query") or ""
+    if (old["owner_id"] != principal.user_id or old["status"] != "completed"
+            or parameters.get("operation") != "analyze_data" or binding.get("sharing") != "authorized"
+            or not re.fullmatch(r"统计[1-9][0-9]{3}年(?:[1-9]|1[0-2])月的数据", query)
+            or result.get("analysis_scope", {}).get("period_kind") != "requested"
+            or metric_result.get("dimension") or metric_result.get("binding") != binding):
+        raise HTTPException(status_code=409, detail="这条记录不能直接刷新，请重新发起分析。")
+    current = data._authorized_dataset(request, parameters["filename"], ACTION_ANALYZE)
+    original = data.dataset_registry.dataset_for_version(old["dataset_version_id"])
+    if original is None or original.dataset_id != current.dataset_id:
+        raise HTTPException(status_code=409, detail="原数据表已被替换，请重新选择资料。")
+    try:
+        validate_binding(binding, principal.user_id, current, principal=principal)
+    except ValueError as exc:
+        raise HTTPException(status_code=409, detail="指标口径已变化或无法使用，请重新发起分析。") from exc
+    return current, query, binding
+
+
+def prepare_render_regeneration(calculation_run_id, request, principal, *, session_id, question):
+    from app.api.v1 import data
+
+    try:
+        old = _authorized_calculation(calculation_run_id, principal)
+    except PersistenceWriteError as exc:
+        raise HTTPException(status_code=503, detail="calculation_history_unavailable") from exc
+    parameters = old["parameters"]
+    filename = parameters.get("filename")
+    if (old["owner_id"] != principal.user_id or not session_id
+            or str(parameters.get("session_id") or "").split(":", 1)[0] != session_id.split(":", 1)[0]
+            or old["status"] != "completed" or parameters.get("operation") != "analyze_data"
+            or parameters.get("metric_binding") or not filename or parameters.get("query", "").strip() != question.strip()):
+        raise HTTPException(status_code=409, detail="这条计算无法直接重新生成，请按所需条件重新提问。")
+    current = data._authorized_dataset(request, filename, ACTION_ANALYZE)
+    original = data.dataset_registry.dataset_for_version(old["dataset_version_id"])
+    if original is None or original.dataset_id != current.dataset_id:
+        raise HTTPException(status_code=409, detail="原数据表已被替换，请重新选择资料。")
+    return current
+
+
 @router.get("/{calculation_run_id}/reuse")
 async def prepare_reanalysis(calculation_run_id: str, request: Request, response: Response):
     """Read-only draft: recheck both inputs, never create a task or run a calculation."""
@@ -73,7 +124,7 @@ async def prepare_reanalysis(calculation_run_id: str, request: Request, response
             if not binding or binding.get('definition_id') != old.get('metric_definition_id'):
                 raise HTTPException(status_code=409, detail='原计算缺少完整指标口径，请重新选择。')
             try:
-                validate_binding(binding, principal.user_id, current)
+                validate_binding(binding, principal.user_id, current, principal=principal)
             except ValueError as exc:
                 raise HTTPException(status_code=409, detail=str(exc)) from exc
         preview = await data.preview_data_file(current.filename, request, response)

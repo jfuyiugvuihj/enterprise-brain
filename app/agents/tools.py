@@ -303,7 +303,7 @@ def _tool_turn(config) -> tuple:
     return (session or None, request or None)
 
 
-def _register_artifact(path: str, artifact_type: str, config):
+def _register_artifact(path: str, artifact_type: str, config, *, verified_source=None):
     """Register a generated file and record it as evidence for this execution."""
     principal = _artifact_principal(config)
     if principal is None:
@@ -337,8 +337,7 @@ def _register_artifact(path: str, artifact_type: str, config):
             if artifact is None:
                 task = (((config or {}).get("configurable") or {}).get("task_context")
                         or ((config or {}).get('configurable') or {}).get('data_context') or {})
-                from app.storage.datasets import dataset_registry
-                source = _calculation_dataset(config, task["filename"]) if task.get('filename') else None
+                source = verified_source or (_calculation_dataset(config, task["filename"]) if task.get('filename') else None)
                 report_inputs = ((config or {}).get("configurable") or {}).get("report_inputs")
                 if report_inputs is not None:
                     calculation_ids = report_inputs["calculation_run_ids"]
@@ -347,7 +346,7 @@ def _register_artifact(path: str, artifact_type: str, config):
                     calculation_ids = calculation_storage.ids_for_turn(
                         owner_id=principal.user_id, session_id=turn_session, request_id=turn_request
                     )
-                    source_version_id = task.get("version_id") if source else None
+                    source_version_id = source.version_id if source else None
                 if report_part and report_inputs is None:
                     question = ((config or {}).get('configurable') or {}).get('data_question')
                     calculation_ids = [row['calculation_run_id'] for row in calculation_storage.list_for(principal, request_id=turn_request)
@@ -550,8 +549,12 @@ def _record_dataset_evidence(config, filename: str, df, *, query_input: bool = F
     if bag is None:
         return
     question = str(((config or {}).get("configurable") or {}).get("data_question") or "")
-    fact = _report_data_facts(filename, df, question, version_id=getattr(record, "version_id", ""),
-                              sha256=getattr(record, "content_sha256", ""), query_input=query_input)
+    fact = _report_data_facts(
+        filename, df, question, version_id=getattr(record, "version_id", ""),
+        sha256=getattr(record, "content_sha256", ""), query_input=query_input,
+    )
+    if ((config or {}).get("configurable", {}).get("data_context") or {}).get("refresh_metric_result"):
+        fact["refreshed"] = True
     if calculation_run_id:
         fact["calculation_run_id"] = calculation_run_id
     bag.setdefault("report_facts", []).append(fact)
@@ -570,7 +573,7 @@ class _CalculationPersistenceError(RuntimeError):
     pass
 
 
-def _start_calculation(config, filename: str, query: str, *, operation: str, mapping=None):
+def _start_calculation(config, filename: str, query: str, *, operation: str, mapping=None, reused_at: int | None = None):
     from app.storage.datasets import dataset_registry
     from app.storage.calculations import calculation_storage
 
@@ -586,7 +589,11 @@ def _start_calculation(config, filename: str, query: str, *, operation: str, map
 
     binding = binding_from_config(config)
     if binding:
-        validate_binding(binding, principal.user_id, dataset)
+        validate_binding(binding, principal.user_id, dataset, principal=principal)
+    if reused_at is not None:
+        context = config["configurable"]["data_context"]
+        if dataset.version_id != context["version_id"] or dataset.content_sha256 != context["sha256"]:
+            raise ValueError("数据版本已更新，请重新发起分析。")
     try:
         return calculation_storage.start_run(
             owner_id=principal.user_id,
@@ -596,6 +603,8 @@ def _start_calculation(config, filename: str, query: str, *, operation: str, map
             metric_definition_id=binding['definition_id'] if binding else None,
             parameters={
                 **({'metric_binding': binding} if binding else {}),
+                **({"result_reused": True, "result_generated_at": reused_at} if reused_at is not None else {}),
+                **({"result_refreshed": True} if (config["configurable"].get("data_context") or {}).get("refresh_metric_result") else {}),
                 "session_id": session,
                 "trace_id": span_identity(config).get("trace_id"),
                 "filename": filename,
@@ -1935,6 +1944,7 @@ def _analyze_data(query: str, config: RunnableConfig) -> str:
     from app.common.rbac import filter_dataframe_rows_with_scope
     from app.tools.excel import load_excel, profile_dataframe, select_text_columns
     from app.tools.excel import filter_explicit_categories
+    from app.semantics.result_cache import read_result, result_generation, result_key, store_result
     context = _tool_context(config)
     if context is None:
         record_tool_status(
@@ -1962,7 +1972,47 @@ def _analyze_data(query: str, config: RunnableConfig) -> str:
             from app.storage import department_mapping
 
             mapping = department_mapping.mapping_for_path(file_path, enforce_dataset_grant=True)
-            calculation_id = _start_calculation(config, fname, question or query, operation="analyze_data", mapping=mapping)
+            cache_key = cache_scope = cached = None
+            data_context = conf.get("data_context") or {}
+            refresh = bool(data_context.get("refresh_metric_result"))
+            # An independent row-mapping revision can change the visible rows without changing file bytes.
+            if (mapping is None and conf.get("worker") in ("data", "export")
+                    and data_context.get("metric_from_example") and data_context.get("filename") == fname):
+                cache_scope = result_key(data_context, question or query, _tool_principal(config))
+                if not refresh:
+                    cache_key = result_generation(cache_scope)
+                    cached = read_result(cache_key, data_context.get("metric_binding"))
+            calculation_id = _start_calculation(config, fname, question or query, operation="analyze_data",
+                                                mapping=mapping, reused_at=cached["created_at"] if cached else None)
+            if refresh:
+                cache_key = result_generation(cache_scope, refresh=True)
+                if cache_scope and not cache_key:
+                    _fail_calculation(calculation_id, "storage_unavailable")
+                    return _denial_text(config, tool="analyze_data", code="storage_unavailable",
+                                        head="暂时无法刷新共享结果，请稍后重试。")
+            if cached:
+                access_error = _require_current_principal(config, tool="analyze_data", calculation_id=calculation_id)
+                if access_error:
+                    return access_error
+                dataset = _calculation_dataset(config, fname)
+                if (dataset is None or dataset.version_id != data_context["version_id"]
+                        or dataset.content_sha256 != data_context["sha256"]):
+                    raise ValueError("数据版本已更新，请重新发起分析。")
+                result = cached["result"]
+                scope = result["analysis_scope"]
+                fact = {"filename": fname, "version_id": data_context["version_id"], "sheet": scope["sheet"],
+                        "period": scope["period"], "filter": scope["filter"], "metric_result": result["metric_result"],
+                        "sha256": dataset.content_sha256, "cached_at": cached["created_at"],
+                        "question": question, "calculation_run_id": calculation_id}
+                answer = _verified_data_answer([fact])
+                _finish_calculation(calculation_id, result)
+                bag = bag_from_config(config)
+                if bag is not None:
+                    bag.setdefault("report_facts", []).append(fact)
+                    record_dataset(bag, filename=fname,
+                                   dataset_id=dataset.dataset_id,
+                                   version_id=data_context["version_id"], rows=result["rows"], columns=result["columns"])
+                return answer
             if mapping:
                 df = department_mapping.load_rows(file_path, mapping=mapping, query=question)
             else:
@@ -2033,14 +2083,16 @@ def _analyze_data(query: str, config: RunnableConfig) -> str:
                 )
                 if access_error:
                     return access_error
-                _finish_calculation(calculation_id, {
+                result = {
                     "rows": int(len(df)), "columns": list(map(str, df.columns)),
                     "analysis_scope": _calculation_scope(df, question or query),
                     "filter_note": df.attrs.get("filter_note", ""), "sheet_name": df.attrs.get("sheet_name", ""),
                     "numeric_statistics": [c for c in profile["columns"] if c["name"] in profile["numeric_columns"]],
                     "chart_series": series, "answer": ai_parts,
                     **({'metric_result': df.attrs['metric_result']} if df.attrs.get('metric_result') else {}),
-                })
+                }
+                _finish_calculation(calculation_id, result)
+                store_result(cache_key, result)
                 parts.extend(ai_parts)
                 #: 10-07 现读（走查环 7）：图腿自己调用 analyze_data 时，数在这条边界上就算完了，
                 #: 可模型连发 21 发 generate_chart 只带标签不带数值，最后把本地模型的历史挤空、
@@ -2712,6 +2764,69 @@ def _chart_face_labels(title: str, row: dict) -> tuple[str, str, str]:
     return head, dimension, axis_column
 
 
+def _shared_render_source(config, bag, principal, *, include_report_charts=False):
+    from app.common.policy import authorization_decision
+
+    conf = (config or {}).get("configurable") or {}
+    data_context = conf.get("data_context") or {}
+    task = conf.get("task_context") or data_context
+    filename = conf.get("data_filename")
+    selection = conf.get("document_selection") or {}
+    chart_ids = conf.get("report_source_artifact_ids") or []
+    if (not filename or conf.get("document_filenames") or conf.get("report_source_documents")
+            or (chart_ids and not include_report_charts) or conf.get("report_part_key") or task.get("alert_id")
+            or selection.get("requested_documents") or task.get("requested_documents")
+            or task.get("mixed_report_sources") or task.get("policy_sources") or data_context.get("report_source_documents")
+            or (bag or {}).get("documents")):
+        return None
+    evidence = {(row.get("source_name"), row.get("source_id"), row.get("version_id"))
+                for row in (bag or {}).get("datasets", []) if row.get("permission_checked")}
+    source = _calculation_dataset(config, filename)
+    if source is None or evidence != {(filename, source.dataset_id, source.version_id)}:
+        return None
+    from app.storage.department_mapping import mapping_for_path
+
+    if mapping_for_path(source.storage_path, version_id=source.version_id) is not None:
+        return None
+    if not authorization_decision(principal, source.resource_scope, action=ACTION_ANALYZE, require_resource_scope=True).allowed:
+        return None
+    if chart_ids:
+        from app.storage.artifacts import artifact_registry, artifact_sources_allowed
+
+        for chart_id in chart_ids:
+            chart = artifact_registry.get_active(chart_id)
+            if (chart is None or chart.artifact_type != "chart" or chart.owner_id != principal.user_id
+                    or chart.source_version_id != source.version_id or chart.metadata.get("source_documents")
+                    or chart.metadata.get("source_alert_id") is not None or chart.metadata.get("source_artifact_ids")
+                    or not artifact_sources_allowed(chart, principal)):
+                return None
+    return source
+
+
+def _reserve_shared_render(kind, source, principal, spec, config):
+    from app.semantics.render_cache import render_key, reserve_render
+
+    if source is None:
+        return None, None
+    key = render_key(kind, source, principal, spec)
+    conf = (config or {}).get("configurable") or {}
+    regenerate = bool((conf.get("data_context") or {}).get("regenerate"))
+    return reserve_render(key, kind, source.version_id, regenerate=regenerate)
+
+
+def _shared_render_urls(path, kind, config, source, slot, reused):
+    from app.semantics.render_cache import remember_render
+
+    if not slot:
+        return _artifact_urls(path, kind, config)
+    artifact = _register_artifact(path, kind, config, verified_source=source)
+    if artifact is None:
+        return None
+    if not reused:
+        remember_render(slot, artifact)
+    return artifact.content_url, artifact.download_url
+
+
 def _generate_chart(
     chart_type: str,
     config: RunnableConfig,
@@ -2834,10 +2949,17 @@ def _generate_chart(
                 code="department_scope_required",
                 head=_CHART_NO_DEPARTMENT_HEAD,
             )
-        path = chart_funcs[chart_type]()
+        source = (_shared_render_source(config, bag, principal)
+                  if requested and chart_type in ("bar", "line", "pie") else None)
+        slot, reused = _reserve_shared_render("chart", source, principal, {
+            "type": chart_type, "title": title, "xlabel": xlabel, "ylabel": ylabel, "omission": omission,
+            "labels": labels, "values": values, "datasets": datasets if chart_type == "line" else None,
+            "dimension": requested.get("dimension"), "column": requested.get("column"),
+        }, config)
+        path = reused or chart_funcs[chart_type]()
 
         try:
-            urls = _artifact_urls(path, "chart", config)
+            urls = _shared_render_urls(path, "chart", config, source, slot, reused)
         except ArtifactOwnerScopeMissing as exc:
             #: 拒收真落在写盘之后（同一刻改的部门、另一枚根因）：孤儿字节当场收回。
             logger.warning(f"[Tool] chart registration refused: {type(exc).__name__}: {exc}")
@@ -3089,6 +3211,12 @@ def _verified_data_answer(facts: list[dict], *, question: str = "", include_grou
             from app.semantics.execution import metric_answer
             headline, _, details = metric_answer(source['metric_result'], include_groups=include_groups).partition('\n\n')
             parts.extend((headline, scope, details, provenance))
+            if source.get("cached_at"):
+                from datetime import datetime
+                generated = datetime.fromtimestamp(source["cached_at"]).astimezone().strftime("%Y-%m-%d %H:%M %z")
+                parts.append(f"已复用同一口径、资料版本及可见范围的计算结果（生成于 {generated}）。")
+            elif source.get("refreshed"):
+                parts.append("已重新读取数据并计算。")
             continue
         if source.get("named_rows"):
             for hit in source["named_rows"]:
@@ -3880,10 +4008,18 @@ def _export_report(report_title: str, sections_json: str,
         if filename:
             config = {**config, "configurable": {**config["configurable"],
                       "report_inputs": _verified_report_inputs(verified_bag, principal)}}
-        path = generate_pdf_report(title=report_title, sections=sections, chart_paths=charts)
+        source = (_shared_render_source(config, verified_bag, principal, include_report_charts=True)
+                  if filename and len(facts) == 1 and not original_body else None)
+        from app.semantics.render_cache import pdf_render_spec
+
+        spec = pdf_render_spec(report_title, sections, charts) if source else None
+        slot, reused = _reserve_shared_render(
+            "report", source, principal, spec, config,
+        )
+        path = reused or generate_pdf_report(title=report_title, sections=sections, chart_paths=charts)
 
         try:
-            urls = _artifact_urls(path, "report", config)
+            urls = _shared_render_urls(path, "report", config, source, slot, reused)
         except ArtifactOwnerScopeMissing as exc:
             logger.warning(f"[Tool] report registration refused: {type(exc).__name__}: {exc}")
             _discard_unregistrable_report(path)

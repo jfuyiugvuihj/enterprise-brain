@@ -456,11 +456,12 @@ def _plain_selected_report(state: AgentState, config, question: str) -> bool:
 
 
 def _first_selected_document_lookup(state: AgentState, config, question: str) -> bool:
-    from app.agents.task_review import requested_documents_valid
+    from app.agents.task_review import receipt_deadline_unit, requested_documents_valid
     from app.agents.tools import _tool_principal
 
     conf = (config or {}).get("configurable") or {}
-    if (declared_lane_from_config(config) != LANE_QA or len(state.get("messages") or []) != 1
+    declared = declared_lane_from_config(config)
+    if (declared not in ("", LANE_QA)
             or any(state.get(key) for key in ("redo", "worker_results", "data_filename", "task_context", "data_context"))
             or any(conf.get(key) for key in ("data_filename", "data_context", "task_context", "report_body", "weekly_data_only"))
             or any(not isinstance(task, dict) or task.get("worker") != "doc" for task in state.get("plan") or [])):
@@ -478,6 +479,9 @@ def _first_selected_document_lookup(state: AgentState, config, question: str) ->
     prefix = f"仅依据以下文件《{filename}》回答：\n"
     if not question.startswith(prefix):
         return False
+    exact_quote = receipt_deadline_unit(question, filename)
+    if not exact_quote and (declared != LANE_QA or len(state.get("messages") or []) != 1):
+        return False
     match = re.fullmatch(
         r"([^!?。！？;；\r\n]{1,400})[?？](?:\s*(?:cite the source\.?|请引用原文[。.]?))?",
         question[len(prefix):].strip(), re.I,
@@ -487,13 +491,14 @@ def _first_selected_document_lookup(state: AgentState, config, question: str) ->
     lookup = match[1].strip()
     # Restrict the fast path to a single fact lookup, including English requests that
     # do not match the Chinese planning rules. Ambiguous commands use the normal route.
-    if not (re.match(r"(?:what (?:is|are|was|were|does|do)|(?:where|which) (?:is|are|does|do))\b", lookup, re.I)
+    if not (exact_quote
+            or re.match(r"(?:what (?:is|are|was|were|does|do)|(?:where|which) (?:is|are|does|do))\b", lookup, re.I)
             or re.search(r"(?:是什么|有哪些|在哪里|在哪|哪一[条页行节版]|多少|如何规定|怎么规定|有何规定)$", lookup)):
         return False
     # A reference to an existing PDF is part of the lookup, not an export request.
     routing_text = re.sub(r"\b(?:in|from)\s+(?:the\s+)?(?:uploaded|selected|attached)\s+PDF\b",
                           "in the selected document", lookup, flags=re.I)
-    if (classify_route(routing_text).lane != LANE_QA
+    if ((not exact_quote and classify_route(routing_text).lane != LANE_QA)
             or re.search(r"请?(?:帮我|为我)(?:生成|分析|审批)|审批申请|预审|自查|是否超标|通知|发送|修改|删除|上传|下载|"
                          r"\b(?:then|calculate|compute|sum|total|average|count|compare|chart|generate|export|"
                          r"download|upload|approve|email|send|delete|update|change)\b", lookup, re.I)):
@@ -975,19 +980,26 @@ def route_main(state: AgentState, config=None):
     if enforce_prohibition and re.search(rf"(?:不|不要|无需|{BIE_OUTPUT_NEGATION})(?:再)?(?:(?:导出|下载)(?:PDF|pdf)?(?:报告)?|生成(?:PDF|pdf|报告))", raw_intent_text):
         prohibited.add("export")
     workers = [worker for worker in workers if worker not in prohibited]
-    # Embedded multi-question report charts are built from each revalidated result
-    # by export; a separate chart worker would treat all periods as one query.
+    # The exporter draws embedded charts from the figures it revalidates.
     from app.agents.task_review import independent_period_questions, report_delivery
     source_context = state.get('task_context') or state.get('data_context') or {}
     chartless_intent = re.sub(r'(?:含图|带图)\s*(?:PDF\s*)?(?:报告|简报)', '报告', intent_text, flags=re.I)
-    if (state.get('data_filename') and report_delivery(intent_text) in ('combined', 'separate')
-            and chartless_intent != intent_text and not re.search(
+    if state.get('data_filename') and chartless_intent != intent_text:
+        delivery = report_delivery(intent_text)
+        standalone_chart = re.search(
                 r'(?:生成|绘制|画|导出|下载|保存)\s*(?:一[张幅个]|[两二三\d]+[张幅个])?\s*(?:独立|单独)?'
-                r'(?:柱状图|折线图|饼图|图表|图片|图件|雷达图|思维导图|甘特图|图)', chartless_intent)
-            and len(independent_period_questions(source_context.get('analysis_question') or source_context.get('query') or user_msg)) > 1):
-        workers = [worker for worker in workers if worker != 'chart']
-        if 'export' not in workers and 'export' not in prohibited:
-            workers.append('export')
+                r'(?:柱状图|折线图|饼图|图表|图片|图件|雷达图|思维导图|甘特图|图)', chartless_intent,
+        )
+        analysis = source_context.get('analysis_question') or source_context.get('query') or user_msg
+        multiple_periods = len(independent_period_questions(analysis)) > 1
+        default_single_chart = (delivery == 'combined' and not selected_docs
+                                and not state.get('task_context') and not state.get('document_selection')
+                                and not re.search(r'柱状图|柱图|折线图|饼图|雷达图|思维导图|甘特图', chartless_intent))
+        if (delivery in ('combined', 'separate') and not standalone_chart
+                and (multiple_periods or default_single_chart)):
+            workers = [worker for worker in workers if worker != 'chart']
+            if 'export' not in workers and 'export' not in prohibited:
+                workers.append('export')
     # A supplied tree with an explicit no-lookup request needs only drawing.
     # Running a free-form analysis first can claim an image exists before HITL.
     if (re.search(r'思维导图|mindmap', intent_text, re.I)
@@ -1270,7 +1282,10 @@ def _answer_policy_periods(question, periods, child_conf, *, occurrence=None, re
 
 def _answer_scoped_documents(graph, questions, child_conf, *, mixed: bool) -> str:
     from app.agents.task_review import document_selection_context, quoted_receipt_deadline
+    from app.agents.tools import _tool_principal
+    from app.rag.filters import record_retrieval_scope
     from app.rag.retrieval_pipeline import requested_document_names
+    from app.semantics.policy_quote_cache import load_quote, quote_source, remember_quote
 
     answer_parts = []
     parent_bag = child_conf["evidence_bag"]
@@ -1287,7 +1302,30 @@ def _answer_scoped_documents(graph, questions, child_conf, *, mixed: bool) -> st
             config["configurable"]["document_selection"] = (
                 {"requested_documents": [selected[name] for name in sorted(names)]}
                 if selected else document_selection_context(sorted(names), {}))
-        prompt = None if outside_selection else _doc_question_with_evidence(HumanMessage(content=question), config)
+        filename = next(iter(names)) if len(names) == 1 else ""
+        source = None
+        selected_task = config["configurable"].get("task_context") or config["configurable"].get("document_selection") or {}
+        if filename and not outside_selection:
+            try:
+                principal = _tool_principal(config)
+                source = quote_source(question, filename, selected_task, principal)
+            except PermissionError:
+                pass
+        regenerate = bool(parent_selection.get("regenerate_quote") or
+                          (child_conf.get("data_context") or {}).get("regenerate"))
+        slot, cached = load_quote(source, question, regenerate=regenerate)
+        if cached:
+            try:
+                current = _tool_principal(config)
+                if quote_source(question, filename, selected_task, current) != source:
+                    cached = []
+                else:
+                    record_retrieval_scope(current, source.scope, hit_count=len(cached), request_id=child_conf.get("request_id"))
+            except PermissionError:
+                cached = []
+        if cached:
+            item_bag["documents"].extend(cached)
+        prompt = None if outside_selection or cached else _doc_question_with_evidence(HumanMessage(content=question), config)
         statuses = item_bag["tool_statuses"]
         invalid_selection = any(row["error_code"] == "validation_error" for row in statuses)
         if outside_selection or invalid_selection:
@@ -1295,7 +1333,13 @@ def _answer_scoped_documents(graph, questions, child_conf, *, mixed: bool) -> st
             answer = "无法核验此题。请确认指定文档及当前访问权限。"
         else:
             if item_bag["documents"]:
-                answer = quoted_receipt_deadline(question, next(iter(names)), item_bag["documents"]) if len(names) == 1 else ""
+                answer = quoted_receipt_deadline(question, filename, item_bag["documents"]) if filename else ""
+                if answer and slot and not cached:
+                    try:
+                        if quote_source(question, filename, selected_task, _tool_principal(config)) == source:
+                            remember_quote(slot, source, question, item_bag["documents"])
+                    except PermissionError:
+                        pass
                 if not answer:
                     result = graph.invoke({"messages": [prompt]}, config=config)
                     answer = next((str(m.content) for m in reversed(result.get("messages", []))
@@ -1378,6 +1422,40 @@ def _reference_number(text: str) -> int:
     return int(text) if text.isdecimal() else '一二三四五六七八九十'.index(text) + 1
 
 
+def _reviewed_subquestion(query, config):
+    from app.agents.tools import _calculation_dataset, _tool_principal
+    from app.common.permissions import ACTION_ANALYZE
+    from app.common.policy import authorization_decision
+    from app.semantics.examples import AmbiguousMetricExample, parse_metric_example, resolve_metric_example
+    from app.semantics.execution import binding_from_config
+
+    conf = config["configurable"]
+    original = conf.get("data_context") or {}
+    task = conf.get("task_context") or original
+    filename = conf.get("data_filename")
+    example = parse_metric_example(query)
+    if (not example or not filename or task.get("alert_id") or task.get("report_body")
+            or original.get("metric_selection_explicit") or binding_from_config(config)):
+        return query, config
+    try:
+        principal = _tool_principal(config)
+        dataset = _calculation_dataset(config, filename)
+        if (dataset is None or task.get("version_id") not in (None, "", dataset.version_id)
+                or not authorization_decision(principal, dataset.resource_scope, action=ACTION_ANALYZE,
+                                              require_resource_scope=True).allowed):
+            return query, config
+        match = resolve_metric_example(example, principal.user_id, dataset, principal=principal)
+    except (PermissionError, AmbiguousMetricExample):
+        return query, config
+    if not match or match[0].get("sharing") != "authorized":
+        return query, config
+    binding, canonical = match
+    context = {**original, "filename": filename, "version_id": dataset.version_id, "sha256": dataset.content_sha256,
+               "metric_from_example": True, "metric_binding": binding, "query": canonical,
+               "refresh_metric_result": bool(original.get("regenerate"))}
+    return canonical, {**config, "configurable": {**conf, "data_question": canonical, "data_context": context}}
+
+
 def _numbered_data_answer(subtasks, question, child_cfg, *, mixed: bool, require_verified=False) -> str:
     from datetime import timedelta
 
@@ -1390,9 +1468,11 @@ def _numbered_data_answer(subtasks, question, child_cfg, *, mixed: bool, require
     preceding = []
     child_conf = child_cfg['configurable']
 
-    def calculate(query, tool):
+    def calculate(query, tool, *, reusable=False):
         bag = new_evidence_bag()
         config = {**child_cfg, 'configurable': {**child_conf, 'data_question': query, 'evidence_bag': bag}}
+        if reusable:
+            query, config = _reviewed_subquestion(query, config)
         result = tool.invoke({'query': query}, config=config)
         for key, rows in bag.items():
             if isinstance(rows, list):
@@ -1428,7 +1508,8 @@ def _numbered_data_answer(subtasks, question, child_cfg, *, mixed: bool, require
             if attribution:
                 scoped += f'，按{attribution}汇总金额'
             query_mode = requires_query_calculation(scoped)
-            result, bag = calculate(scoped, query_data if query_mode else analyze_data)
+            result, bag = calculate(scoped, query_data if query_mode else analyze_data,
+                                    reusable=mixed and not query_mode and not (compare or explain or attribution))
             facts = bag.get('report_facts') or []
             invalid = any(row.get('error_code') == 'validation_error' for row in bag['tool_statuses'])
             if require_verified and (invalid or not bag['datasets'] or not (facts or bag.get('verified_queries'))):
@@ -1650,6 +1731,12 @@ def _make_worker_wrapper(graph, name: str):
                     elif (name == 'chart' and child_conf.get('data_context', {}).get('alert_id')
                           and re.search(r'趋势|折线图', str(user_msg.content or ''))):
                         table_answer = generate_chart.invoke({'chart_type': 'line'}, config=child_cfg)
+                elif name == 'data':
+                    from app.semantics.result_cache import shared_example
+
+                    if shared_example(tabular_context):
+                        table_answer = str(probe)
+                        evidence_bag["tool_statuses"].extend(probe_bag["tool_statuses"])
             if name == "export" and child_conf.get("data_filename"):
                 table_answer = export_report.invoke({"report_title": "制度核查简报" if child_conf.get("task_context") else "经营分析简报", "sections_json": "[]"}, config=child_cfg)
             from app.agents.policy_deadlines import expense_date_question
@@ -2019,15 +2106,29 @@ _builder.add_node("approval", _approval_worker_node)
 _builder.add_node("reflect", reflect_node)
 _builder.add_node("synthesize", synthesize)
 
+def _after_intent(state):
+    from app.semantics.result_cache import shared_example
+
+    if shared_example(state.get("data_context") or {}):
+        return "data"
+    return "respond" if state.get("intent") == "chat" else "load_memory"
+
+
+def _after_data(state):
+    from app.semantics.result_cache import shared_example
+
+    return "synthesize" if shared_example(state.get("data_context") or {}) else "supervisor"
+
+
 _builder.add_edge(START, "classify_intent")
-_builder.add_conditional_edges("classify_intent", lambda s: "respond" if s.get("intent") == "chat" else "load_memory", ["respond", "load_memory"])
+_builder.add_conditional_edges("classify_intent", _after_intent, ["respond", "load_memory", "data"])
 _builder.add_edge("respond", END)
 _builder.add_edge("load_memory", "plan")
 _builder.add_edge("plan", "supervisor")
 _builder.add_conditional_edges("supervisor", route_main)
 _builder.add_edge("main_tools", "supervisor")
 _builder.add_edge("doc", "supervisor")
-_builder.add_edge("data", "supervisor")
+_builder.add_conditional_edges("data", _after_data, ["synthesize", "supervisor"])
 _builder.add_edge("chart", "supervisor")
 _builder.add_edge("export", "supervisor")
 _builder.add_edge("approval", "supervisor")
@@ -2329,7 +2430,9 @@ def run_with_stream(
     raw_question = str(context.get("task_question") or user_message)
     raw_question = re.sub(r'^仅依据以下文件(?:《[^》\r\n]+》)+回答：\n', '', raw_question)
     filename = str(context.get("data_filename") or "").strip()
-    previous = multi_agent_graph.get_state(config).values or {} if (filename or context.get('document_filenames')) else {}
+    regenerate_turn = context.get("regenerate") is True
+    previous = (multi_agent_graph.get_state(config).values or {}
+                if not regenerate_turn and (filename or context.get('document_filenames')) else {})
     previous_context = previous.get("task_context") or {}
     same_owner = _owner_id_from({"principal": previous.get("principal")}) == owner_id
     task_context = {}
@@ -2340,9 +2443,15 @@ def run_with_stream(
     config['configurable']['weekly_data_only'] = data_only
     config['configurable']['weekly_selection'] = bool(filename and expected_documents)
     preserving_previous = raw_question.startswith('请将以下已完成的分析原文排版导出') and same_owner
-    if preserving_previous and not previous_context and previous.get('data_context'):
-        data_context = dict(previous['data_context'])
-    if filename and not data_only and ((is_review_question(raw_question) and not preserving_previous) or (previous_context and same_owner)):
+    previous_data = previous.get('data_context') or {}
+    if previous_data.get('metric_from_example') and not preserving_previous:
+        # A different question must match a reviewed example on its own.
+        previous_data = {}
+        previous_context = {}
+    if preserving_previous and not previous_context and previous_data:
+        data_context = dict(previous_data)
+    if (filename and not data_only and not data_context.get('metric_from_example')
+            and ((is_review_question(raw_question) and not preserving_previous) or (previous_context and same_owner))):
         from app.storage.datasets import dataset_registry
         from app.documents.catalog import latest_document_version
         dataset = (dataset_registry.resolve_version(filename, data_context.get('version_id') or '')
@@ -2369,7 +2478,7 @@ def run_with_stream(
             or (not data_context.get('version_policy') and TARGETED_EDIT.search(raw_question)))):
         from app.storage.datasets import dataset_registry
         dataset = dataset_registry.get_active_by_filename(filename)
-        prior_data = previous.get('data_context') or {}
+        prior_data = previous_data
         if 'analysis_question' not in prior_data and prior_data.get('query'):
             prior_data = {**prior_data, 'analysis_question': prior_data['query']}
         resolved = review_context(raw_question, filename, prior_data if same_owner else {}, {
@@ -2378,7 +2487,7 @@ def run_with_stream(
         })
         data_context = {**data_context, **resolved, 'query': resolved['analysis_question']}
     if filename:
-        prior = (previous.get('data_context') or previous_context) if same_owner else {}
+        prior = (previous_data or previous_context) if same_owner else {}
         supplied = context.get('data_context') or {}
         if 'metric_binding' in supplied:
             binding = supplied['metric_binding']
@@ -2409,6 +2518,12 @@ def run_with_stream(
         else:
             initial_state['document_selection'] = document_selection_context(
                 context['document_filenames'], previous.get('document_selection') or {} if same_owner else {})
+    if regenerate_turn and not filename and initial_state.get("document_selection"):
+        initial_state["document_selection"]["regenerate_quote"] = True
+    elif regenerate_turn:
+        data_context = {**data_context, "regenerate": True}
+    elif "regenerate" in data_context:
+        data_context = {key: value for key, value in data_context.items() if key != "regenerate"}
     initial_state['data_context'] = data_context
     if initial_state.get('data_context') and preserving_previous:
         initial_state['data_context'] = {**initial_state['data_context'], 'report_body': str((previous.get('data_context') or {}).get('report_body') or previous.get('final_answer') or '')}

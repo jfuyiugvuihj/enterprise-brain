@@ -239,17 +239,19 @@ let panelRuntimeRead = null
 <script setup>
 import BrandMark from './BrandMark.vue'
 import AnalysisContext from './AnalysisContext.vue'
-import { computed, nextTick, onActivated, onMounted, onUnmounted, reactive, ref, shallowRef, watch } from 'vue'
+import { computed, nextTick, onActivated, onDeactivated, onMounted, onUnmounted, reactive, ref, shallowRef, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { useChatArtifactDownload } from '../composables/useChatArtifactDownload'
 import { useCalculationContext } from '../composables/useCalculationContext'
 import { analysisReuseDraft, isWeeklyPresentationEdit, nextWeekPeriod, questionWeekRange, weeklyQuestion } from '../lib/analysis-reuse'
+import { reportDownloadIds } from '../lib/artifacts'
 import { beginReportApproval, reportApprovalInProgress } from '../lib/reportActivity'
 import AnswerHeadlineCard from './AnswerHeadlineCard.vue'
 import CacheFace from './CacheFace.vue'
 import ChartViewer from './ChartViewer.vue'
 import DocumentPreviewModal from './DocumentPreviewModal.vue'
 import QueueFace from './QueueFace.vue'
+import ReportPreviewDialog from './ReportPreviewDialog.vue'
 import SourceCard from './SourceCard.vue'
 import { feedbackTurnKey } from '../lib/feedback.js'
 import { fetchRuntimeHealth, modelState, modelStatusText, runtimeFaces } from '../lib/health.js'
@@ -310,6 +312,9 @@ import { ANALYSIS_TEMPLATES } from '../lib/analysis-templates'
 import { documentQuestion, normalizeDocumentNames } from '../lib/document-selection'
 
 const input = ref('')
+const reportPreviewId = shallowRef('')
+const approvalCard = shallowRef(null)
+onDeactivated(() => { reportPreviewId.value = '' })
 const analysisDraftOpen = ref(false)
 const analysisTemplateHeading = ref(null)
 const { busy: reportDownloading, error: reportDownloadError, onClick: downloadReport } = useChatArtifactDownload()
@@ -321,6 +326,7 @@ const effectiveOrigin = computed(() => taskOrigin.value
   || messages.value.findLast(message => message.taskOrigin)?.taskOrigin || null)
 const metricBinding = shallowRef(null)
 watch(activeId, () => {
+  reportPreviewId.value = ''
   taskOrigin.value = null
   metricBinding.value = null
   analysisDraftOpen.value = false
@@ -892,6 +898,7 @@ async function onChatAsk(e) {
       label: String(detail.metricLabel || ''),
       expected_sha256: String(detail.metricBindingSha256 || ''),
       cancelled: false,
+      auto: !Object.prototype.hasOwnProperty.call(detail, 'metricDefinitionId'),
       explicit: true,
     }
   } else if (previousFilename !== activeDataFilename.value) {
@@ -1253,8 +1260,8 @@ function streamTick() {
   repaint()
 }
 
-async function send(dataFilename = activeDataFilename.value) {
-  const draft = input.value.trim()
+async function send(dataFilename = activeDataFilename.value, refreshRecord = null, renderRequest = null) {
+  const draft = renderRequest?.message || refreshRecord?.parameters?.query || input.value.trim()
   if (!draft || loading.value) return
   if (weeklyReview.value) {
     weeklyDraftCard.value?.focus()
@@ -1266,21 +1273,26 @@ async function send(dataFilename = activeDataFilename.value) {
     return
   }
   const sessionId = activeId.value
-  const lane = selectedLane.value
-  let text = lane === 'report' || dataFilename
-    ? documentQuestion(draft, []) : documentQuestion(draft, referenceDocuments.value)
+  const lane = renderRequest?.lane ?? (refreshRecord ? 'analysis' : selectedLane.value)
+  let text = renderRequest ? draft : documentQuestion(draft, lane === 'report' || dataFilename ? [] : referenceDocuments.value)
   if (hitl.value) {
     note('请先处理待确认动作，再发起新一轮提问。', 'warn')
     return
   }
   if (dataFilename) activeDataFilename.value = dataFilename
-  const reusePin = reuseDraft.value?.filename === dataFilename && reuseDraft.value?.session_id === activeId.value
+  const reusePin = !renderRequest && !refreshRecord && reuseDraft.value?.filename === dataFilename && reuseDraft.value?.session_id === activeId.value
     ? reuseDraft.value : null
   const bindingForSend = metricBinding.value?.session_id === activeId.value
     && metricBinding.value?.filename === dataFilename
     ? metricBinding.value : null
   const documentVersions = reusePin?.week?.documentVersions ?? reusePin?.documentVersions
-  const selectedDocuments = documentVersions ? Object.keys(documentVersions) : [...referenceDocuments.value]
+  const selectedDocuments = renderRequest ? (renderRequest.documents || []) : refreshRecord ? []
+    : documentVersions ? Object.keys(documentVersions) : [...referenceDocuments.value]
+  const canReplay = !refreshRecord && dataFilename && !reusePin?.week && !bindingForSend?.definition_id && !selectedDocuments.length
+    && effectiveOrigin.value?.kind !== 'alert' && !draft.startsWith('请将以下已完成的分析原文排版导出')
+  const canRefreshPolicy = !refreshRecord && selectedDocuments.length === 1 && !reusePin?.week && !bindingForSend?.definition_id
+    && effectiveOrigin.value?.kind !== 'alert' && !/PDF|生成|导出|绘制|画图/i.test(draft)
+    && /费用发生后\s*(?:几|多少)\s*个?\s*(?:工作日|自然日|天)\s*(?:内|以内)\s*(?:提交|提供)原始凭证/.test(draft)
   const weeklyDataOnly = Boolean(documentVersions && !selectedDocuments.length)
   if (reusePin?.week && selectedDocuments.length) {
     text += '\n核对所选制度中适用于本期的条款与适用条件，引用原文。依据不足时请说明。'
@@ -1297,6 +1309,9 @@ async function send(dataFilename = activeDataFilename.value) {
   messages.value.push({
     role: 'assistant', content: '', steps: [], sources: null, mid: genId(), dataFilename: dataFilename || '',
     documentFilenames: selectedDocuments,
+    ...(renderRequest || canReplay || canRefreshPolicy ? { renderRequest: {
+      message: text, data_filename: dataFilename, lane, documents: selectedDocuments,
+    } } : {}),
     ...(reusePin?.week ? { weeklyReport: { start: reusePin.week.start, version_id: reusePin.version_id,
       metric: bindingForSend, documentVersions, edited: draft !== reusePin.week.question.trim() } } : {}),
   })
@@ -1320,18 +1335,23 @@ async function send(dataFilename = activeDataFilename.value) {
         message: text,
         session_id: activeId.value,
         idempotency_key: `${activeId.value}:${aiMsg.mid}`,
-        data_filename: dataFilename,
-        ...((reusePin?.version_id || (bindingForSend?.explicit && bindingForSend?.version_id)) ? {
-          expected_data_version_id: reusePin?.version_id || bindingForSend.version_id,
-        } : {}),
-        ...(bindingForSend?.explicit ? { metric_definition_id: bindingForSend.definition_id || '' } : {}),
-        ...(bindingForSend?.explicit && bindingForSend.definition_id && bindingForSend.expected_sha256
-          ? { expected_metric_binding_sha256: bindingForSend.expected_sha256 } : {}),
-        document_filenames: selectedDocuments,
-        ...(documentVersions ? { expected_document_versions: documentVersions, weekly_data_only: weeklyDataOnly } : {}),
-        ...(effectiveOrigin.value?.kind === 'alert' && effectiveOrigin.value.versionId ? {
-          alert_id: Number(effectiveOrigin.value.id), alert_version_id: effectiveOrigin.value.versionId,
-        } : {}),
+        ...(renderRequest?.documents?.length ? {
+          refresh_scoped_answer: true, data_filename: dataFilename, document_filenames: selectedDocuments,
+        } : renderRequest ? { regenerate_calculation_id: renderRequest.calculationId, document_filenames: [] }
+          : refreshRecord ? { refresh_calculation_id: refreshRecord.calculation_run_id } : {
+          data_filename: dataFilename,
+          ...((reusePin?.version_id || (bindingForSend?.explicit && bindingForSend?.version_id)) ? {
+            expected_data_version_id: reusePin?.version_id || bindingForSend.version_id,
+          } : {}),
+          ...(bindingForSend?.explicit && !bindingForSend.auto ? { metric_definition_id: bindingForSend.definition_id || '' } : {}),
+          ...(bindingForSend?.explicit && bindingForSend.definition_id && bindingForSend.expected_sha256
+            ? { expected_metric_binding_sha256: bindingForSend.expected_sha256 } : {}),
+          document_filenames: selectedDocuments,
+          ...(documentVersions ? { expected_document_versions: documentVersions, weekly_data_only: weeklyDataOnly } : {}),
+          ...(effectiveOrigin.value?.kind === 'alert' && effectiveOrigin.value.versionId ? {
+            alert_id: Number(effectiveOrigin.value.id), alert_version_id: effectiveOrigin.value.versionId,
+          } : {}),
+        }),
         // R141：这一格就是「发出去真的带着档位」。空串是合法取值（不声明），
         // 与后端 AskRequest.lane 的默认值同一含义，不是漏传。
         lane,
@@ -1375,6 +1395,18 @@ async function send(dataFilename = activeDataFilename.value) {
         }
         reuseStatus.value = aiMsg.content
         note(aiMsg.content, 'warn')
+        syncActive()
+        return
+      }
+    }
+
+    if (response.status === 409) {
+      const problem = await response.clone().json().catch(() => ({}))
+      if (problem.detail?.code === 'metric_example_ambiguous') {
+        aiMsg.content = problem.detail.message
+        aiMsg.terminalState = 'failed'
+        input.value = draft
+        repaint()
         syncActive()
         return
       }
@@ -1582,7 +1614,9 @@ async function refreshPendingDecision() {
         note('服务端已记录拒绝，该动作不会执行。', 'info')
       } else if (['stale', 'expired', 'absent'].includes(status)) {
         note('这张确认卡已失效。请刷新待办或重新发起任务。', 'warn')
-      } else note('服务端已结束本次待确认状态，请查看对话中的实际结果。', 'info')
+      } else if (status !== 'resumed' || !reportDownloadIds(messages.value.at(-1)?.content).length) {
+        note('服务端已结束本次待确认状态，请查看对话中的实际结果。', 'info')
+      }
     } else hitl.value = { ...pending, decisionUnknown: true }
     syncActive()
     persist()
@@ -1879,6 +1913,16 @@ const contextTurn = computed(() => {
   }
   return null
 })
+const contextReportIds = computed(() => contextTurn.value?.msg.answer_withheld ? [] : reportDownloadIds(contextTurn.value?.msg.content))
+const contextHasReport = computed(() => contextReportIds.value.length > 0)
+const stepLabels = new Map([
+  ['doc', '检索资料'], ['data', '分析数据'], ['chart', '生成图表'],
+  ['export', '导出报告'], ['approval', '制度核查'],
+])
+function displayStepLabel(step) {
+  const label = step.label?.trim()
+  return label && label !== step.tool ? label : stepLabels.get(step.tool) || '处理任务'
+}
 const contextHasAnswer = computed(() => {
   const msg = contextTurn.value?.msg
   if (!msg?.content || msg.answer_withheld || msg.terminalState === 'failed' || loading.value || hitl.value) return false
@@ -1908,6 +1952,42 @@ const contextSources = computed(() => contextSourceFace.value?.rows || [])
 const { records: contextCalculations, status: contextCalculationStatus } = useCalculationContext(computed(() => ({
   session: activeId.value, request: turnIdOf(contextAnalysisTurn.value?.msg), loading: loading.value,
 })))
+const refreshableCalculation = computed(() => {
+  if (contextCalculations.value.length !== 1) return null
+  const [row] = contextCalculations.value
+  return row?.status === 'completed' && row.parameters?.operation === 'analyze_data'
+    && row.parameters.metric_binding?.sharing === 'authorized'
+    && /^统计[1-9][0-9]{3}年(?:[1-9]|1[0-2])月的数据$/.test(row.parameters.query || '')
+    && row.result?.analysis_scope?.period_kind === 'requested'
+    && row.result.metric_result?.binding && !row.result.metric_result.dimension
+    ? row : null
+})
+function refreshResult() {
+  const row = refreshableCalculation.value
+  if (row && !loading.value && !hitl.value && !input.value.trim()) {
+    return send(row.parameters.filename, row)
+  }
+}
+const replayableRender = computed(() => {
+  const msg = contextTurn.value?.msg
+  if (!msg?.renderRequest) return null
+  if (msg.renderRequest.documents?.length) {
+    const [name] = msg.renderRequest.documents
+    return msg.content.includes(`依据《${name}》的原文`) ? msg.renderRequest : null
+  }
+  if (!/\/api\/v1\/artifacts\/[\w-]+\/(?:download|content)/.test(msg.content)) return null
+  const rendered = contextCalculations.value.filter(row => row.status === 'completed')
+  return rendered.length && rendered.every(row => row.parameters?.operation === 'analyze_data' && !row.parameters?.metric_binding
+    && row.parameters?.filename === msg.renderRequest.data_filename
+    && row.parameters?.query?.trim() === msg.renderRequest.message.trim())
+    ? { ...msg.renderRequest, calculationId: rendered[0].calculation_run_id } : null
+})
+function regenerateRender() {
+  const request = replayableRender.value
+  if (request && !loading.value && !hitl.value && !input.value.trim()) {
+    return send(request.data_filename, null, request)
+  }
+}
 const showEarlierTurns = ref(false)
 const latestQuestionIndex = computed(() => messages.value.findLastIndex(msg => msg.role === 'user'))
 const contextOrigin = computed(() => messages.value[latestQuestionIndex.value]?.taskOrigin || effectiveOrigin.value)
@@ -1943,12 +2023,23 @@ const reportAwaitingConfirmation = computed(() => {
   return turn?.msg.queue?.status === 'awaiting_approval'
     && queueFaceOf(turn.msg, turn.index)?.kind === 'parked-approval'
 })
-const taskStages = computed(() => [
-  { label: contextUsedData.value || activeDataFilename.value || referenceDocuments.value.length || contextSources.value.length ? '资料已准备' : '选择资料', state: contextUsedData.value || activeDataFilename.value || referenceDocuments.value.length || contextSources.value.length ? 'done' : 'waiting' },
-  { label: loading.value ? '正在分析' : contextHasAnswer.value ? '分析已完成' : reportAwaitingConfirmation.value ? '等待你的确认' : contextIncomplete.value ? '本轮未完成，请查看结果' : '等待分析', state: loading.value ? 'active' : contextHasAnswer.value ? 'done' : 'waiting' },
-  { label: contextSources.value.length || contextUsedData.value ? '依据可核对' : '依据待核对', state: contextSources.value.length || contextUsedData.value ? 'done' : 'waiting' },
-  { label: reportAwaitingConfirmation.value ? '报告待确认' : /\/artifacts\/[\w-]+\/(?:download|content)/.test(contextTurn.value?.msg.content || '') ? '成果已生成' : '报告未生成', state: reportAwaitingConfirmation.value ? 'active' : /\/artifacts\/[\w-]+\/(?:download|content)/.test(contextTurn.value?.msg.content || '') ? 'done' : 'waiting' },
-])
+const taskStatus = computed(() => {
+  if (deciding.value) return { label: '正在处理确认结果', tone: 'working' }
+  if (reportAwaitingConfirmation.value) return { label: '等待操作确认', tone: 'attention' }
+  if (contextHasReport.value) return { label: '报告已生成', tone: 'ready' }
+  const queue = contextTurn.value?.msg.queue?.status
+  if (queue === 'queued') return { label: '已排队', tone: 'working' }
+  if (queue === 'cancel_requested') return { label: '正在取消', tone: 'working' }
+  if (loading.value || queue === 'processing') return { label: '正在处理', tone: 'working' }
+  if (contextIncomplete.value) return { label: '本轮未完成', tone: 'attention' }
+  if (contextHasAnswer.value) return { label: '回答已就绪', tone: 'ready' }
+  return { label: '等待提问', tone: 'idle' }
+})
+function focusApproval() {
+  const target = approvalCard.value?.querySelector('button:not(:disabled)')
+  approvalCard.value?.scrollIntoView({ block: 'center' })
+  target?.focus({ preventScroll: true })
+}
 const contextUsedData = computed(() => {
   const files = [...new Set(contextCalculations.value.filter(row => row.status === 'completed')
     .map(row => row.parameters?.filename).filter(Boolean))]
@@ -2745,19 +2836,23 @@ function renderMd(raw) {
 }
 </script>
 <template>
-  <section :class="['assistant-task', { 'assistant-task--answered': contextHasAnswer }]">
+  <section class="assistant-task">
   <header class="assistant-task__head">
-    <div><h2>{{ taskTitle }}</h2><p>查看计算结果和资料依据，再按需要生成报告。</p></div>
+    <h2>{{ taskTitle }}</h2>
     <div class="assistant-task__tools">
       <span class="assistant-model-status" :data-state="modelStateValue" data-testid="model-status">{{ modelStateText }}</span>
       <UiButton variant="ghost" size="sm" data-testid="sidebar-toggle" @click="sidebarOpen = !sidebarOpen">历史任务</UiButton>
       <UiButton variant="primary" data-testid="new-session" :disabled="loading || !!hitl" @click="startNewTask">＋ 新建任务</UiButton>
     </div>
   </header>
-  <ol class="assistant-task__stages" aria-label="本次任务状态">
-    <li v-for="(stage, index) in taskStages" :key="index" :data-state="stage.state"><span class="assistant-task__stage-icon" aria-hidden="true">{{ stage.state === 'done' ? '✓' : stage.state === 'active' ? '…' : index + 1 }}</span><span>{{ stage.label }}</span></li>
-  </ol>
-  <p v-if="contextHasAnswer" class="assistant-task__mobile-status" data-testid="mobile-task-status">{{ taskStages[1].label }} · {{ taskStages[2].label }} · {{ taskStages[3].label }}</p>
+  <div class="assistant-task__status" :data-state="taskStatus.tone" data-testid="task-workflow">
+    <span role="status">{{ taskStatus.label }}</span>
+    <UiButton v-if="hitl && !deciding" variant="secondary" size="sm" data-testid="workflow-confirm" @click="focusApproval">去确认</UiButton>
+    <UiButton v-else-if="contextReportIds.length === 1 && taskStatus.tone === 'ready'" variant="primary" size="sm"
+              data-testid="workflow-open-report" @click="reportPreviewId = contextReportIds[0]">打开报告</UiButton>
+    <UiButton v-else-if="contextReportIds.length > 1 && taskStatus.tone === 'ready'" variant="secondary" size="sm"
+              @click="router?.push({ name: 'artifacts' })">查看成果</UiButton>
+  </div>
   <div class="assistant-workspace">
   <div class="chat-layout" data-testid="chat-panel">
     <!-- ===== 会话侧边栏 ===== -->
@@ -2953,7 +3048,7 @@ function renderMd(raw) {
                   <div v-for="(st, si) in msg.steps" :key="si"
                        :class="['step-card', st.status]">
                     <span class="step-icon" aria-hidden="true">{{ stepOutcomeFace(st).icon }}</span>
-                    <span class="step-label">{{ st.label }}</span>
+                    <span class="step-label">{{ displayStepLabel(st) }}</span>
                     <span class="step-outcome">{{ stepOutcomeFace(st).text }}</span>
                     <span v-if="st.elapsed != null" class="step-time">{{ st.elapsed }}s</span>
                     <span v-else-if="st.status === 'running'" class="step-time pulse">…</span>
@@ -3057,10 +3152,10 @@ function renderMd(raw) {
 
             <!-- HITL 确认弹窗 -->
             <div v-if="hitl && i === messages.length - 1" class="hitl-bar">
-              <div :class="['hitl-card', { interrupted: hitl.interrupted }]">
+              <div :ref="element => approvalCard = element" :class="['hitl-card', { interrupted: hitl.interrupted }]">
                 <div class="hitl-icon">⏸️</div>
                 <div class="hitl-text">
-                  <b>{{ hitl.interrupted ? '已中断，仍待操作确认' : '需要确认（操作确认）' }}</b>
+                  <b>{{ hitl.interrupted ? '已中断，仍待操作确认' : '请确认操作' }}</b>
                   <span v-if="hitl.interrupted" class="hitl-note">已停止接收回答并请求取消后续处理；这不等于拒绝，也不会撤销已完成动作。</span>
                   <span v-if="!hitl.approvalId" class="hitl-note">这张确认卡已失效。请刷新待办或重新发起任务。</span>
                   <span v-if="hitl.decisionUnknown" class="hitl-note">决定结果未知，请先重新读取，避免重复操作。</span>
@@ -3077,10 +3172,17 @@ function renderMd(raw) {
           </div>
         </TransitionGroup>
         <footer v-if="contextHasAnswer" class="analysis-result-actions">
-          <p>报告将保留本次分析内容、计算结果与引用依据。</p>
+          <p v-if="!contextHasReport">报告将保留本次分析内容、计算结果与引用依据。</p>
+          <UiButton v-if="refreshableCalculation" variant="secondary" size="sm" data-testid="context-refresh-data"
+            :disabled="Boolean(hitl) || Boolean(input.trim())" @click="refreshResult">刷新数据</UiButton>
+          <UiButton v-if="replayableRender" variant="secondary" size="sm" data-testid="context-regenerate-render"
+            :disabled="Boolean(hitl) || Boolean(input.trim())" @click="regenerateRender">{{ replayableRender.documents?.length ? '重新查询' : contextHasReport ? '重新生成报告' : '重新生成' }}</UiButton>
           <UiButton variant="secondary" size="sm" @click="focusQuestion">继续追问</UiButton>
-          <UiButton variant="primary" size="sm" data-testid="context-generate-report" @click="requestContextReport">生成本次报告</UiButton>
+          <UiButton v-if="!contextHasReport" variant="primary" size="sm" data-testid="context-generate-report" @click="requestContextReport">生成本次报告</UiButton>
+          <UiButton v-if="contextReportIds.length === 1" variant="primary" size="sm" data-testid="result-open-report"
+                    @click="reportPreviewId = contextReportIds[0]">打开报告</UiButton>
         </footer>
+        <ReportPreviewDialog v-if="reportPreviewId" :artifact-id="reportPreviewId" @close="reportPreviewId = ''" />
       </div>
 
       <!-- 输入区 -->
@@ -3840,6 +3942,25 @@ function renderMd(raw) {
   border: 1px solid #e4e7ed;
 }
 .hitl-btn.cancel:hover { background: #fef0f0; color: #f56c6c; border-color: #f56c6c; }
+
+@media (max-width: 760px) {
+  .hitl-bar { padding: 0 0 12px; }
+  .hitl-card {
+    box-sizing: border-box;
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr);
+    width: 100%;
+    gap: 10px 12px;
+    padding: 14px;
+  }
+  .hitl-text { overflow-wrap: anywhere; }
+  .hitl-actions {
+    grid-column: 1 / -1;
+    width: 100%;
+    flex-wrap: wrap;
+  }
+  .hitl-actions > .ui-button { flex: 1 1 auto; min-height: 44px; }
+}
 
 /* ===== 消息动画 ===== */
 .msg-enter-active { transition: all 0.35s ease; }

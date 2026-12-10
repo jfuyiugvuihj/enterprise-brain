@@ -26,7 +26,7 @@ import { createRouter, createWebHistory } from 'vue-router'
 
 import AdminPanel from '../components/AdminPanel.vue'
 import ApprovalPanel from '../components/ApprovalPanel.vue'
-import ExpenseWorkflowPanel from '../components/expense/ExpenseWorkflowPanel.vue'
+import ExpenseRequestPage from '../components/expense/ExpenseRequestPage.vue'
 import ExpenseWorkflowConfig from '../components/expense/ExpenseWorkflowConfig.vue'
 import ArtifactsPanel from '../components/ArtifactsPanel.vue'
 import AuditEventsPanel from '../components/AuditEventsPanel.vue'
@@ -108,7 +108,7 @@ export const routes = [
   {
     path: '/expense-approval',
     name: 'expense-approval',
-    component: ExpenseWorkflowPanel,
+    component: ExpenseRequestPage,
     meta: { screen: true, title: '费用申请', icon: 'M6 3h12v18H6zM9 8h6m-6 4h6m-6 4h3' },
   },
   {

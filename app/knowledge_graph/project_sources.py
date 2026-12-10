@@ -114,8 +114,10 @@ def collect_catalog(principal) -> tuple[list[Node], list[Edge]]:
             nodes.append(node)
 
     owner = str(principal.user_id)
-    definitions = {definition.definition_id: definition for definition in registry.effective_definitions(owner)}
-    definitions.update({definition.definition_id: definition for definition in registry._table_definitions(owner)})
+    definitions = {definition.definition_id: definition
+                   for definition in registry.effective_definitions(owner, principal=principal)}
+    definitions.update({definition.definition_id: definition
+                        for definition in registry.visible_table_definitions(owner, principal=principal)})
     for definition in definitions.values():
         if not definition.definition_id:
             continue

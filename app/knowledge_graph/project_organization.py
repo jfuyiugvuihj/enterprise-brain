@@ -1,5 +1,7 @@
 """Project graph views derived from the organization and expense approval ledgers."""
 
+from urllib.parse import urlencode
+
 from app.approval import workflow
 from app.common import auth, department_directory, job_roles
 from app.common.policy import ACTION_MANAGE_USERS, authorization_decision
@@ -53,8 +55,10 @@ def collect_organization(principal) -> tuple[list[Node], list[Edge]]:
     while True:
         rows = workflow.list_requests(principal, offset=offset)
         for row in rows[:100]:
-            expense = Node("expense", str(row["id"]), "", f"{row['expense_type']} · {row['expense_date']}",
-                           "/expense-approval", owner=row.get("current_approver") or "")
+            request_id = str(row["id"])
+            expense = Node("expense", request_id, "", f"{row['expense_type']} · {row['expense_date']}",
+                           "/expense-approval?" + urlencode({"request": request_id}),
+                           owner=row.get("current_approver") or "")
             nodes.append(expense)
             department = departments.get(row["department"])
             if department:

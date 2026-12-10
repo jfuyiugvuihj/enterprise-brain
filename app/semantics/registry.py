@@ -203,6 +203,8 @@ class MetricDefinition:
         from app.semantics.execution import execution_support
         payload = self.to_context().model_dump()
         payload["status"] = self.status
+        if self.owner_id == scoped_shared_owner_id():
+            payload["sharing"] = "authorized"
         payload["provenance"] = self.provenance()
         payload["execution"] = execution_support(self)
         return payload
@@ -574,6 +576,25 @@ def _insert_row(sql: str, params: tuple[Any, ...]) -> dict[str, Any] | None:
         _close(connection)
 
 
+def scoped_shared_owner_id() -> str:
+    # Older readers of the system namespace must not expose permission-gated rows.
+    return f"{system_owner_id()}:scoped-metrics"
+
+
+def visible_table_definitions(owner_id, *, principal=None, dataset=None, definition_id=None):
+    scope_owner = scoped_shared_owner_id()
+    rows = [item for item in _table_definitions(owner_id) if item.owner_id != scope_owner]
+    if principal is not None and principal.user_id == owner_id:
+        from app.semantics.sharing import shared_definition_allowed
+
+        latest = {item.metric_id: item for item in _table_definitions(scope_owner)
+                  if item.owner_id == scope_owner}
+        rows.extend(item for item in latest.values() if item.status in ACTIVE_STATUSES
+                    and (definition_id is None or item.definition_id == definition_id)
+                    and shared_definition_allowed(item, principal, dataset))
+    return rows
+
+
 def _owner_ids(owner_id: str | None) -> list[str]:
     system = system_owner_id()
     owners = [system]
@@ -603,14 +624,16 @@ def _table_definitions(owner_id: str | None = None) -> list[MetricDefinition]:
 
 
 def _overrides(candidate: MetricDefinition, current: MetricDefinition) -> bool:
-    """A caller's own row beats the shared one; inside one namespace the newer row wins."""
+    """A scoped publication takes priority when the current caller may use it."""
     system = system_owner_id()
-    candidate_scope = 0 if candidate.owner_id == system else 1
-    current_scope = 0 if current.owner_id == system else 1
+    shared = scoped_shared_owner_id()
+    priorities = {system: 0, shared: 2}
+    candidate_scope = priorities.get(candidate.owner_id, 1)
+    current_scope = priorities.get(current.owner_id, 1)
     return candidate_scope >= current_scope
 
 
-def effective_definitions(owner_id: str | None = None) -> list[MetricDefinition]:
+def effective_definitions(owner_id: str | None = None, *, principal=None, dataset=None) -> list[MetricDefinition]:
     """The catalog a question is answered from: table rows first, code rules as fallback.
 
     A metric the table knows about is never answered from the code list, not even when
@@ -618,7 +641,7 @@ def effective_definitions(owner_id: str | None = None) -> list[MetricDefinition]
     and resurrecting it from code would silently undo a curation decision.
     """
     by_metric: dict[str, MetricDefinition] = {}
-    for definition in _table_definitions(owner_id):
+    for definition in visible_table_definitions(owner_id, principal=principal, dataset=dataset):
         current = by_metric.get(definition.metric_id)
         if current is None or _overrides(definition, current):
             by_metric[definition.metric_id] = definition
@@ -627,20 +650,25 @@ def effective_definitions(owner_id: str | None = None) -> list[MetricDefinition]
     return active + fallback
 
 
-def match_definition(question: str, owner_id: str | None = None) -> MetricDefinition | None:
+def match_definition(question: str, owner_id: str | None = None, *, principal=None) -> MetricDefinition | None:
     """Find the definition whose business wording fits a question best.
 
     The longest hit wins, so ``住宿费标准`` beats the shorter ``差旅费`` alias the
     accommodation rule carries. Table rows are scanned before fallback rules, so a
     table row and a code rule that tie on term length resolve to the table row.
     """
+    from app.semantics.examples import EXAMPLE_PREFIX
+
     haystack = (question or "").strip().lower()
     if not haystack:
         return None
     best: MetricDefinition | None = None
     best_length = 0
-    for definition in effective_definitions(owner_id):
+    definitions = effective_definitions(owner_id, principal=principal) if principal else effective_definitions(owner_id)
+    for definition in definitions:
         for term in definition.match_terms:
+            if term.startswith(EXAMPLE_PREFIX):
+                continue
             needle = term.lower()
             if not needle or (best is not None and len(needle) <= best_length):
                 continue
@@ -656,19 +684,19 @@ def match_metric_context(question: str, owner_id: str | None = None) -> MetricCo
     return definition.to_context() if definition is not None else None
 
 
-def match_metric_definition(question: str, owner_id: str | None = None) -> dict[str, Any] | None:
+def match_metric_definition(question: str, owner_id: str | None = None, *, principal=None) -> dict[str, Any] | None:
     """A match plus its provenance, for callers that must report the source."""
-    definition = match_definition(question, owner_id)
+    definition = match_definition(question, owner_id, principal=principal) if principal else match_definition(question, owner_id)
     if definition is None:
         return None
     return {"context": definition.to_context(), "definition": definition.to_public()}
 
 
-def metric_catalog(owner_id: str | None = None) -> dict[str, Any]:
+def metric_catalog(owner_id: str | None = None, *, principal=None) -> dict[str, Any]:
     """The whole definition catalog, so a caller never has to guess a metric word."""
     from app.semantics.execution import binding_digest
 
-    definitions = effective_definitions(owner_id)
+    definitions = effective_definitions(owner_id, principal=principal) if principal else effective_definitions(owner_id)
     from_table = sum(1 for item in definitions if item.source == SOURCE_TABLE)
     metrics = []
     for item in definitions:
@@ -833,6 +861,7 @@ def register_metric_definition(
     metric_name: str = "",
     definition_text: str = "",
     match_terms: Any = (),
+    example_questions: tuple[str, ...] = (),
     currency: str | None = None,
     timezone: str | None = None,
     time_granularity: str = "",
@@ -866,7 +895,10 @@ def register_metric_definition(
         raise ValueError("metric_id is required")
     owner = (owner_id or system_owner_id()).strip() or system_owner_id()
     version = str(definition_version or "").strip()
-    terms = _dedupe(match_terms)
+    from app.semantics.examples import encode_examples
+
+    terms = _dedupe(match_terms) or _derived_terms(metric, metric_name, definition_text, formula)
+    terms = _dedupe((*terms, *encode_examples(example_questions)))
     evidence = {
         "verified_document": str(verified_document or "").strip(),
         "verified_section": str(verified_section or "").strip(),
@@ -892,7 +924,7 @@ def register_metric_definition(
         period_type=str(period_type or "").strip(),
         timezone=str(timezone or "").strip() or default_timezone(),
         time_granularity=str(time_granularity or "").strip(),
-        match_terms=terms or _derived_terms(metric, metric_name, definition_text, formula),
+        match_terms=terms,
         source=SOURCE_TABLE,
         warnings=_catalog_warnings("operator", state),
         status=str(status or "active").strip() or "active",

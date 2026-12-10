@@ -26,7 +26,7 @@ from datetime import datetime, timezone, timedelta
 from fastapi import APIRouter, UploadFile, File, Form, Request as FastAPIRequest, Response as FastAPIResponse, HTTPException
 from fastapi.responses import FileResponse, StreamingResponse
 from app.common.no_store import NO_STORE_HEADERS
-from pydantic import BaseModel, PrivateAttr
+from pydantic import BaseModel, Field, PrivateAttr
 
 from app.agents.contracts import AuthorizationDecision, ErrorEnvelope, Principal
 from app.agents.evidence import (
@@ -1637,6 +1637,9 @@ class AskRequest(BaseModel):
     weekly_data_only: bool = False
     metric_definition_id: str | None = None
     expected_metric_binding_sha256: str | None = None
+    refresh_calculation_id: str | None = Field(default=None, min_length=1, max_length=128)
+    regenerate_calculation_id: str | None = Field(default=None, min_length=1, max_length=128)
+    refresh_scoped_answer: bool = False
     _alert_context: dict = PrivateAttr(default_factory=dict)
     _data_context: dict = PrivateAttr(default_factory=dict)
     idempotency_key: str = ""
@@ -3110,6 +3113,8 @@ def _enqueue_ask_turn(
         payload['expected_document_versions'] = request.expected_document_versions
     if request.weekly_data_only:
         payload['weekly_data_only'] = True
+    if request.regenerate_calculation_id or request.refresh_scoped_answer:
+        payload['regenerate'] = True
     if request._alert_context:
         payload['data_context'] = request._alert_context
     elif request._data_context:
@@ -3182,6 +3187,29 @@ async def ask(request: AskRequest, http_request: FastAPIRequest = None):
     # R32：先验取值再动手。这一行必须在建表、绑会话、落库、入队、模型之前，
     # 非法档位留下的是零副作用，而不是"跑了一半再告诉调用方字段写错了"。
     _require_valid_lane(request)
+    if request.refresh_scoped_answer:
+        from app.agents.task_review import refreshable_scoped_answer
+
+        documents = request.document_filenames or []
+        if (len(documents) != 1 or request.alert_id is not None or request.weekly_data_only
+                or request.refresh_calculation_id or request.regenerate_calculation_id or request.expected_document_versions is not None
+                or request.metric_definition_id is not None or request.expected_data_version_id is not None
+                or not refreshable_scoped_answer(request.message, documents[0], with_data=bool(request.data_filename))):
+            raise HTTPException(status_code=400, detail="请从能核对来源的制度答复或分题分析重新查询。")
+    if request.regenerate_calculation_id:
+        from app.api.v1.calculations import prepare_render_regeneration
+
+        if (request.refresh_calculation_id or request.alert_id is not None or request.document_filenames
+                or request.metric_definition_id is not None or request.expected_data_version_id is not None
+                or request.expected_document_versions is not None or request.weekly_data_only):
+            raise HTTPException(status_code=400, detail="请从这条计算记录单独重新生成成果。")
+        current = prepare_render_regeneration(
+            request.regenerate_calculation_id, http_request, request_principal,
+            session_id=request.session_id, question=request.message,
+        )
+        request.data_filename = current.filename
+        request._data_context = {"filename": current.filename, "version_id": current.version_id,
+                                 "sha256": current.content_sha256, "query": request.message}
     if request.metric_definition_id is not None and (not request.data_filename or not request.expected_data_version_id):
         raise HTTPException(status_code=400, detail={
             'code': 'metric_context_required', 'message': '选择指标口径时须同时指定数据文件与预览版本。',
@@ -3190,19 +3218,59 @@ async def ask(request: AskRequest, http_request: FastAPIRequest = None):
         raise HTTPException(status_code=400, detail={
             'code': 'metric_context_required', 'message': '核对指标口径时须指定原指标。',
         })
-    if request.expected_data_version_id is not None:
+    if request.refresh_calculation_id is not None:
+        from app.api.v1.calculations import prepare_metric_refresh
+
+        if (request.alert_id is not None or request.document_filenames
+                or request.expected_document_versions is not None or request.weekly_data_only):
+            raise HTTPException(status_code=400, detail="请从这条计算记录单独刷新数据。")
+        current, query, binding = prepare_metric_refresh(request.refresh_calculation_id, http_request, request_principal)
+        request.data_filename = current.filename
+        request.message = query
+        request.lane = "analysis"
+        request._data_context = {
+            "filename": current.filename, "version_id": current.version_id, "sha256": current.content_sha256,
+            "query": query, "metric_binding": binding, "metric_from_example": True,
+            "refresh_metric_result": True,
+        }
+    auto_resolution = None
+    if (not request.regenerate_calculation_id and request.refresh_calculation_id is None
+            and request.metric_definition_id is None and request.data_filename and not request.document_filenames
+            and request.alert_id is None and not request.weekly_data_only
+            and _declared_lane(request) in ("", "analysis")):
+        from app.semantics.examples import parse_metric_example
+
+        auto_resolution = parse_metric_example(request.message)
+    if request.refresh_calculation_id is None and (request.expected_data_version_id is not None or auto_resolution):
         from app.api.v1.data import _authorized_dataset
         from app.common.permissions import ACTION_ANALYZE
         record = _authorized_dataset(http_request, request.data_filename, ACTION_ANALYZE)
-        if record.version_id != request.expected_data_version_id:
-            raise HTTPException(status_code=409, detail='dataset_version_changed')
-        request._data_context = {'filename': record.filename, 'version_id': record.version_id,
-            'sha256': record.content_sha256, 'query': request.message}
+        if request.expected_data_version_id is not None:
+            if record.version_id != request.expected_data_version_id:
+                raise HTTPException(status_code=409, detail='dataset_version_changed')
+            request._data_context = {'filename': record.filename, 'version_id': record.version_id,
+                'sha256': record.content_sha256, 'query': request.message}
+        if auto_resolution:
+            from app.semantics.examples import AmbiguousMetricExample, resolve_metric_example
+
+            try:
+                match = resolve_metric_example(auto_resolution, request_principal.user_id, record,
+                                               principal=request_principal)
+            except AmbiguousMetricExample as exc:
+                raise HTTPException(status_code=409, detail={'code': 'metric_example_ambiguous', 'message': str(exc)}) from exc
+            if match:
+                binding, query = match
+                request._data_context = {
+                    'filename': record.filename, 'version_id': record.version_id,
+                    'sha256': record.content_sha256, 'query': query,
+                    'metric_binding': binding, 'metric_from_example': True,
+                }
         if request.metric_definition_id is not None:
             from app.semantics.execution import bind_metric, binding_digest
+            request._data_context["metric_selection_explicit"] = True
             try:
                 request._data_context['metric_binding'] = (bind_metric(request.metric_definition_id,
-                    request_principal.user_id, record) if request.metric_definition_id else None)
+                    request_principal.user_id, record, principal=request_principal) if request.metric_definition_id else None)
             except ValueError as exc:
                 raise HTTPException(status_code=400, detail={
                     'code': 'metric_binding_invalid', 'message': str(exc),
@@ -3259,7 +3327,7 @@ async def ask(request: AskRequest, http_request: FastAPIRequest = None):
             version, _decision = _authorize_document_request(http_request, name, ACTION_VIEW)
             if expected_documents is not None and expected_documents.get(name) != str(version.get('version') or ''):
                 raise HTTPException(status_code=409, detail='document_version_changed')
-        if not request.data_filename:
+        if not request.data_filename and not request.refresh_scoped_answer:
             from app.agents.orchestrator import multi_agent_graph
             from app.agents.task_review import legacy_document_selection_unpinned, requested_documents_valid
 
@@ -3273,13 +3341,14 @@ async def ask(request: AskRequest, http_request: FastAPIRequest = None):
         original_msg = re.sub(r'^仅依据以下文件(?:《[^》\r\n]+》)+回答：\n', '', original_msg)
         original_msg = '仅依据以下文件' + ''.join('《' + name + '》' for name in names) + '回答：\n' + original_msg
         request.document_filenames = names
-    orchestration_msg = original_msg
-    if not request.document_filenames and _should_use_data_context(original_msg, request.data_filename):
+    metric_from_example = request._data_context.get('metric_from_example')
+    orchestration_msg = request._data_context['query'] if metric_from_example else original_msg
+    if metric_from_example or (not request.document_filenames and _should_use_data_context(original_msg, request.data_filename)):
         # R709：这一处只管「要不要额外检索文档」。问句含制度词时不改写，文档腿留下；
         # 点名的数据集照旧跟着这一轮走（下面 user_ctx 那一格），本枚判断否决不到它。
         orchestration_msg = (
             f"请仅使用数据分析工具分析数据文件《{request.data_filename}》。"
-            f"用户问题：{original_msg}"
+            f"用户问题：{orchestration_msg}"
         )
     # R126：读历史必须排在写本轮之前。这句的下一句原先就是 _save_message(..., "user", ...)，
     # 于是 _rewrite_followup 取到的「上一问」永远是本轮自己。落库挪到改写之后，会话里
@@ -3316,7 +3385,8 @@ async def ask(request: AskRequest, http_request: FastAPIRequest = None):
             from app.agents.orchestrator import report_body_from_export_prompt
 
             completed_report = bool(report_body_from_export_prompt(request.message))
-        rewritten_msg = (orchestration_msg if targeted_edit or completed_report
+        rewritten_msg = (orchestration_msg if request.regenerate_calculation_id or request.refresh_scoped_answer
+                         or metric_from_example or targeted_edit or completed_report
                          else _rewrite_followup(thread_id, orchestration_msg))
     finally:
         reset_turn_identity(turn_identity_token)
@@ -3361,6 +3431,9 @@ async def ask(request: AskRequest, http_request: FastAPIRequest = None):
         if request.weekly_data_only:
             user_ctx = user_ctx or {'username': username}
             user_ctx['weekly_data_only'] = True
+        if request.regenerate_calculation_id or request.refresh_scoped_answer:
+            user_ctx = user_ctx or {'username': username}
+            user_ctx['regenerate'] = True
         if alert_context:
             user_ctx = user_ctx or {'username': username}
             user_ctx['data_context'] = alert_context
@@ -3415,12 +3488,14 @@ async def ask(request: AskRequest, http_request: FastAPIRequest = None):
     # 任何授权输入；由 tests/test_answer_cache_scope.py 钉住「全局键谁都不许回读，带作用域的也不许被空 scope 读到」。
     from app.rag.retrieval_pipeline import requested_document_names
     from app.agents.policy_deadlines import expense_date_question
+    from app.knowledge_graph.project_retrieval import graph_retrieval_enabled_for
     answer_scope = answer_cache_scope(request_principal, username=username)
     use_answer_cache = bool(answer_scope) and not (
         request.data_filename or request.document_filenames or requested_document_names(rewritten_msg)
         or expense_date_question(rewritten_msg)[0]
+        or graph_retrieval_enabled_for(request.message) or graph_retrieval_enabled_for(rewritten_msg)
     )
-    cached = get_cached_answer(rewritten_msg, scope=answer_scope) if use_answer_cache else None
+    cached = get_cached_answer(rewritten_msg, scope=answer_scope) if use_answer_cache and not request.regenerate_calculation_id else None
     manifest = _cached_source_manifest(rewritten_msg, answer_scope) if cached else None
     if cached and manifest and not _current_document_sources_allowed(manifest.values(), request_principal):
         cached = None

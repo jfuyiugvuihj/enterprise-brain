@@ -439,11 +439,16 @@ def filter_explicit_categories(
     for value in sorted(known_values, key=len, reverse=True):
         if value.startswith("已") and len(value) > 1:
             query = query.replace("已经" + value[1:], value)
+    category_amount_pattern = r"(?:统计|合计|汇总|计算)([^，。；;\n]+?)的(?:金额|费用|记录|数据|总额)(?!数|量)"
+    period_prefix = ""
+    if periods:
+        date_field = rf"(?:{re.escape(str(date_column))}\s*(?:为|是|等于|[：:=])?\s*)?"
+        period_prefix = rf"{date_field}{_CALENDAR_PERIOD_PATTERN}\s*[的内]?\s*"
     for exclude, pattern in (
         (False, r"(?<![不非])(?:仅|只)(?:统计|计算|包含|保留|分析|汇总)([^，。；;\n]+)"),
         (True, r"(?:排除|不含|不计入|不统计)([^，。；;\n]+)"),
         (True, r"([^，。；;\n]+?)(?:不计入|不统计)(?=[，。；;\n]|$)"),
-        (False, r"(?:统计|合计|汇总|计算)([^，。；;\n]+?)的(?:金额|费用|记录|数据|总额)(?!数|量)"),
+        (False, category_amount_pattern),
     ):
         for clause in re.findall(pattern, query):
             values = re.findall(r'[「“"]([^」”"]+)[」”"]', clause)
@@ -451,6 +456,12 @@ def filter_explicit_categories(
             # Prefer the longest explicit column name (复核状态 must not also name 状态).
             named = [c for c in columns if c not in date_columns and str(c) in clause]
             named = [c for c in named if not any(str(c) in str(other) for other in named if other != c)]
+            if pattern == category_amount_pattern and len(named) == 1:
+                field = re.escape(str(named[0]))
+                grouping = rf'按\s*(?:{field}|「{field}」|“{field}”|"{field}")\s*(?:分组)?'
+                group_clause = re.sub(rf"^{period_prefix}", "", clause.strip()) if period_prefix else clause.strip()
+                if re.fullmatch(grouping, group_clause):
+                    continue
             if not values and periods and re.search(_CALENDAR_PERIOD_PATTERN, clause):
                 # A combined request can name a date column and one real category
                 # value in the same clause. The date range was already applied above;
@@ -476,9 +487,8 @@ def filter_explicit_categories(
                 if not named and not any(v in known for v in values):
                     operations = {str(c) for c in df.select_dtypes(include=["number"]).columns} | {"合计", "总金额", "金额合计", "总额", "行数", "总行数", "记录数", "总记录数", "数量", "总数"}
                     operation = raw
-                    if periods:
-                        date_field = rf"(?:{re.escape(str(date_column))}\s*(?:为|是|等于|[：:=])?\s*)?"
-                        operation = re.sub(rf"^{date_field}{_CALENDAR_PERIOD_PATTERN}\s*[的内]?\s*", "", operation)
+                    if period_prefix:
+                        operation = re.sub(rf"^{period_prefix}", "", operation)
                     operation = re.sub(r"^(?:这份|这张|该|本|全部|所有|所选|已选|当前选中|选中)的?(?:数据|表格|文件|表)?的?", "", operation)
                     if not raw or not operation or raw in operations or operation in operations:
                         continue

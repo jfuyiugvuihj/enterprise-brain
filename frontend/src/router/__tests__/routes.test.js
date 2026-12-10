@@ -30,7 +30,7 @@ import { createMemoryHistory } from 'vue-router'
 import { renderToString } from '@vue/server-renderer'
 import AdminPanel from '../../components/AdminPanel.vue'
 import ApprovalPanel from '../../components/ApprovalPanel.vue'
-import ExpenseWorkflowPanel from '../../components/expense/ExpenseWorkflowPanel.vue'
+import ExpenseRequestPage from '../../components/expense/ExpenseRequestPage.vue'
 import ExpenseWorkflowConfig from '../../components/expense/ExpenseWorkflowConfig.vue'
 import ArtifactsPanel from '../../components/ArtifactsPanel.vue'
 import AuditEventsPanel from '../../components/AuditEventsPanel.vue'
@@ -73,7 +73,7 @@ const SCREENS = [
   ['/project-graph', 'project-graph', ProjectGraphPanel],
   ['/insights', 'insights', InsightPanel],
   ['/approval', 'approval', ApprovalPanel],
-  ['/expense-approval', 'expense-approval', ExpenseWorkflowPanel],
+  ['/expense-approval', 'expense-approval', ExpenseRequestPage],
   // R315 判据①⑥ 追加一枚屏：/artifacts 深链直达要真渲染出那枚壳，同时它也是一级入口。
   // 下面两条定长名单（screenIds 与面板名）各多一项，写法仍是逐字 toEqual，多一枚少一枚都红。
   ['/artifacts', 'artifacts', ArtifactsPanel],
@@ -327,7 +327,7 @@ describe('R104 判据 3 · 切屏不丢会话，也不改别人家的重挂载�
     // R315 加 ArtifactsPanel、R399 加 TracePanel —— 同样只往同一枚定长名单里加一项，没换成包含式：
     // 壳改名、多一枚、少一枚，这条都会红（顺序 = 路由表顺序）。
     // R505 再往这枚定长名单里加三项（顺序 = 路由表顺序），仍然逐字相等，没降成包含式。
-    expect(names).toEqual(['DashboardPanel', 'FeedPanel', 'ChatPanel', 'ProjectGraphPanel', 'InsightPanel', 'ApprovalPanel', 'ExpenseWorkflowPanel', 'ArtifactsPanel', 'ProfilePanel', 'GraphPanel', 'AdminPanel', 'ExpenseWorkflowConfig', 'TracePanel', 'SloPanel', 'EvaluationsPanel', 'AuditEventsPanel'])
+    expect(names).toEqual(['DashboardPanel', 'FeedPanel', 'ChatPanel', 'ProjectGraphPanel', 'InsightPanel', 'ApprovalPanel', 'ExpenseRequestPage', 'ArtifactsPanel', 'ProfilePanel', 'GraphPanel', 'AdminPanel', 'ExpenseWorkflowConfig', 'TracePanel', 'SloPanel', 'EvaluationsPanel', 'AuditEventsPanel'])
     expect(names.filter(name => cachedScreens.includes(name))).toEqual(['ChatPanel'])
   })
 })

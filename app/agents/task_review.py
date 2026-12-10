@@ -16,18 +16,23 @@ _BARE_PAYMENT_STATUS = r'状态(?:为|是|仅包含|包含)(?:已批准|已支�
 REPORT_TITLE = re.compile(r'标题\s*(?:为|是|[:：])?\s*[「《“"]([^」》”"\r\n]{1,80})[」》”"]')
 
 
-def quoted_receipt_deadline(question: str, filename: str, documents: list[dict]) -> str:
-    """Quote an unambiguous receipt deadline from the requested document."""
+def receipt_deadline_unit(question: str, filename: str) -> str:
+    question = question.removeprefix(f"仅依据以下文件《{filename}》回答：\n")
     intent = question.replace(f"《{filename}》", "").strip()
     match = re.fullmatch(
         r"(?:(?:只|仅)?(?:根据|依据|按|参照)\s*(?:回答)?\s*[：:]\s*)?"
         r"费用发生后\s*(?:几|多少)\s*个?\s*(工作日|自然日|天)\s*(?:内|以内)"
-        r"\s*(?:提交|提供)原始凭证[？?。]?",
+        r"\s*(?:提交|提供)原始凭证[？?。]?(?:\s*请引用原文[。.]?)?",
         intent,
     )
-    if not match:
+    return match[1] if match else ""
+
+
+def receipt_deadline_clause(question: str, filename: str, documents: list[dict]) -> str:
+    deadline_unit = receipt_deadline_unit(question, filename)
+    if not deadline_unit:
         return ""
-    unit = re.escape(match[1])
+    unit = re.escape(deadline_unit)
     pattern = rf"费用发生后\s*[0-9一二三四五六七八九十百两]+\s*个?\s*{unit}\s*(?:内|以内)\s*(?:提交|提供)原始凭证"
     clauses = {
         clause.strip()
@@ -36,9 +41,13 @@ def quoted_receipt_deadline(question: str, filename: str, documents: list[dict])
         for clause in re.findall(r"[^。！？；\n]+[。！？；]?", str(document.get("excerpt") or ""))
         if re.search(pattern, clause)
     }
-    if len(clauses) != 1:
-        return ""
-    return f"依据《{filename}》的原文：\n\n> {next(iter(clauses))}"
+    return next(iter(clauses)) if len(clauses) == 1 else ""
+
+
+def quoted_receipt_deadline(question: str, filename: str, documents: list[dict]) -> str:
+    """Quote an unambiguous receipt deadline from the requested document."""
+    clause = receipt_deadline_clause(question, filename, documents)
+    return f"依据《{filename}》的原文：\n\n> {clause}" if clause else ""
 
 
 # A bare 别 needs a clause boundary or a preceding request word. An explicit
@@ -228,6 +237,18 @@ def scoped_question_items(question: str) -> list[tuple[str, str, str]]:
             kind = 'unknown'
         result.append((label, item, kind))
     return result
+
+
+def refreshable_scoped_answer(question: str, filename: str, *, with_data: bool) -> bool:
+    if not with_data:
+        return bool(receipt_deadline_unit(question, filename))
+    raw = question.removeprefix(f"仅依据以下文件《{filename}》回答：\n")
+    items = scoped_question_items(raw)
+    kinds = {kind for _, _, kind in items}
+    intent, _ = output_constraints(raw)
+    return bool({"data", "doc"} <= kinds and "unknown" not in kinds and not TARGETED_EDIT.search(raw)
+                and not re.search(r"生成|导出|下载|绘制|画(?:图|柱|折线)|PDF", intent, re.I)
+                and all(receipt_deadline_unit(item, filename) for _, item, kind in items if kind == "doc"))
 
 
 def mixed_deadline_periods(question: str, items: list[tuple[str, str, str]]) -> list[str]:

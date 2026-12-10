@@ -20,7 +20,7 @@ const disabled = computed(() => props.loading || props.decision.saving || props.
 
 <template>
   <article class="expense-detail" data-testid="expense-request-detail" :aria-label="request.expense_type">
-    <UiButton class="expense-detail__back" variant="ghost" label="返回单据列表" @click="$emit('back')" />
+    <UiButton v-if="view !== 'read'" class="expense-detail__back" variant="ghost" label="返回单据列表" @click="$emit('back')" />
     <header class="expense-detail__header">
       <div>
         <p class="expense-detail__label">费用单据</p>

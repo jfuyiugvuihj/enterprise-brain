@@ -1034,19 +1034,24 @@ def graph_rule_records(principal):
     return [dict(row) for row in rows if _rule_visible(row, principal)]
 
 
-def graph_alert_records(principal):
-    """Read the complete scoped ledger so graph pagination can happen after authorization."""
+def graph_alert_records(principal, *, rule_id=None):
+    """Read scoped alerts, optionally following one recorded rule association."""
     if not authorization_decision(principal, None, action=ACTION_MANAGE_ALERTS).allowed:
         return []
     _require_ready_store("list_alerts")
     if _database_available():
         predicate, params = alert_row_scope_sql(principal)
+        if rule_id is not None:
+            predicate = f"{predicate} AND rule_id = %s" if predicate else "WHERE rule_id = %s"
+            params += (rule_id,)
         sql = " ".join(part for part in ("SELECT * FROM alerts", predicate, "ORDER BY id DESC") if part)
         with _migrations_first_at_http_exit("list_alerts"):
             with _conn() as conn:
                 rows = conn.execute(sql, params).fetchall()
     else:
         rows = _MEM_ALERTS
+        if rule_id is not None:
+            rows = (row for row in rows if row.get("rule_id") == rule_id)
     return [dict(row) for row in rows if alert_row_visible(principal, row)]
 
 

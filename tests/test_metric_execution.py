@@ -145,6 +145,7 @@ def test_real_pg_metric_binding_records_execution_and_rejects_changed_definition
     from app.agents.contracts import Principal
     from app.agents.evidence import new_evidence_bag
     from app.semantics import registry as semantics
+    from app.semantics.examples import parse_metric_example, resolve_metric_example
     from app.semantics.execution import bind_metric
     from app.storage import calculations, datasets
     from app.storage.calculations import CalculationStorage
@@ -155,7 +156,8 @@ def test_real_pg_metric_binding_records_execution_and_rejects_changed_definition
     store = datasets.PostgresDatasetTableStore(connection_factory=alert_pg)
     dataset_registry = datasets.DatasetRegistry(tmp_path, store=store)
     path = tmp_path / 'metric.csv'
-    path.write_text('store,profit,state\nwest,10,active\neast,30,active\neast,999,void\n', encoding='utf-8')
+    path.write_text("store,profit,state,日期\nwest,10,active,2026-10-01\neast,30,active,2026-10-02\n"
+                    "east,999,void,2026-10-02\neast,50,active,2026-11-01\n", encoding="utf-8")
     source = dataset_registry.register(path, principal=owner)
     monkeypatch.setattr(datasets, 'dataset_registry', dataset_registry)
     monkeypatch.setattr(calculations, 'dataset_registry', dataset_registry)
@@ -166,7 +168,8 @@ def test_real_pg_metric_binding_records_execution_and_rejects_changed_definition
     options = dict(metric_id='active.profit.mean', metric_name='有效利润均值', definition_version='v1',
         formula='MEAN(profit)', unit='元', period_type='month', source_scope=[source.dataset_id],
         filters={'state': 'active'}, owner_id=owner.user_id, verified_document='合成口径.md',
-        verified_section='均值', verified_by='fixture-reviewer')
+        verified_section='均值', verified_by='fixture-reviewer',
+        example_questions=['{月份}的有效利润均值', '算一下{月份}每笔有效利润'])
     registered = semantics.register_metric_definition(**options)
     assert registered['result'] == 'inserted'
     selected = bind_metric(registered['definition_id'], owner.user_id, source)
@@ -175,13 +178,21 @@ def test_real_pg_metric_binding_records_execution_and_rejects_changed_definition
     with pytest.raises(ValueError, match='不适用'):
         bind_metric(registered['definition_id'], owner.user_id,
                     type('OtherSource', (), {'filename': 'other.csv', 'dataset_id': 'other'})())
+    first = resolve_metric_example(parse_metric_example("2026年10月的有效利润均值？"), owner.user_id, source)
+    alternative = resolve_metric_example(parse_metric_example("算一下2026-10每笔有效利润"), owner.user_id, source)
+    assert first == alternative
+    shared = semantics.register_metric_definition(**{**options, 'owner_id': semantics.system_owner_id()})
+    for employee in ('employee-a', 'employee-b'):
+        visible, _ = resolve_metric_example(parse_metric_example("2026年10月的有效利润均值"), employee, source)
+        assert visible['definition_id'] == shared['definition_id']
+    selected, query = first
     bag = new_evidence_bag()
     config = {'configurable': {'principal': owner, 'data_filename': source.filename,
         'thread_id': 'metric-execution:data', 'request_id': 'metric-execution',
-        'data_question': '按store统计', 'evidence_bag': bag,
+        'data_question': query, 'evidence_bag': bag,
         'data_context': {'filename': source.filename, 'version_id': source.version_id,
                          'sha256': source.content_sha256, 'metric_binding': selected}}}
-    answer = tools._analyze_data('按store统计', config)
+    answer = tools._analyze_data(query, config)
     assert '有效利润均值：20.00' in answer, answer
     row = calc.list_for(owner, request_id='metric-execution')[0]
     assert row['metric_definition_id'] == selected['definition_id']

@@ -6,6 +6,7 @@ from app.agents.contracts import Principal
 from app.documents import catalog
 from app.knowledge_graph import document_extraction as extraction
 from app.knowledge_graph.service import KnowledgeGraph
+from test_alert_scan_scope import alert_pg
 
 
 def _principal(name="reviewer", department="研发部"):
@@ -95,3 +96,38 @@ def test_extraction_status_api_hides_an_unreadable_version(tmp_path, monkeypatch
     assert allowed.json() == {"status": "missing", "candidate_count": 0}
     assert hidden.status_code == missing.status_code == 404
     assert hidden.json() == missing.json()
+
+
+def test_document_link_index_rebuilds_without_restoring_rejected_relations(alert_pg, tmp_path, monkeypatch):
+    from app.storage import artifacts
+    from app.storage.persistence import PostgresPersistenceAdapter
+
+    monkeypatch.setattr(catalog, "DOCUMENTS_DIR", str(tmp_path))
+    monkeypatch.setattr(catalog, "_db_available", False)
+    monkeypatch.setattr(artifacts, "artifact_registry", artifacts.ArtifactRegistry(
+        tmp_path, persistence=PostgresPersistenceAdapter(alert_pg),
+    ))
+    _register(tmp_path, "制度.md", 1, "本制度引用《表单.txt》。")
+    _register(tmp_path, "表单.txt", 1, "表单要求填写发票号码。")
+    journal = tmp_path / "review.json"
+    worker = KnowledgeGraph(journal)
+    browser = KnowledgeGraph(journal)
+    reviewer = _principal()
+    assert extraction.queue_document("制度.md", 1, graph=worker)
+    extraction.run_pending_extractions(graph=worker)
+    relation, = worker.browse(principal=reviewer)
+    key = relation["relation_id"]
+    request = {"graph": browser, "documents": {("制度.md", 1)}}
+    assert list(extraction.iter_verified_document_relations(reviewer, **request)) == []
+    worker.record_verification(key, principal=reviewer)
+    assert [row.relation_id for row in extraction.iter_verified_document_relations(reviewer, **request)] == [key]
+    with alert_pg() as conn:
+        assert conn.execute("SELECT relation_id FROM project_graph_document_links").fetchone()["relation_id"] == key
+        conn.execute("SELECT project_graph_reset_document_index()")
+    outsider = _principal("outsider", "市场部")
+    assert list(extraction.iter_verified_document_relations(outsider, **request)) == []
+    assert len(list(extraction.iter_verified_document_relations(reviewer, **request))) == 1
+    worker.record_verification(key, principal=reviewer, outcome="rejected")
+    assert list(extraction.iter_verified_document_relations(reviewer, **request)) == []
+    with alert_pg() as conn:
+        assert conn.execute("SELECT relation_id FROM project_graph_document_links").fetchone() is None

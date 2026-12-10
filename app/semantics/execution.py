@@ -48,10 +48,12 @@ def _snapshot(definition) -> dict:
     return {**definition.to_public(), "definition_id": definition.definition_id}
 
 
-def bind_metric(definition_id: str, owner_id: str, dataset) -> dict:
-    # Exact rows, not fuzzy matching or a fallback definition with the same name.
-    definition = next((item for item in registry._table_definitions(owner_id)
-                       if item.definition_id == definition_id), None)
+def bind_metric(definition_id: str, owner_id: str, dataset, *, principal=None) -> dict:
+    # An exact revision can be used only while it is visible to the caller.
+    definitions = registry.visible_table_definitions(
+        owner_id, principal=principal, dataset=dataset, definition_id=definition_id,
+    )
+    definition = next((item for item in definitions if item.definition_id == definition_id), None)
     if definition is None:
         raise ValueError("所选指标口径不可用，请重新选择。")
     support = execution_support(definition)
@@ -70,8 +72,8 @@ def binding_from_config(config) -> dict | None:
     return context.get("metric_binding")
 
 
-def validate_binding(binding: dict, owner_id: str, dataset) -> None:
-    current = bind_metric(str(binding.get("definition_id") or ""), owner_id, dataset)
+def validate_binding(binding: dict, owner_id: str, dataset, *, principal=None) -> None:
+    current = bind_metric(str(binding.get("definition_id") or ""), owner_id, dataset, principal=principal)
     if current != binding:
         raise ValueError("指标口径已发生变化，请重新选择并核对后再计算；未沿用旧确认执行。")
 

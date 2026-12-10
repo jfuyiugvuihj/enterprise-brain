@@ -12,14 +12,11 @@ question the record's own ``visibility`` answers.
 What this subsystem is allowed to be, stated so that no reader has to infer it from the
 absence of a consumer:
 
-* It collects assertions that a human has to check. Nothing here reasons over a graph,
-  and no Agent reads it when answering a question - that is a decided positioning
-  (docs/design/knowledge-graph-positioning.md), not a missing feature.
-* Its only productive exit is promotion: a relation that somebody with approval
-  permission has verified against an uploaded document becomes a formal metric
+* It keeps claims for independent review. The project explorer and opt-in
+  retrieval can use verified links between exact document versions.
+* Promotion publishes an independently verified claim as a formal metric
   definition (app/knowledge_graph/promotion.py, migrations/0009_metric_definition_semantics.sql).
-  Verification is what the ledger is for, so an author may never certify their own claim:
-  a self-declared flag is not evidence.
+  The author cannot review their own claim.
 * Without ``KNOWLEDGE_GRAPH_STORE_PATH`` a production process has no durable store, and
   every write - relation or verification - is refused rather than kept in a dictionary
   that dies with the worker.
@@ -305,18 +302,16 @@ class KnowledgeGraph:
         self._store_error = ""
         _STORE_ERRORS.pop(str(self._store_path), None)
 
-    def _sync_from_store(self) -> None:
-        """Adopt relations written by another worker or by an earlier run."""
-        if self._store is None:
-            return
+    def _read_stored_relations(self) -> list[Relation] | None:
         from app.storage.persistence import PersistenceWriteError
 
         try:
             records = self._store.list(_STORE_COLLECTION)
         except (PersistenceWriteError, OSError, ValueError) as exc:
             self._record_failure(f"relation store read failed: {type(exc).__name__}")
-            return
+            return None
         known = {item.name for item in fields(Relation)}
+        restored = []
         for payload in records:
             if not isinstance(payload, dict):
                 continue
@@ -325,8 +320,15 @@ class KnowledgeGraph:
                 record = Relation(**attributes)
             except TypeError:  # pragma: no cover - a corrupted store must not crash reads
                 continue
-            if not record.relation_id:
-                continue
+            if record.relation_id:
+                restored.append(record)
+        return restored
+
+    def _sync_from_store(self) -> None:
+        """Adopt relations written by another worker or by an earlier run."""
+        if self._store is None:
+            return
+        for record in self._read_stored_relations() or ():
             current = self._relations.get(record.relation_id)
             if current is None or current.version <= record.version:
                 self._relations[record.relation_id] = record
@@ -408,12 +410,26 @@ class KnowledgeGraph:
         if relation_ids == set():
             return []
         with self._lock:
-            self._sync_from_store()
-            records = list(self._relations.values())
+            if verified_only and self._store is not None:
+                # A stale process copy cannot authorize a removed or revoked relation.
+                records = self._read_stored_relations()
+                if records is None:
+                    return []
+            else:
+                self._sync_from_store()
+                records = list(self._relations.values())
+        if verified_only:
+            records = [record for record in records if record.verified and record.status == STATUS_CONFIRMED
+                       and record.source_document_version and record.target_document_version]
+            if self._store is not None:
+                from app.knowledge_graph.project_document_index import document_index_candidates
+
+                matched = document_index_candidates(records, documents)
+                if matched is not None:
+                    records = [record for record in records if record.relation_id in matched]
         return [
             record for record in records
             if record.source_document_version is not None
-            and (not verified_only or record.verified and record.status == STATUS_CONFIRMED)
             and (relation_ids is None or record.relation_id in relation_ids)
             and (documents is None or (record.source_entity, record.source_document_version) in documents
                  or (record.target, record.target_document_version) in documents)

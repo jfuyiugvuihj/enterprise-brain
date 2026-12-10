@@ -80,3 +80,20 @@ def test_status_filter_keeps_the_statistical_suffix_out_of_the_status(expenses):
     renamed = expenses.rename(columns={"金额": "金额（元）"})
     paid = filter_explicit_categories(renamed, "只统计状态为已支付的金额（元）合计。")
     assert paid["金额（元）"].sum() == 690 and set(paid["状态"]) == {"已支付"}
+
+
+def test_grouped_pdf_wording_keeps_the_month_and_explicit_category_filters(expenses):
+    expenses = expenses.rename(columns={"部门": "类型"})
+    expenses["发生日期"] = ["2026-10-01", "2026-10-02", "2026-10-03",
+                           "2026-11-01", "2026-09-01", "2026-11-02"]
+    report = "，生成一份含图PDF报告"
+    # Use the two wordings from the browser flow; both describe the same groups.
+    original = filter_explicit_categories(expenses, "2026年10月按类型统计金额合计" + report)
+    alternate = filter_explicit_categories(expenses, "请统计2026年10月按类型的金额合计" + report)
+    pd.testing.assert_frame_equal(alternate, original)
+    assert alternate.attrs["requested_period"] == "2026-10（发生日期）"
+    assert alternate.groupby("类型")["金额"].sum().to_dict() == {"研发": 420, "财务": 200, "销售": 480}
+    paid = filter_explicit_categories(expenses, "仅统计状态为已支付，按类型的金额合计" + report)
+    assert paid["金额"].sum() == 690 and set(paid["状态"]) == {"已支付"}
+    with pytest.raises(ValueError, match="没有取值"):
+        filter_explicit_categories(expenses, "请统计类型为不存在的金额合计" + report)

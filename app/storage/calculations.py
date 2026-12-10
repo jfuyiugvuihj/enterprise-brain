@@ -131,6 +131,13 @@ class CalculationStorage:
                         "authorization_department_ids": sorted(principal.department_ids)}
             if any(key in parameters and parameters[key] != value for key, value in snapshot.items()):
                 return False
+        binding = parameters.get("metric_binding") or {}
+        if binding.get("sharing") == "authorized":
+            from app.semantics.sharing import document_evidence_allowed
+
+            reference = (binding.get("provenance") or {}).get("verified_document", "")
+            if not document_evidence_allowed(principal, reference):
+                return False
         scope = parameters.get("scope", {})
         department_ids = scope.get("department_ids", [])
         # Older runs saved an empty scope when the owner had only a primary

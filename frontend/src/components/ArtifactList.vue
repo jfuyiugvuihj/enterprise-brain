@@ -226,7 +226,7 @@ import { useRouter } from 'vue-router'
 import { projectGraphLocation } from '../lib/project-graph'
 const PdfPages = defineAsyncComponent(() => import('./PdfPages.vue'))
 import { errorDetail, http, isPermissionDenied } from '../lib/http'
-import { fetchArtifactBlob } from '../lib/artifacts'
+import { downloadArtifactWithTicket, fetchArtifactBlob } from '../lib/artifacts'
 import { UiButton, UiEmptyState, UiErrorState, UiLoadingState } from './ui'
 
 const router = useRouter()
@@ -393,12 +393,7 @@ async function downloadArtifact(item) {
   downloadingId.value = item.artifactId
   downloadError.value = ''
   try {
-    const response = await http.post(`/artifacts/${encodeURIComponent(item.artifactId)}/download-link`)
-    const url = response?.data?.url
-    if (typeof url !== 'string' || !/^\/api\/v1\/artifacts\/attachment\/[A-Za-z0-9_-]{43}$/.test(url)) {
-      throw new Error('下载地址无效')
-    }
-    window.location.assign(url)
+    await downloadArtifactWithTicket(item.artifactId)
   } catch (err) {
     downloadError.value = errorDetail(err, '文件没能下载，请重试。')
   } finally {

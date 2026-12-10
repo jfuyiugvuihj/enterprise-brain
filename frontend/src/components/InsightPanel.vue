@@ -164,7 +164,7 @@ const metricCatalogLoading = ref(false)
 const metricCatalogFailed = ref(false)
 let metricCatalogRequest = 0
 const applicableRuleMetrics = computed(() => metricDefinitions.value.filter(metric =>
-  metric.execution?.supported === true && metric.binding_sha256 && metric.source_scope?.some(scope =>
+  metric.sharing !== 'authorized' && metric.execution?.supported === true && metric.binding_sha256 && metric.source_scope?.some(scope =>
     scope === selectedDataFile.value?.filename || scope === selectedDataFile.value?.dataset_id,
   ),
 ))

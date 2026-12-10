@@ -138,6 +138,13 @@ def read_submission(request: Request, response: Response,
     return _run(workflow.read_submission, actor=actor, idempotency_key=idempotency_key)
 
 
+@router.get('/requests/{request_id}')
+def read_request(request: Request, response: Response,
+                 request_id: str = Path(min_length=1, max_length=128, pattern=r'^[a-zA-Z0-9_-]+$')):
+    actor = _authorized(request, response, ACTION_VIEW)
+    return _run(workflow.read_request, actor=actor, request_id=request_id)
+
+
 @router.post('/requests', status_code=201)
 def submit_expense(body: ExpenseInput, request: Request, response: Response):
     actor = _authorized(request, response, ACTION_UPLOAD)

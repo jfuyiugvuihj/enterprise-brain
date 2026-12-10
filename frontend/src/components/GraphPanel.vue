@@ -33,7 +33,7 @@ const definitionNotice = ref('')
 
 function newDefinition() {
   return { metric_id: '', metric_name: '', definition_version: '', formula: '',
-    unit: '', dataset: '', period_type: 'day', filterField: '', filterValue: '' }
+    unit: '', dataset: '', period_type: 'day', sharing: 'personal', filterField: '', filterValue: '', examples: '' }
 }
 
 const relationStatuses = {
@@ -41,6 +41,7 @@ const relationStatuses = {
 }
 
 const definitionErrors = {
+  shared_metric_admin_required: '请由系统管理员发布或停用共享口径。',
   relation_requires_versioned_source: '请先使用已登记的文件复核这条关系。',
   relation_definition_already_published: '该关系已经发布口径。如需发布新版，请重新提交关系并复核。',
   relation_definition_disabled: '该关系已停用。新版本需要重新登记并复核。',
@@ -104,7 +105,12 @@ function reviewListedRelation(relationId) {
 
 async function changeDefinition(retire = false) {
   if (!review.value || reviewBusy.value) return
-  const { filterField, filterValue, ...fields } = definition.value
+  const { filterField, filterValue, examples, ...fields } = definition.value
+  const exampleQuestions = examples.split(/\r?\n/).map(question => question.trim()).filter(Boolean)
+  if (!retire && exampleQuestions.length > 12) {
+    reviewError.value = '最多填写 12 条示例问法。'
+    return
+  }
   if (!retire && Boolean(filterField.trim()) !== Boolean(filterValue.trim())) {
     reviewError.value = '等值条件需要同时填写列名和值。'
     return
@@ -115,9 +121,11 @@ async function changeDefinition(retire = false) {
   try {
     const path = `/knowledge-graph/relations/${encodeURIComponent(review.value.relation_id)}/definition`
     const filters = filterField.trim() ? { [filterField.trim()]: filterValue.trim() } : {}
-    const { data } = await api.post(retire ? path + '/retire' : path, retire ? undefined : { ...fields, filters })
+    const { data } = await api.post(retire ? path + '/retire' : path,
+      retire ? undefined : { ...fields, filters, example_questions: exampleQuestions })
     showReview(data)
-    definitionNotice.value = retire ? '口径已停用。' : '已晋升为指标口径。'
+    definitionNotice.value = retire ? '口径已停用。'
+      : fields.sharing === 'authorized' ? '共享口径已发布。' : '已晋升为指标口径。'
     await loadRelations()
   } catch (err) {
     reviewError.value = definitionErrors[err?.response?.data?.detail] || errorDetail(err, '口径操作未完成')
@@ -325,6 +333,19 @@ onMounted(loadRelations)
             </label>
             <label><span>筛选列名（可选）</span><input v-model.trim="definition.filterField" /></label>
             <label><span>筛选列值（可选）</span><input v-model.trim="definition.filterValue" /></label>
+            <label class="metric-sharing-field">
+              <span>共享范围</span>
+              <select v-model="definition.sharing">
+                <option value="personal">仅关系所属账号</option>
+                <option value="authorized">有权访问关联资料的员工</option>
+              </select>
+            </label>
+            <div class="metric-example-field">
+              <label for="metric-example-questions">已核对的示例问法（可选）</label>
+              <textarea id="metric-example-questions" v-model="definition.examples" rows="3" maxlength="1932"
+                placeholder="{月份}已支付的报销总额是多少？" aria-describedby="metric-example-help" />
+              <small id="metric-example-help">每行一条，用 {月份} 表示提问时填写的年月。每条问法都应对应上面的公式和条件。</small>
+            </div>
             <UiButton type="submit" label="晋升口径" :loading="reviewBusy" />
           </form>
           <UiButton v-if="review.status === 'promoted'" variant="secondary" label="停用口径" :disabled="reviewBusy" @click="changeDefinition(true)" />
@@ -376,6 +397,16 @@ label {
   display: flex;
   align-items: center;
   gap: 10px;
+}
+
+.metric-sharing-field { grid-column: 1 / -1; }
+
+.metric-example-field {
+  grid-column: 1 / -1;
+  display: grid;
+  min-width: 0;
+  gap: 6px;
+  color: var(--muted);
 }
 
 .review-record {

@@ -8,6 +8,7 @@ from urllib.parse import urlencode
 from app.agents.contracts import Principal
 from app.common.permissions import ACTION_VIEW
 from app.common.policy import authorization_decision
+from app.knowledge_graph.project_index import declared_calculation_ids, declared_report_datasets, report_input_candidates
 from app.knowledge_graph.project_types import Edge, Node
 from app.semantics import registry as semantics
 from app.semantics.execution import binding_digest
@@ -40,8 +41,9 @@ def collect_provenance(request, principal: Principal) -> tuple[list[Node], list[
     """Collect nodes and evidence in the supplied request principal's current scope."""
     from app.api.v1 import alerts
     from app.insights.alert_evidence import visible_observations
-    from app.knowledge_graph.project_sources import dataset_node, document_node, metric_visible
+    from app.knowledge_graph.project_sources import dataset_node, document_node, metric_document_node, metric_visible
     from app.rag.indexing import document_index_id, document_resource_version_id, read_index_metadata
+    from app.semantics.sharing import shared_definition_allowed
 
     if not authorization_decision(principal, None, action=ACTION_VIEW).allowed:
         return [], []
@@ -74,22 +76,46 @@ def collect_provenance(request, principal: Principal) -> tuple[list[Node], list[
                 if version.status in {"published", "superseded"}}
 
     definitions = {}
-    for item in semantics._table_definitions(principal.user_id):
+    for item in semantics.visible_table_definitions(principal.user_id, principal=principal):
         if item.definition_id and item.definition_version and metric_visible(principal, item):
             node = add(Node("metric", item.definition_id, item.definition_version, item.metric_name))
             definitions[(node.id, node.version)] = (node, item)
+
+    @lru_cache(maxsize=1)
+    def shared_history():
+        owner = semantics.scoped_shared_owner_id()
+        return {(item.definition_id, item.definition_version): item
+                for item in semantics._table_definitions(owner) if item.owner_id == owner}
 
     def metric(reference: Mapping | None, definition_id: str | None = None) -> Node | None:
         if not isinstance(reference, Mapping):
             return None
         identifier = str(reference.get("definition_id") or "")
         version = str(reference.get("definition_version") or "")
+        if not identifier or not version or (definition_id is not None and identifier != definition_id):
+            return None
         pair = definitions.get((identifier, version))
-        if pair and (definition_id is None or identifier == definition_id) and _metric_applies(pair[1], reference):
-            return pair[0]
-        return None
+        if pair:
+            return pair[0] if _metric_applies(pair[1], reference) else None
+        historical = shared_history().get((identifier, version))
+        if historical is None or not _metric_applies(historical, reference) or not shared_definition_allowed(historical, principal):
+            return None
+        basis = metric_document_node(principal, historical)
+        if basis is None:
+            return None
+        node = add(Node("metric", identifier, version, historical.metric_name))
+        definitions[(identifier, version)] = (node, historical)
+        edge = Edge(add(basis), node, "defines_metric", "核实并发布为指标口径", historical.verified_section, basis.href)
+        edges[edge.key] = edge
+        return node
 
-    alert_rows = alerts.graph_alert_records(principal)
+    query = request.query_params if request is not None else {}
+    rule_rows = alerts.graph_rule_records(principal)
+    if query.get("kind") == "rule" and query.get("direction") == "downstream":
+        selected_rule = next((row["id"] for row in rule_rows if str(row["id"]) == query.get("id")), None)
+        alert_rows = alerts.graph_alert_records(principal, rule_id=selected_rule) if selected_rule is not None else []
+    else:
+        alert_rows = alerts.graph_alert_records(principal)
     observations = {row["id"]: [*visible_observations(principal, row), row.get("evidence") or {}]
                     for row in alert_rows}
     reports = [
@@ -98,10 +124,10 @@ def collect_provenance(request, principal: Principal) -> tuple[list[Node], list[
         and artifacts.artifact_sources_allowed(record, principal)
     ]
 
-    provenance_ids = {run_id for record in reports for run_id in record.metadata.get("calculation_run_ids", [])}
+    report_calculations, report_datasets = report_input_candidates(artifacts.artifact_registry.persistence, reports)
+    provenance_ids = {run_id for candidates in report_calculations.values() for run_id in candidates}
     provenance_ids.update(observation["calculation_run_id"] for rows in observations.values()
                           for observation in rows if observation.get("calculation_run_id"))
-    query = request.query_params if request is not None else {}
     dataset_version = query.get("version", "") if query.get("kind") == "dataset" else ""
     if query.get("kind") == "calculation" and query.get("id"):
         provenance_ids.add(query["id"])
@@ -144,7 +170,7 @@ def collect_provenance(request, principal: Principal) -> tuple[list[Node], list[
                 connect(source, node, "uses_metric", "使用口径", "计算记录保存的指标口径版本")
 
     rules, alert_nodes = {}, {}
-    for row in alerts.graph_rule_records(principal):
+    for row in rule_rows:
         rule_id = str(row["id"])
         options = row.get("options") or {}
         node = add(Node("rule", rule_id, "", row["name"], _detail("/insights", rule=rule_id),
@@ -182,7 +208,7 @@ def collect_provenance(request, principal: Principal) -> tuple[list[Node], list[
                         _detail("/artifacts", artifact=record.artifact_id),
                         owner=principal.username if record.owner_id == principal.user_id else ""))
         metadata = record.metadata
-        for version_id in dict.fromkeys([record.source_version_id, *metadata.get("source_version_ids", [])]):
+        for version_id in declared_report_datasets(record).intersection(report_datasets.get(record.artifact_id, ())):
             connect(dataset(version_id), node, "reads_dataset", "读取数据", "报告生成记录保存的数据版本")
         for source in metadata.get("source_documents", []):
             filename = str(source.get("source_name") or "")
@@ -193,9 +219,10 @@ def collect_provenance(request, principal: Principal) -> tuple[list[Node], list[
                 connect(document(filename, version), node, "cites_document", "引用资料", "报告生成记录保存的原文版本")
         connect(alert_nodes.get(str(metadata.get("source_alert_id") or "")), node,
                 "uses_alert", "使用告警", "报告生成记录登记的来源告警")
-        for run_id in metadata.get("calculation_run_ids", []):
+        declared_calculations = declared_calculation_ids(record)
+        for run_id in report_calculations.get(record.artifact_id, ()):
             run = runs.get(run_id)
-            if run and calculations.artifact_matches_run(record, run):
+            if run and run_id in declared_calculations and calculations.artifact_matches_run(record, run):
                 connect(run_nodes[run_id], node, "produces_report", "生成报告", "报告生成记录登记的已完成计算")
                 connect(run_metrics.get(run_id), node, "uses_metric", "使用口径", "报告登记的计算保存的指标口径版本")
 

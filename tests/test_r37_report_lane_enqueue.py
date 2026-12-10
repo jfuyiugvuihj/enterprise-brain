@@ -424,3 +424,37 @@ def test_closing_the_page_right_after_queued_leaves_the_task_in_the_queue(monkey
     reserved = queue.reserve()
     assert reserved.request_id == request_id
     assert reserved.payload["lane"] == "report"
+
+
+def test_analysis_queue_carries_the_authorized_metric_example(monkeypatch, tmp_path):
+    from app.api.v1 import data
+    from app.semantics import registry
+    from app.semantics.examples import encode_examples
+    from test_metric_execution import definition
+
+    ctx = _install(monkeypatch, tmp_path, allowed=False)
+    filename = "费用.csv"
+    item = definition(match_terms=encode_examples(["{月份}有效报销单平均多少钱"]))
+    monkeypatch.setattr(registry, "_table_definitions", lambda owner: [item] if owner == USER_ID else [])
+    authorizations = []
+
+    def authorize(request, name, action):
+        authorizations.append((request.state.principal.user_id, name, action))
+        return SimpleNamespace(filename=name, dataset_id="test", version_id="current", content_sha256="content")
+
+    monkeypatch.setattr(data, "_authorized_dataset", authorize)
+    question = "2026年10月有效报销单平均多少钱？"
+    req = ctx.chat.AskRequest(message=question, data_filename=filename, idempotency_key=IDEM, lane="analysis")
+    response = asyncio.run(ctx.chat.ask(req, http_request=_http_request()))
+    assert response.status_code == 200
+    assert authorizations == [(USER_ID, filename, "resource:analyze")]
+    payload = ctx.queue.calls[0]["payload"]
+    assert payload["message"].endswith("用户问题：统计2026年10月的数据")
+    assert payload["data_context"]["version_id"] == "current"
+    assert payload["data_context"]["metric_binding"]["definition_id"] == item.definition_id
+    assert ctx.saved[0][0][-1] == question
+    req = req.model_copy(update={"expected_data_version_id": "old"})
+    with pytest.raises(HTTPException) as refused:
+        asyncio.run(ctx.chat.ask(req, http_request=_http_request()))
+    assert refused.value.status_code == 409
+    assert len(ctx.queue.calls) == 1

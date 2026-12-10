@@ -120,6 +120,8 @@ class RelationPublicationRequest(BaseModel):
     dataset: str = Field(min_length=1, max_length=250)
     period_type: Literal["day", "month", "quarter", "year", "event"] = "day"
     filters: dict[str, str | int | float | bool] = Field(default_factory=dict, max_length=12)
+    example_questions: list[str] = Field(default_factory=list, max_length=12)
+    sharing: Literal["personal", "authorized"] = "personal"
 
 
 class ProvenanceRequest(BaseModel):
@@ -521,7 +523,7 @@ def publish_relation_definition(relation_id: str, data: RelationPublicationReque
             principal, dataset.resource_scope, action=ACTION_ANALYZE, require_resource_scope=True,
         ).allowed:
             raise LookupError("dataset_not_found")
-        fields = data.model_dump(exclude={"dataset"})
+        fields = data.model_dump(exclude={"dataset", "sharing"})
         for key in ("metric_id", "metric_name", "definition_version", "formula", "unit"):
             fields[key] = fields[key].strip()
         if not all(fields[key] for key in ("metric_id", "definition_version", "formula", "unit")) or any(
@@ -533,10 +535,12 @@ def publish_relation_definition(relation_id: str, data: RelationPublicationReque
         published = publish_reviewed_definition(
             _graph, relation_id, principal=principal, fields=fields,
             source_version=(record.verified_document, record.verified_document_version, record.verified_section),
+            shared=data.sharing == "authorized",
         )
     except (LookupError, PermissionError, ValueError, ProductionReadOnlyProtection, psycopg.Error) as exc:
         _definition_error(exc, principal, relation_id)
-    record_audit(principal, ACTION_APPROVE, "allowed", relation_id, "relation_definition_published")
+    reason = "shared_metric_published" if data.sharing == "authorized" else "relation_definition_published"
+    record_audit(principal, ACTION_APPROVE, "allowed", relation_id, reason)
     return published.to_dict()
 
 
@@ -579,7 +583,7 @@ async def provenance_summary(data: ProvenanceRequest, request: Request):
 @router.post("/semantics/match")
 async def semantics_match(data: SemanticRequest, request: Request):
     principal = _authorized(request, ACTION_VIEW, "semantics")
-    match = match_metric_definition(data.question, owner_id=str(principal.user_id))
+    match = match_metric_definition(data.question, owner_id=str(principal.user_id), principal=principal)
     if match is None:
         return {"context": None, "definition_source": None, "provenance": None}
     provenance = match["definition"]["provenance"]
@@ -604,4 +608,4 @@ async def semantics_metrics(request: Request):
     rest, so the flag can be cleared without pretending it was never set.
     """
     principal = _authorized(request, ACTION_VIEW, "semantics")
-    return metric_catalog(owner_id=str(principal.user_id))
+    return metric_catalog(owner_id=str(principal.user_id), principal=principal)

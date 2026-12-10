@@ -37,6 +37,10 @@ def test_two_level_expense_is_private_and_only_the_current_reviewer_can_decide(a
     replay, created = workflow.submit(employee, **values)
     assert not created and replay['id'] == submitted['id']
     assert workflow.read_submission(employee, values['idempotency_key'])['id'] == submitted['id']
+    assert workflow.read_request(employee, submitted['id'])['applicant'] == employee.username
+    assert not workflow.read_request(first, submitted['id'])['can_decide']
+    with pytest.raises(job_roles.Missing):
+        workflow.read_request(outsider, submitted['id'])
     with pytest.raises(job_roles.Missing):
         workflow.read_submission(outsider, values['idempotency_key'])
     assert not workflow.list_requests(second)
