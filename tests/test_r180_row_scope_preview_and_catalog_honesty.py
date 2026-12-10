@@ -131,6 +131,58 @@ def test_preview_that_hides_every_row_says_rows_exist_but_denied(monkeypatch, tm
     assert FOREIGN_TOKEN not in json.dumps(body, ensure_ascii=False, default=str)
 
 
+def test_pinned_dataset_preview_keeps_its_bytes_and_department_scope(monkeypatch, tmp_path):
+    from pathlib import Path
+    from urllib.parse import parse_qs, urlsplit
+
+    from app.knowledge_graph.project_sources import dataset_node
+    from app.storage import department_mapping
+
+    registry, client = _wire(monkeypatch, tmp_path, MIXED_CSV)
+    filename = "consolidated.csv"
+    first = registry.get_active_by_filename(filename)
+    second_path = registry.new_version_path(filename)
+    second_path.write_text("部门,note\nr180-finance,ONLY-IN-V2\n", encoding="utf-8")
+    second = registry.register(
+        second_path, filename=filename, principal=_principal("owner-finance", DEPT_OWN)
+    )
+    url = f"/api/v1/data-files/{filename}/preview"
+
+    latest = client.get(url)
+    assert latest.json()["version_id"] == second.version_id
+    pinned = client.get(url, params={"version_id": first.version_id})
+    assert pinned.status_code == 200
+    assert pinned.json()["version_id"] == first.version_id
+    assert [row["note"] for row in pinned.json()["rows"]] == [OWN_TOKEN]
+    link = urlsplit(dataset_node(_principal("keeper", DEPT_OWN), first.version_id).href)
+    assert link.path == "/data"
+    assert parse_qs(link.query) == {"filename": [filename], "version": [first.version_id]}
+
+    unknown = client.get(url, params={"version_id": "unknown"})
+    assert unknown.status_code == 404
+    _as(client, "xdept")
+    denied = client.get(url, params={"version_id": first.version_id})
+    assert denied.status_code in (403, 404)
+    assert OWN_TOKEN not in denied.text
+
+    _as(client, "keeper")
+
+    def current_mapping(_path, *, version_id, enforce_dataset_grant):
+        if version_id == second.version_id:
+            return {"column": "部门", "values": {DEPT_OWN: DEPT_FOREIGN}, "grant_access": False}
+        return None
+
+    monkeypatch.setattr(department_mapping, "mapping_for_path", current_mapping)
+    changed = client.get(url, params={"version_id": first.version_id})
+    assert changed.status_code == 409
+    assert OWN_TOKEN not in changed.text
+
+    Path(first.storage_path).write_text("部门,note\nr180-finance,REPLACED\n", encoding="utf-8")
+    altered = client.get(url, params={"version_id": first.version_id})
+    assert altered.status_code == 409
+    assert altered.json()["detail"] == "dataset_version_bytes_unavailable"
+
+
 def test_preview_row_denial_is_audited_without_leaking_body(monkeypatch, tmp_path):
     # 反证②（预览侧）：摘掉拒绝审计 -> 查不到 -> 红；往审计塞正文 -> 命中令牌 -> 红。
     from app.common.audit import clear_audit_events

@@ -11,7 +11,7 @@ from typing import Annotated
 from zipfile import BadZipFile
 
 import pandas as pd
-from fastapi import APIRouter, UploadFile, File, Form, HTTPException, Request, Response
+from fastapi import APIRouter, UploadFile, File, Form, HTTPException, Query, Request, Response
 from fastapi.responses import FileResponse
 from app.common.no_store import NO_STORE_HEADERS
 from pydantic import BaseModel, Field
@@ -706,24 +706,74 @@ async def upload_excel(
 
 
 
+def _pinned_preview_record(current, version_id, principal):
+    record = dataset_registry.resolve_version(current.filename, version_id)
+    if record is None or record.dataset_id != current.dataset_id or not authorization_decision(
+        principal, record.resource_scope, action=ACTION_VIEW, require_resource_scope=True
+    ).allowed:
+        raise HTTPException(status_code=404, detail="resource_not_found", headers=NO_STORE_HEADERS)
+    return record
+
+
+def _preview_digest_matches(path: Path, digest: str) -> bool:
+    try:
+        with path.open("rb") as stream:
+            return hashlib.file_digest(stream, "sha256").hexdigest() == digest
+    except FileNotFoundError:
+        return False
+
+
+def _row_mapping_rules(mapping):
+    if mapping is None:
+        return None
+    return {key: mapping.get(key) for key in ("column", "values", "grant_access", "dataset_departments")}
+
+
+async def _pinned_preview_mapping(current, record):
+    path = Path(record.storage_path)
+    if not await asyncio.to_thread(_preview_digest_matches, path, record.content_sha256):
+        raise HTTPException(status_code=409, detail="dataset_version_bytes_unavailable", headers=NO_STORE_HEADERS)
+    mapping = await asyncio.to_thread(
+        department_mapping.mapping_for_path, path, version_id=record.version_id, enforce_dataset_grant=True
+    )
+    current_mapping = mapping
+    if current.version_id != record.version_id:
+        current_mapping = await asyncio.to_thread(
+            department_mapping.mapping_for_path, Path(current.storage_path),
+            version_id=current.version_id, enforce_dataset_grant=True,
+        )
+    if mapping == {} or current_mapping == {} or _row_mapping_rules(mapping) != _row_mapping_rules(current_mapping):
+        raise HTTPException(status_code=409, detail="dataset_version_mapping_unavailable", headers=NO_STORE_HEADERS)
+    return mapping
+
+
 @router.get("/data-files/{filename}/preview")
-async def preview_data_file(filename: str, request: Request, response: Response):
-    record = _authorized_dataset(request, filename, ACTION_VIEW)
+async def preview_data_file(
+    filename: str,
+    request: Request,
+    response: Response,
+    version_id: Annotated[str | None, Query(min_length=1, max_length=128)] = None,
+):
+    current = _authorized_dataset(request, filename, ACTION_VIEW)
+    principal = principal_from_request(request)
+    record = _pinned_preview_record(current, version_id, principal) if version_id else current
     path = Path(record.storage_path)
     response.headers.update(NO_STORE_HEADERS)
     # 登记表里可能留着一份切换前落盘的 .xls：那一格同样只能给一句具名拒绝，
     # 不许顺着 `except Exception` 滑成 500 dataset_preview_failed（那是把拒绝伪装成故障）。
     _refuse_unreadable_data_file(record.filename)
     try:
-        mapping = await asyncio.to_thread(department_mapping.mapping_for_path, path,
-                                           version_id=record.version_id, enforce_dataset_grant=True)
+        if version_id:
+            mapping = await _pinned_preview_mapping(current, record)
+        else:
+            mapping = await asyncio.to_thread(department_mapping.mapping_for_path, path,
+                                               version_id=record.version_id, enforce_dataset_grant=True)
         df = await asyncio.to_thread(department_mapping.load_rows, path, mapping=mapping)
         # R180: the preview is a structured excerpt channel, so it must apply the same
         # row-level scope app/agents/tools.py uses on the tool leg, not only the file-level
         # grant above. `_authorized_dataset` (file level) already ran and, for a
         # department mismatch, already answered 403 with the policy reason; reaching here
         # means the caller may open the file, which is NOT the same as seeing every row.
-        principal = principal_from_request(request)
         # `_authorized_dataset` already answered 401 for a missing principal, so None can
         # only come from a direct call with the file-level gate stubbed out. No principal
         # means no department to scope by: fail closed (rbac's
@@ -743,6 +793,16 @@ async def preview_data_file(filename: str, request: Request, response: Response)
                 principal, ACTION_VIEW, "denied", record.dataset_id, ROW_SCOPE_DENIED
             )
         preview = build_dataframe_preview(scoped_df, record.filename, rows_limited=len(scoped_df) < len(df))
+        if version_id:
+            # Check again after parsing so a changed active version or mapping cannot
+            # authorize rows that were selected under the earlier policy.
+            latest = dataset_registry.get_active_by_filename(current.filename)
+            if latest is None or latest.version_id != current.version_id:
+                raise HTTPException(status_code=409, detail="dataset_version_changed", headers=NO_STORE_HEADERS)
+            checked = _pinned_preview_record(latest, version_id, principal)
+            latest_mapping = await _pinned_preview_mapping(latest, checked)
+            if checked != record or _row_mapping_rules(latest_mapping) != _row_mapping_rules(mapping):
+                raise HTTPException(status_code=409, detail="dataset_version_changed", headers=NO_STORE_HEADERS)
         preview["row_scope"] = row_scope
         # R337: the preview names its owner with the same single reader the catalogue row above uses,
         # over the record already in hand -- no second lookup, no second permission chain.

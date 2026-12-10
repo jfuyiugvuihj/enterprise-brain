@@ -81,7 +81,8 @@ def _read_dataset_node(principal, version_id: str) -> Node | None:
     dataset = dataset_registry.dataset_for_version(version_id)
     if dataset is None:
         return None
-    return Node("dataset", dataset.dataset_id, version_id, dataset.filename, "/feed?tab=data")
+    href = "/data?" + urlencode({"filename": dataset.filename, "version": version_id})
+    return Node("dataset", dataset.dataset_id, version_id, dataset.filename, href)
 
 
 def metric_document_node(principal, definition) -> Node | None:

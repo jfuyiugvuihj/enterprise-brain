@@ -13,6 +13,7 @@ import { rowScopeVisibleNote } from './DocumentPreviewModal.vue'
 // 产物列表（W2-2 挂载）与两步删除状态机共用一份实现：两处删除入口的确认行为不许各写一遍
 import ArtifactList, { advanceDelete, deleteButtonLabel, deleteErrorView, isPendingDelete } from './ArtifactList.vue'
 import DatasetDepartmentMapping from './DatasetDepartmentMapping.vue'
+import DatasetEvidencePreview from './DatasetEvidencePreview.vue'
 import DatasetVersionPanel from './DatasetVersionPanel.vue'
 import GrossMarginPanel from './GrossMarginPanel.vue'
 
@@ -57,6 +58,9 @@ function rowCount(value) {
 
 const profile = ref(null)
 const route = useRoute()
+const requestedFilename = computed(() => typeof route?.query?.filename === 'string' ? route.query.filename : '')
+const requestedVersion = computed(() => typeof route?.query?.version === 'string' ? route.query.version : '')
+const versionLinked = computed(() => Object.hasOwn(route?.query || {}, 'version'))
 const requestedFileMissing = ref(false)
 const dataFile = ref('')
 const previewVersionId = shallowRef('')
@@ -506,7 +510,12 @@ function formatModifiedAt(value) {
   return value ? value.replace('T', ' ').replace(/([+-]\d{2}:\d{2})$/, '') : ''
 }
 
-onMounted(() => loadDataFiles(typeof route?.query?.filename === 'string' ? route.query.filename : ''))
+function loadRequestedFiles(filename, pinned) {
+  if (!pinned) loadDataFiles(filename)
+}
+
+onMounted(() => loadRequestedFiles(requestedFilename.value, versionLinked.value))
+watch([requestedFilename, versionLinked], ([filename, pinned]) => loadRequestedFiles(filename, pinned))
 onUnmounted(() => {
   previewRequestController?.abort()
   metricRequestController?.abort()
@@ -515,6 +524,12 @@ onUnmounted(() => {
 
 <template>
   <div class="data-panel" data-testid="data-panel">
+    <DatasetEvidencePreview
+      v-if="versionLinked"
+      :filename="requestedFilename"
+      :version="requestedVersion"
+    />
+    <template v-else>
     <p v-if="requestedFileMissing" class="data-next-step" role="status">原文件已不存在或当前账号无法查看。请从列表选择文件。</p>
     <!-- 上传区 -->
     <div v-if="canUpload" class="upload-section">
@@ -787,6 +802,7 @@ onUnmounted(() => {
       @close="closeDataPreview"
       @download="downloadDataFile"
     />
+    </template>
   </div>
 </template>
 
