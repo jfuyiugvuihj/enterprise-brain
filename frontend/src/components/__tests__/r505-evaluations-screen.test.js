@@ -300,7 +300,7 @@ describe('R505 交付卫生 · 这一屏不自造第二套真源', () => {
 
   it('取数只在 lib/evaluations.js：壳里不许出现第二处出口地址或 axios', () => {
     const code = panelSource().replace(/<!--[\s\S]*?-->/g, '').replace(/\/\*[\s\S]*?\*\//g, '')
-    for (const needle of ['axios', 'fetch(', "from '../lib/http'", '/api/v1/', "'" + EVALUATIONS_PATH + "'"]) {
+    for (const needle of ['axios', 'fetch(', 'http.get(', 'http.post(', '/api/v1/', "'" + EVALUATIONS_PATH + "'"]) {
       expect(code, '屏壳里出现了取数件：' + needle).not.toContain(needle)
     }
     expect(code).toMatch(/from '\.\.\/lib\/evaluations'/)
@@ -313,7 +313,7 @@ describe('R505 交付卫生 · 这一屏不自造第二套真源', () => {
     const source = panelSource()
     expect(source).not.toMatch(/<header\b[^>]*class="[^"]*\bpanel-head\b[^>]*>[\s\S]*?<h3\b/)
     expect(source).not.toMatch(/class="panel-hd"[\s\S]*?<strong>/)
-    expect(evalRoute.meta.title).toBe('评测报告')
+    expect(source).not.toContain('<h2>' + evalRoute.meta.title + '</h2>')
     expect(source, '这一屏自己起了第二枚页级屏名').not.toContain('chat-screen-name')
   })
 })

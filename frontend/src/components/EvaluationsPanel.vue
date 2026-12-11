@@ -1,27 +1,3 @@
-<!--
-  R505 · 「评测报告」屏壳：给 GET /api/v1/evaluations 第一枚消费者
-
-  欠的那一格不在后端：读腿早就在树（app/api/v1/observability.py 里那条 GET /evaluations），
-  前端一个消费者都没有（基点 85572c1 现取：rg -nF "/evaluations" frontend/src 除 </slot> 外 0 枚）。
-  这一枚壳接的就是它，零新增端点、零新增字段、零算术 —— 判码、归脸、句子全在 src/lib/evaluations.js。
-
-  🔴 这一屏的判据是 B：不许做成能触发跑分的样子。
-    ① 载荷自己就写着 execution.runs_on_request=false 与 reason 与 command_template —— 三样逐格端出来，
-       命令只读展示（放在 <code> 里，可以整段选中复制到终端），屏上没有一枚「立即运行」按钮，
-       也没有一枚按下去什么都不会发生的假控件（R32 那条规矩）。
-    ② reports 为空时后端答 status=no_reports：这一屏走空态脸（UiEmptyState），
-       说「这台机器上一份评测报告都还没有」，绝不画一枚 0 分，也绝不说「评测一切正常」。
-    ③ 一份报告自己读不读得出来是它的事：ok / unreadable / too_large 三档分开说，
-       metrics 是空对象那一行就写「这份文件没交出指标」，不拿零冒充读数。
-
-  入口形状逐字照 /admin 与 /traces 的先例：primary:false + administratorOnly:true，加这一屏不改壳层
-  一个字。这一屏那道闸与另两屏不同源：它先要系统管理员角色，再要评测读取这一项权限。
-  🔴 侧栏按客户端角色派生入口这件事本身仍是假权限（缺口清单 §4.3 b 那笔没销的账）：这一屏只是
-  不谎称自己解决了它，能不能读只在服务端那道闸上说。
-
-  三张失败脸分开留名（判据 D）：403 / 503 / 500 各一张，另加 401 与「回包读不出形状」。
-  零新色值（排版只用 theme.css 既有类）、零枚裸 <button>、动作全部走 ui 原语。
--->
 <script>
 export default { name: 'EvaluationsPanel' }
 </script>
@@ -31,6 +7,8 @@ import EvaluationRuns from './EvaluationRuns.vue'
 import { ROLE_KEY } from '../lib/http'
 import { computed, onMounted, onUnmounted, reactive, ref } from 'vue'
 import {
+  EVAL_FACE_DENIED,
+  EVAL_FACE_UNAUTHORIZED,
   EVAL_FACE_EMPTY,
   EVAL_FACE_LOADING,
   EVAL_FACE_READY,
@@ -49,7 +27,8 @@ const busy = ref(false)
 /** 表单里只躺一枚 limit：它是这份回执唯一一枚查询参数，空着就是不带。 */
 const form = reactive({ limit: '' })
 
-const canRun = typeof localStorage !== 'undefined' && localStorage.getItem(ROLE_KEY) === 'admin'
+const isAdmin = typeof localStorage !== 'undefined' && localStorage.getItem(ROLE_KEY) === 'admin'
+const canRun = computed(() => isAdmin && ![EVAL_FACE_DENIED, EVAL_FACE_UNAUTHORIZED].includes(view.value.face))
 const loading = computed(() => view.value.face === EVAL_FACE_LOADING)
 const ready = computed(() => view.value.face === EVAL_FACE_READY)
 const isEmpty = computed(() => view.value.face === EVAL_FACE_EMPTY)
@@ -112,28 +91,12 @@ function metricText(metrics) {
 
 <template>
   <div class="panel-shell admin-workspace" data-testid="evaluations-panel" :data-face="view.face">
-    <header class="panel-head admin-page-intro">
-      <div>
-        <strong class="admin-page-intro__title">核对回答质量和评测表现</strong>
-        <p>先查看已保存报告的得分与耗时。需要逐题核对时，打开合成题集的运行记录。</p>
-      </div>
-      <div class="eval-tools">
-        <UiField
-          v-model="form.limit"
-          label="显示报告数"
-          hint="留空使用默认值"
-          type="number"
-        />
-        <UiButton
-          label="重新读取"
-          variant="secondary"
-          size="sm"
-          :disabled="busy"
-          data-testid="reload-evaluations"
-          @click="loadIntoView"
-        />
-      </div>
+    <header class="diagnostic-intro">
+      <h2>系统答得对吗？</h2>
+      <p>用带参考答案的题目，检查回答是否正确、有没有资料可核对。</p>
     </header>
+
+    <EvaluationRuns v-if="canRun" />
 
     <UiLoadingState v-if="loading" :label="EVAL_LOADING_TEXT" :rows="3" data-testid="evaluations-loading" />
 
@@ -149,7 +112,12 @@ function metricText(metrics) {
     />
 
     <template v-else>
-      <section class="panel-card" data-testid="evaluations-reports">
+      <details class="panel-card eval-disclosure" data-testid="evaluations-reports">
+        <summary>查看从服务器保存的报告</summary>
+        <div class="eval-tools">
+          <UiField v-model="form.limit" label="显示报告数" hint="留空使用默认值" type="number" />
+          <UiButton label="重新读取" variant="secondary" size="sm" :loading="busy" data-testid="reload-evaluations" @click="loadIntoView" />
+        </div>
         <div class="section-head">
           <strong>已保存报告</strong>
           <span class="demo-note" data-testid="eval-status">{{ head.statusText }} · 共 <span data-testid="eval-total">{{ textOrUnrecorded(head.reportsTotal) }}</span> 份</span>
@@ -174,15 +142,13 @@ function metricText(metrics) {
             <span class="eval-metrics" data-testid="eval-report-metrics">{{ metricText(row.metrics) }}</span>
           </template>
         </UiTable>
-      </section>
+      </details>
     </template>
 
-    <EvaluationRuns v-if="canRun" />
-
     <template v-if="ready || isEmpty">
-      <section class="panel-card" data-testid="evaluations-sets">
+      <details class="panel-card eval-disclosure" data-testid="evaluations-sets">
+        <summary>查看服务器上的题目清单</summary>
         <div class="section-head">
-          <span class="eyebrow">配置的评测集</span>
           <span class="demo-note">
             题集文件不存在时，题数显示为零，不代表评测得分为零。
           </span>
@@ -194,7 +160,7 @@ function metricText(metrics) {
           aria-label="配置的评测集"
           data-testid="eval-sets-table"
         />
-      </section>
+      </details>
       <!-- 这一屏的第一格就是「它不跑分」：三样如实端出来，命令只读。 -->
       <details class="panel-card eval-disclosure" data-testid="evaluations-execution">
         <summary>服务器评测说明</summary>

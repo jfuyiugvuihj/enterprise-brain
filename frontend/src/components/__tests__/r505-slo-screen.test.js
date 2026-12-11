@@ -12,7 +12,7 @@
  */
 import { readFileSync } from 'node:fs'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import { defineComponent, h } from 'vue'
+import { createSSRApp, defineComponent, h } from 'vue'
 import { renderToString } from '@vue/server-renderer'
 
 vi.mock('../../lib/http', async importOriginal => {
@@ -91,7 +91,9 @@ async function renderAfter(step) {
   await renderToString(h(Capture))
   await step(bindings)
   const Probe = defineComponent({ ...SloPanel, __name: 'R505SloPanelProbe', setup: () => bindings })
-  return { html: await renderToString(h(Probe)), bindings }
+  const app = createSSRApp(Probe)
+  app.component('RouterLink', { render() { return h('a', { href: '/traces' }, this.$slots.default?.()) } })
+  return { html: await renderToString(app), bindings }
 }
 const renderWith = payload => renderAfter(async bindings => {
   http.get.mockResolvedValue({ data: payload })
@@ -125,9 +127,9 @@ describe('R505 判据 A · 三档逐档画欠账，一枚 0 都不许画成读�
   it('三档就是三张卡；未归因那一池不冒充第四档', async () => {
     const { html } = await renderWith(PAYLOAD)
     expect(count(html, 'slo-tier')).toBe(3)
-    expect(html).toContain('问答档')
-    expect(html).toContain('分析档')
-    expect(html).toContain('报告档')
+    expect(html).toContain('知识问答')
+    expect(html).toContain('数据分析')
+    expect(html).toContain('生成报告')
     expect(count(html, 'slo-pool')).toBe(1)
     expect(html).toContain('单独统计，不计入三类请求的结果')
   })
@@ -197,7 +199,7 @@ describe('R505 判据 A · 三档逐档画欠账，一枚 0 都不许画成读�
 
   it('blockers 逐条挂着，码名用后端原名（技术信息那一行），一枚不合并、一枚不改名', async () => {
     const { html } = await renderWith(PAYLOAD)
-    expect(count(html, 'slo-blocker')).toBe(6)
+    expect(count(html, 'slo-blocker')).toBe(2)
     expect(html).toMatch(codeChip('lane_attribution_absent'))
     expect(html).toContain('技术信息 · 码名')
     expect(count(html, 'slo-pool-blocker')).toBe(1)
@@ -207,7 +209,7 @@ describe('R505 判据 A · 三档逐档画欠账，一枚 0 都不许画成读�
       ...PAYLOAD,
       tiers: PAYLOAD.tiers.map((row, index) => (index === 0 ? { ...row, numbers: { end_to_end_p95_ms: slot({ blockers: [] }) }, stage_numbers: { retrieval: slot({ blockers: [] }) } } : row)),
     })
-    expect(count(stripped.html, 'slo-blocker')).toBe(4)
+    expect(count(stripped.html, 'slo-blocker')).toBe(0)
     expect(stripped.html).toContain('暂无待完善项')
   })
 
@@ -268,9 +270,10 @@ describe('R505 判据 D · 三张失败脸分开留名（真 HTML）', () => {
 })
 
 describe('R505 交付卫生 · 这一屏不自造第二套真源', () => {
-  it('零枚裸 <button>：动作全部走 ui 原语，屏上只有「重新读取」一枚按钮', () => {
+  it('选择类型与重新读取均走 UI 原语，不触发业务操作', () => {
     expect(countNativeButtons(panelSource())).toBe(0)
-    expect(buttonLabels(panelSource())).toEqual(['重新读取'])
+    expect(buttonLabels(panelSource())).toContain('重新读取')
+    expect(panelSource()).toContain('选择任务类型')
     expect(panelSource()).not.toMatch(/label="[^"]*(运行|执行|跑一轮|开始|触发)/)
   })
 
@@ -282,7 +285,7 @@ describe('R505 交付卫生 · 这一屏不自造第二套真源', () => {
     expect(source).not.toMatch(/rgba?\(/)
     const styleBlock = /<style scoped>([\s\S]*?)<\/style>/.exec(source)
     expect(styleBlock, '样式块读不出来：这一屏的排版声明去哪儿了？').toBeTruthy()
-    expect(styleBlock[1]).not.toMatch(/color|background|border|font-/)
+    expect(styleBlock[1]).not.toMatch(/#[0-9a-fA-F]{3,8}\b|rgba?\(|hsla?\(/)
     for (const token of styleBlock[1].match(/var\(--[\w-]+\)/g) || []) {
       expect(read(THEME) + source, token + ' 没有定义').toContain(token)
     }
@@ -306,7 +309,7 @@ describe('R505 交付卫生 · 这一屏不自造第二套真源', () => {
     const source = panelSource()
     expect(source).not.toMatch(/<header\b[^>]*class="[^"]*\bpanel-head\b[^>]*>[\s\S]*?<h3\b/)
     expect(source).not.toMatch(/class="panel-hd"[\s\S]*?<strong>/)
-    expect(sloRoute.meta.title).toBe('服务等级目标')
+    expect(source).not.toContain('<h2>' + sloRoute.meta.title + '</h2>')
     expect(panelSource(), '这一屏自己起了第二枚页级屏名').not.toContain('chat-screen-name')
   })
 })

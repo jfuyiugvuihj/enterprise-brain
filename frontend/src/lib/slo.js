@@ -158,6 +158,9 @@ export function sloNumberView(slot) {
     samples: countText(source.n, '条样本'),
     requiredSamples: countText(source.required_samples, '条'),
     shortfall: countText(source.shortfall, '条'),
+    p50Value: status === SLO_STATUS_MEASURED ? numberOrNull(source.p50_ms) : null,
+    p95Value: status === SLO_STATUS_MEASURED ? numberOrNull(source.p95_ms) : null,
+    shortfallCount: numberOrNull(source.shortfall),
     p50Text: durationText(source.p50_ms),
     p95Text: durationText(source.p95_ms),
     targetText: target === null
