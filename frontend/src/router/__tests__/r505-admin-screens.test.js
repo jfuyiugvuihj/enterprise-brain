@@ -13,7 +13,7 @@
  */
 import { readFileSync } from 'node:fs'
 import { describe, expect, it } from 'vitest'
-import { h } from 'vue'
+import { createSSRApp, h } from 'vue'
 import { createMemoryHistory } from 'vue-router'
 import { renderToString } from '@vue/server-renderer'
 
@@ -43,6 +43,12 @@ async function routerAt(location) {
   const router = createAppRouter({ history: createMemoryHistory() })
   await router.push(location)
   return router
+}
+
+function renderWithRouter(component, router) {
+  const app = createSSRApp({ render: () => h(component) })
+  app.use(router)
+  return renderToString(app)
 }
 
 describe('R505 · 三条路由的形状（字面量、壳、meta、非重定向）', () => {
@@ -91,14 +97,15 @@ describe('R505 · 深链直接进真能渲染（不是只「路由表里有这�
     const matched = resolved.matched[resolved.matched.length - 1]
     expect(matched.components.default, path + ' 挂的不是那枚壳').toBe(component)
     expect(resolved.meta.title).toBe(title)
-    const viaRoute = await renderToString(h(matched.components.default))
+    const viaRoute = await renderWithRouter(matched.components.default, router)
     expect(viaRoute.length, path + ' 渲染出一片空白').toBeGreaterThan(50)
-    expect(viaRoute).toBe(await renderToString(h(component)))
+    expect(viaRoute).toBe(await renderWithRouter(component, router))
     expect(viaRoute).toContain('data-testid="' + key + '"')
   })
 
   it('渲染时没有一句 Failed to resolve component：三枚壳都真解析得开', async () => {
-    for (const { component, key } of SCREENS) {
+    for (const { component, key, path } of SCREENS) {
+      const router = await routerAt(path)
       const lines = []
       const warn = console.warn
       const error = console.error
@@ -106,7 +113,7 @@ describe('R505 · 深链直接进真能渲染（不是只「路由表里有这�
       console.error = (...args) => lines.push(args.join(' '))
       let html = ''
       try {
-        html = await renderToString(h(component))
+        html = await renderWithRouter(component, router)
       } finally {
         console.warn = warn
         console.error = error

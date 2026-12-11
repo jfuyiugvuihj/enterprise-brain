@@ -75,6 +75,7 @@ for (const [role, width] of [['admin', 1440], ['admin', 390], ['auditor', 1440],
         const record = panel.getByTestId('audit-events-table')
         await expect(record).toContainText('sample-denied-actor')
         await expect(record).toContainText('下载资料')
+        await expect(record.locator('time')).toHaveText('2026-12-11 09:00')
         await expect(record.getByText('clearance_insufficient', { exact: true })).not.toBeVisible()
         await record.getByText('查看详情', { exact: true }).click()
         await expect(record.getByText('当前账号权限不足', { exact: true })).toBeVisible()

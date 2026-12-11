@@ -1,5 +1,6 @@
 <script setup>
 import { auditActionName, auditResultName } from '../lib/auditEvents'
+import { diagnosticTime } from '../lib/diagnostic-time'
 
 defineProps({ rows: { type: Array, required: true } })
 
@@ -29,7 +30,7 @@ function reasonName(row) {
             <strong>{{ row.username || '未记录账号' }} · {{ auditActionName(row.action) }}</strong>
             <span v-if="row.resource">{{ row.resource }}</span>
           </div>
-          <time class="audit-list__time">{{ row.stampText || '未记录时间' }}</time>
+          <time class="audit-list__time" :datetime="row.timestamp || undefined">{{ diagnosticTime(row.timestamp, row.stampText || '未记录时间') }}</time>
           <span class="audit-list__status" :data-outcome="row.outcomeRaw">{{ auditResultName(row.outcomeRaw) }}</span>
           <span class="audit-list__disclosure">
             <span class="audit-list__open">查看详情</span>

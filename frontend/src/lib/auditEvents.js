@@ -217,6 +217,7 @@ export function auditEventRow(event) {
     id: textOf(source.event_id) || 'audit-row-unaddressable',
     eventId: textOf(source.event_id),
     stampText: formatStamp(source.timestamp || source.created_at),
+    timestamp: textOf(source.timestamp || source.created_at),
     username: textOf(source.username),
     role: textOf(source.role),
     action: textOf(source.action),

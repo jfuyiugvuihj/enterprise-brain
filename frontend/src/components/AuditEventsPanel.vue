@@ -141,6 +141,7 @@ function textOrUnrecorded(value) {
     <section v-else class="panel-card audit-results" data-testid="audit-events-card" :data-face="view.face">
       <div class="section-head audit-results__heading">
         <h3>找到 <span data-testid="audit-events-total">{{ textOrUnrecorded(counts.eventsTotal) }}</span> 操作</h3>
+        <span class="demo-note audit-results__clock">时间按本机显示</span>
         <UiButton label="刷新记录" variant="ghost" size="sm" :disabled="busy"
           data-testid="reload-audit" @click="loadIntoView" />
       </div>
@@ -193,6 +194,7 @@ function textOrUnrecorded(value) {
 .audit-detail > summary { margin-block: var(--s-3); cursor: pointer; color: var(--accent); }
 .audit-more { margin-block: 14px 0; }
 .audit-results__heading h3 { margin: 0; }
+.audit-results__clock { margin-inline-start: auto; }
 .audit-results { min-width: 0; }
 .audit-counts { margin-bottom: var(--s-3); color: var(--text-2); }
 .audit-facts {

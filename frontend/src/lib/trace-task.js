@@ -1,3 +1,5 @@
+import { diagnosticTime } from './diagnostic-time'
+
 const steps = {
   'request.started': '收到任务',
   'request.completed': '任务完成',
@@ -25,10 +27,11 @@ export function taskSummary(view) {
     : terminal ? endStates[terminal.eventRaw] : start && !view.truncated ? 'pending' : 'unknown'
   const timeline = events.filter(event => Object.hasOwn(steps, event.eventRaw)).map(event => ({
     ...event, label: event.toolLabel || steps[event.eventRaw],
+    stampText: diagnosticTime(event.timestampMs, event.stampText),
   }))
   return {
     state,
-    startedAt: start?.stampText || '',
+    startedAt: diagnosticTime(start?.timestampMs, start?.stampText),
     startedMs: Number.isFinite(start?.timestampMs) ? start.timestampMs : -1,
     title: Object.hasOwn(titles, start?.lane) ? titles[start.lane] : '任务记录',
     sessionId: start?.sessionId || '',

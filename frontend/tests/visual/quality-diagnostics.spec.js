@@ -14,7 +14,7 @@ async function openAsAdmin(page, reply) {
     if (url.pathname.endsWith('/account')) {
       return route.fulfill({ json: { username: 'quality-tester', role: 'admin', must_change_password: false } })
     }
-    const json = reply(url)
+    const json = reply(url, route.request())
     return json ? route.fulfill({ json }) : route.fallback()
   })
 }
@@ -55,15 +55,23 @@ test('回答评测打开已完成的结果并查看未通过题目', async ({ pa
     { run_id: 'first', status: 'completed', created_at: '2026-12-11T10:20:00Z' },
     { run_id: 'second', status: 'completed', created_at: '2026-12-09T14:35:00Z' },
   ]
-  await openAsAdmin(page, url => {
+  const startedRun = { run_id: 'new', status: 'queued', total: 3, processed: 0 }
+  let requestedSuite
+  await openAsAdmin(page, (url, request) => {
     if (url.pathname.endsWith('/evaluations')) return { status: 'no_reports', reports: [], suites: [], reports_total: 0 }
+    if (url.pathname.endsWith('/evaluations/runs') && request.method() === 'POST') {
+      requestedSuite = request.postDataJSON().suite_id
+      runs.unshift(startedRun)
+      return startedRun
+    }
     if (url.pathname.endsWith('/evaluations/runs')) return { runs, suites: [{ id: 'standard', name: '经营场景合成题集 · 30 题' }] }
+    if (url.pathname.endsWith('/runs/new')) return startedRun
     if (url.pathname.endsWith('/runs/first')) {
-      return { ...runs[0], total: 3, processed: 3, report: { answered: 3, failed: 0, questions: results,
+      return { ...runs.find(run => run.run_id === 'first'), total: 3, processed: 3, report: { answered: 3, failed: 0, questions: results,
         metrics: { answer_correctness: 2 / 3, evidence_coverage: 2 / 3 } } }
     }
     if (url.pathname.endsWith('/runs/second')) {
-      return { ...runs[1], total: 1, processed: 1,
+      return { ...runs.find(run => run.run_id === 'second'), total: 1, processed: 1,
         report: { answered: 1, failed: 0, questions: [results[1]], metrics: { answer_correctness: 1 } } }
     }
     return undefined
@@ -78,4 +86,8 @@ test('回答评测打开已完成的结果并查看未通过题目', async ({ pa
   await panel.getByRole('button', { name: /2026-12-09/ }).click()
   await expect(panel.getByText('费用报销需要哪些材料？', { exact: true })).not.toBeVisible()
   await expect(panel.getByText('这次已评分的题都通过了。', { exact: true })).toBeVisible()
+  await panel.getByRole('button', { name: '开始测试' }).click()
+  await expect(panel.getByTestId('evaluation-progress')).toContainText('排队中')
+  expect(requestedSuite).toBe('standard')
+  await expect(panel.getByRole('button', { name: '开始测试' })).toBeDisabled()
 })

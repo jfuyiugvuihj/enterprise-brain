@@ -1978,21 +1978,18 @@ class Walk:
         page = self.page
         wait_for(lambda: page.locator("[data-testid=runs-cell]").get_attribute("data-face")
                  in ("ready", "empty", "failure"), 25)
-        runs = page.locator("[data-testid=pick-run]")
+        runs = page.locator("[data-testid^=task-card-] button")
         runs_readout = page.locator("[data-testid=runs-cell]").all_inner_texts()[:6]
         events = 0
         events_pairs = []
         picked = False
-        options_open = 0
+        available = runs.count()
         if runs.count():
-            # 「点选一枚运行」是 UiSelect：点它是开列表，要在列表里挑一枚才算选过。
-            page.locator("[data-testid=pick-run] [data-testid=ui-select-trigger]").first.click()
-            options = page.locator("[data-testid=ui-select-list] li, [data-testid=ui-select-list] button")
-            options_open = options.count()
-            if options_open:
-                options.first.click()
-                picked = bool(wait_for(
-                    lambda: page.locator("[data-testid=events-table]").count() > 0, 20))
+            runs.first.click()
+            disclosure = page.get_by_text("查看完整记录", exact=True)
+            picked = bool(wait_for(lambda: disclosure.is_visible(), 20))
+            if picked:
+                disclosure.click()
             # 屏上那句话才算数：「服务端说这一条运行记了 N 条，这一屏读出的 M 条」。表格单元格
             # 没有专用 testid，拿 .count() 数格子是这条尺子不周（18:3x 实测屏上写着 68 条、
             # 格子只数出 1 枚，那一发未达是尺子的红）。
@@ -2006,7 +2003,7 @@ class Walk:
             "runs_on_screen": runs.count(),
             "runs_readout": runs_readout,
             "run_picked": picked,
-            "select_options_open": options_open,
+            "available_records": available,
             "event_cells": events,
             "events_digits_on_screen": events_pairs,
             "events_count_readout": page.locator("[data-testid=events-count]").all_inner_texts()[:2],
@@ -2333,6 +2330,22 @@ class Walk:
         settled = wait_for(lambda: tiers.count() > 0
                            or page.locator("[data-testid=slo-failure]").count() > 0, 25)
         tier_count = tiers.count()
+        tier_results = []
+        for tier in tiers.all():
+            choice = tier.inner_text()
+            tier.click()
+            result = page.get_by_test_id("slo-numbers").inner_text()
+            tier_results.append({
+                "choice": choice,
+                "result": result,
+                "supported": "总耗时达标" not in choice or "约每 20 次中有 19 次" in result,
+            })
+        if tier_count:
+            tiers.first.click()
+        for label in ("时间怎么算？查看详细读数", "统计范围与样本要求"):
+            detail = page.get_by_text(label, exact=True)
+            if detail.count():
+                detail.click()
         observed = [t.replace("\n", " | ").strip()
                     for t in page.locator("[data-testid=slo-observed]").all_inner_texts()]
         reasons = [t.replace("\n", " | ").strip()
@@ -2347,12 +2360,12 @@ class Walk:
                     for t in page.locator("[data-testid=slo-failure]").all_inner_texts()]
         whole = page.locator("[data-testid=slo-panel]").inner_text() if settled else ""
         shots = [self.shot("v2-r20-slo.png")]
-        digits = [int(x) for x in re.findall(r"(\d+)\s*(?:个|枚)请求窗口", " ".join(observed + pool))]
-        shortfalls = [int(x) for x in re.findall(r"还欠\D{0,4}(\d+)", whole)]
-        claimed = [word for word in ("已达成", "达标通过", "目标达成") if word in whole]
+        digits = re.findall(r"(\d[\d,]*)\s*(?:次请求|(?:个|枚)请求窗口)", " ".join(observed + pool))
+        shortfalls = [int(x) for x in re.findall(r"(?:还欠|还差)\D{0,4}(\d+)", whole)]
+        unsupported = [row["choice"] for row in tier_results if not row["supported"]]
         every_tier_talks = tier_count == 3 and len(observed) == 3 and all(observed)
         ok = bool(settled) and every_tier_talks and not failures and bool(head["target-status"]) \
-            and digits and not claimed
+            and digits and not unsupported
         readings = {
             "nav": nav,
             "principal": self.principal,
@@ -2366,12 +2379,13 @@ class Walk:
             "blocker_lines": [t[:120] for t in blockers[:6]],
             "unattributed_pool": [t[:200] for t in pool],
             "failure_face": failures[:2],
-            "words_claiming_met": claimed,
+            "tier_results": tier_results,
+            "unsupported_claims": unsupported,
         }
         status = "达" if ok else "未达"
         note = "" if ok else (
             "未达差在哪一格照读数认：三档不齐看 tiers_on_screen，某一档没说出样本池看 "
-            "tier_sample_sentences，画了「达成」那类字样看 words_claiming_met，整屏失败看 failure_face。"
+            "tier_sample_sentences，缺少读数却显示达标看 unsupported_claims，整屏失败看 failure_face。"
         )
         self.finish(20, "服务等级目标三档各自说得清", status, readings, shots, note)
 
@@ -2384,6 +2398,10 @@ class Walk:
         wait_for(lambda: page.locator("[data-testid=eval-sets-table]").count() > 0
                  or page.locator("[data-testid=evaluations-failure]").count() > 0
                  or page.locator("[data-testid=evaluations-empty]").count() > 0, 25)
+        for label in ("查看服务器上的题目清单", "查看从服务器保存的报告"):
+            detail = page.get_by_text(label, exact=True)
+            if detail.count():
+                detail.click()
         sets_rows = page.locator("[data-testid=eval-sets-table] tbody tr").count()
         reports_rows = page.locator("[data-testid=eval-reports-table] tbody tr").count()
         total = page.locator("[data-testid=eval-total]").all_inner_texts()[:1]
