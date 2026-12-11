@@ -291,6 +291,11 @@ export function mapTraceEvent(event) {
     statusLabel: traceStatusLabel(source.status),
     eventRaw: textOf(source.event_type),
     statusRaw: textOf(source.status),
+    timestampMs: Date.parse(source.timestamp),
+    lane: textOf(payload.lane),
+    sessionId: source.event_type === 'request.started' ? textOf(payload.session_id) : '',
+    toolLabel,
+    failureReason,
     failureDetail: failed ? [toolLabel, failureReason].filter(Boolean).join(' · ') : '',
   }
 }

@@ -46,7 +46,7 @@ export default { name: 'TracePanel' }
 </script>
 
 <script setup>
-import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
+import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import {
   LEDGER_LOADING_TEXT,
@@ -70,7 +70,11 @@ import {
   traceIdleView,
   verdictText,
 } from '../lib/traces'
-import { UiButton, UiEmptyState, UiErrorState, UiField, UiLoadingState, UiSelect, UiTable } from './ui'
+import { UiButton, UiEmptyState, UiErrorState, UiField, UiLoadingState, UiTable } from './ui'
+import TraceTaskList from './TraceTaskList.vue'
+import TraceTaskOverview from './TraceTaskOverview.vue'
+import { taskSummary } from '../lib/trace-task'
+import { readBackendSession } from '../lib/sessions'
 import CalculationRuns from './CalculationRuns.vue'
 import RetrievalComparison from './RetrievalComparison.vue'
 import { errorDetail, http, ROLE_KEY } from '../lib/http'
@@ -137,6 +141,12 @@ const ledgerCell = ref(ledgerIdleView())
 
 const picked = ref(traceIdFromAddress())
 const traceInput = ref(picked.value)
+const detailHeading = ref(null)
+const sourceSession = ref('')
+const listedCount = ref(0)
+const previewBusy = ref(false)
+const taskPreviews = ref({})
+const taskBatch = 6
 
 let rosterToken = 0
 let detailToken = 0
@@ -146,14 +156,16 @@ const eventKind = computed(() => cellKind(eventCell.value))
 const ledgerKind = computed(() => cellKind(ledgerCell.value))
 const rosterLoading = computed(() => rosterKind.value === 'loading')
 const runRows = computed(() => (rosterKind.value === 'ready' ? roster.value.rows : []))
-const runOptions = computed(() => runRows.value.map(row => ({
-  value: row.traceId,
-  label: row.traceId + ' · 整条走完 ' + durationText(row.endToEndMs),
-})))
 const eventRows = computed(() => (eventKind.value === 'ready' ? eventCell.value.events : []))
 const stageRows = computed(() => (ledgerKind.value === 'ready' ? ledgerCell.value.rows : []))
 const subject = computed(() => runSubjectText(picked.value))
 const eventNote = computed(() => eventCountNote(eventCell.value))
+const selectedTask = computed(() => taskSummary(eventCell.value))
+const selectedElapsed = computed(() => runRows.value.find(row => row.traceId === picked.value)?.endToEndMs ?? null)
+const listedTasks = computed(() => runRows.value.slice(0, listedCount.value).map(row => ({
+  ...row,
+  summary: Object.hasOwn(taskPreviews.value, row.traceId) ? taskPreviews.value[row.traceId] : null,
+})).sort((first, second) => (second.summary?.startedMs ?? -1) - (first.summary?.startedMs ?? -1)))
 const ledgerNote = computed(() => missingStageNote(ledgerCell.value.missing))
 
 /** 清单只认服务端给的那串键，这里不排序：一排序就成了「前端替服务端决定先看哪一枚」。 */
@@ -184,16 +196,43 @@ const stageColumns = [
   { key: 'p95Ms', label: '95% 样本耗时（P95）', formatter: value => durationText(value) },
 ]
 
+async function loadMoreTasks() {
+  if (previewBusy.value) return
+  const mine = rosterToken
+  const batch = runRows.value.slice(listedCount.value, listedCount.value + taskBatch)
+  if (!batch.length) return
+  previewBusy.value = true
+  listedCount.value += batch.length
+  const previews = await Promise.all(batch.map(async row => [
+    row.traceId, taskSummary(await loadTraceEvents(row.traceId)),
+  ]))
+  if (mine !== rosterToken) return
+  taskPreviews.value = { ...taskPreviews.value, ...Object.fromEntries(previews) }
+  previewBusy.value = false
+}
+
+async function pickTask(id) {
+  if (!id?.trim()) return
+  adoptRun(id)
+  await nextTick()
+  detailHeading.value?.focus()
+}
+
 async function loadRoster() {
   const mine = ++rosterToken
   roster.value = runsBlankView(RUNS_FACE_LOADING)
+  listedCount.value = 0
+  taskPreviews.value = {}
+  previewBusy.value = false
   const next = await loadRunRoster()
   if (mine !== rosterToken) return
   roster.value = next
+  void loadMoreTasks()
 }
 
 async function loadDetail(traceId) {
   const mine = ++detailToken
+  sourceSession.value = ''
   replay.value = null
   replayError.value = ''
   replayLoading.value = Boolean(traceId && canInspect)
@@ -210,6 +249,12 @@ async function loadDetail(traceId) {
   const eventView = await loadTraceEvents(traceId)
   if (mine !== detailToken) return
   eventCell.value = eventView
+  const sessionId = taskSummary(eventView).sessionId
+  if (sessionId) {
+    void readBackendSession(sessionId).then(session => {
+      if (mine === detailToken && session.outcome === 'found') sourceSession.value = sessionId
+    })
+  }
   const ledgerView = await ledgerJob
   if (mine !== detailToken) return
   ledgerCell.value = ledgerView
@@ -225,14 +270,6 @@ watch(() => route?.query?.trace, () => {
   loadDetail(next)
 })
 
-/**
- * 「在清单里点中一枚运行」这一动作的全部后果：换成这一枚选中、把编号落回地址、读它那两格。
- * 落回地址是为了「把这枚编号转给别人也能打开」——地址里只多那一格 query，屏名与路径仍由
- * 路由表那一份真源给（routes.test.js 钉着 /traces 这一条记录不多不少）。
- *
- * 它是那枚下拉的 @update:model-value 处理器，不是 watch(picked)：点选是一次显式动作，
- * 摆成事件处理器，屏壳少一层间接，单测也能真调它（SSR 不刷 pre-flush watcher）。
- */
 function adoptRun(traceId) {
   const next = typeof traceId === 'string' ? traceId.trim() : ''
   picked.value = next
@@ -256,223 +293,138 @@ onUnmounted(() => {
 </script>
 
 <template>
-  <div class="panel-shell admin-workspace" data-testid="trace-panel" :data-face="roster.face">
-    <header class="panel-head admin-page-intro">
+  <div class="panel-shell admin-workspace trace-workspace" data-testid="trace-panel" :data-face="roster.face">
+    <header class="diagnostic-intro">
       <div>
-        <strong class="admin-page-intro__title">定位慢请求和失败步骤</strong>
-        <p>选择一条记录查看步骤和耗时。知道编号时，也可以直接打开对应记录。</p>
+        <h2>这次任务卡在哪？</h2>
+        <p>从列表选一条任务，查看做到哪一步、为什么停下。</p>
       </div>
-      <div>
-        <UiButton
-          size="sm"
-          variant="ghost"
-          :loading="rosterLoading"
-          label="刷新运行列表"
-          data-testid="reload-runs"
-          @click="loadRoster"
-        />
-      </div>
+      <UiButton label="刷新任务" variant="secondary" size="sm" :loading="rosterLoading"
+        data-testid="reload-runs" @click="loadRoster" />
     </header>
 
-    <section class="panel-card trace-finder" data-testid="runs-cell" :data-face="roster.face">
-      <div class="section-head">
-        <strong>查找一次运行</strong>
-      </div>
-      <form class="trace-lookup" @submit.prevent="adoptRun(traceInput)">
-        <UiField v-model="traceInput" label="运行编号" maxlength="200" required />
-        <UiButton type="submit" label="打开记录" variant="primary" />
-      </form>
-
-      <UiLoadingState v-if="rosterKind === 'loading'" :label="RUNS_LOADING_TEXT" data-testid="runs-loading" />
-      <UiErrorState
-        v-else-if="rosterKind === 'failure'"
-        :title="roster.title"
-        :description="roster.description"
-        :code-label="roster.codeLabel"
-        :retryable="roster.retryable"
-        data-testid="runs-failure"
-        @retry="loadRoster"
-      />
-      <UiEmptyState
-        v-else-if="rosterKind === 'empty'"
-        :title="roster.title"
-        :description="roster.description"
-        data-testid="runs-empty"
-      />
-      <template v-else-if="rosterKind === 'ready'">
-        <UiSelect
-          :model-value="picked"
-          label="从已保存的记录中选择"
-          :options="runOptions"
-          placeholder="请选择一次运行"
-          data-testid="pick-run"
-          @update:model-value="adoptRun"
-        />
-        <details class="trace-archive">
-          <summary>浏览运行列表</summary>
-          <UiTable
-            :columns="runColumns"
-            :rows="runRows"
-            row-key="traceId"
-            aria-label="服务端记下的运行"
-            data-testid="runs-table"
-          />
-        </details>
-      </template>
-    </section>
-
-    <div class="trace-details">
-      <!-- 乙 · 事件格：三张脸分开画 —— 还没点选 / 这一条真没有 / 问不出。 -->
-      <section class="panel-card" data-testid="events-cell" :data-face="eventCell.face">
-        <div class="section-head">
-          <strong>步骤和状态</strong>
-          <span v-if="picked" class="demo-note trace-id">编号 {{ subject }}</span>
+    <div class="trace-workspace__columns">
+      <section class="panel-card trace-workspace__list" data-testid="runs-cell" :data-face="roster.face">
+        <div class="trace-workspace__list-header">
+          <h3>任务列表</h3>
+          <details v-if="roster.face !== 'denied' && roster.face !== 'unauthorized'" class="trace-workspace__lookup">
+            <summary>按编号查找</summary>
+            <form class="trace-lookup" @submit.prevent="pickTask(traceInput)">
+              <UiField v-model="traceInput" label="任务编号" maxlength="200" required />
+              <UiButton type="submit" label="打开任务" variant="primary" />
+            </form>
+          </details>
         </div>
-
-        <UiLoadingState v-if="eventKind === 'loading'" :label="TRACE_LOADING_TEXT" data-testid="events-loading" />
-        <UiEmptyState
-          v-else-if="eventKind === 'idle'"
-          :title="eventCell.title"
-          :description="eventCell.description"
-          data-testid="events-idle"
-        />
-        <UiEmptyState
-          v-else-if="eventKind === 'empty'"
-          :title="eventCell.title"
-          :description="eventCell.description"
-          data-testid="events-absent"
-        />
-        <UiErrorState
-          v-else-if="eventKind === 'failure'"
-          :title="eventCell.title"
-          :description="eventCell.description"
-          :code-label="eventCell.codeLabel"
-          :retryable="eventCell.retryable"
-          data-testid="events-failure"
-          @retry="loadDetail(picked)"
-        />
+        <UiLoadingState v-if="rosterKind === 'loading'" label="正在读取任务列表" data-testid="runs-loading" />
+        <UiErrorState v-else-if="rosterKind === 'failure'" :title="roster.title" :description="roster.description"
+          :code-label="roster.codeLabel" :retryable="roster.retryable" data-testid="runs-failure" @retry="loadRoster" />
+        <UiEmptyState v-else-if="rosterKind === 'empty'" title="暂无任务记录"
+          description="如果已有任务编号，可在上方按编号打开记录。" data-testid="runs-empty" />
         <template v-else>
-          <p class="demo-note" data-testid="events-count">{{ eventNote }}</p>
-          <UiTable
-            :columns="eventColumns"
-            :rows="eventRows"
-            row-key="sequence"
-            aria-label="一次运行的事件"
-            data-testid="events-table"
-          >
-            <template #cell-eventLabel="{ value, row }">
-              <span :data-event-type="row.eventRaw" :data-event-status="row.statusRaw">
-                {{ value }}<template v-if="row.failureDetail"> · {{ row.failureDetail }}</template>
-              </span>
-            </template>
-          </UiTable>
+          <TraceTaskList :items="listedTasks" :picked="picked" :loading-more="previewBusy" :more="listedCount < runRows.length"
+            @pick="pickTask" @more="loadMoreTasks" />
+          <details class="trace-workspace__disclosure">
+            <summary>任务编号与耗时记录</summary>
+            <UiTable :columns="runColumns" :rows="runRows" row-key="traceId" aria-label="任务耗时记录" data-testid="runs-table" />
+          </details>
         </template>
       </section>
 
-      <!-- 丙 · 分段格：与乙同一枚编号，但各问各的、各归各的脸。 -->
-      <section class="panel-card" data-testid="ledger-cell" :data-face="ledgerCell.face">
-        <div class="section-head">
-          <strong>各阶段用了多久</strong>
-          <span class="demo-note">耗时根据已保存的事件计算，查看时不会重新执行任务。</span>
-        </div>
-
-        <UiLoadingState v-if="ledgerKind === 'loading'" :label="LEDGER_LOADING_TEXT" data-testid="ledger-loading" />
-        <UiEmptyState
-          v-else-if="ledgerKind === 'idle'"
-          :title="ledgerCell.title"
-          :description="ledgerCell.description"
-          data-testid="ledger-idle"
-        />
-        <UiEmptyState
-          v-else-if="ledgerKind === 'empty'"
-          :title="ledgerCell.title"
-          :description="ledgerCell.description"
-          data-testid="ledger-empty"
-        />
-        <UiErrorState
-          v-else-if="ledgerKind === 'failure'"
-          :title="ledgerCell.title"
-          :description="ledgerCell.description"
-          :code-label="ledgerCell.codeLabel"
-          :retryable="ledgerCell.retryable"
-          data-testid="ledger-failure"
-          @retry="loadDetail(picked)"
-        />
+      <section class="panel-card trace-workspace__detail" data-testid="events-cell" :data-face="eventCell.face">
+        <h3 ref="detailHeading" tabindex="-1">这次任务发生了什么</h3>
+        <UiLoadingState v-if="eventKind === 'loading'" label="正在读取任务经过" data-testid="events-loading" />
+        <UiEmptyState v-else-if="eventKind === 'idle'" title="先选一条任务"
+          description="选择后，这里会显示任务结果、失败原因和处理经过。" data-testid="events-idle" />
+        <UiEmptyState v-else-if="eventKind === 'empty'" title="没找到这条任务的经过"
+          description="核对任务编号，或从任务列表选一条记录。" data-testid="events-absent" />
+        <UiErrorState v-else-if="eventKind === 'failure'" :title="eventCell.title" :description="eventCell.description"
+          :code-label="eventCell.codeLabel" :retryable="eventCell.retryable" data-testid="events-failure" @retry="loadDetail(picked)" />
         <template v-else>
-          <p v-if="ledgerNote" class="demo-note" data-testid="ledger-note">{{ ledgerNote }}</p>
-          <UiTable
-            :columns="stageColumns"
-            :rows="stageRows"
-            row-key="stageKey"
-            aria-label="一次运行的分段账"
-            data-testid="ledger-table"
-          />
+          <TraceTaskOverview :task="selectedTask" :elapsed="selectedElapsed" />
+          <RouterLink v-if="sourceSession" class="trace-workspace__session"
+            :to="{ name: 'chat', query: { session: sourceSession } }">返回原对话</RouterLink>
+          <details :key="picked" class="trace-workspace__disclosure">
+            <summary>查看完整记录</summary>
+            <p class="demo-note" data-testid="events-count">{{ eventNote }}</p>
+            <p class="trace-workspace__id">任务编号 {{ subject }}</p>
+            <UiTable :columns="eventColumns" :rows="eventRows" row-key="sequence" aria-label="任务全部事件" data-testid="events-table">
+              <template #cell-eventLabel="{ value, row }">
+                <span :data-event-type="row.eventRaw" :data-event-status="row.statusRaw">
+                  {{ value }}<template v-if="row.failureDetail"> · {{ row.failureDetail }}</template>
+                </span>
+              </template>
+            </UiTable>
+          </details>
         </template>
+        <details v-if="picked" :key="'ledger-' + picked" class="trace-workspace__disclosure" data-testid="ledger-cell" :data-face="ledgerCell.face">
+          <summary>查看分段耗时</summary>
+          <UiLoadingState v-if="ledgerKind === 'loading'" label="正在读取分段耗时" data-testid="ledger-loading" />
+          <UiEmptyState v-else-if="['idle', 'empty'].includes(ledgerKind)" :title="ledgerCell.title"
+            :description="ledgerCell.description" data-testid="ledger-empty" />
+          <UiErrorState v-else-if="ledgerKind === 'failure'" :title="ledgerCell.title" :description="ledgerCell.description"
+            :code-label="ledgerCell.codeLabel" :retryable="ledgerCell.retryable" data-testid="ledger-failure" @retry="loadDetail(picked)" />
+          <template v-else>
+            <p v-if="ledgerNote" class="demo-note" data-testid="ledger-note">{{ ledgerNote }}</p>
+            <UiTable :columns="stageColumns" :rows="stageRows" row-key="stageKey" aria-label="任务分段耗时" data-testid="ledger-table" />
+          </template>
+        </details>
       </section>
     </div>
 
-    <section v-if="canInspect && picked" class="panel-card" data-testid="run-replay">
-      <h3>已记录的运行详情</h3>
-      <UiLoadingState v-if="replayLoading" label="正在读取运行记录" />
-      <p v-else-if="replayError" role="status">{{ replayError }}</p>
-      <template v-else-if="replay">
-        <p>请求 {{ recorded(replay.run?.request_id) }} · {{ recorded(replay.terminal?.status) }}</p>
-        <p v-if="replay.fallback">本次详情来自本机记录，可能缺少部分事件。</p>
-        <p v-if="!replayRows.length">节点、工具、模型和检索详情均未记录。</p>
-        <ol v-else>
-          <li v-for="(row, index) in replayRows" :key="index">
-            {{ row.at }} · {{ row.kind }} · {{ row.label }} · {{ row.status }}
-            <span v-if="row.config"> · 配置修订 {{ row.config.revision }} · 候选宽度 {{ row.config.value }}</span>
-            <span v-if="row.error"> · {{ row.error }}</span>
-          </li>
-        </ol>
-      </template>
-    </section>
-
-    <CalculationRuns :trace-id="picked" />
-    <RetrievalComparison v-if="canInspect" />
+    <details v-if="canInspect && ['ready', 'empty'].includes(rosterKind)" class="panel-card trace-workspace__disclosure">
+      <summary>更多排查工具</summary>
+      <section v-if="picked" data-testid="run-replay">
+        <h3>已记录的运行详情</h3>
+        <UiLoadingState v-if="replayLoading" label="正在读取运行记录" />
+        <p v-else-if="replayError" role="status">{{ replayError }}</p>
+        <template v-else-if="replay">
+          <p>请求 {{ recorded(replay.run?.request_id) }} · {{ recorded(replay.terminal?.status) }}</p>
+          <p v-if="replay.fallback">本次详情来自本机记录，可能缺少部分事件。</p>
+          <p v-if="!replayRows.length">节点、工具、模型和检索详情均未记录。</p>
+          <ol v-else>
+            <li v-for="(row, index) in replayRows" :key="index">
+              {{ row.at }} · {{ row.kind }} · {{ row.label }} · {{ row.status }}
+              <span v-if="row.config"> · 配置修订 {{ row.config.revision }} · 候选宽度 {{ row.config.value }}</span>
+              <span v-if="row.error"> · {{ row.error }}</span>
+            </li>
+          </ol>
+        </template>
+      </section>
+      <CalculationRuns :trace-id="picked" />
+      <RetrievalComparison />
+    </details>
   </div>
 </template>
 
 <style scoped>
-.trace-finder,
-.trace-details {
-  display: grid;
-  gap: var(--s-3);
-  min-width: 0;
+.trace-workspace { grid-template-columns: minmax(0, 1fr); }
+.trace-workspace__columns { display: grid; grid-template-columns: minmax(0, 4fr) minmax(0, 5fr); gap: 14px; align-items: start; }
+.trace-workspace__list, .trace-workspace__detail { display: grid; gap: 14px; min-width: 0; overflow-wrap: anywhere; }
+.trace-workspace h3 { margin: 0; }
+.trace-workspace__list-header { display: flex; justify-content: space-between; align-items: baseline; flex-wrap: wrap; gap: 10px; }
+.trace-workspace__lookup { flex: 0 1 auto; min-width: 0; }
+.trace-workspace__lookup[open] { flex-basis: 100%; }
+.trace-workspace__lookup > summary, .trace-workspace__disclosure > summary {
+  padding-block: 8px; cursor: pointer; font-weight: 600; color: var(--accent);
 }
-
-.trace-finder .section-head {
-  margin: 0;
+.trace-workspace__disclosure > summary:focus-visible, .trace-workspace__lookup > summary:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
 }
-
-.trace-lookup {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) auto;
-  gap: var(--s-3);
-  align-items: end;
-}
-
-.trace-details > .panel-card,
-.trace-id {
-  min-width: 0;
-  overflow-wrap: anywhere;
-}
-
-.trace-archive > summary {
-  cursor: pointer;
+.trace-lookup { display: flex; flex-wrap: wrap; gap: 10px; align-items: end; padding-top: 8px; }
+.trace-workspace__detail :focus-visible { scroll-margin-top: 12px; }
+.trace-workspace__session {
+  width: fit-content;
+  padding: 8px 12px;
+  border-radius: 7px;
+  color: var(--text-invert);
+  background: var(--accent);
+  font-size: 14px;
   font-weight: 600;
-  padding-block: var(--s-2);
 }
-
-@media (min-width: 1360px) {
-  .trace-details {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-    align-items: start;
-  }
-}
-
-@media (max-width: 520px) {
-  .trace-lookup { grid-template-columns: minmax(0, 1fr); }
+.trace-workspace__session:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.trace-workspace__id { overflow-wrap: anywhere; color: var(--text-2); }
+@media (max-width: 900px) {
+  .trace-workspace__columns { grid-template-columns: minmax(0, 1fr); }
 }
 </style>
