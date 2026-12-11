@@ -22,10 +22,13 @@ async function openAsAdmin(page, reply) {
 test('响应速度可在手机窄屏切换任务种类，并分清实测和记录太少', async ({ page }) => {
   await page.setViewportSize({ width: 390, height: 850 })
   const slot = { label: '结论完成', status: 'measured', target: 60000, target_status: 'target_set', n: 42,
-    required_samples: 20, shortfall: 0, p50_ms: 28000, p95_ms: 46000 }
+    required_samples: 20, shortfall: 0, p50_ms: 28000, p95_ms: 46000,
+    reason: 'raw implementation note from app/common/stage_timing.py',
+    blockers: [{ code: 'cache_hits_are_not_traced', detail: 'internal database notes' }] }
   const missing = { ...slot, status: 'insufficient_samples', n: 8, shortfall: 12, p50_ms: null, p95_ms: null }
   await openAsAdmin(page, url => url.pathname.endsWith('/slo') ? {
     schema: 'slo-readonly-v1', sample_floor: 20,
+    sample_population_note: 'backend notes',
     tiers: [
       { lane: 'qa', label: '问答档', observed_requests: 42, numbers: { end_to_end_p95_ms: slot } },
       { lane: 'analysis', label: '分析档', observed_requests: 8, numbers: { end_to_end_p95_ms: missing } },
@@ -36,6 +39,9 @@ test('响应速度可在手机窄屏切换任务种类，并分清实测和记�
   await expect(panel.getByRole('heading', { name: '大家通常要等多久？' })).toBeVisible()
   await expect(panel.getByText('28 秒', { exact: true })).toBeVisible()
   await expect(panel.getByText('约每 20 次中有 19 次在 46 秒内', { exact: true })).toBeVisible()
+  await panel.getByText(/时间怎么算/).click()
+  await expect(panel).not.toContainText(/cache_hits_are_not_traced|stage_timing\.py|P50|P95|百分位|码名/)
+  await expect(panel.getByText(/等到第一行答案/)).toBeVisible()
   await panel.getByRole('button', { name: /数据分析/ }).click()
   await expect(panel.getByText('还差 12 条记录。', { exact: true })).toBeVisible()
   await expect(panel.getByText('28 秒', { exact: true })).not.toBeVisible()
@@ -58,7 +64,10 @@ test('回答评测打开已完成的结果并查看未通过题目', async ({ pa
   const startedRun = { run_id: 'new', status: 'queued', total: 3, processed: 0 }
   let requestedSuite
   await openAsAdmin(page, (url, request) => {
-    if (url.pathname.endsWith('/evaluations')) return { status: 'no_reports', reports: [], suites: [], reports_total: 0 }
+    if (url.pathname.endsWith('/evaluations')) return {
+      status: 'no_reports', reports: [], evaluation_sets: [], reports_total: 0,
+      execution: { command_template: 'python -m app.quality.runner', reason: 'raw evaluation explanation' },
+    }
     if (url.pathname.endsWith('/evaluations/runs') && request.method() === 'POST') {
       requestedSuite = request.postDataJSON().suite_id
       runs.unshift(startedRun)
@@ -83,6 +92,9 @@ test('回答评测打开已完成的结果并查看未通过题目', async ({ pa
   await expect(panel.getByText('请提供凭据。', { exact: true })).not.toBeVisible()
   await panel.getByRole('region', { name: '需要先看的题' }).getByText('查看这道题', { exact: true }).click()
   await expect(panel.getByText('请提供凭据。', { exact: true })).toBeVisible()
+  await panel.getByText('查看从服务器保存的报告', { exact: true }).click()
+  await expect(panel.getByText('暂无已保存的报告', { exact: true })).toBeVisible()
+  await expect(panel).not.toContainText(/app\.quality\.runner|raw evaluation explanation|内部字段/)
   await panel.getByRole('button', { name: /2026-12-09/ }).click()
   await expect(panel.getByText('费用报销需要哪些材料？', { exact: true })).not.toBeVisible()
   await expect(panel.getByText('这次已评分的题都通过了。', { exact: true })).toBeVisible()

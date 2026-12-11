@@ -215,6 +215,7 @@ export function sloTierViews(report) {
       screenSource: textOf(isRecord(source.screen) ? source.screen.source : ''),
       endpoints: Array.isArray(source.endpoints) ? source.endpoints.map(item => textOf(item)) : [],
       observedRequests: countText(source.observed_requests, '个请求窗口'),
+      observedCount: numberOrNull(source.observed_requests),
       numbers: Object.keys(numbers).map(key => ({ ...sloNumberView(numbers[key]), key })),
       stages: Object.keys(stages).map(key => ({
         ...sloNumberView(stages[key]),

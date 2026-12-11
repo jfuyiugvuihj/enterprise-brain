@@ -38,27 +38,24 @@ const failure = computed(() => {
 })
 const rows = computed(() => (ready.value ? view.value.rows || [] : []))
 const suites = computed(() => (ready.value || isEmpty.value ? view.value.suites || [] : []))
-const execution = computed(() => view.value.execution || {})
 const limits = computed(() => view.value.limits || {})
 const head = computed(() => view.value.head || {})
 
 const reportColumns = [
   { key: 'id', label: '报告名称' },
   { key: 'metrics', label: '关键指标' },
-  { key: 'versionText', label: '报告版本' },
-  { key: 'sourceText', label: '报告来源' },
-  { key: 'statusText', label: '文件状态' },
-  { key: 'sizeText', label: '文件大小' },
+  { key: 'statusText', label: '读取情况' },
   { key: 'modifiedText', label: '更新时间' },
-  { key: 'categoryText', label: '分类数量' },
 ]
 
+const reportSummaryMetrics = new Set([
+  'total', 'answer_correctness', 'evidence_coverage', 'overall_pass_rate', 'latency_average',
+])
+
 const suiteColumns = [
-  { key: 'id', label: '评测集' },
-  { key: 'existsText', label: '文件状态' },
+  { key: 'id', label: '题目清单' },
+  { key: 'existsText', label: '可用情况' },
   { key: 'caseCountText', label: '题目数量' },
-  { key: 'categoriesText', label: '题目分类' },
-  { key: 'truncatedText', label: '是否完整' },
 ]
 
 async function loadIntoView() {
@@ -79,13 +76,9 @@ function textOrUnrecorded(value) {
   return raw || '未记录'
 }
 
-function memberText(list) {
-  return Array.isArray(list) && list.length ? list.join('、') : '未记录分类'
-}
-
 function metricText(metrics) {
-  if (!metrics.length) return '该报告没有可显示的指标'
-  return metrics.map(item => `${item.label} ${item.valueText}`).join('；')
+  const summary = metrics.filter(item => reportSummaryMetrics.has(item.key))
+  return summary.length ? summary.map(item => `${item.label} ${item.valueText}`).join('；') : '暂无可查看的结果'
 }
 </script>
 
@@ -104,7 +97,6 @@ function metricText(metrics) {
       v-else-if="failure"
       :title="failure.title"
       :description="failure.description"
-      :code-label="failure.codeLabel"
       :retryable="failure.retryable"
       :busy="busy"
       data-testid="evaluations-failure"
@@ -115,15 +107,15 @@ function metricText(metrics) {
       <details class="panel-card eval-disclosure" data-testid="evaluations-reports">
         <summary>查看从服务器保存的报告</summary>
         <div class="eval-tools">
-          <UiField v-model="form.limit" label="显示报告数" hint="留空使用默认值" type="number" />
+          <UiField v-model="form.limit" label="显示报告数" :hint="limits.maxReports === '未记录' ? '留空使用默认数量' : '留空使用默认数量，最多显示 ' + limits.maxReports" type="number" />
           <UiButton label="重新读取" variant="secondary" size="sm" :loading="busy" data-testid="reload-evaluations" @click="loadIntoView" />
         </div>
         <div class="section-head">
           <strong>已保存报告</strong>
           <span class="demo-note" data-testid="eval-status">{{ head.statusText }} · 共 <span data-testid="eval-total">{{ textOrUnrecorded(head.reportsTotal) }}</span> 份</span>
         </div>
-        <p class="demo-note" data-testid="eval-truncated">{{ textOrUnrecorded(head.truncatedText) }}</p>
-        <!-- 空报告走这一屏自己的空态脸（判据 B 的②）：它说的是「一份都没有」，不是零分。 -->
+        <p v-if="head.truncated" class="demo-note" data-testid="eval-truncated">{{ head.truncatedText }}</p>
+        <p v-if="limits.clamped" class="demo-note">已按最多 {{ limits.maxReports }} 显示。</p>
         <UiEmptyState
           v-if="isEmpty"
           :title="view.title"
@@ -145,49 +137,12 @@ function metricText(metrics) {
       </details>
     </template>
 
-    <template v-if="ready || isEmpty">
-      <details class="panel-card eval-disclosure" data-testid="evaluations-sets">
-        <summary>查看服务器上的题目清单</summary>
-        <div class="section-head">
-          <span class="demo-note">
-            题集文件不存在时，题数显示为零，不代表评测得分为零。
-          </span>
-        </div>
-        <UiTable
-          :columns="suiteColumns"
-          :rows="suites.map(suite => ({ ...suite, categoriesText: memberText(suite.categories) }))"
-          row-key="id"
-          aria-label="配置的评测集"
-          data-testid="eval-sets-table"
-        />
-      </details>
-      <!-- 这一屏的第一格就是「它不跑分」：三样如实端出来，命令只读。 -->
-      <details class="panel-card eval-disclosure" data-testid="evaluations-execution">
-        <summary>服务器评测说明</summary>
-        <div class="section-head">
-          <span class="demo-note" data-testid="eval-runs">{{ textOrUnrecorded(execution.runsText) }}</span>
-        </div>
-        <p v-if="execution.runs === false" data-testid="eval-reason">评测会运行检索和模型，需要在服务器上执行。</p>
-        <details v-if="execution.commandTemplate">
-          <summary>服务器运行命令</summary>
-          <code class="eval-command" data-testid="eval-command">{{ execution.commandTemplate }}</code>
-        </details>
-      </details>
-
-      <!-- 这份回执读了什么：状态、时间、总数与是不是把清单截短了，四格分开说。 -->
-      <details class="panel-card eval-disclosure" data-testid="evaluations-head">
-        <summary>报告读取范围</summary>
-        <dl class="eval-facts">
-          <div><dt>读取时间</dt><dd>{{ textOrUnrecorded(head.generatedText) }}</dd></div>
-          <div><dt>当前账号</dt><dd>{{ textOrUnrecorded(head.requestedBy) }}</dd></div>
-          <div><dt>实际显示上限</dt><dd>{{ textOrUnrecorded(limits.appliedLimit) }}</dd></div>
-          <div><dt>请求的显示上限</dt><dd data-testid="eval-requested-limit">{{ textOrUnrecorded(limits.requestedLimit) }}</dd></div>
-          <div><dt>是否达到上限</dt><dd data-testid="eval-clamped">{{ textOrUnrecorded(limits.clampedText) }}</dd></div>
-          <div><dt>最大显示数量</dt><dd>{{ textOrUnrecorded(limits.maxReports) }}</dd></div>
-        </dl>
-      </details>
-
-    </template>
+    <details v-if="(ready || isEmpty) && suites.length" class="panel-card eval-disclosure" data-testid="evaluations-sets">
+      <summary>查看服务器上的题目清单</summary>
+      <UiTable :columns="suiteColumns" :rows="suites" row-key="id" aria-label="可用题目清单" data-testid="eval-sets-table">
+        <template #cell-id="{ row }">{{ row.id === 'business_evaluation_30' ? '经营场景练习题' : row.id }}</template>
+      </UiTable>
+    </details>
   </div>
 </template>
 
@@ -209,12 +164,6 @@ function metricText(metrics) {
   padding-block: var(--s-2);
 }
 
-.eval-facts {
-  display: grid;
-  gap: 6px;
-  margin: 0;
-}
-
 .eval-metrics {
   display: block;
   min-width: 12rem;
@@ -222,11 +171,4 @@ function metricText(metrics) {
   line-height: 1.65;
 }
 
-.eval-command {
-  display: block;
-  overflow-wrap: anywhere;
-  color: var(--text-1);
-  font-family: var(--font-mono);
-  user-select: all;
-}
 </style>

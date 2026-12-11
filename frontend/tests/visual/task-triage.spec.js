@@ -4,7 +4,7 @@ import { distReady, hostDistFromDisk } from './support/static-site.js'
 const failedId = 'trace-report-8edf'
 const completedId = 'trace-ask-8ee1'
 
-test('opens a recorded task without knowing its trace ID and keeps technical details optional', async ({ page }, testInfo) => {
+test('shows useful task details in everyday language', async ({ page }, testInfo) => {
   test.skip(!distReady(), 'Build frontend/dist first')
   if (testInfo.project.name === 'tablet-768') await page.setViewportSize({ width: 390, height: 900 })
   await hostDistFromDisk(page.context(), { apiReply: { status: 200, body: '{}' } })
@@ -23,7 +23,9 @@ test('opens a recorded task without knowing its trace ID and keeps technical det
       const id = url.searchParams.get('trace_id')
       if (id) {
         return route.fulfill({ json: {
-          scope: 'trace', sample_count: 1, stages: { generate: { count: 1, total_ms: 650 } }, missing_stages: [],
+          scope: 'trace', sample_count: 1,
+          stages: { generate: { count: 1, total_ms: 650, share_pct: 76, p50_ms: 620, p95_ms: 645 } },
+          missing_stages: ['reflect'],
         } })
       }
       return route.fulfill({ json: {
@@ -40,17 +42,31 @@ test('opens a recorded task without knowing its trace ID and keeps technical det
     if (traceId) {
       const isFailed = traceId === failedId
       return route.fulfill({ json: {
-        trace_id: traceId, event_count: 3, events_total: 3, truncated: false,
+        trace_id: traceId, event_count: 4, events_total: 4, truncated: false,
         events: [
           { sequence: 1, timestamp: '2026-12-11T12:00:00+08:00', event_type: 'request.started', status: 'running',
             payload: { lane: isFailed ? 'report' : 'qa', session_id: isFailed ? 'available-session' : 'unavailable-session' } },
           { sequence: 2, timestamp: '2026-12-11T12:00:02+08:00', event_type: 'tool_call.finished', status: isFailed ? 'failed' : 'completed', payload: { tool_name: 'export_report', error_code: 'validation_error' } },
-          { sequence: 3, timestamp: '2026-12-11T12:00:03+08:00', event_type: isFailed ? 'request.failed' : 'request.completed', status: isFailed ? 'failed' : 'completed' },
+          { sequence: 3, timestamp: 'debug_clock', event_type: 'app/internal_debug.py', status: 'debug_pending',
+            payload: { tool_name: 'internal_tool_code', error_code: 'secret_debug_code' } },
+          { sequence: 4, timestamp: '2026-12-11T12:00:03+08:00', event_type: isFailed ? 'request.failed' : 'request.completed', status: isFailed ? 'failed' : 'completed' },
         ],
       } })
     }
     if (path.includes('/runs/')) return route.fulfill({ json: { found: false } })
-    if (path.endsWith('/calculations')) return route.fulfill({ json: { items: [] } })
+    if (path.endsWith('/calculations')) return route.fulfill({ json: { items: [
+      { calculation_run_id: 'internal_calculation_id', status: 'completed', parameters: { filename: '费用汇总表.xlsx' } },
+    ] } })
+    if (path.endsWith('/calculations/internal_calculation_id')) return route.fulfill({ json: {
+      calculation_run_id: 'internal_calculation_id', dataset_version_id: 'internal_dataset_id', status: 'completed',
+      parameters: { filename: '费用汇总表.xlsx', query: '费用合计多少？', metric_binding: { formula: 'SUM(费用)', metric_name: '费用合计', unit: '元' } },
+      result: { rows: 4, metric_result: { value: 2100, operation: 'SUM', groups: [['销售部', 700], ['研发部', 1400]] },
+        answer: ['计算公式为 SUM(费用)，口径 ID 为 internal_formula_id'], raw_payload: 'internal_result' },
+    } })
+    if (path.endsWith('/retrieval/debug')) return route.fulfill({ json: {
+      comparison: { variants: [{ top_k: 3, returned: 1 }, { top_k: 8, returned: 1 }] },
+      results: [{ source: '费用报销制度.pdf', locator: { page: 3 }, excerpt: '请提供报销凭证。', index_version_id: 'internal_index_id' }],
+    } })
     return route.fallback()
   })
 
@@ -68,9 +84,30 @@ test('opens a recorded task without knowing its trace ID and keeps technical det
   await expect(page.getByTestId('trace-task-outcome')).toContainText('任务失败')
   await expect(page.getByTestId('trace-task-timeline')).toContainText('导出报告')
   await expect(page.getByRole('link', { name: '返回原对话' })).toHaveAttribute('href', '/chat?session=available-session')
+  await expect(page.getByTestId('events-cell')).toContainText('任务编号 ' + failedId)
+  await expect(page.getByTestId('events-table')).toBeHidden()
+  await page.getByText('查看完整记录', { exact: true }).click()
+  await expect(page.getByTestId('events-table')).toContainText('导出报告')
+  await expect(page.getByTestId('events-table')).toContainText('时间未记录')
+  await expect(page.getByTestId('events-count')).toContainText('共 4 条记录')
   await expect(page.getByTestId('ledger-table')).toBeHidden()
-  await page.getByText('查看分段耗时',{ exact: true }).click()
-  await expect(page.getByTestId('ledger-table')).toBeVisible()
+  await page.getByText('查看每步用时', { exact: true }).click()
+  await expect(page.getByTestId('ledger-table')).toContainText('生成回答或成果')
+  await expect(page.getByTestId('ledger-table')).toContainText('650 毫秒')
+  await expect(page.getByTestId('ledger-note')).toContainText('检查结果的用时未记录')
+  await page.getByText('查看怎么算出结果的', { exact: true }).click()
+  await page.getByRole('button', { name: '查看计算' }).click()
+  await expect(page.getByTestId('calculation-detail')).toContainText('2100 元')
+  await expect(page.getByTestId('calculation-detail')).toContainText('求合计')
+  await expect(page.getByTestId('calculation-detail')).toContainText('销售部 · 700 元')
+  await page.getByText('对比能找到哪些资料', { exact: true }).click()
+  await page.getByRole('textbox', { name: /^问题/ }).fill('报销需要什么？')
+  await page.getByRole('button', { name: '比较资料', exact: true }).click()
+  await expect(page.getByTestId('retrieval-comparison-result')).toContainText('费用报销制度.pdf')
+  await expect(page.getByTestId('retrieval-comparison-result')).toContainText('第 3 页')
+  await expect(page.getByTestId('trace-panel')).not.toContainText(
+    /P50|P95|620 毫秒|645 毫秒|76%|app\/internal_debug\.py|debug_clock|debug_pending|internal_tool_code|secret_debug_code|validation_error|internal_(calculation_id|dataset_id|result|index_id|formula_id)/,
+  )
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true)
 
   await page.goto('/traces?trace=' + completedId)

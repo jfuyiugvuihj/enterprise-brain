@@ -265,7 +265,7 @@ describe('R505 判据 B 之③ · 一行的读数面：文件读不出就直说'
 
   it('评测集那一句：文件不存在时的零是「没这份文件」，不是「零道题全错」', () => {
     const missing = evalSuiteRow({ ...SUITE_ROW, exists: false, case_count: 0, categories: [], truncated: true })
-    expect(missing.existsText).toBe('这台机器上没有这份文件')
+    expect(missing.existsText).toBe('暂不可用')
     expect(missing.caseCountText).toBe('0 题')
     expect(missing.truncatedText).toBe('题号清单在这一发里被截过')
     expect(missing.exists).toBe(false)
@@ -339,7 +339,7 @@ describe('R505 判据 D · 三张失败脸分开留名', () => {
   it('403 的句子出自那本全仓唯一的字典，后面接一句「下一步去哪」', () => {
     const view = evaluationsViewFromError(REFUSALS.denied)
     expect(view.description.startsWith(errorText(PERMISSION_DENIED))).toBe(true)
-    expect(view.description).toContain('重新登录')
+    expect(view.description).toContain('请由企业管理员查看报告')
     expect(view.description).not.toContain('立即运行')
   })
 

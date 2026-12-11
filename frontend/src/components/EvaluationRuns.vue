@@ -1,6 +1,7 @@
 <script setup>
 import { computed, onMounted, onUnmounted, ref } from 'vue'
-import { errorDetail, http } from '../lib/http'
+import { errorCodeOf, errorText } from '../lib/errcodes'
+import { http } from '../lib/http'
 import AnswerTestQuestion from './AnswerTestQuestion.vue'
 import { UiButton, UiEmptyState, UiErrorState, UiSelect } from './ui'
 
@@ -21,16 +22,16 @@ const statusText = { queued: '排队中', running: '正在答题', completed: '�
 const reasons = {
   queue_saturated: '任务队列已满', queue_unavailable: '任务队列无法连接',
   evaluation_queue_stopped: '任务队列已停止执行', evaluation_no_answers: '本机模型未交回有效答案',
-  evaluation_conditions_changed: '模型、代码或题集在执行前发生变化',
+  evaluation_conditions_changed: '测试条件发生变化，请重新开始一次测试。',
   queue_request_not_recorded: '任务未成功进入队列', model_unavailable: '本机模型无法回答',
   model_capacity: '本机模型容量不足', missing_answer: '未收到答案', answer_truncated: '答案被截断',
 }
 const conditions = {
-  suite_version: '题集版本', model: '本机模型', scope_version: '合成资料版本',
-  config: '配置修订', code_revision: '代码版本', coverage: '题目覆盖范围',
+  suite_version: '题目', model: '答题模型', scope_version: '参考资料',
+  config: '答题设置', code_revision: '系统版本', coverage: '已答题目范围',
 }
 const metricNames = {
-  answer_correctness: '答案正确率', evidence_coverage: '依据覆盖率', unsupported_claim_rate: '无依据断言比例',
+  answer_correctness: '答对的比例', evidence_coverage: '能找到依据的比例', unsupported_claim_rate: '含有无法核对说法的比例',
 }
 const active = computed(() => runs.value.some(row => isRunning(row)) || isRunning(run.value))
 const suiteOptions = computed(() => suites.value.map(row => ({ value: row.id, label: row.name })))
@@ -44,6 +45,16 @@ const previousOptions = computed(() => [{ value: '', label: '不比较' },
 
 const selectedSuite = computed(() => suites.value.find(item => item.id === suite.value))
 const questions = computed(() => run.value?.report?.questions || [])
+const comparison = computed(() => run.value?.comparison)
+const comparisonDifferences = computed(() => {
+  if (!comparison.value || comparison.value.comparable) return []
+  return [...new Set((comparison.value.different || []).map(key =>
+    Object.hasOwn(conditions, key) ? conditions[key] : '其他测试条件'
+  ))]
+})
+const comparisonResults = computed(() => Object.entries(comparison.value?.deltas || {})
+  .filter(([name, value]) => Object.hasOwn(metricNames, name) && Number.isFinite(value))
+  .map(([name, value]) => ({ name, label: metricNames[name], value: value * 100 })))
 const attention = computed(() => questions.value.filter(needsReview))
 const otherQuestions = computed(() => questions.value.filter(row => !needsReview(row)))
 const graded = computed(() => questions.value.filter(row => typeof row.correct === 'boolean'))
@@ -86,7 +97,14 @@ function isRunning(value) {
 }
 
 function reason(code) {
-  return reasons[code] || code || '未记录'
+  return Object.hasOwn(reasons, code) ? reasons[code] : '这次测试遇到了问题。'
+}
+
+function requestError(err, fallback) {
+  const code = errorCodeOf(err)
+  if (['authentication_required', 'permission_denied', 'account_unavailable'].includes(code)) return errorText(code)
+  if (err?.response?.status === 409) return '已有测试在进行，请刷新后查看进度。'
+  return fallback
 }
 
 function haltTimer() {
@@ -115,7 +133,7 @@ async function readRun() {
       if (active.value) timer = setTimeout(readRuns, 4000)
     }
   } catch (err) {
-    if (check === sequence) failed.value = errorDetail(err, '测试详情读取失败')
+    if (check === sequence) failed.value = requestError(err, '暂时无法读取这次结果，请刷新后再试。')
   } finally {
     if (check === sequence) detailLoading.value = false
   }
@@ -135,7 +153,7 @@ async function readRuns() {
     if (!selected.value) selected.value = data.runs[0]?.run_id || ''
     await readRun()
   } catch (err) {
-    failed.value = errorDetail(err, '评测记录无法读取')
+    failed.value = requestError(err, '暂时无法读取历次结果，请刷新后再试。')
   } finally {
     busy.value = false
   }
@@ -152,7 +170,7 @@ async function start(retryOf = null) {
     against.value = ''
     run.value = data
   } catch (err) {
-    failed.value = err?.response?.status === 409 ? '已有评测正在执行。' : errorDetail(err, '未能启动评测')
+    failed.value = requestError(err, '这次测试未能开始，请刷新后查看最新进度。')
     return
   } finally {
     busy.value = false
@@ -193,7 +211,7 @@ onUnmounted(() => {
         <h3 id="answer-test-start">用内置题目检查回答</h3>
         <p v-if="selectedSuite" class="answer-test__suite">{{ selectedSuite.name }}</p>
         <p v-else class="demo-note">{{ busy ? '正在读取可用题目…' : '目前没有可用的测试题。' }}</p>
-        <p class="demo-note">由本机模型作答。这里会显示进度和本次结果。</p>
+        <p class="demo-note">系统会自动答题。测试完成后，可以逐题查看回答和依据。</p>
       </div>
       <div class="answer-test__actions">
         <UiSelect v-if="suiteOptions.length > 1" v-model="suite" label="选择一套题" :options="suiteOptions" />
@@ -226,7 +244,7 @@ onUnmounted(() => {
           <p v-if="run.error" role="status">{{ reason(run.error) }}</p>
           <UiButton
             v-if="run.status === 'failed' || (run.status === 'completed' && run.failed_count)"
-            variant="secondary" label="重新跑这套题" :disabled="active || busy" @click="start(run.run_id)"
+            variant="secondary" label="重新测试这套题" :disabled="active || busy" @click="start(run.run_id)"
           />
 
           <template v-if="run.report">
@@ -255,27 +273,18 @@ onUnmounted(() => {
           <p v-else-if="isRunning(run)" class="demo-note">页面每隔几秒更新。完成后可以查看具体答案。</p>
           <p v-else class="demo-note">这次没有生成结果。</p>
 
-          <details v-if="(runOptions.length > 1 && run.report) || run.conditions || run.retry_of" class="answer-test__disclosure">
-            <summary>对比或查看测试设置</summary>
-            <UiSelect v-if="runOptions.length > 1 && run.report" :model-value="against"
-              label="想和哪次比较？" :options="previousOptions" @update:model-value="pickPrevious" />
-            <div v-if="run.comparison" data-testid="evaluation-comparison">
-              <p v-if="!run.comparison.comparable">
-                条件不同，无法直接比较。不同项是 {{ run.comparison.different.map(key => conditions[key] || key).join('、') }}。
+          <details v-if="runOptions.length > 1 && run.report" class="answer-test__disclosure">
+            <summary>与以前的结果比较</summary>
+            <UiSelect :model-value="against" label="想和哪次比较？" :options="previousOptions"
+              @update:model-value="pickPrevious" />
+            <div v-if="comparison" data-testid="evaluation-comparison">
+              <p v-if="!comparison.comparable">
+                这两次测试的条件不同，结果无法直接比较。<template v-if="comparisonDifferences.length">不同之处包括{{ comparisonDifferences.join('、') }}。</template>
               </p>
-              <p v-for="(value, name) in run.comparison.deltas" :key="name">
-                {{ metricNames[name] || name }} · {{ (value * 100).toFixed(2) }} 个百分点
+              <p v-for="result in comparisonResults" :key="result.name">
+                {{ result.label }}{{ result.value === 0 ? '相同' : (result.value > 0 ? '高出 ' : '低了 ') + sec.format(Math.abs(result.value)) + ' 个百分点' }}
               </p>
             </div>
-            <dl v-if="run.conditions" class="answer-test__conditions">
-              <div><dt>本机模型</dt><dd>{{ run.conditions.model || '未记录' }}</dd></div>
-              <div><dt>使用的资料</dt><dd>{{ run.conditions.scope || '未记录' }}</dd></div>
-              <div><dt>题目版本</dt><dd>{{ run.conditions.suite_version || '未记录' }}</dd></div>
-              <div><dt>资料版本</dt><dd>{{ run.conditions.scope_version || '未记录' }}</dd></div>
-              <div><dt>设置版本</dt><dd>{{ run.conditions.config?.revision || '未记录' }}</dd></div>
-              <div><dt>程序版本</dt><dd>{{ run.conditions.code_revision || '未记录' }}</dd></div>
-              <div v-if="run.retry_of"><dt>重试来源</dt><dd>{{ run.retry_of }}</dd></div>
-            </dl>
           </details>
         </template>
       </section>
@@ -305,11 +314,9 @@ onUnmounted(() => {
 .answer-test__metrics dd { display: grid; gap: 3px; margin: 0; }
 .answer-test__metrics dd strong { font-size: 23px; }
 .answer-test__metrics dd span { color: var(--text-2); font-size: 12px; }
-.answer-test__questions, .answer-test__conditions { display: grid; gap: 10px; }
+.answer-test__questions { display: grid; gap: 10px; }
 .answer-test__disclosure { border-top: 1px solid var(--border-1); }
 .answer-test__disclosure > summary { padding-block: 10px; color: var(--accent); cursor: pointer; }
-.answer-test__conditions > div { display: grid; gap: 2px; }
-.answer-test__conditions dd { overflow-wrap: anywhere; margin: 0; color: var(--text-2); }
 @media (max-width: 700px) {
   .answer-test__workspace { grid-template-columns: minmax(0, 1fr); }
   .answer-test__actions > .ui-button { min-height: 44px; }

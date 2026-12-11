@@ -79,6 +79,9 @@ for (const [role, width] of [['admin', 1440], ['admin', 390], ['auditor', 1440],
         await expect(record.getByText('clearance_insufficient', { exact: true })).not.toBeVisible()
         await record.getByText('查看详情', { exact: true }).click()
         await expect(record.getByText('当前账号权限不足', { exact: true })).toBeVisible()
+        await panel.getByText('查询范围', { exact: true }).click()
+        await expect(panel.getByText('处理结果 · 访问被拒绝', { exact: true })).toBeVisible()
+        await expect(panel).not.toContainText(/clearance_insufficient|resource:download|原始结果|原因代码|outcome =/)
         const period = page.waitForRequest(req => new URL(req.url()).pathname === auditPath
           && new URL(req.url()).searchParams.has('from'))
         await panel.getByRole('button', { name: '近 24 小时', exact: true }).click()

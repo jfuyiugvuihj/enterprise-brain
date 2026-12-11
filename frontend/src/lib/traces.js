@@ -32,7 +32,7 @@
  */
 import { faceOf, failureRetryable, formatStamp, listRows, UNRECORDED } from './alerts'
 import { ERROR_CODES, errorCodeLabel, errorCodeOf, errorText } from './errcodes'
-import { errorDetail, http, PERMISSION_DENIED } from './http'
+import { http } from './http'
 
 /**
  * 「未记录」这一句全仓只有一份（lib/alerts.js:213）：本模块 re-export 给屏壳用，
@@ -84,51 +84,41 @@ export const TRACE_FACES = [
 export const FAILURE_FACES = [RUNS_FACE_DENIED, RUNS_FACE_UNAUTHORIZED, RUNS_FACE_OFF, RUNS_FACE_MALFORMED, RUNS_FACE_FAILED]
 
 /** 一句人话都不许重复：同一格里两枚码共用一句话，就是又把它们塌回了一张脸。 */
-export const RUNS_LOADING_TEXT = '正在读这台服务记下的运行清单……'
-export const RUNS_DENIED_TITLE = '这份运行清单不向你开放'
-export const RUNS_UNAUTHORIZED_TITLE = '运行清单要重新登录才读得到'
-export const RUNS_OFF_TITLE = '这台服务没在记运行清单'
-export const RUNS_MALFORMED_TITLE = '运行清单的回包读不出形状'
-export const RUNS_FAILED_TITLE = '运行清单没读到'
-export const RUNS_EMPTY_TITLE = '这台服务今天还没记下运行'
+export const RUNS_LOADING_TEXT = '正在读取任务列表'
+export const RUNS_DENIED_TITLE = '你没有查看任务列表的权限'
+export const RUNS_UNAUTHORIZED_TITLE = '请登录后查看任务列表'
+export const RUNS_OFF_TITLE = '任务记录未开启'
+export const RUNS_MALFORMED_TITLE = '任务列表暂时无法显示'
+export const RUNS_FAILED_TITLE = '任务列表未能读取'
+export const RUNS_EMPTY_TITLE = '暂无任务记录'
 
-export const RUNS_OFF_MESSAGE =
-  '服务端答了这一格，并说自己没在记：这里画不出任何运行，是因为那本账关着，不是因为公司今天没有运行。'
-export const RUNS_MALFORMED_MESSAGE =
-  '服务端答了，但清单那一格不成形：屏上一枚运行都不画，也不替它补一个「零」。'
-export const RUNS_EMPTY_MESSAGE =
-  '账本在答，只是这一格里一枚运行都没有。等这台服务跑完一次问答，这里才会有第一行。'
-export const RUNS_DENIED_WHERE =
-  '这三格读的是服务端的运行账本，过的是审计那一项权限；员工与部门负责人账号默认不在它名下。'
-  + '请让企业管理员在账号权限里放开审计读取，再回到这一屏重新加载；重新登录本身不会让这项权限出现。'
+export const RUNS_OFF_MESSAGE = '系统目前没有保存任务记录。'
+export const RUNS_MALFORMED_MESSAGE = '可以刷新任务列表再试。'
+export const RUNS_EMPTY_MESSAGE = '任务运行后，保存的记录会显示在这里。'
+export const RUNS_DENIED_WHERE = '请联系企业管理员开通审计查看权限。'
 
-export const TRACE_IDLE_TITLE = '还没点选哪一次运行'
-export const TRACE_IDLE_MESSAGE = '在上面那份清单里挑一枚运行，屏下两格才去读它留下的事件与分段耗时。'
-export const TRACE_LOADING_TEXT = '正在读这一次运行留下的事件……'
-export const TRACE_ABSENT_TITLE = '这一条运行没留下痕迹'
-export const TRACE_ABSENT_MESSAGE =
-  '服务端答了：这个编号下一条事件都没记到。它说的是「没记到」，不是「读失败」，也不是「这条运行没跑过」。'
-export const TRACE_DENIED_TITLE = '这一次运行不向你开放'
-export const TRACE_UNAUTHORIZED_TITLE = '这一次运行要重新登录才读得到'
-export const TRACE_MALFORMED_TITLE = '这一次运行的回包读不出形状'
-export const TRACE_MALFORMED_MESSAGE =
-  '服务端答了，但事件那一格不成形：屏上一条都不画，也不把「读不出」写成「没有」。'
-export const TRACE_FAILED_TITLE = '这一次运行没读到'
+export const TRACE_IDLE_TITLE = '先选一条任务'
+export const TRACE_IDLE_MESSAGE = '从任务列表选择一条记录。'
+export const TRACE_LOADING_TEXT = '正在读取任务经过'
+export const TRACE_ABSENT_TITLE = '没找到这条任务的经过'
+export const TRACE_ABSENT_MESSAGE = '核对任务编号，或从任务列表选一条记录。'
+export const TRACE_DENIED_TITLE = '你没有查看这条任务的权限'
+export const TRACE_UNAUTHORIZED_TITLE = '请登录后查看任务经过'
+export const TRACE_MALFORMED_TITLE = '任务经过暂时无法显示'
+export const TRACE_MALFORMED_MESSAGE = '可以重新打开这条任务再试。'
+export const TRACE_FAILED_TITLE = '任务经过未能读取'
 
-export const LEDGER_IDLE_TITLE = '这一次运行的分段账还没问'
-export const LEDGER_LOADING_TEXT = '正在从已记录的事件里折出这一次运行的分段耗时……'
-export const LEDGER_EMPTY_TITLE = '这一次运行没记到分段耗时'
-export const LEDGER_EMPTY_MESSAGE =
-  '这条运行留下了事件，但服务端说分段样本是零：这一格画不出耗时，也不拿零样本报成一串零毫秒。'
-export const LEDGER_MALFORMED_MESSAGE =
-  '服务端答了，但分段账那一格读不出形状：这一格一格都不画，也不拿空表冒充它在答。'
-export const LEDGER_ABSENT_TITLE = '分段账这一格没读到记录'
-export const LEDGER_ABSENT_MESSAGE =
-  '服务端答了：这个编号下一条事件都没记到，分段账也就折不出来。这一格说的是「没读到记录」，不是「耗时是零」。'
-export const LEDGER_DENIED_TITLE = '这一次运行的分段账不向你开放'
-export const LEDGER_UNAUTHORIZED_TITLE = '分段账要重新登录才读得到'
-export const LEDGER_MALFORMED_TITLE = '分段账的回包读不出形状'
-export const LEDGER_FAILED_TITLE = '分段账没读到'
+export const LEDGER_IDLE_TITLE = '等待读取每步用时'
+export const LEDGER_LOADING_TEXT = '正在读取每步用时'
+export const LEDGER_EMPTY_TITLE = '这次任务没有记录各步用时'
+export const LEDGER_EMPTY_MESSAGE = '可以在上方查看任务处理经过。'
+export const LEDGER_MALFORMED_MESSAGE = '可以重新打开这条任务再试。'
+export const LEDGER_ABSENT_TITLE = '找不到这次任务的用时记录'
+export const LEDGER_ABSENT_MESSAGE = '可以核对任务编号，或从任务列表选择其他记录。'
+export const LEDGER_DENIED_TITLE = '你没有查看这条任务用时的权限'
+export const LEDGER_UNAUTHORIZED_TITLE = '请登录后查看任务用时'
+export const LEDGER_MALFORMED_TITLE = '每步用时暂时无法显示'
+export const LEDGER_FAILED_TITLE = '每步用时未能读取'
 
 // ==================== 词表（对照后端字面量，词表外只说未登记） ====================
 
@@ -143,43 +133,43 @@ export const RUN_BACKEND_FIELDS = [
 
 /** 一条运行事件的字面量词表；出处是 app/** 里那些 event_type 字面量，由契约钉逐枚对账。 */
 export const TRACE_EVENT_LABELS = {
-  'request.started': '一次请求开始',
-  'request.completed': '一次请求完成',
-  'request.failed': '一次请求失败',
-  'request.cancelled': '一次请求被取消',
-  'step.started': '一步开始',
-  'step.finished': '一步结束',
-  'step.progress': '一步进展',
-  'tool.completed': '工具产出折回',
-  'tool_call.started': '一次工具调用开始',
-  'tool_call.finished': '一次工具调用结束',
-  'model.started': '一次模型往返开始',
-  'model.finished': '一次模型往返结束',
-  'retrieval.completed': '检索完成',
-  'agent.result.recorded': '结果登记',
+  'request.started': '收到任务',
+  'request.completed': '任务完成',
+  'request.failed': '任务失败',
+  'request.cancelled': '任务已取消',
+  'step.started': '开始处理',
+  'step.finished': '处理结束',
+  'step.progress': '继续处理',
+  'tool.completed': '生成了结果',
+  'tool_call.started': '开始处理资料或生成成果',
+  'tool_call.finished': '处理资料或生成成果结束',
+  'model.started': '开始生成回答',
+  'model.finished': '生成回答结束',
+  'retrieval.completed': '查找资料完成',
+  'agent.result.recorded': '保存了结果',
 }
 /** 词表外的事件名：说认不下，绝不照着猜一个中文，也不把后端原串画上屏。 */
-export const TRACE_EVENT_UNKNOWN = '未登记的事件'
+export const TRACE_EVENT_UNKNOWN = '步骤未注明'
 
 /** 分段名词表：封闭集合的出处是 app/common/stage_timing.py:48 那五枚。 */
 export const TRACE_STAGE_LABELS = {
-  classify: '意图与路由决策',
-  rewrite: '多路查询改写',
-  retrieve: '检索本体',
-  generate: '作答与工具执行',
-  reflect: '复审',
+  classify: '理解问题',
+  rewrite: '整理问题',
+  retrieve: '查找资料',
+  generate: '生成回答或成果',
+  reflect: '检查结果',
 }
-export const TRACE_STAGE_UNKNOWN = '未登记的分段'
+export const TRACE_STAGE_UNKNOWN = '步骤名称未记录'
 
 /** 事件状态词表；词表外同样只说「未登记的状态」。 */
 export const TRACE_STATUS_LABELS = {
-  running: '在跑',
+  running: '处理中',
   completed: '完成',
   failed: '失败',
   cancelled: '取消',
-  rejected: '被拒',
+  rejected: '已拒绝',
 }
-export const TRACE_STATUS_UNKNOWN = '未登记的状态'
+export const TRACE_STATUS_UNKNOWN = '状态未记录'
 
 /** 服务端那枚「分段合计与端到端是否差在一 percent 内」的三档说法：它没答就不替它答。 */
 export const LEDGER_CLOSED_TEXT = '对得平'
@@ -210,17 +200,17 @@ function isRecord(value) {
 /** 词表查名：与 users.js::userRoleLabel 同一口径，词表外只说认不下。 */
 export function traceEventLabel(eventType) {
   const key = textOf(eventType)
-  return TRACE_EVENT_LABELS[key] || TRACE_EVENT_UNKNOWN
+  return Object.hasOwn(TRACE_EVENT_LABELS, key) ? TRACE_EVENT_LABELS[key] : TRACE_EVENT_UNKNOWN
 }
 
 export function traceStageLabel(stage) {
   const key = textOf(stage)
-  return TRACE_STAGE_LABELS[key] || TRACE_STAGE_UNKNOWN
+  return Object.hasOwn(TRACE_STAGE_LABELS, key) ? TRACE_STAGE_LABELS[key] : TRACE_STAGE_UNKNOWN
 }
 
 export function traceStatusLabel(status) {
   const key = textOf(status)
-  return TRACE_STATUS_LABELS[key] || TRACE_STATUS_UNKNOWN
+  return Object.hasOwn(TRACE_STATUS_LABELS, key) ? TRACE_STATUS_LABELS[key] : TRACE_STATUS_UNKNOWN
 }
 
 /** 毫秒数只收成可读位数：这是格式化，不是第二道算术，屏上那个数仍是服务端给的那一枚。 */
@@ -286,7 +276,7 @@ export function mapTraceEvent(event) {
   const failureReason = Object.hasOwn(ERROR_CODES, payload.error_code) ? errorText(payload.error_code) : ''
   return {
     sequence: textOf(source.sequence),
-    stampText: formatStamp(source.timestamp),
+    stampText: /^\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}/.test(source.timestamp) ? formatStamp(source.timestamp) : '',
     eventLabel: traceEventLabel(source.event_type),
     statusLabel: traceStatusLabel(source.status),
     eventRaw: textOf(source.event_type),
@@ -336,7 +326,7 @@ export function traceReadFailureView(err, { deniedTitle, unauthorizedTitle, fail
     return {
       face: RUNS_FACE_UNAUTHORIZED,
       title: unauthorizedTitle,
-      description: errorDetail(err, errorText(code)),
+      description: errorText(code),
       codeLabel: '',
       retryable: false,
     }
@@ -345,7 +335,7 @@ export function traceReadFailureView(err, { deniedTitle, unauthorizedTitle, fail
     return {
       face: RUNS_FACE_DENIED,
       title: deniedTitle,
-      description: errorDetail(err, errorText(PERMISSION_DENIED)) + RUNS_DENIED_WHERE,
+      description: RUNS_DENIED_WHERE,
       codeLabel: label,
       retryable: false,
     }
@@ -353,7 +343,7 @@ export function traceReadFailureView(err, { deniedTitle, unauthorizedTitle, fail
   return {
     face: RUNS_FACE_FAILED,
     title: failedTitle,
-    description: errorDetail(err, failedTitle),
+    description: errorText(code),
     codeLabel: label,
     retryable: failureRetryable(err),
   }
@@ -636,16 +626,16 @@ export function eventCountNote(view) {
   const total = countText(view.eventsTotal)
   const read = countText(view.eventCount)
   if (view.truncated === true) {
-    return '服务端说这一条运行一共记了 ' + total + '，这一屏按它给的上限读出 ' + read + '，剩下的不在这屏上。'
+    return '共 ' + total + '记录，此处显示 ' + read + '。'
   }
-  return '服务端说这一条运行记了 ' + total + '，这一屏读出的 ' + read + ' 就是它交回来的那些。'
+  return '共 ' + total + '记录。'
 }
 
 /** 分段账那一格的缺段句：缺哪几段由服务端那枚 missing_stages 说，这里只把它们念成中文。 */
 export function missingStageNote(missing) {
   const names = (Array.isArray(missing) ? missing : []).filter(Boolean)
   if (!names.length) return ''
-  return '服务端说这几段没记到样本：' + names.join('、') + '。这一格不替它编一段耗时。'
+  return names.join('、') + '的用时未记录。'
 }
 
 /** 顶栏那一行要说得出「这一格问的是哪一枚运行」：编号是数据，可以上屏，但不是字段名。 */

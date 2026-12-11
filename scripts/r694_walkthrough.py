@@ -2315,79 +2315,56 @@ class Walk:
         self.finish(19, "账号与角色开改删一圈", status, readings, shots, note)
 
     def ring20(self) -> None:
-        """V2 环 20 服务等级目标：三档各自「今天怎么说」读得出来，且没量过的事不许画成达成。
-
-        判据按这屏自己的设计写（frontend/src/components/SloPanel.vue 判据 A）：今天三档的
-        target_status 一律 awaiting_real_samples、样本池是每进程内存，所以屏上**本来就不该**
-        有毫秒数。这一环钉的是三件事：三档都在、每档说得出样本池与欠多少、没量过时不许出现
-        「达成」那两个字。量不到毫秒这笔账另记 B20，不在这里蒙过去。
-        """
+        """V2 环 20 响应速度。逐项打开三类任务，核对读数、缺少记录时的说明和时间口径。"""
         self.ensure_login()
         assert self.page is not None
         page = self.page
         nav = self._goto("/slo", "slo-panel")
-        tiers = page.locator("[data-testid=slo-tier]")
-        settled = wait_for(lambda: tiers.count() > 0
-                           or page.locator("[data-testid=slo-failure]").count() > 0, 25)
-        tier_count = tiers.count()
-        tier_results = []
+        tiers = page.get_by_test_id("slo-tier")
+        settled = wait_for(lambda: tiers.count() > 0 or page.get_by_test_id("slo-failure").count() > 0, 25)
+        results = []
         for tier in tiers.all():
             choice = tier.inner_text()
+            observed = tier.get_by_test_id("slo-observed").inner_text()
             tier.click()
             result = page.get_by_test_id("slo-numbers").inner_text()
-            tier_results.append({
-                "choice": choice,
-                "result": result,
-                "supported": "总耗时达标" not in choice or "约每 20 次中有 19 次" in result,
+            if "总耗时达标" in choice or "总耗时超出目标" in choice:
+                clear_result = "约每 20 次中有 19 次" in result and "目标在" in result
+            elif "记录太少" in choice:
+                clear_result = "还差 " in result or "记录太少，暂时无法给出等待时间" in result
+            else:
+                clear_result = bool(result)
+            results.append({
+                "choice": choice, "observed": observed, "result": result, "clear_result": clear_result,
             })
-        if tier_count:
+        explanation = ""
+        if results:
             tiers.first.click()
-        for label in ("时间怎么算？查看详细读数", "统计范围与样本要求"):
-            detail = page.get_by_text(label, exact=True)
-            if detail.count():
-                detail.click()
-        observed = [t.replace("\n", " | ").strip()
-                    for t in page.locator("[data-testid=slo-observed]").all_inner_texts()]
-        reasons = [t.replace("\n", " | ").strip()
-                   for t in page.locator("[data-testid=slo-reason]").all_inner_texts()]
-        blockers = [t.replace("\n", " | ").strip()
-                    for t in page.locator("[data-testid=slo-blocker]").all_inner_texts()]
-        head = {key: (page.locator("[data-testid=slo-%s]" % key).all_inner_texts() or [""])[0].strip()
-                for key in ("target-status", "percentile-source", "requested-by", "floor")}
-        pool = [t.replace("\n", " | ").strip()
-                for t in page.locator("[data-testid=slo-pool-numbers]").all_inner_texts()]
-        failures = [t.replace("\n", " | ").strip()
-                    for t in page.locator("[data-testid=slo-failure]").all_inner_texts()]
-        whole = page.locator("[data-testid=slo-panel]").inner_text() if settled else ""
+            details = page.get_by_test_id("slo-explanation")
+            details.locator("summary").click()
+            explanation = details.inner_text()
+        failures = page.get_by_test_id("slo-failure").all_inner_texts()
         shots = [self.shot("v2-r20-slo.png")]
-        digits = re.findall(r"(\d[\d,]*)\s*(?:次请求|(?:个|枚)请求窗口)", " ".join(observed + pool))
-        shortfalls = [int(x) for x in re.findall(r"(?:还欠|还差)\D{0,4}(\d+)", whole)]
-        unsupported = [row["choice"] for row in tier_results if not row["supported"]]
-        every_tier_talks = tier_count == 3 and len(observed) == 3 and all(observed)
-        ok = bool(settled) and every_tier_talks and not failures and bool(head["target-status"]) \
-            and digits and not unsupported
+        names = ("知识问答", "数据分析", "生成报告")
+        ok = (
+            bool(settled)
+            and not failures
+            and len(results) == len(names)
+            and all(any(name in row["choice"] for row in results) for name in names)
+            and all(re.search(r"已记录 \d+ 次任务", row["observed"]) and row["clear_result"] for row in results)
+            and "从发送问题到屏幕上出现第一行文字" in explanation
+        )
         readings = {
             "nav": nav,
             "principal": self.principal,
-            "settled": bool(settled),
-            "tiers_on_screen": tier_count,
-            "tier_sample_sentences": [t[:150] for t in observed],
-            "sample_pool_digits": digits,
-            "shortfall_cells": shortfalls[:6],
-            "head_cells": head,
-            "reason_lines": [t[:120] for t in reasons[:6]],
-            "blocker_lines": [t[:120] for t in blockers[:6]],
-            "unattributed_pool": [t[:200] for t in pool],
-            "failure_face": failures[:2],
-            "tier_results": tier_results,
-            "unsupported_claims": unsupported,
+            "tiers_on_screen": len(results),
+            "tier_results": results,
+            "time_explanation": explanation,
+            "failure": failures,
         }
         status = "达" if ok else "未达"
-        note = "" if ok else (
-            "未达差在哪一格照读数认：三档不齐看 tiers_on_screen，某一档没说出样本池看 "
-            "tier_sample_sentences，缺少读数却显示达标看 unsupported_claims，整屏失败看 failure_face。"
-        )
-        self.finish(20, "服务等级目标三档各自说得清", status, readings, shots, note)
+        note = "" if ok else "检查是否能切换三类任务、读到记录数量和用时，以及打开时间说明。"
+        self.finish(20, "响应速度三类任务各自说得清", status, readings, shots, note)
 
     def ring21(self) -> None:
         """V2 环 21 评测报告：屏上列得出题集与跑过的报告，总数那格读得出数字。"""

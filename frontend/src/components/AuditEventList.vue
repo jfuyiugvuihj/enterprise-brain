@@ -17,12 +17,12 @@ const reasons = {
 
 function reasonName(row) {
   if (Object.hasOwn(reasons, row.reason)) return reasons[row.reason]
-  return row.reason ? '系统保存了原因代码' : '未记录原因'
+  return '这条记录没有说明具体原因'
 }
 </script>
 
 <template>
-  <ul class="audit-list" aria-label="操作审计记录" data-testid="audit-events-table">
+  <ul class="audit-list" aria-label="操作记录" data-testid="audit-events-table">
     <li v-for="(row, index) in rows" :key="row.eventId || index" class="audit-list__item" data-testid="audit-record">
       <details>
         <summary class="audit-list__summary">
@@ -30,7 +30,7 @@ function reasonName(row) {
             <strong>{{ row.username || '未记录账号' }} · {{ auditActionName(row.action) }}</strong>
             <span v-if="row.resource">{{ row.resource }}</span>
           </div>
-          <time class="audit-list__time" :datetime="row.timestamp || undefined">{{ diagnosticTime(row.timestamp, row.stampText || '未记录时间') }}</time>
+          <time class="audit-list__time" :datetime="row.timestamp || undefined">{{ diagnosticTime(row.timestamp, '未记录时间') }}</time>
           <span class="audit-list__status" :data-outcome="row.outcomeRaw">{{ auditResultName(row.outcomeRaw) }}</span>
           <span class="audit-list__disclosure">
             <span class="audit-list__open">查看详情</span>
@@ -39,11 +39,7 @@ function reasonName(row) {
         </summary>
         <dl class="audit-list__details">
           <div><dt>原因</dt><dd>{{ reasonName(row) }}</dd></div>
-          <div><dt>操作标识</dt><dd>{{ row.action || '未记录' }}</dd></div>
-          <div v-if="row.requestId"><dt>请求编号</dt><dd>{{ row.requestId }}</dd></div>
           <div v-if="row.eventId"><dt>记录编号</dt><dd>{{ row.eventId }}</dd></div>
-          <div v-if="row.reason"><dt>原因代码</dt><dd>{{ row.reason }}</dd></div>
-          <div v-if="row.outcomeRaw"><dt>原始结果</dt><dd>{{ row.outcomeRaw }}</dd></div>
         </dl>
       </details>
     </li>

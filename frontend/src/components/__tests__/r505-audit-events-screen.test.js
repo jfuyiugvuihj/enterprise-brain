@@ -3,15 +3,7 @@
  *
  * 手法逐字照 r505-evaluations-screen.test.js：真 setup + 组件自己的 render，网络层换成进程内假实现。
  *
- * 判据 C 在这一屏只有一句话：截断不许被藏起来。逐格钉：
- *  ① filters / event_count / events_total / recorded_total / truncated / limits 六枚各画各的，
- *     三枚计数在三枚不同的格子里（用三枚互不相同的数字证明它们没被合并成一句「共 N 条」）；
- *  ② order=newest_first 原话印出来，回执没交代就说「没交代」，不由界面猜一种；
- *  ③ 「这一发真用上了哪些条件」只认回执 echo 的那一格：表单里有字而回包 filters 为空，
- *     屏上说的就是「未使用筛选条件」—— 界面不替操作员宣称自己筛过；
- *  ④ 屏侧一枚空条件都不造：表单空着时那一发的查询参数整枚不存在，「清空条件」是一次真重读。
- *
- * 判据 D：五张失败脸（401 / 403 / 503 / 500 / 形状读不出）分开留名，且失败脸上不画任何计数。
+ * 核对浏览器需要的计数、实际使用的筛选条件、查询结果以及无权限时的提示。
  */
 import { readFileSync } from 'node:fs'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
@@ -25,10 +17,7 @@ vi.mock('../../lib/http', async importOriginal => {
 
 import { http } from '../../lib/http'
 import {
-  AUDIT_EMPTY_FILTERED_DESCRIPTION,
-  AUDIT_EMPTY_RECORDED_DESCRIPTION,
   AUDIT_EVENTS_PATH,
-  AUDIT_FACES,
   AUDIT_FACE_DENIED,
   AUDIT_FACE_EMPTY_FILTERED,
   AUDIT_FACE_EMPTY_RECORDED,
@@ -37,9 +26,6 @@ import {
   AUDIT_FACE_STORAGE,
   AUDIT_FACE_UNAUTHORIZED,
   AUDIT_ORDER_NEWEST_FIRST,
-  AUDIT_ORDER_TEXT,
-  AUDIT_ORDER_UNKNOWN,
-  AUDIT_TITLES,
 } from '../../lib/auditEvents'
 import AuditEventsPanel from '../AuditEventsPanel.vue'
 import { countNativeButtons } from './r288-native-button-scan.js'
@@ -132,18 +118,15 @@ describe('R505 判据 C · 六枚计数逐格说，一枚都不许合并', () =>
     expect(cellText(html, 'audit-event-count')).toBe('2 条')
     expect(cellText(html, 'audit-events-total')).toBe('9 条')
     expect(cellText(html, 'audit-recorded-total')).toBe('124 条')
-    expect(html).toContain('近期窗口内还有符合条件的记录。')
+    expect(html).toContain('可以缩小时间范围或增加显示条数')
   })
 
-  it('上限那一族五格分开说：默认/最多/这次用了/请求里带的/有没有被夹', async () => {
+  it('结果未显示完时提供下一步，查询范围不显示内部配置和来源', async () => {
     const { html } = await renderWith(SPLIT)
-    expect(html).toContain('100 条 / 200 条')
-    expect(cellText(html, 'audit-requested-limit')).toBe('2 条')
-    expect(cellText(html, 'audit-clamped')).toBe('被后端夹过')
+    expect(html).toContain('可以缩小时间范围或增加显示条数')
+    expect(html).not.toMatch(/app\.common\.audit|这一次没带 limit|被后端夹过|请求的显示上限/)
     const plain = await renderWith(report())
-    expect(cellText(plain.html, 'audit-requested-limit')).toBe('这一发没带 limit')
-    expect(cellText(plain.html, 'audit-clamped')).toBe('没夹')
-    expect(cellText(plain.html, 'audit-truncated')).toBe('已显示近期窗口内所有符合条件的记录。')
+    expect(count(plain.html, 'audit-truncated')).toBe(0)
   })
 
   it('屏上没有第二本账：改回执里的数字，屏面逐格跟着改', async () => {
@@ -155,17 +138,17 @@ describe('R505 判据 C · 六枚计数逐格说，一枚都不许合并', () =>
 
   it('排序只认回执那一格：newest_first 就说「从最近往回列」，没交代就说没交代', async () => {
     const stated = await renderWith(report())
-    expect(cellText(stated.html, 'audit-order')).toBe(AUDIT_ORDER_TEXT)
+    expect(cellText(stated.html, 'audit-order')).toBe('最新记录排在最前面。')
     const silent = await renderWith(report({ order: null }))
-    expect(cellText(silent.html, 'audit-order')).toBe(AUDIT_ORDER_UNKNOWN)
-    expect(silent.html).not.toContain(AUDIT_ORDER_TEXT)
+    expect(cellText(silent.html, 'audit-order')).toBe('未提供排序信息。')
+    expect(silent.html).not.toContain('最新记录排在最前面。')
   })
 
   it('首屏一枚查询参数都不带：表单空着就是没筛，屏侧不给自己造空条件', async () => {
     const { html } = await renderWith(report())
     expect(http.get).toHaveBeenCalledTimes(1)
     expect(http.get).toHaveBeenCalledWith(AUDIT_EVENTS_PATH, undefined)
-    expect(html).toContain('未使用筛选条件，下方显示近期窗口内的记录。')
+    expect(html).toContain('本次未使用筛选条件。')
   })
 
   it('填了才发，而且只发非空的那几枚（空着的那两格整枚不出现在查询串里）', async () => {
@@ -212,9 +195,9 @@ describe('R505 判据 C · 六枚计数逐格说，一枚都不许合并', () =>
   it('回执 echo 了条件就逐枚列出来，那一句话也跟着换口径', async () => {
     const { html } = await renderWith(report({ filters: { username: 'lishan', outcome: 'denied' } }))
     expect(count(html, 'audit-filter-pair')).toBe(2)
-    expect(html).toContain('username = lishan')
-    expect(html).toContain('outcome = denied')
-    expect(html).toContain('上面这几枚条件就是服务端这一发真正用上的过滤')
+    expect(html).toContain('操作账号 · lishan')
+    expect(html).toContain('处理结果 · 访问被拒绝')
+    expect(html).toContain('本次使用的筛选条件')
   })
 })
 
@@ -222,17 +205,17 @@ describe('R505 判据 C 的另一半 · 三种「空」各自一张脸，谁也�
   it('条件筛掉了：说的是「按上面那几枚没筛中」，不是「公司没发生过什么」', async () => {
     const { html } = await renderWith(report({ filters: { username: 'nobody' }, events: [], event_count: 0, events_total: 0, recorded_total: 12 }))
     expect(html).toContain('data-face="' + AUDIT_FACE_EMPTY_FILTERED + '"')
-    expect(html).toContain(AUDIT_TITLES[AUDIT_FACE_EMPTY_FILTERED])
-    expect(html).toContain(AUDIT_EMPTY_FILTERED_DESCRIPTION)
-    expect(html).not.toContain(AUDIT_EMPTY_RECORDED_DESCRIPTION)
+    expect(html).toContain('没有找到符合条件的操作')
+    expect(html).toContain('可以调整筛选条件再查一次。')
+    expect(html).not.toContain('有新操作时，记录会出现在这里。')
     expect(count(html, 'audit-counts')).toBe(1)
   })
 
   it('这台服务一条都没记过：另一句话、另一张脸，且六枚计数照样摆在屏上', async () => {
     const { html } = await renderWith(report({ events: [], event_count: 0, events_total: 0, recorded_total: 0 }))
     expect(html).toContain('data-face="' + AUDIT_FACE_EMPTY_RECORDED + '"')
-    expect(html).toContain(AUDIT_EMPTY_RECORDED_DESCRIPTION)
-    expect(html).not.toContain(AUDIT_EMPTY_FILTERED_DESCRIPTION)
+    expect(html).toContain('有新操作时，记录会出现在这里。')
+    expect(html).not.toContain('可以调整筛选条件再查一次。')
     expect(count(html, 'audit-events-table')).toBe(0)
     expect(cellText(html, 'audit-recorded-total')).toBe('0 条')
   })
@@ -240,17 +223,18 @@ describe('R505 判据 C 的另一半 · 三种「空」各自一张脸，谁也�
   it('回执自己打脸（全库有记录却没带条件却交回空清单）：走形状脸，不挑一句听着顺耳的说', async () => {
     const { html } = await renderWith(report({ events: [], event_count: 0, events_total: 0, recorded_total: 12 }))
     expect(html).toContain('data-face="' + AUDIT_FACE_MALFORMED + '"')
-    expect(html).toContain('近期窗口记录数和返回的列表不一致')
-    expect(html).not.toContain(AUDIT_EMPTY_FILTERED_DESCRIPTION)
-    expect(html).not.toContain(AUDIT_EMPTY_RECORDED_DESCRIPTION)
+    expect(html).toContain('未能读取操作记录，请重试。')
+    expect(html).not.toContain('可以调整筛选条件再查一次。')
+    expect(html).not.toContain('有新操作时，记录会出现在这里。')
   })
 
   it('有事件就是正常脸：行画出来，处置结果认后端那几个值', async () => {
     const { html } = await renderWith(report())
     expect(count(html, 'audit-events-table')).toBe(1)
-    expect(html).toContain('document:upload')
+    expect(html).toContain('上传文档')
     expect(html).toContain('doc-31')
-    expect(html).toContain('req-77')
+    expect(html).toContain('aud-9f2c')
+    expect(html).not.toMatch(/document:upload|clearance_insufficient|原因代码|原始结果/)
     expect(html).toContain('访问被拒绝')
     expect(html).toContain('查看详情')
     expect(html).not.toContain('未登记的处置结果')
@@ -260,11 +244,17 @@ describe('R505 判据 C 的另一半 · 三种「空」各自一张脸，谁也�
 describe('R505 判据 D · 五张失败脸分开留名（真 HTML）', () => {
   it('401 / 403 / 503 / 500 各画自己那一句，HTML 两两不等', async () => {
     const faces = [AUDIT_FACE_UNAUTHORIZED, AUDIT_FACE_DENIED, AUDIT_FACE_STORAGE, AUDIT_FACE_FAILED]
+    const messages = {
+      [AUDIT_FACE_UNAUTHORIZED]: '请重新登录后查看操作记录。',
+      [AUDIT_FACE_DENIED]: '你没有权限查看操作记录，请联系管理员。',
+      [AUDIT_FACE_STORAGE]: '暂时无法读取操作记录，请稍后再来。',
+      [AUDIT_FACE_FAILED]: '未能读取操作记录，请重试。',
+    }
     const rendered = []
     for (const face of faces) {
       const { html } = await renderFailure(REFUSALS[face])
       rendered.push(html)
-      expect(html, '这一张脸没上屏：' + face).toContain(AUDIT_TITLES[face])
+      expect(html, '这一张脸没上屏：' + face).toContain(messages[face])
       expect(html).toContain('data-face="' + face + '"')
       expect(count(html, 'audit-failure')).toBe(1)
     }
@@ -272,9 +262,6 @@ describe('R505 判据 D · 五张失败脸分开留名（真 HTML）', () => {
       for (let b = a + 1; b < rendered.length; b += 1) {
         expect(rendered[a], '两张脸塌成了一张：' + faces[a] + ' / ' + faces[b]).not.toBe(rendered[b])
       }
-    }
-    for (const face of AUDIT_FACES) {
-      expect(AUDIT_TITLES, '脸谱名册里少这一张：' + face).toHaveProperty(face)
     }
   })
 
@@ -303,8 +290,8 @@ describe('R505 判据 D · 五张失败脸分开留名（真 HTML）', () => {
       http.get.mockResolvedValue({ data: { order: AUDIT_ORDER_NEWEST_FIRST } })
       await bindings.loadIntoView()
     })
-    expect(html).toContain(AUDIT_TITLES[AUDIT_FACE_MALFORMED])
-    expect(html).not.toContain(AUDIT_TITLES[AUDIT_FACE_EMPTY_RECORDED])
+    expect(html).toContain('未能读取操作记录，请重试。')
+    expect(html).not.toContain('近期暂无操作记录')
     expect(html).toContain('ui-error-state__actions')
   })
 })

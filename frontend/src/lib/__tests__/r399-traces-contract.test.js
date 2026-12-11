@@ -20,7 +20,6 @@ vi.mock('../../lib/http', async importOriginal => {
   return { ...actual, http: { get: vi.fn(), post: vi.fn() } }
 })
 
-import { errorText } from '../errcodes'
 import { http } from '../http'
 import {
   LEDGER_ABSENT_MESSAGE,
@@ -39,6 +38,7 @@ import {
   LEDGER_VERDICT_PENDING_TEXT,
   RUN_BACKEND_FIELDS,
   RUNS_DENIED_TITLE,
+  RUNS_DENIED_WHERE,
   RUNS_EMPTY_MESSAGE,
   RUNS_EMPTY_TITLE,
   RUNS_FACE_DENIED,
@@ -300,7 +300,7 @@ describe('R399 乙 · 清单那一格', () => {
     expect(empty.face).toBe(RUNS_FACE_EMPTY)
     expect(off.title).not.toBe(empty.title)
     expect(off.description).not.toBe(empty.description)
-    expect(off.description).toContain('不是因为公司今天没有运行')
+    expect(off.description).toBe(RUNS_OFF_MESSAGE)
   })
 
   it('scope 不是 process：那是另一条腿的回答，本格不认，归读不出形状', () => {
@@ -334,7 +334,7 @@ describe('R399 乙 · 清单那一格', () => {
       failedTitle: RUNS_FAILED_TITLE,
     })
     expect([denied.face, unauthorized.face, failed.face]).toEqual([RUNS_FACE_DENIED, RUNS_FACE_UNAUTHORIZED, RUNS_FACE_FAILED])
-    expect(denied.description).toContain(errorText('permission_denied'))
+    expect(denied.description).toBe(RUNS_DENIED_WHERE)
     expect(denied.retryable).toBe(false)
     expect(unauthorized.retryable).toBe(false)
     // internal_error 在字典里就写着不可重试：那一枚「重新加载」不能靠取数层自己判（R368 口径）。
@@ -394,7 +394,7 @@ describe('R399 丙 · 乙丙两格各自归脸', () => {
 
   it('缺段句只念服务端点名的那几段：它没点名就一个字都不多', () => {
     expect(missingStageNote(ledgerViewFromResponse(ledgerPayload()).missing)).toBe(
-      '服务端说这几段没记到样本：多路查询改写、复审。这一格不替它编一段耗时。',
+      '整理问题、检查结果的用时未记录。',
     )
     expect(missingStageNote([])).toBe('')
     expect(missingStageNote(undefined)).toBe('')
@@ -405,7 +405,7 @@ describe('R399 丙 · 乙丙两格各自归脸', () => {
     expect(odd.eventLabel).toBe(TRACE_EVENT_UNKNOWN)
     expect(odd.statusLabel).toBe(TRACE_STATUS_UNKNOWN)
     expect(traceStageLabel('vectorize')).toBe(TRACE_STAGE_UNKNOWN)
-    // 原串只在 data-* 那一条通道上活着（供排查与 e2e 取数），不进文案。
+    // 行为判断需要事件原名，展示文字只用中文标签。
     const row = mapTraceEvent(traceEvent({ event_type: 'quantum.leap' }))
     expect(row.eventRaw).toBe('quantum.leap')
     expect(row.eventLabel).not.toContain('quantum')
@@ -458,11 +458,10 @@ describe('R399 丁 · 屏上没有一枚前端数出来的数', () => {
   it('条数那句念的是服务端给的 event_count 与 events_total：前端不数 events', () => {
     const full = traceViewFromResponse(eventsPayload())
     expect(full.face).toBe(RUNS_FACE_READY)
-    expect(eventCountNote(full)).toContain('记了 2 条')
+    expect(eventCountNote(full)).toBe('共 2 条记录。')
     const page = traceViewFromResponse(eventsPayload([traceEvent(), traceEvent({ sequence: 2 })], { event_count: 2, events_total: 5, truncated: true }))
     expect(page.truncated).toBe(true)
-    expect(eventCountNote(page)).toContain('这一屏按它给的上限读出 2 条')
-    expect(eventCountNote(page)).toContain('一共记了 5 条')
+    expect(eventCountNote(page)).toBe('共 5 条记录，此处显示 2 条。')
     // 未就绪的那一格不产句子：宁缺不猜。
     expect(eventCountNote(runsBlankView())).toBe('')
   })
@@ -587,8 +586,8 @@ describe('R399 己 · 三格的全部句子两两不等', () => {
   })
 
   it('每一张脸都点名说自己那一格读的是什么，不互相顶名', () => {
-    expect(RUNS_DENIED_TITLE + RUNS_UNAUTHORIZED_TITLE + RUNS_OFF_TITLE + RUNS_MALFORMED_TITLE + RUNS_FAILED_TITLE + RUNS_EMPTY_TITLE).toMatch(/清单/)
-    expect(LEDGER_DENIED_TITLE + LEDGER_UNAUTHORIZED_TITLE + LEDGER_MALFORMED_TITLE + LEDGER_FAILED_TITLE + LEDGER_EMPTY_TITLE + LEDGER_ABSENT_TITLE).toMatch(/分段/)
+    expect(RUNS_DENIED_TITLE + RUNS_UNAUTHORIZED_TITLE + RUNS_OFF_TITLE + RUNS_MALFORMED_TITLE + RUNS_FAILED_TITLE + RUNS_EMPTY_TITLE).toMatch(/任务列表/)
+    expect(LEDGER_DENIED_TITLE + LEDGER_UNAUTHORIZED_TITLE + LEDGER_MALFORMED_TITLE + LEDGER_FAILED_TITLE + LEDGER_EMPTY_TITLE + LEDGER_ABSENT_TITLE).toMatch(/用时/)
   })
 
   it('本模块会交出的脸名是封闭集合，多一枚就红（面板按这张表分派画法）', () => {
