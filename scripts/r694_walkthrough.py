@@ -1331,15 +1331,20 @@ class Walk:
                 "hitl_card_in_chat": page.locator("[data-testid=hitl-approve-chat]").count()}
 
     def read_audit_screen(self) -> dict[str, Any]:
-        """进「审计事件」面读那一格：计数与头几行的原文，屏上读数不是散文。"""
-        if not self.page.locator("[data-testid=nav-audit-events]").count():
-            self.page.click("[data-testid=nav-settings-toggle]")
+        """读取操作审计的可见记录和查询范围。"""
+        menu = self.page.get_by_test_id("mobile-menu-toggle")
+        if menu.is_visible() and not self.page.get_by_test_id("nav-audit-events").is_visible():
+            menu.click()
         self.open_screen("nav-audit-events", "audit-panel")
+        wait_for(lambda: not self.page.locator("[data-testid=audit-loading]").count(), 20)
+        scope = self.page.get_by_text("查询范围", exact=True)
+        if scope.count():
+            scope.click()
         probe = self.page.evaluate(
             """() => {
                 const grab = (t) => { const n = document.querySelector('[data-testid=' + t + ']');
                                       return n ? n.innerText.trim().slice(0, 160) : null; };
-                const rows = Array.from(document.querySelectorAll('[data-testid=audit-events-table] tbody tr'));
+                const rows = Array.from(document.querySelectorAll('[data-testid=audit-record] summary'));
                 return {
                     face: (document.querySelector('[data-testid=audit-panel]') || {}).dataset?.face || null,
                     event_count: grab('audit-event-count'),

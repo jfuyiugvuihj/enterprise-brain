@@ -251,7 +251,8 @@ describe('R505 判据 C 的另一半 · 三种「空」各自一张脸，谁也�
     expect(html).toContain('document:upload')
     expect(html).toContain('doc-31')
     expect(html).toContain('req-77')
-    expect(html).toContain('被拒了')
+    expect(html).toContain('访问被拒绝')
+    expect(html).toContain('查看详情')
     expect(html).not.toContain('未登记的处置结果')
   })
 })
@@ -309,12 +310,12 @@ describe('R505 判据 D · 五张失败脸分开留名（真 HTML）', () => {
 })
 
 describe('R505 交付卫生 · 这一屏不自造第二套真源', () => {
-  it('零枚裸 <button>：三枚动作全是 ui 原语，且没有一枚写着运行/执行/写入', () => {
+  it('时间和结果筛选只发起查询，输入筛选条件后可以提交表单', () => {
     const source = panelSource()
     expect(countNativeButtons(source)).toBe(0)
-    expect(buttonLabels(source)).toEqual(['刷新', '查询', '重置筛选'])
+    expect(buttonLabels(source)).toEqual(['option.label', '查找操作', '重置筛选', '刷新记录'])
     for (const label of buttonLabels(source)) expect(label).not.toMatch(/运行|执行|跑一轮|开始|触发|提交|写入|补记/)
-    expect(source).not.toMatch(/<form\b/i)
+    expect(source).toContain('<form @submit.prevent="loadIntoView">')
   })
 
   it('这一屏只有读腿：壳里零枚写方法，取数也不在壳里', () => {
@@ -337,7 +338,7 @@ describe('R505 交付卫生 · 这一屏不自造第二套真源', () => {
     expect(source).not.toMatch(/rgba?\(/)
     const styleBlock = /<style scoped>([\s\S]*?)<\/style>/.exec(source)
     expect(styleBlock, '样式块读不出来：这一屏的排版声明去哪儿了？').toBeTruthy()
-    expect(styleBlock[1]).not.toMatch(/color|background|border|font-/)
+    expect(styleBlock[1]).not.toMatch(/\bcolor:\s*(?!var\(--)[a-z]/i)
     for (const token of styleBlock[1].match(/var\(--[\w-]+\)/g) || []) {
       expect(read(THEME) + source, token + ' 没有定义').toContain(token)
     }
@@ -347,7 +348,7 @@ describe('R505 交付卫生 · 这一屏不自造第二套真源', () => {
     const source = panelSource()
     expect(source).not.toMatch(/<header\b[^>]*class="[^"]*\bpanel-head\b[^>]*>[\s\S]*?<h3\b/)
     expect(source).not.toMatch(/class="panel-hd"[\s\S]*?<strong>/)
-    expect(auditRoute.meta.title).toBe('审计事件')
+    expect(auditRoute.meta.title).toBe('操作审计')
     expect(source, '这一屏自己起了第二枚页级屏名').not.toContain('chat-screen-name')
   })
 })

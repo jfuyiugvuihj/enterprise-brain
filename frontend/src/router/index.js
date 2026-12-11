@@ -187,7 +187,7 @@ export const routes = [
     path: '/traces',
     name: 'traces',
     component: TracePanel,
-    meta: { screen: true, title: '运行记录', icon: 'M4 7h16M4 12h10M4 17h6M14 12l3 3 5-6', primary: false, administratorOnly: true },
+    meta: { screen: true, title: '任务排查', icon: 'M4 7h16M4 12h10M4 17h6M14 12l3 3 5-6', primary: false, administratorOnly: true },
   },
   // R505 判据 A · 「服务等级目标」是一屏：GET /api/v1/slo 这条读腿今天在前端零消费者，而它交的全是
   // 欠账 —— 三档的每一个数字格都写着「欠样本」或「不可测」，目标值按 policy A 登记、实测仍受样本闸控制。写法逐字照上面 /admin 与
@@ -198,7 +198,7 @@ export const routes = [
     path: '/slo',
     name: 'slo',
     component: SloPanel,
-    meta: { screen: true, title: '服务等级目标', icon: 'M4 18a8 8 0 1 1 16 0M12 18l4-5', primary: false, administratorOnly: true },
+    meta: { screen: true, title: '响应速度', icon: 'M4 18a8 8 0 1 1 16 0M12 18l4-5', primary: false, administratorOnly: true },
   },
   // R505 判据 B · 「评测报告」是一屏，但它不跑分：那条出口自己就写着 runs_on_request=false，
   // 屏上把这句原话、它给的理由与那句只在命令行上敲的命令一起端出来，零枚「立即运行」按钮。
@@ -208,7 +208,7 @@ export const routes = [
     path: '/evaluations',
     name: 'evaluations',
     component: EvaluationsPanel,
-    meta: { screen: true, title: '评测报告', icon: 'M5 6h5M5 12h5M5 18h5M13 6l2 2 3-3M13 12l2 2 3-3M13 18l2 2 3-3', primary: false, administratorOnly: true },
+    meta: { screen: true, title: '回答评测', icon: 'M5 6h5M5 12h5M5 18h5M13 6l2 2 3-3M13 12l2 2 3-3M13 18l2 2 3-3', primary: false, administratorOnly: true },
   },
   // R505 判据 C · 「审计事件」是一屏，而且只读：那条出口自己写着它永不写入一枚 allowed 事件。
   // 这一屏把「这一页是全部还是头一段」摆在明面上 —— 三枚计数、一枚截断旗与那格上限逐格印，
@@ -217,7 +217,7 @@ export const routes = [
     path: '/audit/events',
     name: 'audit-events',
     component: AuditEventsPanel,
-    meta: { screen: true, title: '审计事件', icon: 'M12 4l7 3v5c0 4-3 7-7 8-4-1-7-4-7-8V7zM9 12l2 2 4-4', primary: false, navigationRoles: ['admin', 'auditor'] },
+    meta: { screen: true, title: '操作审计', icon: 'M12 4l7 3v5c0 4-3 7-7 8-4-1-7-4-7-8V7zM9 12l2 2 4-4', primary: false, navigationRoles: ['admin', 'auditor'] },
   },
   // R136 判据② · 老地址不许白屏：/docs、/data 是合屏之前的两屏，存量链接与总览往
   // @goto 发的落点今天仍指着这两个名字。这一组由 FEED_TABS 派生，于是「加第三枚标签」

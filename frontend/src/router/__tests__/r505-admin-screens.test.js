@@ -31,9 +31,9 @@ import {
 } from '../../router/index.js'
 
 const SCREENS = [
-  { path: '/slo', name: 'slo', title: '服务等级目标', component: SloPanel, key: 'slo-panel' },
-  { path: '/evaluations', name: 'evaluations', title: '评测报告', component: EvaluationsPanel, key: 'evaluations-panel' },
-  { path: '/audit/events', name: 'audit-events', title: '审计事件', component: AuditEventsPanel, key: 'audit-panel' },
+  { path: '/slo', name: 'slo', title: '响应速度', component: SloPanel, key: 'slo-panel' },
+  { path: '/evaluations', name: 'evaluations', title: '回答评测', component: EvaluationsPanel, key: 'evaluations-panel' },
+  { path: '/audit/events', name: 'audit-events', title: '操作审计', component: AuditEventsPanel, key: 'audit-panel' },
 ]
 const SCREEN_NAMES = SCREENS.map(item => item.name)
 const routeByName = name => routes.filter(route => route.name === name)

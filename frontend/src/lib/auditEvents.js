@@ -97,6 +97,38 @@ export const AUDIT_OUTCOME_LABELS = {
 }
 export const AUDIT_OUTCOME_UNKNOWN = '未登记的处置结果'
 
+export const AUDIT_ACTION_NAMES = {
+  'resource:view': '查看资料或成果',
+  'resource:upload': '上传资料或提交申请',
+  'document:upload': '上传文档',
+  'resource:download': '下载资料',
+  'resource:delete': '删除资料',
+  'resource:analyze': '分析数据',
+  'resource:export': '导出成果',
+  'resource:approve': '处理审批或确认',
+  'audit:read': '查看审计',
+  'users:manage': '管理账号或权限',
+  'alerts:manage': '处理告警',
+  'password:change': '修改密码',
+}
+
+export const AUDIT_RESULT_NAMES = {
+  ...AUDIT_OUTCOME_LABELS,
+  allowed: '访问获准',
+  denied: '访问被拒绝',
+  success: '操作成功',
+  failure: '操作失败',
+  confirmed: '操作已确认',
+}
+
+export function auditActionName(code) {
+  return Object.hasOwn(AUDIT_ACTION_NAMES, code) ? AUDIT_ACTION_NAMES[code] : '其他操作'
+}
+
+export function auditResultName(code) {
+  return Object.hasOwn(AUDIT_RESULT_NAMES, code) ? AUDIT_RESULT_NAMES[code] : AUDIT_OUTCOME_UNKNOWN
+}
+
 export function auditOutcomeLabel(outcome) {
   const key = textOf(outcome)
   return AUDIT_OUTCOME_LABELS[key] || AUDIT_OUTCOME_UNKNOWN

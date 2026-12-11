@@ -80,7 +80,7 @@ describe('R316④ · 入口该由谁派生', () => {
     expect(item.label, '入口没有可及名称').toBeTruthy()
     expect(item.icon).toMatch(/^M/)
     const traceRoute = routes.find(route => route.name === 'traces')
-    expect(administratorNavigation.find(item => item.id === 'traces')).toEqual({ id: 'traces', label: '运行记录', icon: traceRoute.meta.icon })
+    expect(administratorNavigation.find(item => item.id === 'traces')).toEqual({ id: 'traces', label: '任务排查', icon: traceRoute.meta.icon })
   })
 
   it('角色不对就一枚都不派生：员工、负责人和未识别角色拿到同一份 navigation', () => {
