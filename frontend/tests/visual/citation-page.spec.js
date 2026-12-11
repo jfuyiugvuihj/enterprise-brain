@@ -27,6 +27,7 @@ test('opens the cited version at its page in a reopened conversation', async ({ 
     localStorage.setItem('eb_role', 'manager')
   })
   const requestedVersions = []
+  let previewUnavailable = false
   await page.route('**/api/v1/**', route => {
     const { pathname, searchParams } = new URL(route.request().url())
     if (pathname.endsWith('/account')) {
@@ -42,6 +43,7 @@ test('opens the cited version at its page in a reopened conversation', async ({ 
     }
     if (pathname.endsWith('/documents/policy.pdf/preview')) {
       requestedVersions.push(searchParams.get('version_number'))
+      if (previewUnavailable) return route.fulfill({ status: 503, json: { detail: 'storage_unavailable' } })
       return route.fulfill({ json: { kind: 'pdf' } })
     }
     if (pathname.endsWith('/documents/policy.pdf/file')) {
@@ -53,7 +55,10 @@ test('opens the cited version at its page in a reopened conversation', async ({ 
   await page.goto('/chat?session=citation-history')
   const reference = page.getByTestId('source-card').filter({ hasText: 'policy.pdf' })
   await expect(reference).toContainText('第 2 页')
-  await reference.getByTestId('source-open').click()
+  const opener = reference.getByTestId('source-open')
+  const input = page.getByTestId('chat-input')
+  await input.fill('这条资料还需要补充什么？')
+  await opener.click()
 
   const dialog = page.getByRole('dialog', { name: 'policy.pdf' })
   await expect(dialog).toContainText('版本 7')
@@ -64,6 +69,19 @@ test('opens the cited version at its page in a reopened conversation', async ({ 
     return Math.abs(pageTop - element.getBoundingClientRect().top)
   })).toBeLessThan(3)
   expect(requestedVersions).toEqual(['7', '7'])
+  await expect(dialog.getByTestId('preview-close-x')).toBeFocused()
+  await page.keyboard.press('Escape')
+  await expect(dialog).toBeHidden()
+  await expect(opener).toBeFocused()
+  await expect(input).toHaveValue('这条资料还需要补充什么？')
+  previewUnavailable = true
+  await opener.click()
+  await expect(dialog.locator('.preview-error')).toBeVisible()
+  await expect(dialog.getByTestId('preview-close-x')).toBeFocused()
+  await page.keyboard.press('Escape')
+  await expect(dialog).toBeHidden()
+  await expect(opener).toBeFocused()
+  await expect(input).toHaveValue('这条资料还需要补充什么？')
 })
 
 test('opens versioned graph evidence at the linked page or text locator', async ({ page }, testInfo) => {

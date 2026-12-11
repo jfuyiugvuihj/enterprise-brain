@@ -49,3 +49,32 @@ export function requestDecisionBody(request, decision, note) {
   const body = { expected_step: request.current_step, note: cleanNote }
   return withdrawing ? body : { ...body, decision }
 }
+export function readPendingExpense(username) {
+  try {
+    const raw = sessionStorage.getItem('eb_expense_pending_' + username)
+    if (!raw) return null
+    if (/^[a-f0-9]{32}$/i.test(raw)) return { key: raw, fields: null }
+    const saved = JSON.parse(raw)
+    if (!/^[a-f0-9]{32}$/i.test(saved?.key)) return null
+    const fields = saved.fields
+    if (fields && ['amount', 'expense_type', 'expense_date', 'description'].every(key => typeof fields[key] === 'string')) {
+      return { key: saved.key, fields }
+    }
+    return { key: saved.key, fields: null }
+  } catch {
+    return null
+  }
+}
+
+export function savePendingExpense(username, value) {
+  try {
+    const key = 'eb_expense_pending_' + username
+    if (value) sessionStorage.setItem(key, JSON.stringify(value))
+    else sessionStorage.removeItem(key)
+  } catch {}
+}
+
+export function clearPendingExpenseFields(username) {
+  const previous = username && readPendingExpense(username)
+  if (previous?.fields) savePendingExpense(username, { key: previous.key, fields: null })
+}

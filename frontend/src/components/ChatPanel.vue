@@ -317,6 +317,11 @@ const approvalCard = shallowRef(null)
 onDeactivated(() => { reportPreviewId.value = '' })
 const analysisDraftOpen = ref(false)
 const analysisTemplateHeading = ref(null)
+const templatePickerOpen = ref(false)
+const analysisTemplate = shallowRef(null)
+const templateDrafts = new Map()
+let questionBeforeTemplate = null
+const showTemplateWelcome = computed(() => !messages.value.length && !analysisDraftOpen.value && !input.value.trim())
 const { busy: reportDownloading, error: reportDownloadError, onClick: downloadReport } = useChatArtifactDownload()
 const chatEl = ref(null)
 const sidebarOpen = ref(false)
@@ -326,6 +331,9 @@ const effectiveOrigin = computed(() => taskOrigin.value
   || messages.value.findLast(message => message.taskOrigin)?.taskOrigin || null)
 const metricBinding = shallowRef(null)
 watch(activeId, () => {
+  if (analysisTemplate.value) input.value = ''
+  clearTemplateSelection()
+  templateDrafts.clear()
   reportPreviewId.value = ''
   taskOrigin.value = null
   metricBinding.value = null
@@ -382,7 +390,9 @@ const router = useRouter()
 const laneFromAddress = () => laneFromQuery(route?.query)
 const selectedLane = ref(laneFromAddress())
 // 地址是真相：从别的屏带 ?lane= 跳进来、或后退回这一屏时，选择框跟着地址走。
-watch(() => route?.query?.lane, () => { selectedLane.value = laneFromAddress() })
+watch(() => route?.query?.lane, () => {
+  if (route?.name === 'chat') selectedLane.value = laneFromAddress()
+})
 
 function chooseLane(value) {
   selectedLane.value = queryWithLane({}, value).lane ?? LANE_UNDECLARED
@@ -629,6 +639,7 @@ async function openSession(id) {
     }
     sessionBodyFault.value = null
   }
+  if (id !== activeId.value && analysisTemplate.value) leaveAnalysisTemplate(false)
   switchSession(id)
   restoreQueuedTurns({ refresh: true })
 }
@@ -881,6 +892,8 @@ async function onChatAsk(e) {
     }
     await startNewTask()
   }
+  if (analysisTemplate.value) leaveAnalysisTemplate(false)
+  templatePickerOpen.value = false
   taskOrigin.value = detail?.origin || null
   const previousFilename = activeDataFilename.value
   activeDataFilename.value = typeof detail === 'string' || detail?.documentFilenames?.length
@@ -919,16 +932,59 @@ async function onChatAsk(e) {
   }
   send(activeDataFilename.value)
 }
-function returnToAnalysisTemplates() {
-  input.value = ''
-  analysisDraftOpen.value = false
+function openAnalysisTemplates() {
+  templatePickerOpen.value = true
   nextTick(() => analysisTemplateHeading.value?.focus())
 }
 
+function captureQuestion() {
+  return {
+    input: input.value,
+    filename: activeDataFilename.value,
+    documents: [...referenceDocuments.value],
+    lane: selectedLane.value,
+    metric: metricBinding.value,
+    open: analysisDraftOpen.value,
+  }
+}
+
+function restoreQuestion(question) {
+  const selectionChanged = activeDataFilename.value !== question.filename
+    || referenceDocuments.value.length !== question.documents.length
+    || referenceDocuments.value.some((name, index) => name !== question.documents[index])
+  input.value = question.input
+  activeDataFilename.value = question.filename
+  referenceDocuments.value = [...question.documents]
+  metricBinding.value = question.metric
+  analysisDraftOpen.value = question.open
+  if (selectedLane.value !== question.lane) chooseLane(question.lane)
+  if (selectionChanged) syncActive()
+}
+
+function clearTemplateSelection() {
+  analysisTemplate.value = null
+  questionBeforeTemplate = null
+  templatePickerOpen.value = false
+}
+
+function leaveAnalysisTemplate(restoreFocus = true) {
+  const original = questionBeforeTemplate
+  if (analysisTemplate.value) templateDrafts.set(analysisTemplate.value.id, captureQuestion())
+  clearTemplateSelection()
+  if (original) restoreQuestion(original)
+  if (restoreFocus) nextTick(focusQuestion)
+}
+
 function prepareAnalysisTemplate(template) {
-  analysisDraftOpen.value = true
-  input.value = template.query
-  chooseLane('analysis')
+  if (loading.value || hitl.value) return
+  const current = captureQuestion()
+  if (analysisTemplate.value) templateDrafts.set(analysisTemplate.value.id, current)
+  else questionBeforeTemplate = current
+  analysisTemplate.value = template
+  templatePickerOpen.value = false
+  restoreQuestion(templateDrafts.get(template.id) || {
+    ...questionBeforeTemplate, input: template.query, lane: 'analysis', open: true,
+  })
   nextTick(() => {
     focusQuestion()
     const field = document.querySelector('[data-testid="chat-panel"] textarea')
@@ -1300,6 +1356,10 @@ async function send(dataFilename = activeDataFilename.value, refreshRecord = nul
   reuseDraft.value = null
 
   messages.value.push({ role: 'user', content: text, sources: null, taskOrigin: effectiveOrigin.value })
+  if (analysisTemplate.value && !renderRequest && !refreshRecord) {
+    templateDrafts.delete(analysisTemplate.value.id)
+    clearTemplateSelection()
+  }
   input.value = ''
   // mid 是这一轮的脸的钥匙：排队位次与缓存改版核对都是流结束之后才异步回来的，而 store 的
   // messages 是 shallowRef，往消息对象上塞属性触发不了重渲染。派生态住在组件的 ref 表里，
@@ -2999,30 +3059,25 @@ function renderMd(raw) {
           <UiButton v-if="deepFace.retry" class="deep-link-retry" size="sm"
                     data-testid="deep-link-retry" @click="applyDeepLink()">重试</UiButton>
         </div>
-        <div v-if="messages.length === 0 && !deepBlocked && !analysisDraftOpen && !input.trim()" class="welcome-screen">
+        <div v-if="!deepBlocked && (showTemplateWelcome || templatePickerOpen)" class="welcome-screen">
           <div class="welcome-glow"></div>
           <div class="welcome-card">
-            <h1 ref="analysisTemplateHeading" tabindex="-1">想查什么？</h1>
-            <p class="wc-sub">直接提问，或先选资料和分析模板。</p>
-            <div class="analysis-start-links">
+            <h1 ref="analysisTemplateHeading" tabindex="-1">{{ templatePickerOpen ? '选择分析模板' : '想查什么？' }}</h1>
+            <p v-if="!templatePickerOpen" class="wc-sub">直接提问，或先选资料和分析模板。</p>
+            <div v-if="!templatePickerOpen" class="analysis-start-links">
               <UiButton variant="secondary" @click="router?.push({ name: 'feed', query: { tab: 'docs' } })">选择文档</UiButton>
               <UiButton variant="secondary" @click="router?.push({ name: 'feed', query: { tab: 'data' } })">选择数据</UiButton>
             </div>
             <div class="analysis-template-grid" aria-label="常用分析模板">
               <UiButton v-for="template in ANALYSIS_TEMPLATES" :key="template.id" variant="secondary"
-                :data-testid="`assistant-template-${template.id}`" @click="prepareAnalysisTemplate(template)">
+                :disabled="loading || !!hitl" :data-testid="`assistant-template-${template.id}`" @click="prepareAnalysisTemplate(template)">
                 <strong>{{ template.label }}</strong><span>{{ template.description }}</span>
               </UiButton>
             </div>
-            <UiButton variant="secondary" data-testid="expense-selfcheck-entry"
+            <UiButton v-if="!templatePickerOpen" variant="secondary" data-testid="expense-selfcheck-entry"
               @click="router?.push({ name: 'expense-selfcheck' })">费用制度自查</UiButton>
           </div>
         </div>
-        <section v-else-if="messages.length === 0 && !deepBlocked" class="analysis-draft-card">
-          <h3>核对分析条件</h3>
-          <p>补充期间、筛选条件或指标口径后发送。</p>
-          <UiButton variant="secondary" size="sm" @click="returnToAnalysisTemplates">返回模板</UiButton>
-        </section>
 
         <!-- 链接落不到可看的东西之前，这一条会话整段先不画：拿另一条补位就是「静默落到最新一轮」。 -->
         <TransitionGroup v-if="!deepBlocked" name="msg">
@@ -3187,6 +3242,17 @@ function renderMd(raw) {
 
       <!-- 输入区 -->
       <div class="chat-input-bar">
+        <div v-if="!deepBlocked && !showTemplateWelcome && !activeWeeklyDraft" class="analysis-template-actions">
+          <span v-if="analysisTemplate">{{ analysisTemplate.label }}</span>
+          <UiButton v-if="templatePickerOpen" variant="ghost" size="sm"
+            @click="templatePickerOpen = false; focusQuestion()">关闭模板选择</UiButton>
+          <UiButton v-else variant="ghost" size="sm" :disabled="loading || !!hitl" @click="openAnalysisTemplates">
+            {{ analysisTemplate ? '更换模板' : '选择分析模板' }}
+          </UiButton>
+          <UiButton v-if="analysisTemplate" variant="secondary" size="sm" @click="leaveAnalysisTemplate()">
+            返回原对话
+          </UiButton>
+        </div>
         <section v-if="activeWeeklyDraft" ref="weeklyDraftCard" class="analysis-input-settings"
           aria-label="周报设置" tabindex="-1" data-testid="weekly-draft">
           <label for="weekly-start">周开始日期</label>
@@ -3816,6 +3882,14 @@ function renderMd(raw) {
 .msg-content :deep(b) { font-weight: 600; color: #1a1a2e; }
 
 /* ===== 输入区 ===== */
+.analysis-template-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-bottom: 8px;
+}
+
 .chat-input-bar {
   padding: 16px 24px 12px;
   background: rgba(255,255,255,0.7);

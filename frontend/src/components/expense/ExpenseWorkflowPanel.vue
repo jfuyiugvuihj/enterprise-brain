@@ -1,7 +1,9 @@
 <script setup>
 import { computed, nextTick, onMounted, reactive, shallowRef } from 'vue'
 import { USER_KEY, errorDetail, http } from '../../lib/http'
-import { expenseAmount, expenseFormBody, expenseStepLabel, requestDecisionBody, stateLabel } from '../../lib/expense-workflow'
+import {
+  expenseAmount, expenseFormBody, expenseStepLabel, readPendingExpense, requestDecisionBody, savePendingExpense, stateLabel,
+} from '../../lib/expense-workflow'
 import { UiButton } from '../ui'
 import ExpenseRequestDetail from './ExpenseRequestDetail.vue'
 
@@ -15,24 +17,26 @@ const listLoaded = shallowRef(false)
 const listError = shallowRef('')
 const nextOffset = shallowRef(null)
 const creating = shallowRef(false)
+const checkingSubmission = shallowRef(false)
 const createError = shallowRef('')
 const receipt = shallowRef('')
 const selectedId = shallowRef('')
-const formOpen = shallowRef(false)
+const username = globalThis.localStorage?.getItem(USER_KEY) || ''
+const pendingSubmission = shallowRef(!reviewer.value && username ? readPendingExpense(username) : null)
+const formOpen = shallowRef(Boolean(pendingSubmission.value?.fields))
 const filter = shallowRef('all')
 const requestList = shallowRef(null)
 const formElement = shallowRef(null)
 const formTrigger = shallowRef(null)
 const detailRegion = shallowRef(null)
-const form = reactive({ amount: '', expense_type: '', expense_date: '', description: '' })
+const emptyForm = { amount: '', expense_type: '', expense_date: '', description: '' }
+const form = reactive({ ...emptyForm, ...pendingSubmission.value?.fields })
 const decisions = reactive({})
 const blankDecision = { note: '', saving: false, conflict: false, error: '' }
-const submissionStorageKey = 'eb_expense_pending_' + (globalThis.localStorage?.getItem(USER_KEY) || '')
-let pendingKey = null
-try { pendingKey = sessionStorage.getItem(submissionStorageKey) } catch {}
 let listRevision = 0
 
-const canSubmit = computed(() => Boolean(expenseFormBody(form, '')))
+const canSubmit = computed(() => !checkingSubmission.value && Boolean(expenseFormBody(form, '')))
+const submissionUncertain = '暂时无法确认是否提交成功。可以先核对结果，或用原内容重试。'
 const visibleRequests = computed(() => requests.value.filter(row => filter.value === 'all'
   || (filter.value === 'pending') === (row.status === 'pending')))
 const selected = computed(() => visibleRequests.value.find(row => row.id === selectedId.value))
@@ -139,30 +143,33 @@ function showReceipt(data) {
   requests.value = seen ? requests.value.map(row => row.id === data.id ? data : row) : [data, ...requests.value]
 }
 
-function savePendingKey(key) {
-  pendingKey = key
-  try {
-    if (key) sessionStorage.setItem(submissionStorageKey, key)
-    else sessionStorage.removeItem(submissionStorageKey)
-  } catch {}
+function setPendingSubmission(value) {
+  pendingSubmission.value = value
+  if (username) savePendingExpense(username, value)
+}
+
+function finishSubmission(data, message) {
+  showReceipt(data)
+  setPendingSubmission(null)
+  createError.value = ''
+  Object.assign(form, emptyForm)
+  formOpen.value = false
+  filter.value = 'all'
+  selectRequest(data.id)
+  receipt.value = message
 }
 
 async function reconcileSubmission() {
-  if (!pendingKey) return false
+  const pending = pendingSubmission.value
+  if (!pending || checkingSubmission.value) return
+  checkingSubmission.value = true
   try {
-    const { data } = await http.get(`/expense-workflows/requests/submissions/${encodeURIComponent(pendingKey)}`)
-    showReceipt(data)
-    savePendingKey(null)
-    createError.value = ''
-    Object.assign(form, { amount: '', expense_type: '', expense_date: '', description: '' })
-    formOpen.value = false
-    filter.value = 'all'
-    selectRequest(data.id)
-    receipt.value = '已找到上次提交的费用申请，请核对单据。'
-    return true
+    const { data } = await http.get(`/expense-workflows/requests/submissions/${encodeURIComponent(pending.key)}`)
+    finishSubmission(data, '已找到上次提交的费用申请，请核对单据。')
   } catch (failure) {
-    if (failure.response?.status !== 404) createError.value = '暂时无法核对上次提交，请重试。'
-    return false
+    createError.value = failure.response?.status === 404 ? submissionUncertain : '暂时无法核对上次提交，请稍后重试。'
+  } finally {
+    checkingSubmission.value = false
   }
 }
 
@@ -172,23 +179,23 @@ async function submit() {
   receipt.value = ''
   creating.value = true
   try {
-    if (!pendingKey) {
+    if (!pendingSubmission.value?.fields) {
       const bytes = globalThis.crypto.getRandomValues(new Uint8Array(16))
-      savePendingKey(Array.from(bytes, byte => byte.toString(16).padStart(2, '0')).join(''))
+      const key = pendingSubmission.value?.key || Array.from(bytes, byte => byte.toString(16).padStart(2, '0')).join('')
+      setPendingSubmission({ key, fields: { ...form } })
     }
-    const { data } = await http.post('/expense-workflows/requests', expenseFormBody(form, pendingKey))
-    showReceipt(data)
-    receipt.value = '费用申请已提交。'
-    savePendingKey(null)
-    Object.assign(form, { amount: '', expense_type: '', expense_date: '', description: '' })
-    formOpen.value = false
-    filter.value = 'all'
-    selectRequest(data.id)
+    const { key, fields } = pendingSubmission.value
+    const { data } = await http.post('/expense-workflows/requests', expenseFormBody(fields, key))
+    finishSubmission(data, '费用申请已提交。')
     await reload()
   } catch (failure) {
-    createError.value = errorDetail(failure, '申请结果未确认，请刷新单据后核对。')
-    if (!failure.response || failure.response.status >= 500 || failure.response.status === 409) {
-      await reconcileSubmission()
+    const status = failure.response?.status
+    if ([400, 422].includes(status)) {
+      setPendingSubmission(null)
+      createError.value = errorDetail(failure, '请核对费用申请后重新提交。')
+    } else {
+      createError.value = submissionUncertain
+      if (status !== 401 && status !== 403) await reconcileSubmission()
     }
   } finally {
     creating.value = false
@@ -229,7 +236,8 @@ async function decide(request, decision) {
     }
     state.note = ''
   } catch (failure) {
-    state.conflict = !failure.response || [403, 404, 409].includes(failure.response.status)
+    const status = failure.response?.status
+    state.conflict = !status || status >= 500 || [403, 404, 409].includes(status)
     state.error = errorDetail(failure, '处理结果未确认，请刷新单据。')
   } finally {
     state.saving = false
@@ -250,15 +258,15 @@ onMounted(refresh)
     <header v-if="!reviewer" class="workspace-toolbar">
       <h2>我的费用申请</h2>
       <div v-if="!formOpen" ref="formTrigger" class="workspace-actions">
-        <UiButton label="新建费用申请" variant="primary" @click="openForm" />
+        <UiButton :label="pendingSubmission ? '继续核对上次提交' : '新建费用申请'" variant="primary" @click="openForm" />
       </div>
     </header>
     <form v-if="!reviewer" v-show="formOpen" ref="formElement" class="expense-form" data-testid="expense-request-form" @submit.prevent="submit">
       <header class="workspace-toolbar">
-        <h3>新建费用申请</h3>
+        <h3>{{ pendingSubmission ? '核对费用申请' : '新建费用申请' }}</h3>
         <UiButton label="收起表单" variant="ghost" :disabled="creating" @click="closeForm" />
       </header>
-      <fieldset class="expense-form__fields" :disabled="creating">
+      <fieldset class="expense-form__fields" :disabled="creating || Boolean(pendingSubmission?.fields)">
         <label>金额（元）<input v-model="form.amount" inputmode="decimal" required data-testid="expense-request-amount" /></label>
         <label>费用类型<input v-model="form.expense_type" maxlength="80" required data-testid="expense-request-type" /></label>
         <label>发生日期<input v-model="form.expense_date" type="date" required data-testid="expense-request-date" /></label>
@@ -267,7 +275,10 @@ onMounted(refresh)
       <p>提交后依次由部门一审和财务复核。</p>
       <p v-if="createError" role="alert">{{ createError }}</p>
       <div class="workspace-actions">
-        <UiButton type="submit" label="提交费用申请" variant="primary" :loading="creating" :disabled="!canSubmit"
+        <UiButton v-if="pendingSubmission" label="核对上次提交" variant="secondary"
+          :loading="checkingSubmission" :disabled="creating" @click="reconcileSubmission" />
+        <UiButton type="submit" :label="pendingSubmission?.fields ? '用原内容重试' : '提交费用申请'"
+          variant="primary" :loading="creating" :disabled="!canSubmit"
           data-testid="expense-request-submit" />
       </div>
     </form>

@@ -119,3 +119,48 @@ test('当前单据有冲突时停用操作，刷新后保留已写审批意见',
   await expect(detail.getByLabel('审批意见')).toHaveValue('复查用的意见')
   await expect(approve).toBeEnabled()
 })
+
+for (const alreadySubmitted of [false, true]) {
+  test(`费用提交丢失回执后${alreadySubmitted ? '找回已保存的单据' : '用原内容安全重试'}`, async ({ page }, testInfo) => {
+    await openWorkspace(page, { narrow: testInfo.project.name === 'tablet-768' })
+    const submissions = []
+    const receipt = { ...baseRequest, id: 'expense-new', expense_type: '异地培训' }
+    await page.route('**/api/v1/expense-workflows/requests**', route => {
+      const request = route.request()
+      const url = new URL(request.url())
+      if (url.pathname.includes('/submissions/')) {
+        if (alreadySubmitted && submissions.length) return route.fulfill({ json: receipt })
+        return route.fulfill({ status: 404, json: { detail: '未找到申请' } })
+      }
+      if (url.pathname.endsWith('/requests') && request.method() === 'POST') {
+        submissions.push(request.postDataJSON())
+        if (submissions.length === 1) return route.abort('connectionreset')
+        return route.fulfill({ status: 201, json: receipt })
+      }
+      if (url.pathname.endsWith('/requests') && submissions.length > 1) {
+        return route.fulfill({ json: { requests: [receipt], next_offset: null } })
+      }
+      return route.fallback()
+    })
+    await page.getByRole('button', { name: '新建费用申请' }).click()
+    await page.getByTestId('expense-request-amount').fill('380')
+    await page.getByLabel('费用类型').fill('异地培训')
+    await page.getByTestId('expense-request-date').fill('2026-12-09')
+    await page.getByLabel('费用用途').fill('交通费用')
+    await page.getByTestId('expense-request-submit').click()
+    if (alreadySubmitted) {
+      await expect(page.getByText('已找到上次提交的费用申请，请核对单据。')).toBeVisible()
+      await expect(page.getByTestId('expense-request-detail')).toContainText('异地培训')
+      expect(submissions).toHaveLength(1)
+      return
+    }
+    await expect(page.getByText('暂时无法确认是否提交成功。', { exact: false })).toBeVisible()
+    await page.reload()
+    await expect(page.getByLabel('费用用途')).toHaveValue('交通费用')
+    await expect(page.getByLabel('费用用途')).toBeDisabled()
+    await page.getByRole('button', { name: '用原内容重试' }).click()
+    await expect(page.getByText('费用申请已提交。')).toBeVisible()
+    expect(submissions).toHaveLength(2)
+    expect(submissions[1]).toEqual(submissions[0])
+  })
+}

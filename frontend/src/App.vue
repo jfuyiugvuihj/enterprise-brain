@@ -4,6 +4,7 @@ import { useRoute, useRouter } from 'vue-router'
 import { DEFAULT_SCREEN, FEED_SCREEN, cachedScreens, navigationForRole, screenRouteIds } from './router'
 import { focusScreenMain, navItems, nextNavItem } from './router/nav-focus'
 import { resetSessions } from './lib/sessions'
+import { clearPendingExpenseFields } from './lib/expense-workflow'
 import { resetReportActivity } from './lib/reportActivity'
 import { UiButton, UiLoadingState } from './components/ui'
 import NotificationBell from './components/NotificationBell.vue'
@@ -197,6 +198,15 @@ async function checkAuth() {
 }
 
 async function enterWorkspace() {
+  const previous = resumeAfterLogin
+  resumeAfterLogin = null
+  if (previous?.username === username.value) {
+    const target = router.resolve(previous.path)
+    const allowed = (!target.meta.administratorOnly || userRole.value === 'admin')
+      && (!target.meta.navigationRoles || target.meta.navigationRoles.includes(userRole.value))
+    if (allowed) await router.replace(target.fullPath)
+    else showToast('当前账号已无法打开刚才的页面。', 'warn')
+  }
   isLoggedIn.value = true
   stopExpiryWatch?.()
   stopExpiryWatch = startExpiryWatch()
@@ -225,6 +235,7 @@ function showToast(message, tone = 'error', holdMs = 6000) {
 // 各一句：真失效说失效，来路不明说来路不明；两句话面不同，都不含英文稳定码。
 const AUTH_EXPIRED_MESSAGE = '登录状态已失效，请重新登录。'
 const AUTH_EVENT_UNKNOWN_MESSAGE = '收到无法识别的账号状态事件，为安全起见已退出，请重新登录。'
+let resumeAfterLogin = null
 
 /** 只有「去掉首尾空白仍非空的字符串」算一句话：undefined / null / 数字 / 纯空白一律不算。 */
 function readableMessage(message) {
@@ -245,6 +256,11 @@ function onAuthEvent(event) {
   const message = event.type === 'unauthorized'
     ? (readableMessage(event.message) || AUTH_EXPIRED_MESSAGE)
     : AUTH_EVENT_UNKNOWN_MESSAGE
+  if (event.type === 'unauthorized' && isLoggedIn.value && username.value) {
+    resumeAfterLogin = { username: username.value, path: route.fullPath }
+  } else if (event.type !== 'unauthorized') {
+    resumeAfterLogin = null
+  }
   clearSession()
   goToLogin()
   loginError.value = message
@@ -313,6 +329,7 @@ function closeForgotPassword() {
 function goToLogin() {
   accountReadSequence += 1
   checkingSession.value = false
+  clearPendingExpenseFields(username.value)
   resetSessions()
   resetReportActivity()
   // 兜底：任何一枚 eb_* 都不许留给下一位使用者，只有「记住我」的账号名例外。
@@ -333,10 +350,13 @@ function goToLogin() {
   username.value = ''
   userRole.value = 'staff'
   loginPass.value = ''
-  if (route.name !== DEFAULT_SCREEN) router.replace({ name: DEFAULT_SCREEN })
+  if (route.name !== DEFAULT_SCREEN || Object.keys(route.query || {}).length || route.hash) {
+    router.replace({ name: DEFAULT_SCREEN })
+  }
 }
 
 function doLogout() {
+  resumeAfterLogin = null
   clearSession()
   goToLogin()
 }

@@ -452,9 +452,10 @@ function openAlert(row) {
   if (!router) return
   const current = router.currentRoute.value
   const sameAlert = current.name === 'insights' && current.query.alert === row.sourceId
+  const { assignee, unresolved } = current.name === 'insights' ? current.query : {}
   closePanel()
   return router.push({
-    name: 'insights', query: { alert: row.sourceId }, force: sameAlert, replace: sameAlert,
+    name: 'insights', query: { alert: row.sourceId, assignee, unresolved }, force: sameAlert, replace: sameAlert,
   })
 }
 

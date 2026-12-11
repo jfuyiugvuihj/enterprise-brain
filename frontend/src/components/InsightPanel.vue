@@ -120,6 +120,10 @@ function filtersFromRoute(query) {
 
 const alertFilterDraft = ref(filtersFromRoute(route?.query))
 const alertFilters = ref({ ...alertFilterDraft.value })
+const alertListQuery = computed(() => ({
+  assignee: alertFilters.value.assignee || undefined,
+  unresolved: alertFilters.value.unresolved ? 'true' : undefined,
+}))
 const alertFiltersActive = computed(() => !hasAlertTarget.value && Boolean(alertFilters.value.assignee || alertFilters.value.unresolved))
 const alertStatusFilters = [
   { label: '全部状态', value: false },
@@ -298,7 +302,7 @@ async function loadAlerts() {
 
 async function applyAlertFilters() {
   const next = { ...alertFilterDraft.value, assignee: alertFilterDraft.value.assignee.trim() }
-  if (route?.query?.assignee !== undefined || route?.query?.unresolved !== undefined) {
+  if (router && route?.name === 'insights') {
     const current = filtersFromRoute(route.query)
     if (current.assignee !== next.assignee || current.unresolved !== next.unresolved) {
       await router.replace({ query: {
@@ -708,7 +712,7 @@ watch(() => route?.query, (query, previous) => {
       <section class="panel-card" data-testid="alerts-card" :data-face="alertsFace">
         <div class="section-head">
           <h4 ref="alertHeading" tabindex="-1">{{ hasAlertTarget ? '告警详情' : '异常记录' }}</h4>
-          <RouterLink v-if="hasAlertTarget" :to="{ name: 'insights' }" class="ui-button ui-button--ghost ui-button--sm">
+          <RouterLink v-if="hasAlertTarget" :to="{ name: 'insights', query: alertListQuery }" class="ui-button ui-button--ghost ui-button--sm">
             返回异常记录
           </RouterLink>
           <UiButton

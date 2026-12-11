@@ -457,11 +457,14 @@ export function createDocumentNameStore({ ref, fetchNames }) {
 </script>
 
 <script setup>
-import { computed, defineAsyncComponent, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { computed, defineAsyncComponent, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { FOCUSABLE_SELECTOR, nextFocusableIndex, shouldCloseOnKey } from './ui/focus-trap.js'
 import { api } from '../lib/api'
 import { UiButton, UiEmptyState, UiErrorState, UiLoadingState } from './ui'
 const PdfPages = defineAsyncComponent(() => import('./PdfPages.vue'))
 const DocumentRelationGraph = defineAsyncComponent(() => import('./DocumentRelationGraph.vue'))
+const previewDialog = ref(null)
+let previewOpener = null
 
 const props = defineProps({
   open: Boolean,
@@ -710,14 +713,50 @@ watch(relatedRows, rows => {
   if (rows.some(row => row.leftTarget || row.rightTarget)) documentNames.load()
 })
 
+function restorePreviewFocus() {
+  if (previewOpener?.isConnected) previewOpener.focus({ preventScroll: true })
+  previewOpener = null
+}
+
+function focusPreview() {
+  previewOpener = document.activeElement
+  nextTick(() => {
+    if (props.open) previewDialog.value?.querySelector('[data-testid="preview-close-x"]')?.focus({ preventScroll: true })
+  })
+}
+
+function onPreviewKey(event) {
+  if (event.defaultPrevented) return
+  if (shouldCloseOnKey(event.key, event.target?.tagName)) {
+    event.preventDefault()
+    event.stopPropagation()
+    emit('close')
+  } else if (event.key === 'Tab') {
+    const nodes = Array.from(previewDialog.value.querySelectorAll(FOCUSABLE_SELECTOR))
+      .filter(node => node.offsetParent !== null)
+    const index = nextFocusableIndex(nodes.indexOf(document.activeElement), nodes.length, event.shiftKey)
+    event.preventDefault()
+    nodes[index]?.focus()
+  }
+}
+
+watch(() => props.open, open => {
+  if (open) focusPreview()
+  else restorePreviewFocus()
+})
+
 // 卸载兜底：这一层自己造的对象 URL 只有这一层认得，组件没了它也必须没（判据⑧的副作用面）。
 onBeforeUnmount(() => {
+  restorePreviewFocus()
   previewNav.reset()
 })
 
 // SSR 不跑 onMounted：这一支只补「挂载时就已经是打开的」那种父组件，真浏览器里才成立。
 onMounted(() => {
-  if (props.open) relatedDocs.load(props.filename)
+  if (props.open) {
+    focusPreview()
+    relatedDocs.load(props.filename)
+  }
 })
 </script>
 
@@ -725,7 +764,8 @@ onMounted(() => {
   <Teleport to="body">
     <Transition name="preview-modal">
       <div v-if="open" class="preview-overlay" @click.self="emit('close')">
-        <section class="preview-container" :class="{ 'shows-relation-graph': graphOpen }" role="dialog" aria-modal="true" :aria-label="filename">
+        <section ref="previewDialog" class="preview-container" :class="{ 'shows-relation-graph': graphOpen }"
+          role="dialog" aria-modal="true" :aria-label="filename" @keydown="onPreviewKey">
           <header class="preview-header">
             <div class="preview-heading">
               <strong>{{ filename }}</strong>
