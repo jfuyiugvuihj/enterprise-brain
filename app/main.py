@@ -235,6 +235,8 @@ def _file_anonymous_denial(request: Request, credential: str) -> None:
             return
         summary = dict(line["summary"])
         summary["credential"] = credential
+        if not summary["paths_capped"]:
+            summary["request_method"] = request.method
         record_audit(
             None,
             _ANONYMOUS_PROBE_ACTION,

@@ -17,6 +17,7 @@ import {
   AUDIT_RESULT_NAMES,
   AUDIT_RETRYABLE_FACES,
   auditActionName,
+  auditActorName,
   auditBlankView,
   auditResourceLabel,
   auditResultName,
@@ -52,7 +53,7 @@ const filterNames = {
   from: '开始时间', to: '结束时间',
 }
 const filterFormatters = {
-  action: auditActionName, outcome: auditResultName, from: diagnosticTime, to: diagnosticTime,
+  username: auditActorName, action: auditActionName, outcome: auditResultName, from: diagnosticTime, to: diagnosticTime,
   resource: value => auditResourceLabel(value) || '系统操作',
 }
 const filters = computed(() => (counts.value.filters || [])

@@ -1,23 +1,25 @@
 <script setup>
-import { auditActionName, auditResourceLabel, auditResultName } from '../lib/auditEvents'
+import { auditActorName, auditOperationName, auditOperationResult, auditResourceLabel } from '../lib/auditEvents'
 import { diagnosticTime } from '../lib/diagnostic-time'
 
 defineProps({ rows: { type: Array, required: true } })
 
 const reasons = {
+  authentication_required: '登录后才能进行这项操作。',
   clearance_insufficient: '当前账号权限不足',
   permission_denied: '当前账号权限不足',
   source_scope_denied: '当前账号无法访问相关来源',
   expense_approval_reviewer_denied: '当前账号未被授权处理这张单据',
-  expense_approval_submitted: '已提交费用申请',
-  expense_approval_decision: '已提交审批决定',
-  expense_approval_reassigned: '已重新指派审批人',
-  expense_approval_withdrawn: '已撤回费用申请',
 }
 
-function reasonName(row) {
+function explanation(row) {
+  if (row.reason === 'authentication_required' && row.credential === 'invalid') {
+    return '登录状态无法验证，请重新登录。'
+  }
+  if (row.outcomeRaw === 'confirmed') return '这次操作已确认。执行结果会单独记录。'
   if (Object.hasOwn(reasons, row.reason)) return reasons[row.reason]
-  return '这条记录没有说明具体原因'
+  if (['denied', 'failed', 'failure'].includes(row.outcomeRaw)) return '这条记录没有说明具体原因。'
+  return ''
 }
 </script>
 
@@ -27,18 +29,21 @@ function reasonName(row) {
       <details>
         <summary class="audit-list__summary">
           <div class="audit-list__activity">
-            <strong>{{ row.username || '未记录账号' }} · {{ auditActionName(row.action) }}</strong>
+            <strong>{{ auditActorName(row.username, row.role) }} · {{ auditOperationName(row) }}</strong>
             <span v-if="auditResourceLabel(row.resource)">{{ auditResourceLabel(row.resource) }}</span>
           </div>
           <time class="audit-list__time" :datetime="row.timestamp || undefined">{{ diagnosticTime(row.timestamp, '未记录时间') }}</time>
-          <span class="audit-list__status" :data-outcome="row.outcomeRaw">{{ auditResultName(row.outcomeRaw) }}</span>
+          <span class="audit-list__status" :data-outcome="row.outcomeRaw">{{ auditOperationResult(row) }}</span>
           <span class="audit-list__disclosure">
             <span class="audit-list__open">查看详情</span>
             <span class="audit-list__close">收起详情</span>
           </span>
         </summary>
         <dl class="audit-list__details">
-          <div><dt>原因</dt><dd>{{ reasonName(row) }}</dd></div>
+          <div v-if="explanation(row)">
+            <dt>{{ row.outcomeRaw === 'confirmed' ? '说明' : '原因' }}</dt>
+            <dd>{{ explanation(row) }}</dd>
+          </div>
           <div v-if="row.eventId"><dt>记录编号</dt><dd>{{ row.eventId }}</dd></div>
         </dl>
       </details>
