@@ -65,6 +65,7 @@ const head = computed(() => view.value.head || {})
 
 const reportColumns = [
   { key: 'id', label: '报告名称' },
+  { key: 'metrics', label: '关键指标' },
   { key: 'versionText', label: '报告版本' },
   { key: 'sourceText', label: '报告来源' },
   { key: 'statusText', label: '文件状态' },
@@ -110,16 +111,17 @@ function metricText(metrics) {
 </script>
 
 <template>
-  <div class="panel-shell" data-testid="evaluations-panel" :data-face="view.face">
-    <header class="panel-head">
+  <div class="panel-shell admin-workspace" data-testid="evaluations-panel" :data-face="view.face">
+    <header class="panel-head admin-page-intro">
       <div>
-        <p>运行评测请按本页说明在服务器上操作。</p>
+        <strong class="admin-page-intro__title">核对回答质量和评测表现</strong>
+        <p>先查看已保存报告的得分与耗时。需要逐题核对时，打开合成题集的运行记录。</p>
       </div>
       <div class="eval-tools">
         <UiField
           v-model="form.limit"
           label="显示报告数"
-          hint="留空使用默认值；修改后点击刷新。"
+          hint="留空使用默认值"
           type="number"
         />
         <UiButton
@@ -132,8 +134,6 @@ function metricText(metrics) {
         />
       </div>
     </header>
-
-    <EvaluationRuns v-if="canRun" />
 
     <UiLoadingState v-if="loading" :label="EVAL_LOADING_TEXT" :rows="3" data-testid="evaluations-loading" />
 
@@ -149,42 +149,12 @@ function metricText(metrics) {
     />
 
     <template v-else>
-      <!-- 这一屏的第一格就是「它不跑分」：三样如实端出来，命令只读。 -->
-      <section class="panel-card" data-testid="evaluations-execution">
-        <div class="section-head">
-          <span class="eyebrow">如何运行评测</span>
-          <span class="demo-note" data-testid="eval-runs">{{ textOrUnrecorded(execution.runsText) }}</span>
-        </div>
-        <p v-if="execution.runs === false" data-testid="eval-reason">评测会运行检索和模型，需要在服务器上执行。</p>
-        <details v-if="execution.commandTemplate">
-          <summary>服务器运行命令</summary>
-          <code class="eval-command" data-testid="eval-command">{{ execution.commandTemplate }}</code>
-        </details>
-      </section>
-
-      <!-- 这份回执读了什么：状态、时间、总数与是不是把清单截短了，四格分开说。 -->
-      <section class="panel-card" data-testid="evaluations-head">
-        <div class="section-head">
-          <span class="eyebrow">报告概览</span>
-          <span class="demo-note" data-testid="eval-truncated">{{ textOrUnrecorded(head.truncatedText) }}</span>
-        </div>
-        <dl class="eval-facts">
-          <div><dt>状态</dt><dd data-testid="eval-status">{{ head.statusText }}</dd></div>
-          <div><dt>读取时间</dt><dd>{{ textOrUnrecorded(head.generatedText) }}</dd></div>
-          <div><dt>报告目录里共有</dt><dd data-testid="eval-total">{{ textOrUnrecorded(head.reportsTotal) }}</dd></div>
-          <div><dt>当前账号</dt><dd>{{ textOrUnrecorded(head.requestedBy) }}</dd></div>
-          <div><dt>实际显示上限</dt><dd>{{ textOrUnrecorded(limits.appliedLimit) }}</dd></div>
-          <div><dt>请求的显示上限</dt><dd data-testid="eval-requested-limit">{{ textOrUnrecorded(limits.requestedLimit) }}</dd></div>
-          <div><dt>是否达到上限</dt><dd data-testid="eval-clamped">{{ textOrUnrecorded(limits.clampedText) }}</dd></div>
-          <div><dt>最大显示数量</dt><dd>{{ textOrUnrecorded(limits.maxReports) }}</dd></div>
-        </dl>
-      </section>
-
       <section class="panel-card" data-testid="evaluations-reports">
         <div class="section-head">
-          <span class="eyebrow">已保存报告</span>
-          <span class="demo-note">每行对应一份报告；读取失败时会显示原因。</span>
+          <strong>已保存报告</strong>
+          <span class="demo-note" data-testid="eval-status">{{ head.statusText }} · 共 <span data-testid="eval-total">{{ textOrUnrecorded(head.reportsTotal) }}</span> 份</span>
         </div>
+        <p class="demo-note" data-testid="eval-truncated">{{ textOrUnrecorded(head.truncatedText) }}</p>
         <!-- 空报告走这一屏自己的空态脸（判据 B 的②）：它说的是「一份都没有」，不是零分。 -->
         <UiEmptyState
           v-if="isEmpty"
@@ -199,15 +169,17 @@ function metricText(metrics) {
           row-key="id"
           aria-label="存着的评测报告"
           data-testid="eval-reports-table"
-        />
-        <ul v-if="!isEmpty" class="eval-metrics">
-          <li v-for="report in rows" :key="'metrics-' + report.id" data-testid="eval-report-metrics">
-            <span>{{ report.id }}</span>
-            <p>{{ metricText(report.metrics) }}</p>
-          </li>
-        </ul>
+        >
+          <template #cell-metrics="{ row }">
+            <span class="eval-metrics" data-testid="eval-report-metrics">{{ metricText(row.metrics) }}</span>
+          </template>
+        </UiTable>
       </section>
+    </template>
 
+    <EvaluationRuns v-if="canRun" />
+
+    <template v-if="ready || isEmpty">
       <section class="panel-card" data-testid="evaluations-sets">
         <div class="section-head">
           <span class="eyebrow">配置的评测集</span>
@@ -223,15 +195,52 @@ function metricText(metrics) {
           data-testid="eval-sets-table"
         />
       </section>
+      <!-- 这一屏的第一格就是「它不跑分」：三样如实端出来，命令只读。 -->
+      <details class="panel-card eval-disclosure" data-testid="evaluations-execution">
+        <summary>服务器评测说明</summary>
+        <div class="section-head">
+          <span class="demo-note" data-testid="eval-runs">{{ textOrUnrecorded(execution.runsText) }}</span>
+        </div>
+        <p v-if="execution.runs === false" data-testid="eval-reason">评测会运行检索和模型，需要在服务器上执行。</p>
+        <details v-if="execution.commandTemplate">
+          <summary>服务器运行命令</summary>
+          <code class="eval-command" data-testid="eval-command">{{ execution.commandTemplate }}</code>
+        </details>
+      </details>
+
+      <!-- 这份回执读了什么：状态、时间、总数与是不是把清单截短了，四格分开说。 -->
+      <details class="panel-card eval-disclosure" data-testid="evaluations-head">
+        <summary>报告读取范围</summary>
+        <dl class="eval-facts">
+          <div><dt>读取时间</dt><dd>{{ textOrUnrecorded(head.generatedText) }}</dd></div>
+          <div><dt>当前账号</dt><dd>{{ textOrUnrecorded(head.requestedBy) }}</dd></div>
+          <div><dt>实际显示上限</dt><dd>{{ textOrUnrecorded(limits.appliedLimit) }}</dd></div>
+          <div><dt>请求的显示上限</dt><dd data-testid="eval-requested-limit">{{ textOrUnrecorded(limits.requestedLimit) }}</dd></div>
+          <div><dt>是否达到上限</dt><dd data-testid="eval-clamped">{{ textOrUnrecorded(limits.clampedText) }}</dd></div>
+          <div><dt>最大显示数量</dt><dd>{{ textOrUnrecorded(limits.maxReports) }}</dd></div>
+        </dl>
+      </details>
+
     </template>
   </div>
 </template>
 
 <style scoped>
 .eval-tools {
-  display: grid;
-  gap: 8px;
-  justify-items: end;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: end;
+  gap: var(--s-3);
+}
+
+.eval-tools > :first-child {
+  min-width: 8rem;
+}
+
+.eval-disclosure > summary {
+  cursor: pointer;
+  font-weight: 600;
+  padding-block: var(--s-2);
 }
 
 .eval-facts {
@@ -241,10 +250,10 @@ function metricText(metrics) {
 }
 
 .eval-metrics {
-  display: grid;
-  gap: 8px;
-  margin: 12px 0 0;
-  padding-left: 20px;
+  display: block;
+  min-width: 12rem;
+  white-space: normal;
+  line-height: 1.65;
 }
 
 .eval-command {

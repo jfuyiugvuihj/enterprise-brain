@@ -158,7 +158,7 @@ describe('R505 · 入口只由路由表派生：管理员看到三枚，审计�
 describe('R505 · 壳层没有第二套导航清单', () => {
   it('App.vue 里找不到这三枚名字的任何字面量：入口是派生出来的，不是补上去的', () => {
     const source = readFileSync(new URL('../../App.vue', import.meta.url), 'utf8').replace(/\r\n/g, '\n')
-    expect(source).toMatch(/v-for="item in navigationForRole\(userRole\)"/)
+    expect(source).toMatch(/<WorkspaceNavigation\b[^>]*:items="navigationForRole\(userRole\)"/)
     for (const needle of ["'slo'", "'evaluations'", "'audit-events'", '/audit/events', 'slo-panel', 'evaluations-panel', 'audit-panel']) {
       expect(source, 'App.vue 里出现了第二处入口清单：' + needle).not.toContain(needle)
     }

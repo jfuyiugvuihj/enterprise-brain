@@ -37,7 +37,7 @@ import DepartmentMembershipDialog from './DepartmentMembershipDialog.vue'
 import JobRoleAssignment from './JobRoleAssignment.vue'
 import JobRoleDirectory from './JobRoleDirectory.vue'
 import { http } from '../lib/http'
-import { computed, onMounted, onUnmounted, reactive, ref, watch } from 'vue'
+import { computed, nextTick, onMounted, onUnmounted, reactive, ref, watch } from 'vue'
 import {
   USER_COLUMNS,
   USER_CREATE_DEFAULTS,
@@ -80,6 +80,7 @@ import {
   usersFailureFace,
 } from '../lib/users'
 import { UiButton, UiDialog, UiEmptyState, UiErrorState, UiField, UiLoadingState, UiSelect, UiTable } from './ui'
+import './AccountWorkspace.css'
 
 /**
  * token 闸门：沿用 R314 / R341 那枚手法，不发明第二套。
@@ -181,6 +182,8 @@ const dlgDepartment = ref(false)
 const dlgRole = ref(false)
 const dlgDelete = ref(false)
 const targetName = ref('')
+const rosterSearch = ref('')
+const targetHeading = ref(null)
 const membershipUsername = ref('')
 const membershipReceipt = ref('')
 const busyKind = ref('')
@@ -220,6 +223,20 @@ const displayRows = computed(() => rows.value.map(row => ({
     ? jobRolesById.value.get(assignmentsByUser.value.get(row.username).job_role_id)?.name || '未分配'
     : '未读取',
 })))
+const searchTerm = computed(() => rosterSearch.value.trim().toLocaleLowerCase('zh-CN'))
+const filteredRows = computed(() => {
+  if (!searchTerm.value) return displayRows.value
+  return displayRows.value.filter(row =>
+    [row.username, departmentText(row.department), row.jobRole, userRoleLabel(row.role)]
+      .some(value => String(value ?? '').toLocaleLowerCase('zh-CN').includes(searchTerm.value)))
+})
+
+async function selectRosterAccount(username) {
+  targetName.value = username
+  await nextTick()
+  targetHeading.value?.focus()
+}
+
 const unassignedLabel = '移除部门归属（未分配）'
 const departmentOptions = computed(() => [
   { value: '', label: unassignedLabel },
@@ -398,37 +415,77 @@ function confirmDelete() {
 </script>
 
 <template>
-  <div class="panel-shell" data-testid="admin-panel" :data-face="view.face">
-    <header class="panel-head">
+  <div class="panel-shell admin-workspace accounts-workspace" data-testid="admin-panel" :data-face="view.face">
+    <header class="admin-page-intro">
       <div>
+        <h2>管理企业账号</h2>
+        <p>开通账号，分配部门与角色，或处理停用和密码重置。</p>
+      </div>
+      <div class="accounts-workspace__header-actions">
         <UiButton
           size="sm"
-          variant="ghost"
+          variant="secondary"
           :loading="loading"
-          label="重新加载"
+          label="刷新名册"
           data-testid="reload-users"
           @click="loadRoster"
+        />
+        <UiButton
+          v-if="canAct"
+          variant="primary"
+          size="sm"
+          label="开通账号"
+          data-testid="open-create"
+          @click="openDialog(USER_WRITE_CREATE)"
         />
       </div>
     </header>
 
-    <RetrievalConfigPanel />
-    <DepartmentDirectory v-if="canAct" :status="departmentStatus" :departments="departments" @reload="loadDepartments" />
-    <JobRoleDirectory v-if="canAct" :status="jobRoleStatus" :job-roles="jobRoles" @reload="loadJobRoles" />
+    <div class="accounts-workspace__body" :class="{ 'accounts-workspace__body--with-actions': canAct }">
+      <section class="panel-card accounts-workspace__roster" data-testid="admin-users-card" :data-face="view.face">
+        <div class="accounts-workspace__roster-head">
+          <div>
+            <h2>账号名册</h2>
+            <p v-if="searchTerm" role="status">匹配 {{ filteredRows.length }} 个账号</p>
+            <p v-else-if="canAct && !isEmpty">点击账号名查看可用操作。</p>
+          </div>
+          <UiField v-if="canAct && !isEmpty" v-model="rosterSearch" type="search" label="搜索账号"
+            placeholder="输入账号、部门、岗位或角色" data-testid="admin-search-users" />
+        </div>
+        <UiLoadingState v-if="loading" :label="USERS_LOADING_TEXT" dense />
+        <div v-else-if="failure" data-testid="admin-users-failure">
+          <UiErrorState
+            :title="failure.title"
+            :description="failure.description"
+            :code-label="failure.codeLabel"
+            :retryable="failure.retryable"
+            retry-text="重新加载"
+            dense
+            @retry="loadRoster"
+          />
+        </div>
+        <div v-else-if="isEmpty" data-testid="admin-users-empty">
+          <UiEmptyState :title="view.title" :description="view.description" dense />
+        </div>
+        <UiEmptyState v-else-if="!filteredRows.length" title="没有匹配的账号"
+          description="换一个关键词，或清空搜索查看全部账号。" dense />
+        <div v-else data-testid="admin-users-rows">
+          <UiTable :columns="rosterColumns" :rows="filteredRows" row-key="id" aria-label="账号名册" dense>
+            <template #cell-status="{ value, column }">
+              <span class="accounts-workspace__status" :data-state="value">{{ column.formatter(value) }}</span>
+            </template>
+            <template #cell-username="{ row, value, column }">
+              <UiButton v-if="row.username" size="sm" variant="ghost" class="accounts-workspace__user"
+                :label="value" :aria-label="`管理 ${row.username}`" :aria-pressed="targetName === row.username"
+                @click="selectRosterAccount(row.username)" />
+              <template v-else>{{ column.formatter(value) }}</template>
+            </template>
+          </UiTable>
+        </div>
+      </section>
 
-    <!--
-      动作条：只在后端真的答了这枚 GET 的那两张脸上出现（ready / empty）。
-      剩下四张脸（没权限 / 登录失效 / 存储没就绪 / 回包读不出行）一个写控件都不画。
-      改密码、调部门、删除都要作用在一枚具体的账号上：没点到人就不把这三枚摆出来，
-      而不是摆三枚点了没反应的按钮（R32 明令禁的假控件）。
-    -->
-    <section v-if="canAct" class="panel-card" data-testid="admin-user-actions">
-      <div class="section-head">
-        <span class="eyebrow">账号操作</span>
-        <span class="demo-note">忘记密码可直接重置。仅可停用或恢复状态已知的账号。</span>
-      </div>
-
-      <div class="section-head">
+      <section v-if="canAct" class="panel-card accounts-workspace__actions" data-testid="admin-user-actions">
+        <h2 ref="targetHeading" tabindex="-1">账号操作</h2>
         <UiSelect
           v-if="!isEmpty"
           v-model="targetName"
@@ -437,113 +494,90 @@ function confirmDelete() {
           placeholder="请选择账号"
           data-testid="pick-target"
         />
-        <UiButton
-          variant="primary"
-          size="sm"
-          label="开通账号"
-          data-testid="open-create"
-          @click="openDialog(USER_WRITE_CREATE)"
-        />
-      </div>
-
-      <div v-if="hasTarget" class="section-head" data-testid="target-actions">
-        <p class="demo-note" data-testid="target-status-note">当前账号状态：{{ chosenRow.status === 'active' ? '启用' : chosenRow.status === 'disabled' ? '已停用' : '未记录，无法停用或恢复' }}</p>
-        <UiButton
-          v-if="knownTargetStatus"
-          size="sm"
-          :loading="busyKind === USER_WRITE_STATUS"
-          :label="chosenRow.status === 'active' ? '停用账号' : '恢复账号'"
-          data-testid="open-status"
-          @click="openDialog(USER_WRITE_STATUS)"
-        />
-        <UiButton
-          size="sm"
-          :loading="busyKind === USER_WRITE_PASSWORD"
-          label="修改密码"
-          data-testid="open-password"
-          @click="openDialog(USER_WRITE_PASSWORD)"
-        />
-        <UiButton
-          size="sm"
-          :loading="busyKind === USER_WRITE_RESET_PASSWORD"
-          label="重置密码"
-          data-testid="open-reset-password"
-          @click="openDialog(USER_WRITE_RESET_PASSWORD)"
-        />
-        <UiButton
-          size="sm"
-          :loading="busyKind === USER_WRITE_DEPARTMENT"
-          label="调整部门"
-          data-testid="open-department"
-          @click="openDialog(USER_WRITE_DEPARTMENT)"
-        />
-        <UiButton v-if="currentAssignment && jobRoles.length" size="sm" label="分配岗位"
-          data-testid="open-job-role" @click="openJobRole" />
-          <UiButton v-if="hasTarget && departmentStatus === 'ready'" size="sm" label="兼任部门"
+        <div v-if="hasTarget" class="accounts-workspace__target" data-testid="target-actions">
+          <p class="demo-note accounts-workspace__target-status" data-testid="target-status-note">当前账号状态：{{ chosenRow.status === 'active' ? '启用' : chosenRow.status === 'disabled' ? '已停用' : '未记录，无法停用或恢复' }}</p>
+          <UiButton
+            v-if="knownTargetStatus"
+            size="sm"
+            :loading="busyKind === USER_WRITE_STATUS"
+            :label="chosenRow.status === 'active' ? '停用账号' : '恢复账号'"
+            data-testid="open-status"
+            @click="openDialog(USER_WRITE_STATUS)"
+          />
+          <UiButton
+            size="sm"
+            :loading="busyKind === USER_WRITE_PASSWORD"
+            label="修改密码"
+            data-testid="open-password"
+            @click="openDialog(USER_WRITE_PASSWORD)"
+          />
+          <UiButton
+            size="sm"
+            :loading="busyKind === USER_WRITE_RESET_PASSWORD"
+            label="重置密码"
+            data-testid="open-reset-password"
+            @click="openDialog(USER_WRITE_RESET_PASSWORD)"
+          />
+          <UiButton
+            size="sm"
+            :loading="busyKind === USER_WRITE_DEPARTMENT"
+            label="调整部门"
+            data-testid="open-department"
+            @click="openDialog(USER_WRITE_DEPARTMENT)"
+          />
+          <UiButton v-if="currentAssignment && jobRoles.length" size="sm" label="分配岗位"
+            data-testid="open-job-role" @click="openJobRole" />
+          <UiButton v-if="departmentStatus === 'ready'" size="sm" label="兼任部门"
             data-testid="open-membership-dialog" @click="membershipUsername = targetName; membershipReceipt = ''" />
-        <UiButton
-          size="sm"
-          :loading="busyKind === USER_WRITE_ROLE"
-          label="调整角色"
-          data-testid="open-role"
-          @click="openDialog(USER_WRITE_ROLE)"
-        />
-        <UiButton
-          size="sm"
-          variant="danger"
-          :loading="busyKind === USER_WRITE_DELETE"
-          label="删除账号"
-          data-testid="open-delete"
-          @click="openDialog(USER_WRITE_DELETE)"
-        />
-      </div>
-      <p v-else-if="!isEmpty" class="demo-note">
-        请先选择账号，再修改密码、重置密码、调整部门或删除。
-      </p>
-      <p v-if="jobRoleReceipt" class="demo-note" role="status">{{ jobRoleReceipt }}</p>
-      <p v-if="chosenRow?.must_change_password" class="demo-note">此账号下次登录后必须先更改临时密码。</p>
+          <UiButton
+            size="sm"
+            :loading="busyKind === USER_WRITE_ROLE"
+            label="调整角色"
+            data-testid="open-role"
+            @click="openDialog(USER_WRITE_ROLE)"
+          />
+          <UiButton
+            size="sm"
+            variant="danger"
+            :loading="busyKind === USER_WRITE_DELETE"
+            label="删除账号"
+            data-testid="open-delete"
+            @click="openDialog(USER_WRITE_DELETE)"
+          />
+        </div>
+        <p v-else class="accounts-workspace__hint">{{ isEmpty ? '开通账号后即可管理部门、角色和登录状态。' : '从名册或上方选择一个账号。' }}</p>
+        <p v-if="jobRoleReceipt" class="demo-note" role="status">{{ jobRoleReceipt }}</p>
+        <p v-if="chosenRow?.must_change_password" class="demo-note">此账号下次登录后必须先更改临时密码。</p>
 
-      <!-- 回执：成功那一支是名册旁边一句话，失败那一支是一张独立的脸（判据丙），都不挂重试。 -->
-      <div v-if="receipt && receipt.face !== USERS_FACE_WRITE_OK" data-testid="write-failure">
-        <UiErrorState
-          :title="receipt.title"
-          :description="receipt.description"
-          :code-label="receipt.codeLabel"
-          :retryable="false"
-          dense
-        />
-      </div>
-      <p v-if="receipt && receipt.note" class="demo-note" data-testid="write-readback">{{ receipt.note }}</p>
-      <p v-if="receipt && receipt.face === USERS_FACE_WRITE_OK" class="demo-note" data-testid="write-receipt">
-        {{ receipt.title }}：{{ receipt.description }}
-      </p>
+        <!-- 回执：成功那一支是名册旁边一句话，失败那一支是一张独立的脸（判据丙），都不挂重试。 -->
+        <div v-if="receipt && receipt.face !== USERS_FACE_WRITE_OK" data-testid="write-failure">
+          <UiErrorState
+            :title="receipt.title"
+            :description="receipt.description"
+            :code-label="receipt.codeLabel"
+            :retryable="false"
+            dense
+          />
+        </div>
+        <p v-if="receipt && receipt.note" class="demo-note" data-testid="write-readback">{{ receipt.note }}</p>
+        <p v-if="receipt && receipt.face === USERS_FACE_WRITE_OK" class="demo-note" data-testid="write-receipt">
+          {{ receipt.title }}：{{ receipt.description }}
+        </p>
+      </section>
+    </div>
+
+    <section v-if="canAct" class="accounts-workspace__organization" aria-labelledby="account-organization-heading">
+      <header>
+        <h2 id="account-organization-heading">部门与岗位</h2>
+        <p>先维护组织目录，再为人员分配部门或岗位。</p>
+      </header>
+      <DepartmentDirectory :status="departmentStatus" :departments="departments" @reload="loadDepartments" />
+      <JobRoleDirectory :status="jobRoleStatus" :job-roles="jobRoles" @reload="loadJobRoles" />
     </section>
-
-    <section class="panel-card" data-testid="admin-users-card" :data-face="view.face">
-      <UiLoadingState v-if="loading" :label="USERS_LOADING_TEXT" dense />
-
-      <!-- 这一格的名字挂在包裹层上，不挤掉原语自己的 data-testid：数「屏上有没有一张失败脸」
-           与数「失败脸用的是不是 UiErrorState」是两件事，两枚钉子各量各的。 -->
-      <div v-else-if="failure" data-testid="admin-users-failure">
-        <UiErrorState
-          :title="failure.title"
-          :description="failure.description"
-          :code-label="failure.codeLabel"
-          :retryable="failure.retryable"
-          retry-text="重新加载"
-          dense
-          @retry="loadRoster"
-        />
-      </div>
-
-      <div v-else-if="isEmpty" data-testid="admin-users-empty">
-        <UiEmptyState :title="view.title" :description="view.description" dense />
-      </div>
-
-      <div v-else data-testid="admin-users-rows">
-        <UiTable :columns="rosterColumns" :rows="displayRows" row-key="id" aria-label="账号名册" dense />
-      </div>
-    </section>
+    <details class="panel-card accounts-workspace__retrieval">
+      <summary>检索配置</summary>
+      <RetrievalConfigPanel />
+    </details>
 
     <!--
       四枚对话框：每一枚只对应一枚后端出口，提交点各发各的那一发。

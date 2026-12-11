@@ -3,7 +3,7 @@ import { distReady, hostDistFromDisk } from './support/static-site.js'
 
 const auditPath = '/api/v1/audit/events'
 
-for (const [role, width] of [['admin', 1440], ['auditor', 1440], ['auditor', 390], ['manager', 1440], ['staff', 390]]) {
+for (const [role, width] of [['admin', 1440], ['admin', 390], ['auditor', 1440], ['auditor', 390], ['manager', 1440], ['staff', 390]]) {
   test(`audit navigation for ${role} at ${width}px`, async ({ page }) => {
     test.skip(!distReady(), 'Build frontend/dist first')
     await page.setViewportSize({ width, height: 900 })
@@ -35,11 +35,25 @@ for (const [role, width] of [['admin', 1440], ['auditor', 1440], ['auditor', 390
     await expect(page.getByTestId('nav-overview')).toBeVisible()
     const entry = page.getByTestId('nav-audit-events')
     const roleManagement = page.getByTestId('nav-admin')
+    const navigation = page.getByTestId('navigation')
     if (role === 'admin') {
-      await page.getByTestId('nav-settings-toggle').click()
-      await expect(roleManagement).toBeVisible()
+      await expect(navigation.getByRole('heading', { name: '账号与系统管理' })).toBeVisible({ timeout: 3000 })
+      for (const id of ['admin', 'expense-approval-settings', 'traces', 'slo', 'evaluations', 'audit-events']) {
+        await expect(navigation.getByTestId(`nav-${id}`)).toBeVisible()
+      }
+      expect(await navigation.evaluate(element => element.scrollWidth <= element.clientWidth)).toBe(true)
+      if (width === 1440) {
+        await roleManagement.press('ArrowDown')
+        await expect(navigation.getByTestId('nav-expense-approval-settings')).toBeFocused()
+        await page.keyboard.press('Enter')
+        await expect(page).toHaveURL(/\/admin\/expense-approval$/)
+        await expect(page.getByTestId('workspace')).toBeFocused()
+        await page.goto('/overview')
+      }
     } else {
+      await expect(navigation.getByRole('heading', { name: '账号与系统管理' })).toHaveCount(0)
       await expect(roleManagement).toHaveCount(0)
+      await expect(page.getByTestId('nav-expense-approval-settings')).toHaveCount(0)
       await expect(page.getByTestId('nav-evaluations')).toHaveCount(0)
       await expect(page.getByTestId('nav-slo')).toHaveCount(0)
       await expect(page.getByTestId('nav-traces')).toHaveCount(0)

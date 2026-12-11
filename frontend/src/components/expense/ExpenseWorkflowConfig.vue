@@ -46,6 +46,7 @@ const departmentAssignments = computed(() => {
   })
 })
 const configuredDepartments = computed(() => departmentAssignments.value.filter(row => row.ready).length)
+const unfinishedDepartments = computed(() => departmentAssignments.value.length - configuredDepartments.value)
 
 function hasGrant(kind, username, department = '') {
   return grants.value.some(grant => grant.kind === kind && grant.username === username && grant.department === department)
@@ -128,35 +129,41 @@ onMounted(reload)
 </script>
 
 <template>
-  <div class="workflow-config">
-    <p v-if="denied" role="alert">费用审批设置仅向系统管理员开放。</p>
-    <p v-if="loading && !config" role="status">正在读取审批设置…</p>
-    <p v-if="error" role="alert">{{ error }}</p>
-    <p v-if="receipt" role="status">{{ receipt }}</p>
-    <UiButton v-if="error && (!config || conflict)" label="重新读取规则" size="sm" @click="reload" />
+  <div class="workflow-config admin-workspace">
+    <header class="admin-page-intro">
+      <div>
+        <h2>设置费用审批人</h2>
+        <p>按部门分配一审人员，再为全公司指定一位财务复核人。新申请会按已保存的规则派单。</p>
+      </div>
+      <UiButton v-if="!denied" label="刷新配置" size="sm" variant="secondary" :disabled="saving"
+        :loading="loading" @click="reload" />
+    </header>
+
+    <p v-if="denied" class="workflow-config__feedback" role="alert">费用审批设置仅向系统管理员开放。</p>
+    <p v-if="loading && !config" class="workflow-config__feedback" role="status">正在读取审批设置…</p>
+    <p v-if="error" class="workflow-config__feedback workflow-config__feedback--error" role="alert">
+      {{ error }}<span v-if="conflict"> 请刷新配置后再保存。</span>
+    </p>
+    <p v-if="receipt" class="workflow-config__feedback workflow-config__feedback--success" role="status">{{ receipt }}</p>
+
     <template v-if="config && !denied">
       <section class="workflow-config__card" data-testid="expense-workflow-config" aria-labelledby="expense-rules-heading">
         <h2 id="expense-rules-heading">部门一审 → 财务复核</h2>
+
         <div class="workflow-config__stages">
-          <div class="workflow-config__stage">
+          <section class="workflow-config__stage" aria-labelledby="department-review-heading">
             <header class="workflow-config__stage-heading">
               <span class="workflow-config__step" aria-hidden="true">1</span>
               <div>
-                <h3>部门一审</h3>
-                <p>{{ configuredDepartments }} / {{ departmentAssignments.length }} 个部门已配置</p>
+                <h3 id="department-review-heading">部门一审</h3>
+                <p>本部门指定人员先核对费用用途和金额。</p>
               </div>
             </header>
-            <ul v-if="departmentAssignments.length" class="workflow-config__directory" aria-label="各部门一审配置">
-              <li v-for="department in departmentAssignments" :key="department.key">
-                <button type="button" :aria-pressed="reviewer.department === department.key" :disabled="loading || saving || conflict"
-                  @click="reviewer.department = department.key">
-                  <strong>{{ department.name }}</strong>
-                  <span>{{ department.approver || '尚未指派' }}</span>
-                  <small :class="{ 'workflow-config__unready': !department.ready }">{{ department.status }}</small>
-                </button>
-              </li>
-            </ul>
-            <form class="workflow-config__form" @submit.prevent="save('department')">
+
+            <p v-if="!departmentAssignments.length" class="workflow-config__hint">
+              暂无部门。请先到 <RouterLink :to="{ name: 'admin' }">账号与角色</RouterLink> 建立部门。
+            </p>
+            <form v-else class="workflow-config__form" @submit.prevent="save('department')">
               <fieldset class="workflow-config__fields" :disabled="loading || saving || conflict">
                 <label>申请部门
                   <select v-model="reviewer.department" required data-testid="expense-dept-reviewer-department">
@@ -176,23 +183,55 @@ onMounted(reload)
                   </select>
                 </label>
               </fieldset>
-              <p v-if="reviewer.department && !availableForDepartment.length">该部门暂无可选的一审人，请在「账号与角色」核对人员的部门归属和账号状态。</p>
-              <p v-else-if="needsDepartmentGrant">保存时会授予该人员本部门的一审资格，并将其设为部门一审人。</p>
-              <p v-else-if="savedReviewer && !reviewer.approver">当前一审人 {{ savedReviewer.approver }} 已失去资格，请选人重新指派。</p>
+              <p v-if="!reviewer.department" class="workflow-config__hint">先选择部门，再指定该部门的一审人员。</p>
+              <p v-else-if="!availableForDepartment.length" class="workflow-config__hint">
+                该部门暂无可选人员。请在 <RouterLink :to="{ name: 'admin' }">账号与角色</RouterLink> 核对部门归属和账号状态。
+              </p>
+              <p v-else-if="needsDepartmentGrant" class="workflow-config__hint">保存时同时授予本部门的一审资格。</p>
+              <p v-else-if="savedReviewer && !reviewer.approver" class="workflow-config__hint">
+                当前一审人 {{ savedReviewer.approver }} 已失去资格，请重新指派。
+              </p>
               <UiButton :label="needsDepartmentGrant ? '授权并设为部门一审人' : '保存部门一审人'" type="submit" variant="primary"
                 :disabled="!reviewerSelection || loading || conflict" :loading="saving"
                 data-testid="expense-dept-reviewer-save" />
             </form>
-          </div>
-          <div class="workflow-config__stage">
+
+            <div v-if="departmentAssignments.length" class="workflow-config__coverage">
+              <div class="workflow-config__coverage-heading">
+                <h4>各部门配置</h4>
+                <span>{{ configuredDepartments }} 个已配置<span v-if="unfinishedDepartments"> · {{ unfinishedDepartments }} 个需处理</span></span>
+              </div>
+              <ul class="workflow-config__directory" aria-label="各部门一审配置">
+                <li v-for="department in departmentAssignments" :key="department.key">
+                  <button type="button" :aria-pressed="reviewer.department === department.key" :disabled="loading || saving || conflict"
+                    @click="reviewer.department = department.key">
+                    <strong>{{ department.name }}</strong>
+                    <span>{{ department.approver || '尚未指派' }}</span>
+                    <small class="workflow-config__badge" :data-ready="Boolean(department.ready)">{{ department.status }}</small>
+                  </button>
+                </li>
+              </ul>
+            </div>
+          </section>
+
+          <section class="workflow-config__stage" aria-labelledby="finance-review-heading">
             <header class="workflow-config__stage-heading">
               <span class="workflow-config__step" aria-hidden="true">2</span>
               <div>
-                <h3>财务复核</h3>
-                <p v-if="savedFinanceEligible">{{ savedFinance }}</p>
-                <p v-else class="workflow-config__unready">{{ savedFinance ? '需重新指派' : '待指派' }}</p>
+                <h3 id="finance-review-heading">财务复核</h3>
+                <p>部门一审通过后，转交统一的财务复核人。</p>
               </div>
             </header>
+
+            <div class="workflow-config__assignment">
+              <span>当前财务复核人</span>
+              <strong v-if="savedFinanceEligible">{{ savedFinance }}</strong>
+              <div v-else>
+                <strong v-if="savedFinance">{{ savedFinance }}</strong>
+                <span class="workflow-config__badge" data-ready="false">{{ savedFinance ? '需重新指派' : '待指派' }}</span>
+              </div>
+            </div>
+
             <form class="workflow-config__form" @submit.prevent="save('process')">
               <fieldset class="workflow-config__fields" :disabled="loading || saving || conflict">
                 <label>统一财务复核人
@@ -204,16 +243,23 @@ onMounted(reload)
                   </select>
                 </label>
               </fieldset>
-              <p v-if="!availableForFinance.length">暂无可选的财务复核人。请确认账号已有主部门，且未被设为部门一审人。</p>
-              <p v-else-if="needsFinanceGrant">保存时会授予该人员财务复核资格，并将其设为全公司的财务复核人。</p>
-              <p v-else-if="config.process?.mode === 'central' && !process.approver">请选择财务复核人，完成新流程设置。</p>
-              <p v-else-if="savedFinance && !process.approver">当前财务复核人 {{ savedFinance }} 已失去资格，请选人重新指派。</p>
+              <p v-if="!availableForFinance.length" class="workflow-config__hint">
+                暂无可选人员。财务复核人需有主部门，且未被设为部门一审人。
+              </p>
+              <p v-else-if="needsFinanceGrant" class="workflow-config__hint">保存时同时授予全公司的财务复核资格。</p>
+              <p v-else-if="config.process?.mode === 'central' && !process.approver" class="workflow-config__hint">
+                请选择财务复核人，完成新流程设置。
+              </p>
+              <p v-else-if="savedFinance && !process.approver" class="workflow-config__hint">
+                请选择有资格的人接手财务复核。
+              </p>
               <UiButton :label="needsFinanceGrant ? '授权并设为财务复核人' : '保存财务复核人'" type="submit" variant="primary"
                 :disabled="!financeSelection || loading || conflict" :loading="saving" data-testid="expense-process-save" />
             </form>
-          </div>
+          </section>
         </div>
       </section>
+
       <ExpenseBlockedRequests :grants="grants" />
       <details class="workflow-config__grants">
         <summary>管理审批资格</summary>
@@ -225,27 +271,60 @@ onMounted(reload)
 
 <style scoped>
 .workflow-config { display: grid; gap: 1rem; margin-block: 1rem; }
-.workflow-config__card { display: grid; gap: 1rem; color: var(--text-1); }
-.workflow-config__card h2 { margin: 0; font-size: clamp(1.2rem, 2.5vw, 1.55rem); }
+.workflow-config__card { display: grid; gap: .75rem; min-width: 0; color: var(--text-1); }
+.workflow-config__card h2 { margin: 0; font-size: 1.05rem; }
 .workflow-config__stages { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 21rem), 1fr)); gap: 12px; align-items: start; }
-.workflow-config__stage { min-width: 0; display: grid; gap: 16px; padding: 16px; background: var(--surface-1); border: 1px solid var(--border-1); border-radius: var(--r-md); }
-.workflow-config__stage-heading { display: flex; align-items: center; gap: 10px; }
+.workflow-config__stage {
+  min-width: 0;
+  display: grid;
+  gap: 1rem;
+  padding: clamp(.9rem, 2vw, 1.2rem);
+  background: var(--surface-1);
+  border: 1px solid var(--border-1);
+  border-radius: var(--r-md);
+}
+.workflow-config__stage-heading { display: flex; gap: .7rem; align-items: center; }
 .workflow-config__stage-heading h3, .workflow-config__stage-heading p { margin: 0; }
 .workflow-config__stage-heading h3 { font-size: 1rem; }
-.workflow-config__stage-heading p { font-size: .82rem; color: var(--text-2); overflow-wrap: anywhere; }
-.workflow-config__step { width: 32px; height: 32px; flex: none; display: grid; place-items: center; font-weight: 650; color: var(--accent); background: color-mix(in srgb, var(--accent) 10%, var(--surface-1)); border-radius: 50%; }
-.workflow-config__directory { list-style: none; margin: 0; padding: 0; max-height: 15rem; overflow-y: auto; border: 1px solid var(--border-1); border-radius: var(--r-sm); }
-.workflow-config__directory li + li { border-top: 1px solid var(--border-1); }
-.workflow-config__directory button { width: 100%; padding: 9px 10px; display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) auto; gap: 8px; align-items: center; border: 0; color: inherit; background: var(--surface-1); font: inherit; text-align: start; cursor: pointer; overflow-wrap: anywhere; }
-.workflow-config__directory button:hover, .workflow-config__directory button[aria-pressed='true'] { background: var(--surface-2); }
-.workflow-config__directory button:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
-.workflow-config__directory span, .workflow-config__directory small { color: var(--text-2); font-size: .81rem; }
-.workflow-config__directory .workflow-config__unready, .workflow-config__stage-heading .workflow-config__unready { color: var(--warning); }
+.workflow-config__stage-heading p { margin-top: .2rem; font-size: .82rem; color: var(--text-2); }
+.workflow-config__step {
+  width: 2.15rem;
+  height: 2.15rem;
+  flex: none;
+  display: grid;
+  place-items: center;
+  font-weight: 650;
+  color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 10%, var(--surface-1));
+  border-radius: var(--r-sm);
+}
 .workflow-config__form { display: grid; justify-items: start; gap: .75rem; }
-.workflow-config__form p { margin: 0; }
-.workflow-config__grants summary { cursor: pointer; font-weight: 600; width: fit-content; margin-bottom: .5rem; }
-.workflow-config__fields { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 13rem), 1fr)); gap: .75rem; border: 0; padding: 0; }
-.workflow-config__fields { width: 100%; }
-.workflow-config label { display: grid; gap: .35rem; }
-.workflow-config select { width: 100%; min-height: 2.5rem; padding: .4rem .65rem; border: 1px solid var(--border-2); border-radius: .5rem; background: var(--surface-1); color: inherit; font: inherit; }
+.workflow-config__fields { display: grid; width: 100%; min-width: 0; grid-template-columns: repeat(auto-fit, minmax(min(100%, 12rem), 1fr)); gap: .7rem; border: 0; padding: 0; margin: 0; }
+.workflow-config label { display: grid; min-width: 0; gap: .35rem; color: var(--text-1); font-size: .84rem; font-weight: 600; }
+.workflow-config select { width: 100%; min-height: 2.6rem; padding: .4rem .65rem; border: 1px solid var(--border-2); border-radius: var(--r-sm); background: var(--surface-1); color: inherit; font: inherit; }
+.workflow-config select:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.workflow-config__hint { margin: 0; color: var(--text-2); font-size: .84rem; overflow-wrap: anywhere; }
+.workflow-config__hint a { color: var(--accent); text-underline-offset: .15em; }
+.workflow-config__coverage { display: grid; gap: .5rem; border-top: 1px solid var(--border-1); padding-top: .85rem; }
+.workflow-config__coverage-heading, .workflow-config__assignment { display: flex; flex-wrap: wrap; justify-content: space-between; gap: .4rem .75rem; align-items: center; }
+.workflow-config__coverage-heading h4 { margin: 0; font-size: .9rem; }
+.workflow-config__coverage-heading > span, .workflow-config__assignment > span { color: var(--text-2); font-size: .82rem; }
+.workflow-config__assignment { background: var(--surface-3); padding: .65rem .75rem; border-radius: var(--r-sm); overflow-wrap: anywhere; }
+.workflow-config__assignment > div { display: flex; align-items: center; flex-wrap: wrap; gap: .45rem; }
+.workflow-config__directory { list-style: none; margin: 0; padding: 0; max-height: 14rem; overflow-y: auto; border: 1px solid var(--border-1); border-radius: var(--r-sm); }
+.workflow-config__directory li + li { border-top: 1px solid var(--border-1); }
+.workflow-config__directory button { width: 100%; padding: .55rem .65rem; display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) auto; gap: .35rem; align-items: center; border: 0; color: inherit; background: var(--surface-1); font: inherit; font-size: .83rem; text-align: start; cursor: pointer; overflow-wrap: anywhere; }
+.workflow-config__directory button:hover, .workflow-config__directory button[aria-pressed='true'] { background: var(--surface-3); }
+.workflow-config__directory button[aria-pressed='true'] { box-shadow: inset 3px 0 var(--accent); }
+.workflow-config__directory button:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+.workflow-config__directory button:disabled { cursor: default; }
+.workflow-config__directory span { color: var(--text-2); }
+.workflow-config__badge { width: max-content; max-width: 100%; padding: .17rem .45rem; background: var(--surface-1); border: 1px solid var(--border-1); color: var(--text-2); border-radius: 999px; font-size: .76rem; }
+.workflow-config__badge[data-ready='true'] { color: var(--success); border-color: color-mix(in srgb, var(--success) 28%, var(--border-1)); }
+.workflow-config__feedback { padding: .75rem 1rem; margin: 0; background: var(--surface-1); border: 1px solid var(--border-1); border-radius: var(--r-sm); }
+.workflow-config__feedback--error { border-inline-start: 3px solid var(--danger); }
+.workflow-config__feedback--success { border-inline-start: 3px solid var(--success); }
+.workflow-config__grants { border: 1px solid var(--border-1); background: var(--surface-1); border-radius: var(--r-md); padding: .85rem 1rem; }
+.workflow-config__grants summary { cursor: pointer; font-weight: 650; width: fit-content; }
+.workflow-config__grants[open] summary { margin-bottom: .65rem; }
 </style>

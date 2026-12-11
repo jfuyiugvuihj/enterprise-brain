@@ -67,13 +67,13 @@ const filters = computed(() => counts.value.filters || [])
 const filtersNote = computed(() => auditFiltersNote(counts.value.filters))
 
 const eventColumns = [
-  { key: 'stampText', label: '什么时候' },
-  { key: 'username', label: '谁' },
-  { key: 'action', label: '做了什么（后端原名）' },
+  { key: 'stampText', label: '时间' },
+  { key: 'username', label: '账号' },
+  { key: 'action', label: '操作' },
   { key: 'outcomeText', label: '结果' },
-  { key: 'resource', label: '对哪一格' },
-  { key: 'reason', label: '为这枚结果给的理由' },
-  { key: 'requestId', label: '哪一笔请求' },
+  { key: 'resource', label: '资源' },
+  { key: 'reason', label: '原因' },
+  { key: 'requestId', label: '请求编号' },
 ]
 
 async function loadIntoView() {
@@ -108,8 +108,12 @@ function textOrUnrecorded(value) {
 </script>
 
 <template>
-  <div class="panel-shell" data-testid="audit-panel" :data-face="view.face">
-    <header class="panel-head">
+  <div class="panel-shell admin-workspace" data-testid="audit-panel" :data-face="view.face">
+    <header class="panel-head admin-page-intro">
+      <div>
+        <strong class="admin-page-intro__title">查清谁在何时做了什么</strong>
+        <p>按账号、操作或处理结果查询，查看每条记录的资源、结果和原因。</p>
+      </div>
       <UiButton
         label="刷新"
         variant="secondary"
@@ -120,20 +124,23 @@ function textOrUnrecorded(value) {
       />
     </header>
 
-    <section class="panel-card" data-testid="audit-filters-form">
+    <section class="panel-card" data-testid="audit-filters-form" aria-labelledby="audit-filter-title">
       <div class="section-head">
-        <span class="eyebrow">筛选记录</span>
-        <span class="demo-note">资源按完整名称或标识匹配。时间使用浏览器时区。</span>
+        <strong id="audit-filter-title">查询条件</strong>
       </div>
       <div class="audit-filter-grid">
-        <UiField v-model="form.username" label="用户名" placeholder="留空则不限" />
-        <UiField v-model="form.action" label="操作类型（系统标识）" placeholder="留空则不限" />
-        <UiField v-model="form.outcome" label="处理结果（系统标识）" placeholder="留空则不限" />
-        <UiField v-model="form.resource" label="资源" placeholder="留空则不限" />
+        <UiField v-model="form.username" label="账号" placeholder="输入用户名" />
+        <UiField v-model="form.action" label="操作" placeholder="输入记录中的操作标识" />
+        <UiField v-model="form.outcome" label="结果" placeholder="例如 denied 或 success" />
+        <UiField v-model="form.resource" label="资源" placeholder="完整名称或标识" />
         <UiField v-model="form.from" label="开始时间（含）" type="datetime-local" />
         <UiField v-model="form.to" label="结束时间（不含）" type="datetime-local" />
-        <UiField v-model="form.limit" label="最多读几条" type="number" placeholder="留空就用服务端的默认" />
       </div>
+      <p v-if="form.from || form.to" class="demo-note">时间使用浏览器时区。</p>
+      <details class="audit-detail">
+        <summary>设置显示条数</summary>
+        <UiField v-model="form.limit" label="最多显示" type="number" placeholder="使用默认条数" />
+      </details>
       <div class="audit-filter-actions">
         <UiButton label="查询" variant="primary" size="sm" :loading="busy" data-testid="audit-query" @click="loadIntoView" />
         <UiButton label="重置筛选" variant="ghost" size="sm" :disabled="busy" data-testid="audit-clear" @click="clearFilters" />
@@ -158,48 +165,42 @@ function textOrUnrecorded(value) {
       而它们只有在那三枚计数并排时才分得清 —— 摘掉计数只留一句空态，就是把这件事藏起来。
     -->
     <template v-else>
-      <!-- 🔴 判据 C 那一格：这一页是全部还是头一段，六枚读数逐格说，一枚都不合并。 -->
-      <section class="panel-card" data-testid="audit-counts">
-        <div class="section-head">
-          <span class="eyebrow">记录统计</span>
-          <span class="demo-note" data-testid="audit-order">{{ textOrUnrecorded(counts.orderText) }}</span>
-        </div>
-        <dl class="audit-facts">
-          <div><dt>当前页记录数</dt><dd data-testid="audit-event-count">{{ textOrUnrecorded(counts.eventCount) }}</dd></div>
-          <div><dt>窗口内匹配数</dt><dd data-testid="audit-events-total">{{ textOrUnrecorded(counts.eventsTotal) }}</dd></div>
-          <div><dt>近期窗口记录数</dt><dd data-testid="audit-recorded-total">{{ textOrUnrecorded(counts.recordedTotal) }}</dd></div>
-          <div><dt>窗口内是否还有更多记录</dt><dd data-testid="audit-truncated">{{ textOrUnrecorded(counts.truncatedText) }}</dd></div>
-          <div><dt>实际显示上限</dt><dd>{{ textOrUnrecorded(limits.appliedLimit) }}</dd></div>
-          <div><dt>请求的显示上限</dt><dd data-testid="audit-requested-limit">{{ textOrUnrecorded(limits.requestedLimit) }}</dd></div>
-          <div><dt>是否达到上限</dt><dd data-testid="audit-clamped">{{ textOrUnrecorded(limits.clampedText) }}</dd></div>
-          <div><dt>默认与最多</dt><dd>{{ textOrUnrecorded(limits.defaultLimit) }} / {{ textOrUnrecorded(limits.maxLimit) }}</dd></div>
-        </dl>
-        <p class="demo-note" data-testid="audit-window">{{ counts.windowText }}</p>
-        <p class="demo-note">
-          事件读自{{ textOrUnrecorded(counts.source) }}；查看账号：{{ textOrUnrecorded(counts.requestedBy) }}。
-        </p>
-        <!-- 服务端 echo 回来的那一格才是「这次真用上的条件」，界面上的表单不算。 -->
-        <p class="demo-note" data-testid="audit-filters-note">{{ filtersNote }}</p>
-        <ul class="audit-filter-pairs">
-          <li v-for="pair in filters" :key="pair.key" data-testid="audit-filter-pair">
-            {{ pair.key }} = {{ textOrUnrecorded(pair.value) }}
-          </li>
-        </ul>
-      </section>
-
-      <section class="panel-card" data-testid="audit-events-card" :data-face="view.face">
+      <section class="panel-card audit-results" data-testid="audit-events-card" :data-face="view.face">
+        <div class="section-head"><strong>查询结果</strong></div>
+        <section class="audit-counts" data-testid="audit-counts">
+          <p class="demo-note" data-testid="audit-filters-note">{{ filtersNote }}</p>
+          <dl class="audit-facts admin-metric-list">
+            <div><dt>当前页记录数</dt><dd data-testid="audit-event-count">{{ textOrUnrecorded(counts.eventCount) }}</dd></div>
+            <div><dt>窗口内匹配数</dt><dd data-testid="audit-events-total">{{ textOrUnrecorded(counts.eventsTotal) }}</dd></div>
+            <div><dt>近期窗口记录数</dt><dd data-testid="audit-recorded-total">{{ textOrUnrecorded(counts.recordedTotal) }}</dd></div>
+          </dl>
+          <p class="demo-note" data-testid="audit-window">{{ counts.windowText }}</p>
+          <p class="demo-note" data-testid="audit-truncated">{{ textOrUnrecorded(counts.truncatedText) }}</p>
+          <details class="audit-detail">
+            <summary>查看统计范围和实际筛选条件</summary>
+            <p class="demo-note" data-testid="audit-order">{{ textOrUnrecorded(counts.orderText) }}</p>
+            <dl class="audit-facts">
+              <div><dt>实际显示上限</dt><dd>{{ textOrUnrecorded(limits.appliedLimit) }}</dd></div>
+              <div><dt>请求的显示上限</dt><dd data-testid="audit-requested-limit">{{ textOrUnrecorded(limits.requestedLimit) }}</dd></div>
+              <div><dt>是否达到上限</dt><dd data-testid="audit-clamped">{{ textOrUnrecorded(limits.clampedText) }}</dd></div>
+              <div><dt>默认与最多</dt><dd>{{ textOrUnrecorded(limits.defaultLimit) }} / {{ textOrUnrecorded(limits.maxLimit) }}</dd></div>
+            </dl>
+            <p class="demo-note">
+              事件读自{{ textOrUnrecorded(counts.source) }}；查看账号：{{ textOrUnrecorded(counts.requestedBy) }}。
+            </p>
+            <ul v-if="filters.length" class="audit-filter-pairs">
+              <li v-for="pair in filters" :key="pair.key" data-testid="audit-filter-pair">
+                {{ pair.key }} = {{ textOrUnrecorded(pair.value) }}
+              </li>
+            </ul>
+          </details>
+        </section>
         <UiEmptyState
           v-if="isEmpty"
           :title="view.title"
           :description="view.description"
           data-testid="audit-empty"
         />
-        <div v-else class="section-head">
-          <span class="eyebrow">最近这些事件</span>
-          <span class="demo-note">
-            结果与原因保留系统记录的原始信息，便于核查。
-          </span>
-        </div>
         <UiTable
           v-if="ready"
           :columns="eventColumns"
@@ -230,10 +231,32 @@ function textOrUnrecorded(value) {
   margin-top: 12px;
 }
 
+.audit-detail > summary {
+  margin-block: var(--s-3);
+  cursor: pointer;
+}
+
+.audit-results {
+  min-width: 0;
+}
+
+.audit-counts {
+  margin-bottom: var(--s-3);
+}
+
 .audit-facts {
   display: grid;
-  gap: 6px;
-  margin: 0;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 8rem), 1fr));
+  gap: var(--s-2);
+  margin: var(--s-3) 0;
+}
+
+.audit-facts > div {
+  padding: var(--s-3);
+}
+
+.audit-facts dd {
+  margin: var(--s-1) 0 0;
 }
 
 .audit-filter-pairs {

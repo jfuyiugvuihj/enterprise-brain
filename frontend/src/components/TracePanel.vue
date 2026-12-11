@@ -256,34 +256,32 @@ onUnmounted(() => {
 </script>
 
 <template>
-  <div class="panel-shell" data-testid="trace-panel" :data-face="roster.face">
-    <header class="panel-head">
+  <div class="panel-shell admin-workspace" data-testid="trace-panel" :data-face="roster.face">
+    <header class="panel-head admin-page-intro">
       <div>
-        <p>选择一条记录查看步骤和耗时。</p>
+        <strong class="admin-page-intro__title">定位慢请求和失败步骤</strong>
+        <p>选择一条记录查看步骤和耗时。知道编号时，也可以直接打开对应记录。</p>
       </div>
       <div>
         <UiButton
           size="sm"
           variant="ghost"
           :loading="rosterLoading"
-          label="重新加载清单"
+          label="刷新运行列表"
           data-testid="reload-runs"
           @click="loadRoster"
         />
       </div>
     </header>
 
-    <form class="panel-card trace-lookup" @submit.prevent="adoptRun(traceInput)">
-      <UiField v-model="traceInput" label="运行编号" maxlength="200" required />
-      <UiButton type="submit" label="查看运行" variant="secondary" />
-    </form>
-
-    <!-- 甲 · 清单格：有哪几枚运行由服务端那一格说；这里只画它给的行。 -->
-    <section class="panel-card" data-testid="runs-cell" :data-face="roster.face">
+    <section class="panel-card trace-finder" data-testid="runs-cell" :data-face="roster.face">
       <div class="section-head">
-        <span class="eyebrow">运行列表</span>
-        <span class="demo-note">仅列出系统已记录的运行，部分历史运行可能未保存。</span>
+        <strong>查找一次运行</strong>
       </div>
+      <form class="trace-lookup" @submit.prevent="adoptRun(traceInput)">
+        <UiField v-model="traceInput" label="运行编号" maxlength="200" required />
+        <UiButton type="submit" label="打开记录" variant="primary" />
+      </form>
 
       <UiLoadingState v-if="rosterKind === 'loading'" :label="RUNS_LOADING_TEXT" data-testid="runs-loading" />
       <UiErrorState
@@ -304,68 +302,114 @@ onUnmounted(() => {
       <template v-else-if="rosterKind === 'ready'">
         <UiSelect
           :model-value="picked"
-          label="选择运行记录"
+          label="从已保存的记录中选择"
           :options="runOptions"
           placeholder="请选择一次运行"
           data-testid="pick-run"
           @update:model-value="adoptRun"
         />
-        <UiTable
-          :columns="runColumns"
-          :rows="runRows"
-          row-key="traceId"
-          aria-label="服务端记下的运行"
-          data-testid="runs-table"
+        <details class="trace-archive">
+          <summary>浏览运行列表</summary>
+          <UiTable
+            :columns="runColumns"
+            :rows="runRows"
+            row-key="traceId"
+            aria-label="服务端记下的运行"
+            data-testid="runs-table"
+          />
+        </details>
+      </template>
+    </section>
+
+    <div class="trace-details">
+      <!-- 乙 · 事件格：三张脸分开画 —— 还没点选 / 这一条真没有 / 问不出。 -->
+      <section class="panel-card" data-testid="events-cell" :data-face="eventCell.face">
+        <div class="section-head">
+          <strong>步骤和状态</strong>
+          <span v-if="picked" class="demo-note trace-id">编号 {{ subject }}</span>
+        </div>
+
+        <UiLoadingState v-if="eventKind === 'loading'" :label="TRACE_LOADING_TEXT" data-testid="events-loading" />
+        <UiEmptyState
+          v-else-if="eventKind === 'idle'"
+          :title="eventCell.title"
+          :description="eventCell.description"
+          data-testid="events-idle"
         />
-      </template>
-    </section>
+        <UiEmptyState
+          v-else-if="eventKind === 'empty'"
+          :title="eventCell.title"
+          :description="eventCell.description"
+          data-testid="events-absent"
+        />
+        <UiErrorState
+          v-else-if="eventKind === 'failure'"
+          :title="eventCell.title"
+          :description="eventCell.description"
+          :code-label="eventCell.codeLabel"
+          :retryable="eventCell.retryable"
+          data-testid="events-failure"
+          @retry="loadDetail(picked)"
+        />
+        <template v-else>
+          <p class="demo-note" data-testid="events-count">{{ eventNote }}</p>
+          <UiTable
+            :columns="eventColumns"
+            :rows="eventRows"
+            row-key="sequence"
+            aria-label="一次运行的事件"
+            data-testid="events-table"
+          >
+            <template #cell-eventLabel="{ value, row }">
+              <span :data-event-type="row.eventRaw" :data-event-status="row.statusRaw">
+                {{ value }}<template v-if="row.failureDetail"> · {{ row.failureDetail }}</template>
+              </span>
+            </template>
+          </UiTable>
+        </template>
+      </section>
 
-    <!-- 乙 · 事件格：三张脸分开画 —— 还没点选 / 这一条真没有 / 问不出。 -->
-    <section class="panel-card" data-testid="events-cell" :data-face="eventCell.face">
-      <div class="section-head">
-        <span class="eyebrow">这一次运行留下的事件</span>
-        <span class="demo-note">编号 {{ subject }}</span>
-      </div>
+      <!-- 丙 · 分段格：与乙同一枚编号，但各问各的、各归各的脸。 -->
+      <section class="panel-card" data-testid="ledger-cell" :data-face="ledgerCell.face">
+        <div class="section-head">
+          <strong>各阶段用了多久</strong>
+          <span class="demo-note">耗时根据已保存的事件计算，查看时不会重新执行任务。</span>
+        </div>
 
-      <UiLoadingState v-if="eventKind === 'loading'" :label="TRACE_LOADING_TEXT" data-testid="events-loading" />
-      <UiEmptyState
-        v-else-if="eventKind === 'idle'"
-        :title="eventCell.title"
-        :description="eventCell.description"
-        data-testid="events-idle"
-      />
-      <UiEmptyState
-        v-else-if="eventKind === 'empty'"
-        :title="eventCell.title"
-        :description="eventCell.description"
-        data-testid="events-absent"
-      />
-      <UiErrorState
-        v-else-if="eventKind === 'failure'"
-        :title="eventCell.title"
-        :description="eventCell.description"
-        :code-label="eventCell.codeLabel"
-        :retryable="eventCell.retryable"
-        data-testid="events-failure"
-        @retry="loadDetail(picked)"
-      />
-      <template v-else>
-        <p class="demo-note" data-testid="events-count">{{ eventNote }}</p>
-        <UiTable
-          :columns="eventColumns"
-          :rows="eventRows"
-          row-key="sequence"
-          aria-label="一次运行的事件"
-          data-testid="events-table"
-        >
-          <template #cell-eventLabel="{ value, row }">
-            <span :data-event-type="row.eventRaw" :data-event-status="row.statusRaw">
-              {{ value }}<template v-if="row.failureDetail"> · {{ row.failureDetail }}</template>
-            </span>
-          </template>
-        </UiTable>
-      </template>
-    </section>
+        <UiLoadingState v-if="ledgerKind === 'loading'" :label="LEDGER_LOADING_TEXT" data-testid="ledger-loading" />
+        <UiEmptyState
+          v-else-if="ledgerKind === 'idle'"
+          :title="ledgerCell.title"
+          :description="ledgerCell.description"
+          data-testid="ledger-idle"
+        />
+        <UiEmptyState
+          v-else-if="ledgerKind === 'empty'"
+          :title="ledgerCell.title"
+          :description="ledgerCell.description"
+          data-testid="ledger-empty"
+        />
+        <UiErrorState
+          v-else-if="ledgerKind === 'failure'"
+          :title="ledgerCell.title"
+          :description="ledgerCell.description"
+          :code-label="ledgerCell.codeLabel"
+          :retryable="ledgerCell.retryable"
+          data-testid="ledger-failure"
+          @retry="loadDetail(picked)"
+        />
+        <template v-else>
+          <p v-if="ledgerNote" class="demo-note" data-testid="ledger-note">{{ ledgerNote }}</p>
+          <UiTable
+            :columns="stageColumns"
+            :rows="stageRows"
+            row-key="stageKey"
+            aria-label="一次运行的分段账"
+            data-testid="ledger-table"
+          />
+        </template>
+      </section>
+    </div>
 
     <section v-if="canInspect && picked" class="panel-card" data-testid="run-replay">
       <h3>已记录的运行详情</h3>
@@ -387,55 +431,48 @@ onUnmounted(() => {
 
     <CalculationRuns :trace-id="picked" />
     <RetrievalComparison v-if="canInspect" />
-
-    <!-- 丙 · 分段格：与乙同一枚编号，但各问各的、各归各的脸。 -->
-    <section class="panel-card" data-testid="ledger-cell" :data-face="ledgerCell.face">
-      <div class="section-head">
-        <span class="eyebrow">这一次运行的分段耗时</span>
-        <span class="demo-note">耗时根据已保存的事件计算，查看时不会重新执行任务。</span>
-      </div>
-
-      <UiLoadingState v-if="ledgerKind === 'loading'" :label="LEDGER_LOADING_TEXT" data-testid="ledger-loading" />
-      <UiEmptyState
-        v-else-if="ledgerKind === 'idle'"
-        :title="ledgerCell.title"
-        :description="ledgerCell.description"
-        data-testid="ledger-idle"
-      />
-      <UiEmptyState
-        v-else-if="ledgerKind === 'empty'"
-        :title="ledgerCell.title"
-        :description="ledgerCell.description"
-        data-testid="ledger-empty"
-      />
-      <UiErrorState
-        v-else-if="ledgerKind === 'failure'"
-        :title="ledgerCell.title"
-        :description="ledgerCell.description"
-        :code-label="ledgerCell.codeLabel"
-        :retryable="ledgerCell.retryable"
-        data-testid="ledger-failure"
-        @retry="loadDetail(picked)"
-      />
-      <template v-else>
-        <p v-if="ledgerNote" class="demo-note" data-testid="ledger-note">{{ ledgerNote }}</p>
-        <UiTable
-          :columns="stageColumns"
-          :rows="stageRows"
-          row-key="stageKey"
-          aria-label="一次运行的分段账"
-          data-testid="ledger-table"
-        />
-      </template>
-    </section>
   </div>
 </template>
 
 <style scoped>
+.trace-finder,
+.trace-details {
+  display: grid;
+  gap: var(--s-3);
+  min-width: 0;
+}
+
+.trace-finder .section-head {
+  margin: 0;
+}
+
 .trace-lookup {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 8px;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: var(--s-3);
   align-items: end;
+}
+
+.trace-details > .panel-card,
+.trace-id {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.trace-archive > summary {
+  cursor: pointer;
+  font-weight: 600;
+  padding-block: var(--s-2);
+}
+
+@media (min-width: 1360px) {
+  .trace-details {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    align-items: start;
+  }
+}
+
+@media (max-width: 520px) {
+  .trace-lookup { grid-template-columns: minmax(0, 1fr); }
 }
 </style>

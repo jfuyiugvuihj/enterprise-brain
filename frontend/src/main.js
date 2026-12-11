@@ -4,6 +4,7 @@ import { createAppRouter } from './router'
 import App from './App.vue'
 import './assets/theme.css'
 import './assets/light-theme.css'
+import './assets/admin-workspace.css'
 
 const router = createAppRouter()
 const app = createApp(App)

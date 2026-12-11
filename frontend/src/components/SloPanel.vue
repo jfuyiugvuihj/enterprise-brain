@@ -60,13 +60,13 @@ const pool = computed(() => view.value.pool || null)
 /** 数字那一表：列就是回包里的格，formatter 一律不吃算术（值在 lib 层已经折成文本）。 */
 const numberColumns = [
   { key: 'label', label: '指标' },
-  { key: 'statusText', label: '当前状态' },
+  { key: 'targetText', label: '目标值' },
+  { key: 'p95Text', label: '95% 请求耗时（P95）' },
+  { key: 'p50Text', label: '中位耗时（P50）' },
+  { key: 'statusText', label: '测量状态' },
   { key: 'samples', label: '已有样本' },
   { key: 'requiredSamples', label: '所需样本' },
   { key: 'shortfall', label: '缺少样本' },
-  { key: 'p50Text', label: '中位耗时（P50）' },
-  { key: 'p95Text', label: '95% 请求耗时（P95）' },
-  { key: 'targetText', label: '目标值' },
 ]
 
 const stageColumns = [
@@ -115,12 +115,11 @@ function unitKindText(unit) {
 </script>
 
 <template>
-  <div class="panel-shell" data-testid="slo-panel" :data-face="view.face">
-    <header class="panel-head">
+  <div class="panel-shell admin-workspace" data-testid="slo-panel" :data-face="view.face">
+    <header class="panel-head admin-page-intro">
       <div>
-        <p class="demo-note">
-          用实际部署机器的测量结果评估服务表现。报告目标为 60–120 秒，完成后可在成果中心查看。
-        </p>
+        <strong class="admin-page-intro__title">对照目标和实测耗时</strong>
+        <p>按问答、分析和报告查看性能。样本达到要求后，系统才显示实测百分位。</p>
       </div>
       <UiButton
         label="重新读取"
@@ -146,42 +145,21 @@ function unitKindText(unit) {
     />
 
     <template v-else>
-      <!-- 顶栏那一行：样本闸、目标状态、百分位出处，三格都只可能来自回包。 -->
-      <section class="panel-card" data-testid="slo-head">
-        <div class="section-head">
-          <span class="eyebrow">统计说明</span>
-          <span class="demo-note" data-testid="slo-floor">
-            至少需要 {{ textOrUnrecorded(head.sampleFloor) }} 样本才能显示百分位；样本门槛由系统统一设置。
-          </span>
-        </div>
-        <dl class="slo-facts">
-          <div><dt>数据格式</dt><dd data-testid="slo-schema">{{ textOrUnrecorded(head.schema) }}</dd></div>
-          <div><dt>目标状态</dt><dd data-testid="slo-target-status">{{ textOrUnrecorded(head.targetText) }}</dd></div>
-          <div><dt>统计方式</dt><dd data-testid="slo-percentile-source">{{ textOrUnrecorded(head.percentileSource) }}</dd></div>
-          <div><dt>当前账号</dt><dd data-testid="slo-requested-by">{{ textOrUnrecorded(head.requestedBy) }}</dd></div>
-        </dl>
-        <p class="demo-note" data-testid="slo-population-note">{{ textOrUnrecorded(head.populationNote) }}</p>
-      </section>
-
       <!-- 三档：每一档一张卡，卡里两块（目标格 + 分段），欠账逐条挂在卡尾。 -->
       <section
         v-for="tier in tiers"
         :key="tier.id"
-        class="panel-card"
+        class="panel-card slo-tier-card"
         data-testid="slo-tier"
         :data-lane="tier.lane"
       >
         <div class="section-head">
-          <span class="eyebrow">{{ textOrUnrecorded(tier.label) }}（{{ textOrUnrecorded(tier.lane) }}）</span>
+          <strong>{{ textOrUnrecorded(tier.label) }}</strong>
           <span class="demo-note" data-testid="slo-observed">
             已记录请求：{{ textOrUnrecorded(tier.observedRequests) }}
           </span>
         </div>
         <p v-if="tier.note" class="demo-note">{{ tier.note }}</p>
-        <p class="demo-note">
-          使用页面：{{ textOrUnrecorded(tier.screenPath) }}；接口：{{ memberText(tier.endpoints) }}；配置来源：{{ textOrUnrecorded(tier.screenSource) }}。
-        </p>
-
         <UiTable
           :columns="numberColumns"
           :rows="tier.numbers"
@@ -189,34 +167,40 @@ function unitKindText(unit) {
           aria-label="该类请求的目标与实测"
           data-testid="slo-numbers"
         />
-        <UiTable
-          :columns="stageColumns"
-          :rows="tier.stages"
-          row-key="key"
-          aria-label="该类请求的阶段耗时"
-          data-testid="slo-stage-numbers"
-        />
+        <details class="slo-detail">
+          <summary>分段耗时与测量说明</summary>
+          <UiTable
+            :columns="stageColumns"
+            :rows="tier.stages"
+            row-key="key"
+            aria-label="该类请求的阶段耗时"
+            data-testid="slo-stage-numbers"
+          />
 
-        <!-- 欠样本 / 不可测的因由：逐格原话，服务端给到哪儿就说到哪儿。 -->
-        <ul class="slo-reasons" data-testid="slo-reasons">
-          <li v-for="slot in tier.numbers" :key="slot.key" data-testid="slo-reason">
-            <span>{{ textOrUnrecorded(slot.label) }}：{{ textOrUnrecorded(slot.statusText) }}</span>
-            <span class="demo-note">{{ textOrUnrecorded(slot.reason) }}</span>
-            <span class="demo-note">数据来源：{{ textOrUnrecorded(slot.sourceText) }}</span>
-          </li>
-        </ul>
-
-        <!-- 🔴 blockers 逐条挂出来，码名留后端原名（技术信息区），一枚都不合并。 -->
-        <div class="slo-blockers" data-testid="slo-blockers">
-          <p class="eyebrow">待完善项</p>
-          <p v-if="!tier.blockerList.length" class="demo-note">暂无待完善项。</p>
-          <ul v-else>
-            <li v-for="blocker in tier.blockerList" :key="blocker.id" data-testid="slo-blocker">
-              <span class="demo-note">技术信息 · 码名 <code>{{ blocker.codeName }}</code></span>
-              <p>{{ textOrUnrecorded(blocker.detail) }}</p>
+          <!-- 欠样本 / 不可测的因由：逐格原话，服务端给到哪儿就说到哪儿。 -->
+          <ul class="slo-reasons" data-testid="slo-reasons">
+            <li v-for="slot in tier.numbers" :key="slot.key" data-testid="slo-reason">
+              <span>{{ textOrUnrecorded(slot.label) }}：{{ textOrUnrecorded(slot.statusText) }}</span>
+              <span class="demo-note">{{ textOrUnrecorded(slot.reason) }}</span>
+              <span class="demo-note">数据来源：{{ textOrUnrecorded(slot.sourceText) }}</span>
             </li>
           </ul>
-        </div>
+
+          <!-- 🔴 blockers 逐条挂出来，码名留后端原名（技术信息区），一枚都不合并。 -->
+          <div class="slo-blockers" data-testid="slo-blockers">
+            <p class="eyebrow">待完善项</p>
+            <p v-if="!tier.blockerList.length" class="demo-note">暂无待完善项。</p>
+            <ul v-else>
+              <li v-for="blocker in tier.blockerList" :key="blocker.id" data-testid="slo-blocker">
+                <span class="demo-note">技术信息 · 码名 <code>{{ blocker.codeName }}</code></span>
+                <p>{{ textOrUnrecorded(blocker.detail) }}</p>
+              </li>
+            </ul>
+          </div>
+          <p class="demo-note">
+            使用页面：{{ textOrUnrecorded(tier.screenPath) }}；接口：{{ memberText(tier.endpoints) }}；配置来源：{{ textOrUnrecorded(tier.screenSource) }}。
+          </p>
+        </details>
       </section>
 
       <!-- 未归因那一池：它不是任何一档，屏上也不许把它当一档。 -->
@@ -261,11 +245,39 @@ function unitKindText(unit) {
           </li>
         </ul>
       </section>
+      <details class="panel-card slo-detail" data-testid="slo-head">
+        <summary>统计范围与样本要求</summary>
+        <div class="section-head">
+          <span class="demo-note" data-testid="slo-floor">
+            至少需要 {{ textOrUnrecorded(head.sampleFloor) }} 样本才能显示百分位；样本门槛由系统统一设置。
+          </span>
+        </div>
+        <dl class="slo-facts">
+          <div><dt>数据格式</dt><dd data-testid="slo-schema">{{ textOrUnrecorded(head.schema) }}</dd></div>
+          <div><dt>目标状态</dt><dd data-testid="slo-target-status">{{ textOrUnrecorded(head.targetText) }}</dd></div>
+          <div><dt>统计方式</dt><dd data-testid="slo-percentile-source">{{ textOrUnrecorded(head.percentileSource) }}</dd></div>
+          <div><dt>当前账号</dt><dd data-testid="slo-requested-by">{{ textOrUnrecorded(head.requestedBy) }}</dd></div>
+        </dl>
+        <p class="demo-note" data-testid="slo-population-note">{{ textOrUnrecorded(head.populationNote) }}</p>
+      </details>
     </template>
   </div>
 </template>
 
 <style scoped>
+.slo-tier-card .section-head {
+  flex-wrap: wrap;
+}
+
+.slo-detail > summary {
+  cursor: pointer;
+  padding-block: var(--s-2);
+}
+
+.slo-tier-card .slo-detail {
+  margin-top: var(--s-3);
+}
+
 .slo-facts {
   display: grid;
   gap: 6px;

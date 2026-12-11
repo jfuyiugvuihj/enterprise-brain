@@ -342,10 +342,26 @@ body { background: var(--surface-0); }
 .analysis-draft-card h3 { margin: 0 0 8px; font-size: 18px; }
 .analysis-draft-card p { margin: 0; color: var(--text-2); font-size: 13px; line-height: 1.8; }
 .app-root .assistant-task .input-wrapper textarea { max-height: 200px; }
-.workspace-navigation, .navigation-module, #system-navigation { display: grid; gap: 6px; min-width: 0; }
+.workspace-navigation, .navigation-module { display: grid; gap: 6px; min-width: 0; }
 .navigation-module__title { margin: 14px 16px 2px; font-size: 12px; font-weight: 600; color: var(--text-3); }
-.navigation-module--system { border-top: 1px solid var(--border-1); margin-top: 18px; padding-top: 12px; }
-.navigation-settings-toggle { justify-content: space-between; color: var(--text-2); width: 100%; font-size: 12px; }
+.navigation-module--system { border-top: 1px solid var(--border-1); margin-top: 12px; padding-top: 8px; }
+.navigation-module--system .navigation-module__title { color: var(--text-2); margin-top: 4px; }
+@media (min-width: 761px) {
+  .app-root .reference-workbench .sidebar:has(.workspace-navigation--administration) {
+    position: sticky;
+    top: 0;
+    height: 100dvh;
+    align-self: start;
+    overflow-y: auto;
+    scrollbar-width: thin;
+  }
+  .app-root .sidebar:has(.workspace-navigation--administration) .sidebar-brand { padding-bottom: 18px; }
+  .app-root .sidebar:has(.workspace-navigation--administration) .sidebar-note { padding-top: 10px; }
+  .workspace-navigation--administration, .workspace-navigation--administration .navigation-module { gap: 3px; }
+  .app-root .reference-workbench .workspace-navigation--administration .nav-item { min-height: 40px; padding-inline: 14px; }
+  .app-root .reference-workbench .workspace-navigation--administration .nav-label { font-size: 14px; }
+  .app-root .workspace-navigation--administration .nav-icon { width: 18px; height: 18px; }
+}
 .workspace-module-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 14px; margin-bottom: 20px; }
 .workspace-module-card { display: flex; flex-direction: column; align-items: flex-start; gap: 12px; padding: 20px; border: 1px solid var(--border-1); border-radius: 10px; background: var(--surface-1); }
 .workspace-module-card h3 { margin: 0; font-size: 18px; }
@@ -370,10 +386,24 @@ body { background: var(--surface-0); }
 @media (max-width: 760px) {
   .workspace-module-grid { grid-template-columns: minmax(0, 1fr); }
   .workspace-navigation { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); width: 100%; min-width: 0; gap: 5px; }
-  .navigation-module, #system-navigation { display: contents; }
+  .navigation-module { display: contents; }
   .navigation-module__title { display: none; }
   .navigation-module--system { border: 0; margin: 0; padding: 0; }
-  .navigation-settings-toggle { grid-column: 1 / -1; width: 100%; min-width: 0; min-height: 44px; white-space: nowrap; }
+  .navigation-module--management {
+    display: grid;
+    grid-column: 1 / -1;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 4px 8px;
+    margin-top: 6px;
+    padding-top: 8px;
+    border-top: 1px solid var(--border-1);
+  }
+  .navigation-module--management .navigation-module__title { display: block; grid-column: 1 / -1; margin: 0 4px 4px; }
+  .app-root .reference-workbench .navigation-module--management .nav-item {
+    justify-content: flex-start;
+    min-height: 44px;
+    padding-inline: 8px;
+  }
   .assistant-task__head { flex-direction: column; gap: 8px; margin-bottom: 10px; }
   .assistant-task__head h2 { font-size: 21px; }
   .assistant-task__tools { justify-content: flex-start; }
