@@ -26,7 +26,7 @@ for (const [role, width] of [['admin', 1440], ['admin', 390], ['auditor', 1440],
         json: {
           events: [deniedOnly
             ? { event_id: 'sample-2', timestamp: '2026-12-11T01:00:00Z', username: 'sample-denied-actor', action: 'resource:download', outcome: 'denied', reason: 'clearance_insufficient', resource: '费用报表.pdf' }
-            : { event_id: 'sample-1', timestamp: '2026-12-11T01:00:00Z', username: 'sample-audit-actor', action: 'resource:view', outcome: 'allowed' }],
+            : { event_id: 'sample-1', timestamp: '2026-12-11T01:00:00Z', username: 'sample-audit-actor', action: 'resource:view', outcome: 'allowed', resource: '/api/v1/admin/departments' }],
           order: 'newest_first', filters: deniedOnly ? { outcome: 'denied' } : {}, event_count: 1, events_total: 1, recorded_total: 2, truncated: false,
           limits: { default_limit: 100, max_limit: 200, applied_limit: 100 },
         },
@@ -68,6 +68,7 @@ for (const [role, width] of [['admin', 1440], ['admin', 390], ['auditor', 1440],
       await entry.click()
       await expect(page).toHaveURL(/\/audit\/events$/)
       await expect(panel.getByTestId('audit-events-table')).toContainText('sample-audit-actor')
+      await expect(panel.getByTestId('audit-events-table')).not.toContainText('/api/v1/admin/departments')
       if (role === 'admin') {
         await panel.getByRole('combobox', { name: '处理结果' }).click()
         await panel.getByRole('option', { name: '访问被拒绝' }).click()
@@ -75,6 +76,7 @@ for (const [role, width] of [['admin', 1440], ['admin', 390], ['auditor', 1440],
         const record = panel.getByTestId('audit-events-table')
         await expect(record).toContainText('sample-denied-actor')
         await expect(record).toContainText('下载资料')
+        await expect(record).toContainText('费用报表.pdf')
         await expect(record.locator('time')).toHaveText('2026-12-11 09:00')
         await expect(record.getByText('clearance_insufficient', { exact: true })).not.toBeVisible()
         await record.getByText('查看详情', { exact: true }).click()

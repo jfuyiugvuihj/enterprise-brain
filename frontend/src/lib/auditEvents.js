@@ -129,6 +129,11 @@ export function auditResultName(code) {
   return Object.hasOwn(AUDIT_RESULT_NAMES, code) ? AUDIT_RESULT_NAMES[code] : AUDIT_OUTCOME_UNKNOWN
 }
 
+export function auditResourceLabel(resource) {
+  const name = textOf(resource)
+  return /^\/api(?:\/|$)/i.test(name) ? '' : name
+}
+
 export function auditOutcomeLabel(outcome) {
   const key = textOf(outcome)
   return AUDIT_OUTCOME_LABELS[key] || AUDIT_OUTCOME_UNKNOWN

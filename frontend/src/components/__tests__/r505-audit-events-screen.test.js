@@ -193,10 +193,14 @@ describe('R505 判据 C · 六枚计数逐格说，一枚都不许合并', () =>
   })
 
   it('回执 echo 了条件就逐枚列出来，那一句话也跟着换口径', async () => {
-    const { html } = await renderWith(report({ filters: { username: 'lishan', outcome: 'denied' } }))
-    expect(count(html, 'audit-filter-pair')).toBe(2)
+    const { html } = await renderWith(report({
+      filters: { username: 'lishan', outcome: 'denied', resource: '/api/v1/admin/departments' },
+    }))
+    expect(count(html, 'audit-filter-pair')).toBe(3)
     expect(html).toContain('操作账号 · lishan')
     expect(html).toContain('处理结果 · 访问被拒绝')
+    expect(html).toContain('操作对象 · 系统操作')
+    expect(html).not.toContain('/api/v1/admin/departments')
     expect(html).toContain('本次使用的筛选条件')
   })
 })

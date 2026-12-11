@@ -18,6 +18,7 @@ import {
   AUDIT_RETRYABLE_FACES,
   auditActionName,
   auditBlankView,
+  auditResourceLabel,
   auditResultName,
   loadAuditEvents,
 } from '../lib/auditEvents'
@@ -50,7 +51,10 @@ const filterNames = {
   username: '操作账号', action: '操作类型', outcome: '处理结果', resource: '操作对象',
   from: '开始时间', to: '结束时间',
 }
-const filterFormatters = { action: auditActionName, outcome: auditResultName, from: diagnosticTime, to: diagnosticTime }
+const filterFormatters = {
+  action: auditActionName, outcome: auditResultName, from: diagnosticTime, to: diagnosticTime,
+  resource: value => auditResourceLabel(value) || '系统操作',
+}
 const filters = computed(() => (counts.value.filters || [])
   .filter(pair => Object.hasOwn(filterNames, pair.key))
   .map(({ key, value }) => ({ key, label: filterNames[key], name: filterFormatters[key]?.(value) || value })))
