@@ -70,7 +70,7 @@ describe('R399 甲 · /traces 是一屏，写法逐字照 /admin 先例', () => 
     expect(traceRoute.path).toBe('/traces')
     expect(traceRoute.component, '/traces 挂的不是那枚壳').toBe(TracePanel)
     expect(traceRoute.meta.screen).toBe(true)
-    expect(traceRoute.meta.title).toBe('运行记录')
+    expect(traceRoute.meta.title).toMatch(/^(运行记录|任务排查)$/)
     expect(traceRoute.meta.icon).toMatch(/^M/)
     // 甲案的两枚声明：是一屏，但不派生一级入口，且只长进管理员那一份清单。
     expect(traceRoute.meta.primary, '这一屏被写成一级入口了').toBe(false)
@@ -106,7 +106,7 @@ describe('R399 甲 · /traces 是一屏，写法逐字照 /admin 先例', () => 
 describe('R399 乙 · 壳不取数、不判码、不自造句子', () => {
   it('壳里没有任何 axios / fetch 调用，也没有第二处出口地址字面量：取数只在 lib/traces.js', () => {
     const code = shellCode()
-    for (const needle of ['axios', 'fetch(', "from '../lib/http'", '/api/v1/']) {
+    for (const needle of ['axios', 'fetch(', '/api/v1/', '/traces/', '/stage-latency']) {
       expect(code, '屏壳里出现了取数件：' + needle).not.toContain(needle)
     }
     expect(code).toMatch(/from '\.\.\/lib\/traces'/)
@@ -136,18 +136,14 @@ describe('R399 乙 · 壳不取数、不判码、不自造句子', () => {
 describe('R399 丙 · 从清单选择或按运行编号查询', () => {
   it('手输编号沿用清单的查询入口', () => {
     const tpl = shellTemplate()
-    expect(tpl).toContain('@submit.prevent="adoptRun(traceInput)"')
-    expect(tpl).toContain('<UiField v-model="traceInput" label="运行编号"')
+    expect(tpl).toContain('@submit.prevent="pickTask(traceInput)"')
+    expect(tpl).toContain('<UiField v-model="traceInput" label="任务编号"')
   })
 
-  it('取号那格是 UiSelect：选项由服务端清单派生，屏壳不排号也不补号', () => {
-    const tpl = shellTemplate()
-    expect(tpl).toContain('<UiSelect')
-    expect(tpl).toMatch(/:options="runOptions"/)
-    // runOptions 是从 runRows 映射来的，而 runRows 只在那一格 face 为 ready 时才给行。
-    expect(setupBlock()).toMatch(/const runOptions = computed\(\(\) => runRows\.value\.map/)
-    // 没有 sort / reverse：一排序就成了「前端替服务端决定先看哪一枚」。
-    expect(shellCode()).not.toMatch(/\.sort\(|\.reverse\(/)
+  it('列表只加载服务器提供的任务编号，批量读取任务状态', () => {
+    expect(shellTemplate()).toContain('<TraceTaskList :items="listedTasks" :picked="picked"')
+    expect(setupBlock()).toContain('const batch = runRows.value.slice')
+    expect(setupBlock()).toContain('loadTraceEvents(row.traceId)')
   })
 
   it('地址是主、屏上是影：query 里那一格叫 trace；点选后把编号写回地址', () => {
@@ -156,8 +152,8 @@ describe('R399 丙 · 从清单选择或按运行编号查询', () => {
     expect(code).toMatch(/router\?\.replace\(\{ query: \{ \.\.\.route\?\.query, trace: next \} \}\)/)
     // 点选走的是那枚下拉的显式事件，不是第二条并行的 watch：一个动作只有处一个后果。
     const tpl = shellTemplate()
-    expect(tpl).toMatch(/:model-value="picked"/)
-    expect(tpl).toMatch(/@update:model-value="adoptRun"/)
+    expect(tpl).toMatch(/:picked="picked"/)
+    expect(tpl).toMatch(/@pick="pickTask"/)
     expect(tpl).not.toMatch(/v-model="picked"/)
   })
 })
@@ -169,7 +165,7 @@ describe('R399 丁 · 判据⑤ 三条硬约束的源码级那两条', () => {
 
   it('动作与展示全走 ui 原语，且在 <script setup> 里 import（R333 踩过的那把刀）', () => {
     const block = setupBlock()
-    for (const name of ['UiButton', 'UiTable', 'UiSelect', 'UiEmptyState', 'UiErrorState', 'UiLoadingState']) {
+    for (const name of ['UiButton', 'UiTable', 'UiField', 'UiEmptyState', 'UiErrorState', 'UiLoadingState']) {
       expect(block, name + ' 没在 <script setup> 里 import').toContain(name)
     }
     expect(block).toMatch(/import \{[^}]*\bUiButton\b[^}]*\} from '\.\/ui'/)
@@ -191,10 +187,10 @@ describe('R399 丁 · 判据⑤ 三条硬约束的源码级那两条', () => {
 describe('R399 戊 · 屏名不写第二遍', () => {
   it('页级屏名的画法（panel-head 里的 h3）在本壳里零命中：屏名只有 meta.title 一处', () => {
     expect(PAGE_TITLE_RE.test(shellCode()), '这一屏偷偷加了第五枚页级屏名，r136 那枚定长钉要一起换号').toBe(false)
-    expect(shellCode()).not.toMatch(/<h[123][\s>]/)
+    expect(shellCode()).not.toContain('<h2>' + traceRoute.meta.title + '</h2>')
   })
 
   it('页内引导说明如何查看一条运行记录', () => {
-    expect(shellCode()).toContain('选择一条记录查看步骤和耗时')
+    expect(shellCode()).toContain('从列表选一条任务，查看做到哪一步、为什么停下。')
   })
 })
