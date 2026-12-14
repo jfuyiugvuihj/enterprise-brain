@@ -23,10 +23,12 @@ export default { name: 'ProfilePanel' }
 </script>
 
 <script setup>
-import { computed, onMounted, onUnmounted, reactive, ref } from 'vue'
+import { computed, onMounted, onUnmounted, reactive, ref, watch } from 'vue'
 import {
   DEPARTMENT_READ_ONLY_NOTE,
   PROFILE_FACE_LOADING,
+  PROFILE_FACE_FAILED,
+  PROFILE_FACE_DENIED,
   PROFILE_FACE_READY,
   PROFILE_FACE_SAVED,
   PROFILE_LOADING_TEXT,
@@ -56,42 +58,81 @@ const ready = computed(() => view.value.face === PROFILE_FACE_READY)
 const readFailure = computed(() => (!loading.value && !ready.value ? profileFaceView(view.value) : null))
 const cells = computed(() => profileCells(ready.value ? view.value.row : {}))
 // 写腿的脸永远不挂「重试」：重放同一发写就是再来一次副作用，要改就改表单再提交。
-const writeFailure = computed(() => (writeView.value && writeView.value.face !== PROFILE_FACE_SAVED
-  ? profileFaceView(writeView.value)
-  : null))
+const writeFailure = computed(() => {
+  if (!writeView.value || writeView.value.face === PROFILE_FACE_SAVED) return null
+  const feedback = profileFaceView(writeView.value)
+  if (writeView.value.face === PROFILE_FACE_FAILED) {
+    feedback.title = '暂时无法确认是否保存'
+    feedback.description = '已保留你的输入。请先核对已保存的设置，再决定是否重新保存。'
+  }
+  if (writeView.value.face === PROFILE_FACE_DENIED) feedback.title = '当前账号无法修改个人设置'
+  return feedback
+})
 const savedNote = computed(() => (writeView.value && writeView.value.face === PROFILE_FACE_SAVED ? PROFILE_SAVED_NOTE : ''))
 
 /** 可改的那两格（职位 / 偏好）。部门那一格在这里没有容身之处：它是只读的一格。 */
 const form = reactive({ position: '', preferences: '' })
 
-/** 表单起点只跟后端回包：每读回来一次就同步一次，屏上不许留一份比后端新的「我以为的值」。 */
+const unverified = ref('')
+watch(form, () => {
+  writeView.value = null
+  unverified.value = ''
+}, { flush: 'sync' })
+
 function syncForm(row) {
   const read = profileCells(row)
   form.position = read.position
   form.preferences = read.preferences
+  writeView.value = null
+  unverified.value = ''
 }
 
-async function refresh() {
+async function loadIntoView() {
+  if (busy.value) return
   const mine = ++profileToken
+  busy.value = true
   const next = await loadProfile()
   if (mine !== profileToken) return
+  busy.value = false
+  if (ready.value && next.face !== PROFILE_FACE_READY) {
+    writeView.value = null
+    unverified.value = '暂时无法读取已保存的设置，已保留你的输入。'
+    return
+  }
   view.value = next
   if (next.face === PROFILE_FACE_READY) syncForm(next.row)
 }
 
-async function loadIntoView() {
-  view.value = profileBlankView(PROFILE_FACE_LOADING)
-  await refresh()
-}
-
-/** 🔴 不乐观：成没成都重读一次，四格永远只可能来自后端回包。 */
 async function saveProfile() {
-  if (busy.value) return
+  if (busy.value || !ready.value) return
+  const mine = ++profileToken
+  const body = profileWriteBody({ position: form.position, preferences: form.preferences })
   busy.value = true
-  const out = await submitProfile(profileWriteBody({ position: form.position, preferences: form.preferences }))
-  writeView.value = out
-  await refresh()
-  busy.value = false
+  writeView.value = null
+  unverified.value = ''
+  try {
+    const out = await submitProfile(body)
+    if (mine !== profileToken) return
+    if (out.face !== PROFILE_FACE_SAVED) {
+      writeView.value = out
+      return
+    }
+    const next = await loadProfile()
+    if (mine !== profileToken) return
+    if (next.face !== PROFILE_FACE_READY) {
+      unverified.value = '已提交，暂时无法核对保存结果。已保留你的输入，稍后可重新读取。'
+      return
+    }
+    view.value = next
+    if (JSON.stringify(profileWriteBody(profileCells(next.row))) !== JSON.stringify(body)) {
+      unverified.value = '读取到的设置与提交内容不同。已保留你的输入，可重新保存或恢复已保存的设置。'
+      return
+    }
+    syncForm(next.row)
+    writeView.value = out
+  } finally {
+    if (mine === profileToken) busy.value = false
+  }
 }
 
 onMounted(loadIntoView)
@@ -100,11 +141,10 @@ onUnmounted(() => { profileToken += 1 })
 
 <template>
   <div class="panel-shell" data-testid="profile-panel">
-    <header class="panel-head">
+    <header class="panel-head" hidden>
       <div>
         <h3>我的账号</h3>
       </div>
-      <UiButton label="刷新" variant="secondary" size="sm" :disabled="busy" @click="loadIntoView" />
     </header>
 
     <UiLoadingState v-if="loading" :label="PROFILE_LOADING_TEXT" :rows="3" />
@@ -134,6 +174,14 @@ onUnmounted(() => { profileToken += 1 })
           <dd class="profile-value">{{ cells.department }}</dd>
           <dd class="profile-note">{{ DEPARTMENT_READ_ONLY_NOTE }}</dd>
         </div>
+        <div v-if="view.row?.job_role_name" class="profile-cell" data-testid="cell-job-role">
+          <dt>岗位（只读）</dt>
+          <dd class="profile-value">{{ view.row.job_role_name }}</dd>
+        </div>
+        <div v-if="view.row?.additional_departments?.length" class="profile-cell" data-testid="cell-additional-departments">
+          <dt>兼任部门（只读）</dt>
+          <dd class="profile-value">{{ view.row.additional_departments.map(dept => dept.name).join('、') }}</dd>
+        </div>
         <div class="profile-cell" data-testid="cell-clearance">
           <dt>文档访问级别</dt>
           <dd class="profile-value" data-testid="cell-clearance-value">{{ cells.clearance.text }}</dd>
@@ -143,17 +191,19 @@ onUnmounted(() => { profileToken += 1 })
 
       <section class="profile-edit" data-testid="profile-edit">
         <h4>个人设置</h4>
-        <UiField v-model="form.position" label="职位" hint="用于帮助助手理解你的工作背景。" />
-        <UiField v-model="form.preferences" label="偏好" multiline :rows="3" hint="一行一条，空行不保存" />
+        <UiField v-model="form.position" :disabled="busy" label="职位" hint="保存在个人资料中，不会改变部门、岗位或权限。" />
+        <UiField v-model="form.preferences" :disabled="busy" label="偏好" multiline :rows="3"
+          hint="文档问答支持「先给结论」「列出依据」「回答简洁」。每行写一条，空行不保存。提问时提出的格式要求优先。" />
         <div class="profile-actions">
           <UiButton label="保存" variant="primary" :loading="busy" :disabled="loading" @click="saveProfile" />
-          <p v-if="savedNote" class="profile-receipt" data-testid="profile-saved">{{ savedNote }}</p>
+          <UiButton label="恢复已保存的设置" variant="ghost" :disabled="busy" @click="loadIntoView" />
+          <p v-if="savedNote" role="status" class="profile-receipt" data-testid="profile-saved">{{ savedNote }}</p>
         </div>
+        <p v-if="unverified" role="alert">{{ unverified }}</p>
         <div v-if="writeFailure" class="profile-write-face" data-testid="profile-write-face">
           <UiErrorState
             :title="writeFailure.title"
             :description="writeFailure.description"
-            :code-label="writeFailure.codeLabel"
             :retryable="false"
             dense
           />
@@ -164,6 +214,14 @@ onUnmounted(() => { profileToken += 1 })
 </template>
 
 <style scoped>
+.panel-head[hidden] { display: none; }
+.profile-cell { min-width: 0; overflow-wrap: anywhere; }
+@media (max-width: 560px) {
+  .profile-edit { padding-bottom: calc(5rem + env(safe-area-inset-bottom)); }
+  .panel-shell .profile-cells { grid-template-columns: 1fr; }
+  .profile-cells .profile-cell { padding: 12px; gap: 4px; }
+  .profile-cells .profile-value { font-size: 16px; }
+}
 .profile-cells {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -215,6 +273,7 @@ onUnmounted(() => { profileToken += 1 })
 .profile-actions {
   display: flex;
   align-items: center;
+  flex-wrap: wrap;
   gap: 12px;
 }
 

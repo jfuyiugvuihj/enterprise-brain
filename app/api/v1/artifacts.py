@@ -237,6 +237,12 @@ DEFAULT_LIST_LIMIT = 20
 MAX_LIST_LIMIT = 100
 
 
+def _generated_chart(record) -> bool:
+    return record.artifact_type == "chart" and bool(re.fullmatch(
+        r"[0-9a-f]{10,64}\.(?:png|jpg|webp|svg)", record.filename, re.I,
+    ))
+
+
 def _artifact_row(record) -> dict:
     """One artifact as the list reports it: delivery URLs, its scope, and its generation lineage.
 
@@ -272,6 +278,8 @@ def _artifact_row(record) -> dict:
         source = dataset_registry.dataset_for_version(record.source_version_id)
         if source:
             historical = source.current_version_id != record.source_version_id
+            if _generated_chart(record) and source.filename:
+                row["title"] = f"{Path(source.filename).stem} · 分析图表"
         versions.append(record.source_version_id)
     if sources:
         from app.rag.indexing import read_index_metadata, document_index_id
@@ -324,6 +332,7 @@ async def list_artifacts(
     search: str = Query("", max_length=120),
     period_from: date | None = None,
     period_to: date | None = None,
+    artifact_id: str | None = None,
 ):
     """Page through the artifacts this caller may open, newest first (R2).
 
@@ -345,14 +354,25 @@ async def list_artifacts(
     start_day = period_from.isoformat() if period_from else None
     end_day = period_to.isoformat() if period_to else None
     visible = []
+    named_charts = {}
     for record in artifact_storage.artifact_registry.list_active(artifact_type=artifact_type):
-        if needle and needle not in record.filename.casefold():
+        if artifact_id and record.artifact_id != artifact_id:
+            continue
+        needs_title = bool(needle and needle not in record.filename.casefold())
+        if needs_title and not (record.source_version_id and _generated_chart(record)):
             continue
         allowed = authorization_decision(
             principal, record.resource_scope, action=ACTION_VIEW, require_resource_scope=True,
         ).allowed
         if not allowed or not artifact_storage.artifact_sources_allowed(record, principal):
             continue
+        # Dataset names may themselves be confidential. Resolve them only for
+        # authorized generated charts, and reuse the row on the requested page.
+        if needs_title:
+            row = _artifact_row(record)
+            if needle not in row.get("title", "").casefold():
+                continue
+            named_charts[record.artifact_id] = row
         periods = _artifact_business_periods(record) if start_day or end_day else None
         if (start_day or end_day) and not any(
             (not start_day or period["end"] >= start_day)
@@ -364,7 +384,7 @@ async def list_artifacts(
     page = visible[applied_offset : applied_offset + applied_limit]
     rows = []
     for record, periods in page:
-        row = _artifact_row(record)
+        row = named_charts.get(record.artifact_id) or _artifact_row(record)
         if periods is None:
             periods = _artifact_business_periods(record)
         if periods:

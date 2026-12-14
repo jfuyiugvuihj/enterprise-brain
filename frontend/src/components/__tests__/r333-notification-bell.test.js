@@ -563,7 +563,7 @@ describe('R333 判据⑤ · 通知是那三本账的投影，这里不开第二�
   })
 
  it('未读数没有第二处来源：组件里不许对unread做任何算术，也不许把本页长度当总数', () => {
-    expect(bellCode).not.toMatch(/unread[^\n]*[-+]/)
+    expect(bellCode).not.toMatch(/(?<!-)\bunread\b(?:\.value)?\s*[-+]/)
    expect(bellCode).not.toMatch(/unread\.value\s*[-+*/]/)
     expect(bellCode).not.toMatch(/unread\s*=\s*unread/)
     expect(bellCode).not.toMatch(/unread\.value\s*=\s*receipt\.changed/)

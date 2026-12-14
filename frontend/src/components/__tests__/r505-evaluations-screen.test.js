@@ -1,19 +1,4 @@
-/**
- * R505 判据 B + D · 「评测报告」这一屏真画出来的样子（SSR 真 HTML）
- *
- * 手法逐字照 r505-slo-screen.test.js（本仓没有 jsdom / @vue/test-utils，vitest 跑在 node）：
- *   ① 真逻辑：跑 EvaluationsPanel 自己的 setup，只把网络层换成进程内假实现，走真的 loadIntoView；
- *   ② 真产物：把同一份绑定交给组件自己的 render 出真 HTML —— 「屏上画的就是这一句」只能这样证；
- *   ③ 源码级：零枚裸 button、零外部资源、零裸色值，出口地址只活在取数件里。
- *
- * 判据 B 在这一屏只有一句话：它是读，不是跑。四格逐格钉：
- *  ① runs_on_request / reason / command_template 三格逐字上屏，命令只在 <code> 里；
- *  ② 屏上零枚能把评测跑起来的按钮 —— 渲染出的 HTML 与壳的源码两面都钉，且后端改口那一档也不给；
- *  ③ reports 为空走本屏自己的空态脸：不画报告表，也不拿「0 分」冒充「没人跑过」；
- *  ④ truncated / limits 逐格跟着回包改：改回包 -> 屏面跟着改，这里不另记一本账。
- *
- * 字段一律取自 src/lib/evaluations.js 的导出与后端真发的那一发（键名对账在那件的契约件里做过）。
- */
+/** 回答评测的报告、题目与失败提示，使用组件生成的 HTML 验证。 */
 import { readFileSync } from 'node:fs'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { defineComponent, h } from 'vue'
@@ -35,14 +20,12 @@ import {
   EVAL_FACE_MALFORMED,
   EVAL_FACE_STORAGE,
   EVAL_FACE_UNAUTHORIZED,
-  EVAL_RUNS_NO,
-  EVAL_RUNS_UNKNOWN,
-  EVAL_RUNS_YES,
   EVAL_STATUS_NO_REPORTS,
   EVAL_STATUS_REPORTS,
   EVAL_TITLES,
 } from '../../lib/evaluations'
 import EvaluationsPanel from '../EvaluationsPanel.vue'
+import EvaluationRuns from '../EvaluationRuns.vue'
 import { countNativeButtons } from './r288-native-button-scan.js'
 import { routes } from '../../router/index.js'
 
@@ -81,8 +64,6 @@ const REFUSALS = {
   failed: { response: { status: 500, data: { detail: { code: 'internal_error', message: 'evaluation listing blew up', details: {} } } } },
 }
 
-/** scoped 样式会给每枚元素插 data-v-xxxx，标签形状断言因此只认属性段。 */
-const codeChip = text => new RegExp('<code[^>]*>' + text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + '</code>')
 const count = (html, id) => (html.match(new RegExp('data-testid="' + id + '"', 'g')) || []).length
 const countText = (haystack, needle) => haystack.split(needle).length - 1
 /** 屏上真长出来的按钮文案：SSR 把插值包在 <!--[-->…<!--]--> 里。 */
@@ -94,18 +75,18 @@ const buttonLabels = source => [...source.matchAll(/<UiButton\b[\s\S]*?\/>/g)].m
 })
 
 /** 跑一次真 setup，按 step 驱动真的读，再拿组件自己的 render 出 HTML（SSR 不跑 onMounted）。 */
-async function renderAfter(step) {
+async function renderAfter(step, component = EvaluationsPanel) {
   let bindings = null
   const Capture = defineComponent({
     __name: 'R505EvaluationsPanelCapture',
     setup(_props, ctx) {
-      bindings = EvaluationsPanel.setup({}, ctx)
+      bindings = component.setup({}, ctx)
       return () => null
     },
   })
   await renderToString(h(Capture))
   await step(bindings)
-  const Probe = defineComponent({ ...EvaluationsPanel, __name: 'R505EvaluationsPanelProbe', setup: () => bindings })
+  const Probe = defineComponent({ ...component, __name: 'R505EvaluationsPanelProbe', setup: () => bindings })
   return { html: await renderToString(h(Probe)), bindings }
 }
 const renderWith = payload => renderAfter(async bindings => {
@@ -121,22 +102,17 @@ beforeEach(() => {
   vi.clearAllMocks()
 })
 
-describe('R505 判据 B · 这一屏说的是「读」，不是一枚能按的跑分键', () => {
-  it('第一格就是「不跑分」：那句原话、它给的理由、那句命令，三格逐字上屏', async () => {
+describe('已保存的报告与题目清单', () => {
+  it('报告和题目清单可以展开，说明、命令和读取诊断不进页面', async () => {
     const { html } = await renderWith(PAYLOAD)
-    expect(count(html, 'evaluations-execution')).toBe(1)
-    expect(html).toContain(EVAL_RUNS_NO)
-    expect(html).toContain('评测会运行检索和模型')
-  })
-
-  it('命令只在 <code> 里：只读展示，屏上没有任何一处 form/action 能把它发出去', async () => {
-    const { html } = await renderWith(PAYLOAD)
-    // 整条命令原样躺在同一枚 <code> 里（不是截一段贴出来），屏上也不为它建任何一枚提交入口。
-    // 取的是回包里那一格的键名 command_template —— view 层才叫它 commandTemplate。
-    expect(html).toMatch(codeChip(EXECUTION.command_template))
-    expect(html).not.toMatch(/<form\b|action=|method=/i)
-    expect(html).toMatch(/<details[^>]*>[\s\S]*<summary[^>]*>服务器运行命令<\/summary>/)
-    expect(html).not.toContain(EXECUTION.report_module)
+    expect(count(html, 'evaluations-reports')).toBe(1)
+    expect(count(html, 'evaluations-sets')).toBe(1)
+    expect(html).toContain('查看从服务器保存的报告')
+    expect(html).toContain('查看服务器上的题目清单')
+    for (const diagnostic of [...Object.values(EXECUTION).filter(value => typeof value === 'string'),
+      '服务器运行命令', '报告读取范围', SUITE_ROW.path, 'retrieval', 'refusal']) {
+      expect(html).not.toContain(diagnostic)
+    }
   })
 
   it('报告状态、指标和版本显示用户可读的名称和单位', async () => {
@@ -149,10 +125,10 @@ describe('R505 判据 B · 这一屏说的是「读」，不是一枚能按的�
       ...PAYLOAD,
       reports: [report, { ...report, id: 'newer', report_version: '2.0' }],
     })
-    for (const label of ['有可查看的报告', '总题数 105 题', '回答正确率 91.75%', '第 95 百分位耗时 965.4 毫秒', '报告版本', '未记录', '2.0']) {
+    for (const label of ['有可查看的报告', '总题数 105 题', '答对的比例 91.75%', '读取情况']) {
       expect(html).toContain(label)
     }
-    for (const internal of [report.path, EVAL_STATUS_REPORTS, 'answer_correctness', 'latency_p95', 'internal_debug']) {
+    for (const internal of [report.path, EVAL_STATUS_REPORTS, 'answer_correctness', 'latency_p95', '965.4', 'internal_debug', '报告版本']) {
       expect(html).not.toContain(internal)
     }
   })
@@ -165,22 +141,6 @@ describe('R505 判据 B · 这一屏说的是「读」，不是一枚能按的�
     expect(panelSource()).not.toMatch(/label="[^"]*(运行|执行|跑一轮|开始|触发|提交)/)
   })
 
-  it('后端哪天改口说这一发会跑评测：屏上原话说破这一屏的只读前提已不成立，仍然一枚按钮都不给', async () => {
-    const { html } = await renderWith({ ...PAYLOAD, execution: { ...EXECUTION, runs_on_request: true } })
-    expect(html).toContain(EVAL_RUNS_YES)
-    expect(html).not.toContain(EVAL_RUNS_NO)
-    expect(renderedButtonLabels(html)).toEqual(['重新读取'])
-  })
-
-  it('回包没回答这一发会不会跑评测：屏上说「没回答」，不替后端答一句「不会」', async () => {
-    const blind = { ...EXECUTION }
-    delete blind.runs_on_request
-    const { html } = await renderWith({ ...PAYLOAD, execution: blind })
-    expect(html).toContain(EVAL_RUNS_UNKNOWN)
-    expect(html).not.toContain(EVAL_RUNS_NO)
-    expect(html).not.toContain(EVAL_RUNS_YES)
-  })
-
   it('reports 为空是本屏自己的空态脸：报告表一枚不画，也不拿「0 分」冒充「没人跑过」', async () => {
     const { html } = await renderWith({ ...PAYLOAD, status: EVAL_STATUS_NO_REPORTS, reports: [], reports_total: 0 })
     expect(html).toContain('data-face="' + EVAL_FACE_EMPTY + '"')
@@ -190,11 +150,9 @@ describe('R505 判据 B · 这一屏说的是「读」，不是一枚能按的�
     expect(html).toContain(EVAL_TITLES[EVAL_FACE_EMPTY])
     expect(html).toContain(EVAL_EMPTY_DESCRIPTION)
     expect(html).not.toMatch(/0(\.0+)?\s*分/)
-    // 空态下「这一屏不跑分」那一格照旧要说：空目录不是它跑出来的理由。
-    expect(count(html, 'evaluations-execution')).toBe(1)
   })
 
-  it('截断与上限逐格跟着回包改：改 reports_total / truncated / requested_limit，屏面就跟着改', async () => {
+  it('只在报告未列全或显示数量被调整时提示下一步', async () => {
     const { html } = await renderWith({
       ...PAYLOAD,
       reports_total: 11,
@@ -202,13 +160,11 @@ describe('R505 判据 B · 这一屏说的是「读」，不是一枚能按的�
       limits: { max_reports: 20, applied_limit: 11, requested_limit: 11, clamped: false },
     })
     expect(html).toContain('11 份')
-    expect(html).toContain('已显示本次查询的全部报告')
     expect(html).not.toContain('当前仅显示部分报告')
-    expect(html).toContain('请求的显示上限')
-    expect(html).toContain('未达到上限')
-    const first = await renderWith(PAYLOAD)
-    expect(first.html).toContain('当前仅显示部分报告，可调整显示数量查看')
-    expect(first.html).toContain('使用默认显示数量')
+    expect(html).not.toContain('已按最多')
+    const partial = await renderWith({ ...PAYLOAD, limits: { ...PAYLOAD.limits, clamped: true } })
+    expect(partial.html).toContain('当前仅显示部分报告，可调整显示数量查看')
+    expect(partial.html).toContain('已按最多 20 份 显示')
   })
 
   it('limit 那一格真带得出去：表单里填了才有查询参数，空着就一枚不带', async () => {
@@ -256,13 +212,16 @@ describe('R505 判据 D · 五张失败脸分开留名（真 HTML）', () => {
     expect(plain.html, '500 那张脸该留着重读一次').toContain('ui-error-state__actions')
   })
 
-  it('失败脸上不画读数：执行卡、回执卡、报告表一枚都不许留', async () => {
-    for (const error of Object.values(REFUSALS)) {
+  it('读取失败时只显示中文提示，报告表与原始诊断不上屏', async () => {
+    const extra = { response: { status: 500, data: { detail: {
+      code: 'new_evaluation_debug_code', message: 'Report adapter threw at /srv/evaluation-data',
+    } } } }
+    for (const error of [...Object.values(REFUSALS), extra]) {
       const { html } = await renderFailure(error)
-      expect(count(html, 'evaluations-execution')).toBe(0)
-      expect(count(html, 'evaluations-head')).toBe(0)
       expect(count(html, 'evaluations-reports')).toBe(0)
       expect(count(html, 'evaluations-sets')).toBe(0)
+      expect(html).not.toContain(error.response.data.detail.message)
+      expect(html).not.toContain(error.response.data.detail.code)
     }
   })
 
@@ -275,6 +234,37 @@ describe('R505 判据 D · 五张失败脸分开留名（真 HTML）', () => {
     expect(html).not.toContain(EVAL_TITLES[EVAL_FACE_EMPTY])
     expect(count(html, 'evaluations-empty')).toBe(0)
     expect(html).toContain('ui-error-state__actions')
+  })
+})
+
+describe('站内答题与比较', () => {
+  it('展开题目和比较仍能看懂结果，且不输出测试编号、版本指纹或未知诊断', async () => {
+    const { html } = await renderAfter(bindings => {
+      const finished = { run_id: 'internal-run-id', created_at: '2026-12-11T10:20:00Z', status: 'completed' }
+      bindings.runs.value = [finished, { ...finished, run_id: 'internal-previous-id' }]
+      bindings.run.value = {
+        ...finished, total: 2, processed: 2, error: 'technical_run_failure',
+        conditions: { scope: 'raw_scope_value', code_revision: 'deadbeef', suite_version: 'deadbeef' },
+        retry_of: 'source_run_internal_id',
+        comparison: { comparable: false, different: ['model', 'internal_debug_field'], deltas: { internal_debug_metric: 0.5 } },
+        report: {
+          metrics: {},
+          questions: [
+            { id: 'first', question: '住宿额度是多少？', answer: '每晚 500 元。', correct: true },
+            { id: 'second', question: '报销需要哪些资料？', error: 'internal_question_error' },
+          ],
+        },
+      }
+    }, EvaluationRuns)
+
+    for (const content of ['住宿额度是多少？', '每晚 500 元。', '报销需要哪些资料？',
+      '这次测试遇到了问题', '与以前的结果比较', '答题模型、其他测试条件']) {
+      expect(html).toContain(content)
+    }
+    for (const diagnostic of ['technical_run_failure', 'raw_scope_value', 'deadbeef', 'source_run_internal_id',
+      'internal_debug_field', 'internal_debug_metric', 'internal_question_error']) {
+      expect(html).not.toContain(diagnostic)
+    }
   })
 })
 
@@ -300,7 +290,7 @@ describe('R505 交付卫生 · 这一屏不自造第二套真源', () => {
 
   it('取数只在 lib/evaluations.js：壳里不许出现第二处出口地址或 axios', () => {
     const code = panelSource().replace(/<!--[\s\S]*?-->/g, '').replace(/\/\*[\s\S]*?\*\//g, '')
-    for (const needle of ['axios', 'fetch(', "from '../lib/http'", '/api/v1/', "'" + EVALUATIONS_PATH + "'"]) {
+    for (const needle of ['axios', 'fetch(', 'http.get(', 'http.post(', '/api/v1/', "'" + EVALUATIONS_PATH + "'"]) {
       expect(code, '屏壳里出现了取数件：' + needle).not.toContain(needle)
     }
     expect(code).toMatch(/from '\.\.\/lib\/evaluations'/)
@@ -313,7 +303,7 @@ describe('R505 交付卫生 · 这一屏不自造第二套真源', () => {
     const source = panelSource()
     expect(source).not.toMatch(/<header\b[^>]*class="[^"]*\bpanel-head\b[^>]*>[\s\S]*?<h3\b/)
     expect(source).not.toMatch(/class="panel-hd"[\s\S]*?<strong>/)
-    expect(evalRoute.meta.title).toBe('评测报告')
+    expect(source).not.toContain('<h2>' + evalRoute.meta.title + '</h2>')
     expect(source, '这一屏自己起了第二枚页级屏名').not.toContain('chat-screen-name')
   })
 })

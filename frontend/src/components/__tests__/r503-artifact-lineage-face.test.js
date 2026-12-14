@@ -49,6 +49,12 @@ const artifactLibSource = () => read('../../lib/artifacts.js')
 const VIEW_KEYS = [
   'artifactId',
   'filename',
+  'title',
+  'businessPeriod',
+  'version',
+  'sourceVersionLabel',
+  'sourceArtifactIds',
+  'sourceAlertId',
   'typeRaw',
   'typeLabel',
   'contentUrl',
@@ -67,7 +73,7 @@ const FORBIDDEN = /calculation_run_id|agent_run_id|trace_id|\/sessions\//
 const BACKED = /session_id|request_id/g
 const BACKED_ONCE = /session_id|request_id/
 const BACKED_READ_LINES = [
-  "sessionId: String(source.session_id || ''),",
+  "sessionId: String(source.session_id || '').split(':')[0],",
   "requestId: String(source.request_id || ''),",
 ]
 
@@ -101,7 +107,7 @@ function probeMapperFieldSet(text) {
   const from = text.indexOf('export function mapArtifactRow')
   expect(from, '找不到 mapArtifactRow').toBeGreaterThan(-1)
   const body = text.slice(from, text.indexOf('\n}', from))
-  const keys = [...body.matchAll(/^\s{4}(\w+):/gm)].map(match => match[1])
+  const keys = [...body.matchAll(/^ {4}(\w+)[:,]/gm)].map(match => match[1])
   expect(
     keys.slice().sort(),
     `视图模型字段全集漂了：${JSON.stringify(keys.slice().sort())}`,
@@ -135,7 +141,7 @@ function probeNoFabricatedLineage(text) {
   const code = stripComments(text)
   expect(code, '没有落盘来源的生成键或会话出口进了组件代码').not.toMatch(FORBIDDEN)
   const meta = metaText(templateOf(code))
-  expect(meta, `那一格时间位里出现了冒充来源的残字：${JSON.stringify(meta)}`).toBe('')
+  expect(meta, `那一格时间位里出现了冒充来源的残字：${JSON.stringify(meta)}`).toBe('生成于')
 }
 
 // --------------------------------------------------------------------------- 判据①的读数：屏上到底有什么
@@ -179,8 +185,8 @@ beforeEach(() => {
   vi.clearAllMocks()
 })
 
-describe('R503 · 后端行的两把键今天不存在，视图模型也不许多造一枚', () => {
-  it('P1 真行映射出来的字段全集就是 VIEW_KEYS 那 11 枚，一枚不多（R509 同形加三项）', () => {
+describe('R503 · 来源标识与版本信息必须来自实际记录', () => {
+  it('P1 真行映射出来的字段全集与 VIEW_KEYS 一致', () => {
     expect(Object.keys(mapArtifactRow(apiRow())).sort()).toEqual(VIEW_KEYS)
   })
 
@@ -208,7 +214,7 @@ describe('R503 · 后端行的两把键今天不存在，视图模型也不许�
   it('P2 真渲染一行：屏上只有类型 / 文件名 / 时间，没有任何冒充来源的残字', async () => {
     const html = await mountedRows([apiRow()])
     expect(html).toContain('销售额趋势.png')
-    expect(html).toContain('2026-09-16 03:12')
+    expect(html).toContain(new Date(apiRow().created_at).toLocaleString('sv-SE').slice(0, 16))
     expect(html).not.toMatch(/sess-fake|req-fake/)
     expect(html).not.toMatch(/\/sessions\//)
     expect(html).not.toMatch(/artifact-meta[^>]*>\s*[—-]\s*</)

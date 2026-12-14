@@ -50,17 +50,23 @@ export function artifactTypeLabel(value) {
   return TYPE_LABELS[key] || '分析产物'
 }
 
-/**
- * ISO 串 -> 「YYYY-MM-DD HH:MM」。刻意不做时区换算也不走 Intl：列表要的是与后端记录一致的
- * 可比时间，不是按访客机器改写的「本地惊喜」；与 DataPanel 的 formatModifiedAt 同一口径。
- */
-export function formatArtifactTime(value) {
+/** 时间点按浏览器本地显示，未标时区的旧记录与业务日期保留原值。 */
+export function formatArtifactTime(value, includeSeconds = false) {
   const raw = typeof value === 'string' ? value.trim() : ''
   if (!raw) return ''
-  const parts = /^(\d{4})-(\d{2})-(\d{2})[T ](\d{2}):(\d{2})/.exec(raw)
+  const parts = /^(\d{4}-\d{2}-\d{2})[T ](\d{2}:\d{2})(:\d{2})?/.exec(raw)
   if (!parts) return raw.replace('T', ' ')
-  const [, year, month, day, hour, minute] = parts
-  return year + '-' + month + '-' + day + ' ' + hour + ':' + minute
+  if (/(?:Z|[+-]\d{2}:?\d{2})$/i.test(raw)) {
+    const date = new Date(raw.replace(' ', 'T'))
+    if (Number.isFinite(date.getTime())) {
+      const pad = n => String(n).padStart(2, '0')
+      const day = [date.getFullYear(), pad(date.getMonth() + 1), pad(date.getDate())].join('-')
+      const clock = [date.getHours(), date.getMinutes()]
+      if (includeSeconds && parts[3]) clock.push(date.getSeconds())
+      return day + ' ' + clock.map(pad).join(':')
+    }
+  }
+  return parts[1] + ' ' + parts[2] + (includeSeconds && parts[3] || '')
 }
 
 /** 过期时间只在后端真给了的时候说，且只给到日：时刻级的过期提醒没有可操作的余地。 */
@@ -100,21 +106,26 @@ export function mapArtifactRow(row) {
   const typeRaw = String(source.artifact_type || '')
   const generatedReportName = typeRaw === 'report' && /-\d{8}-[a-f0-9]{6}\.pdf$/i.test(filename)
   const businessPeriods = Array.isArray(source.business_periods) ? source.business_periods : []
+  const generatedChart = typeRaw === 'chart' && /^[a-f0-9]{10,64}\.(?:png|jpg|webp|svg)$/i.test(filename)
+  const compactVersion = /:v([1-9]\d*)$/i.exec(source.source_version_id || '')
+  const chartTitle = String(source.title || '分析图表')
+  const chartDate = businessPeriods.length === 1
+    ? [businessPeriods[0].start, businessPeriods[0].end].filter((value, i, all) => value && all.indexOf(value) === i).join(' 至 ')
+    : ''
   const view = {
     artifactId: String(source.artifact_id || ''),
     filename,
-    title: generatedReportName ? filename.replace(/-\d{8}-[a-f0-9]{6}\.pdf$/i, '') : filename,
+    title: generatedChart ? (chartDate ? chartTitle + ' · ' + chartDate : chartTitle) : generatedReportName ? filename.replace(/-\d{8}-[a-f0-9]{6}\.pdf$/i, '') : filename,
     businessPeriod: businessPeriods.map(period => period.start === period.end ? period.start : `${period.start} 至 ${period.end}`).join('、'),
     typeRaw,
     typeLabel: artifactTypeLabel(source.artifact_type),
     contentUrl: String(source.content_url || ''),
     downloadUrl: String(source.download_url || ''),
-    createdAt: generatedReportName && /^\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}:\d{2}/.test(source.created_at)
-      ? source.created_at.slice(0, 19).replace('T', ' ')
-      : formatArtifactTime(source.created_at),
+    createdAt: formatArtifactTime(source.created_at, generatedReportName),
     expiryText: artifactExpiryText(source.expires_at),
     sessionId: String(source.session_id || '').split(':')[0],
     requestId: String(source.request_id || ''),
+    version: compactVersion ? (source.source_version_label?.startsWith('历史成果') ? '历史成果 · ' : '') + '生成时使用第 ' + compactVersion[1] + ' 版数据' : '',
     sourceVersionLabel: String(source.source_version_label || ''),
     sourceArtifactIds: Array.isArray(source.source_artifact_ids) ? source.source_artifact_ids : [],
     sourceAlertId: source.source_alert_id || null,
@@ -221,14 +232,23 @@ export function openButtonLabel(state) {
 </script>
 
 <script setup>
-import { computed, defineAsyncComponent, onBeforeUnmount, onMounted, ref } from 'vue'
+import { useWorkspaceAccess } from '../composables/useWorkspaceAccess'
+const access = useWorkspaceAccess()
+import { computed, defineAsyncComponent, nextTick, onBeforeUnmount, onMounted, ref } from 'vue'
 import { useRouter } from 'vue-router'
+import { projectGraphLocation } from '../lib/project-graph'
 const PdfPages = defineAsyncComponent(() => import('./PdfPages.vue'))
 import { errorDetail, http, isPermissionDenied } from '../lib/http'
-import { fetchArtifactBlob } from '../lib/artifacts'
+import { downloadArtifactWithTicket, fetchArtifactBlob } from '../lib/artifacts'
+import UiSearchSuggestions from './ui/UiSearchSuggestions.vue'
+import { sortSuggestions, useSearchSuggestions } from '../composables/useSearchSuggestions'
 import { UiButton, UiEmptyState, UiErrorState, UiLoadingState } from './ui'
 
 const router = useRouter()
+const targetedArtifactId = computed(() => {
+  const route = router?.currentRoute.value
+  return route?.name === 'artifacts' && typeof route.query?.artifact === 'string' ? route.query.artifact : ''
+})
 const rows = ref([])
 const total = ref(0)
 const offset = ref(0)
@@ -247,6 +267,21 @@ const periodTo = ref('')
 const filters = ref({})
 const filterError = ref('')
 const filtering = computed(() => Object.keys(filters.value).length > 0)
+const { active, items, status, more } = useSearchSuggestions(search, [periodFrom, periodTo], async (q, signal) => {
+  if (periodFrom.value && periodTo.value && periodFrom.value > periodTo.value) {
+    return { status: '结束日期须在开始日期当天或之后。' }
+  }
+  const { data } = await http.get('/artifacts', {
+    params: { search: q, period_from: periodFrom.value || undefined, period_to: periodTo.value || undefined,
+      limit: 20, offset: 0, _ts: Date.now() },
+    signal, timeout: 12000,
+  })
+  const options = data.artifacts.map(mapArtifactRow).map(row => ({
+    category: row.typeLabel, label: row.title,
+    detail: [row.createdAt, !row.title.includes(row.businessPeriod) && row.businessPeriod].filter(Boolean).join(' · '), row,
+  }))
+  return { items: sortSuggestions(options, q), more: data.has_more || options.length > 5 }
+})
 
 const pendingDelete = ref('')
 const deletingId = ref('')
@@ -254,6 +289,10 @@ const openingId = ref('')
 const previewId = ref('')
 const previewUrl = ref('')
 const previewPdf = ref(false)
+const previewItem = ref(null)
+const pdfDialog = ref(null)
+let previewOrigin = null
+let downloadToken = 0
 const downloadingId = ref('')
 const downloadError = ref('')
 const actionError = ref(null)
@@ -273,14 +312,22 @@ const listView = computed(() => listErrorView({ denied: loadDenied.value, detail
 const actionView = computed(() => actionError.value || {})
 
 function findRow(artifactId) {
-  return rows.value.find(row => row.artifactId === artifactId) || null
+  return rows.value.find(row => row.artifactId === artifactId)
+    || (previewItem.value?.artifactId === artifactId ? previewItem.value : null)
 }
 
 /** blob: 地址只有一个，换一条产物或卸载时先释放上一个，不给演示留一地内存。 */
 function releasePreview() {
+  ++downloadToken
+  downloadingId.value = ''
+  pdfDialog.value?.close()
+  const origin = previewOrigin
+  previewOrigin = null
+  if (origin) nextTick(() => origin.isConnected && origin.focus({ preventScroll: true }))
   if (activeHandle) activeHandle.revoke()
   activeHandle = null
   previewId.value = ''
+  previewItem.value = null
   previewUrl.value = ''
   previewPdf.value = false
   downloadError.value = ''
@@ -302,7 +349,7 @@ async function loadArtifacts(options) {
   try {
     // _ts 沿用 DataPanel 读列表的防缓存写法；后端多余查询参数不校验，不影响 limit/offset 判定。
     const res = await http.get('/artifacts', {
-      params: { limit: ARTIFACT_PAGE_SIZE, offset: requestOffset, _ts: Date.now(), ...filters.value },
+      params: { limit: ARTIFACT_PAGE_SIZE, offset: requestOffset, _ts: Date.now(), ...filters.value, artifact_id: targetedArtifactId.value || undefined },
     })
     const page = Array.isArray(res.data.artifacts) ? res.data.artifacts : []
     const mapped = page.map(mapArtifactRow)
@@ -329,6 +376,8 @@ async function loadArtifacts(options) {
 }
 
 function reload() {
+  ++openToken
+  openingId.value = ''
   releasePreview()
   loadError.value = ''
   loadDenied.value = false
@@ -385,19 +434,15 @@ function saveBlob(handle, item) {
 
 async function downloadArtifact(item) {
   if (!item || downloadingId.value) return
+  const token = ++downloadToken
   downloadingId.value = item.artifactId
   downloadError.value = ''
   try {
-    const response = await http.post(`/artifacts/${encodeURIComponent(item.artifactId)}/download-link`)
-    const url = response?.data?.url
-    if (typeof url !== 'string' || !/^\/api\/v1\/artifacts\/attachment\/[A-Za-z0-9_-]{43}$/.test(url)) {
-      throw new Error('下载地址无效')
-    }
-    window.location.assign(url)
+    await downloadArtifactWithTicket(item.artifactId)
   } catch (err) {
-    downloadError.value = errorDetail(err, '文件没能下载，请重试。')
+    if (token === downloadToken) downloadError.value = errorDetail(err, '文件没能下载，请重试。')
   } finally {
-    downloadingId.value = ''
+    if (token === downloadToken) downloadingId.value = ''
   }
 }
 
@@ -411,6 +456,7 @@ async function openArtifact(item) {
     return
   }
   const token = ++openToken
+  const trigger = globalThis.document?.activeElement
   openingId.value = item.artifactId
   actionError.value = null
   actionErrorSource.value = null
@@ -419,12 +465,15 @@ async function openArtifact(item) {
     if (token !== openToken) { handle.revoke(); return }
     releasePreview()
     activeHandle = handle
+    previewItem.value = item
     if (isOpenableImage(handle.mediaType)) {
+      previewOrigin = trigger
       previewId.value = item.artifactId
       previewUrl.value = handle.objectUrl
     } else if (handle.mediaType === 'application/pdf' || item.filename?.toLowerCase().endsWith('.pdf')) {
       previewId.value = item.artifactId
       previewUrl.value = handle.objectUrl
+      previewOrigin = trigger
       previewPdf.value = true
     } else {
       saveBlob(handle, item)
@@ -441,7 +490,11 @@ async function openArtifact(item) {
       err,
     )
   } finally {
-    if (token === openToken) openingId.value = ''
+    if (token === openToken) {
+      openingId.value = ''
+      await nextTick()
+      if (token === openToken && previewId.value && !pdfDialog.value?.open) pdfDialog.value?.showModal()
+    }
   }
 }
 
@@ -509,8 +562,13 @@ defineExpose({ loadArtifacts, reload })
       </div>
     </div>
 
-    <form class="artifact-filters" @submit.prevent="applyFilters">
-      <label>成果名称<input v-model="search" type="search" maxlength="120" placeholder="如销售周报" /></label>
+    <RouterLink v-if="targetedArtifactId" class="artifact-graph-link" :to="{ name: 'artifacts' }">返回全部成果</RouterLink>
+    <form v-else class="artifact-filters" @submit.prevent="applyFilters">
+      <div class="artifact-search">成果名称
+        <UiSearchSuggestions v-model="search" :maxlength="120" label="成果名称" placeholder="如销售周报"
+          :items="items" :status="status" :more-available="more"
+          @toggle="active = $event" @select="openArtifact($event.row)" @submit="applyFilters" />
+      </div>
       <label>期间开始<input v-model="periodFrom" type="date" /></label>
       <label>期间结束<input v-model="periodTo" type="date" /></label>
       <div class="artifact-filter-actions">
@@ -536,8 +594,8 @@ defineExpose({ loadArtifacts, reload })
     />
     <UiEmptyState
       v-else-if="face === 'empty'"
-      :title="filtering ? '没有符合条件的成果' : '暂无分析产物'"
-      :description="filtering ? '可调整名称或业务期间，也可清除筛选。' : '在智能助手中生成图表或报告。'"
+      :title="targetedArtifactId ? '此成果不可用' : filtering ? '没有符合条件的成果' : '暂无分析产物'"
+      :description="targetedArtifactId ? '请返回成果列表。' : filtering ? '可调整名称或业务期间，也可清除筛选。' : '在智能助手中生成图表或报告。'"
       dense
     />
 
@@ -552,35 +610,29 @@ defineExpose({ loadArtifacts, reload })
         >
           <span class="artifact-type">{{ item.typeLabel }}</span>
           <div class="artifact-main">
-            <span class="artifact-name" :title="item.filename">{{ item.title }}</span>
-            <span v-if="item.businessPeriod" class="artifact-business-period">
+            <span class="artifact-name" :title="item.title">{{ item.title }}</span>
+            <span v-if="item.businessPeriod && !item.title.includes(item.businessPeriod)" class="artifact-business-period">
               业务期间 {{ item.businessPeriod }}
             </span>
             <span class="artifact-meta">
               <template v-if="item.createdAt">生成于 {{ item.createdAt }}</template>
               <template v-if="item.expiryText">· {{ item.expiryText }}</template>
             </span>
-            <div class="artifact-desktop-provenance">
-              <span
-                class="artifact-source"
-                :class="'artifact-source--' + item.lineage.face"
-                :title="item.lineage.title"
-                data-testid="artifact-lineage"
-              >{{ item.lineage.text }}</span>
-              <span v-if="item.sourceVersionLabel" class="artifact-source">{{ item.sourceVersionLabel }}</span>
-              <span v-if="item.sourceArtifactIds.length" class="artifact-source" data-testid="artifact-predecessors">关联 {{ item.sourceArtifactIds.length }} 份先前成果或图表；编号 {{ item.sourceArtifactIds.join('、') }}</span>
-              <RouterLink v-if="item.sourceAlertId" :to="{ path: '/insights', query: { alert: item.sourceAlertId } }" class="artifact-source">返回异常提醒 #{{ item.sourceAlertId }}</RouterLink>
-            </div>
+            <span v-if="item.version" class="artifact-meta">{{ item.version }}</span>
+            <RouterLink v-if="access.canManageAlerts && item.sourceAlertId" :to="{ path: '/insights', query: { alert: item.sourceAlertId } }" class="artifact-source">返回异常提醒 #{{ item.sourceAlertId }}</RouterLink>
             <details class="artifact-mobile-provenance" data-testid="artifact-mobile-provenance">
               <summary>来源与版本</summary>
               <p v-if="item.title !== item.filename">文件名 {{ item.filename }}</p>
-              <p :title="item.lineage.title">{{ item.lineage.text }}</p>
+              <span class="artifact-source"
+                :class="'artifact-source--' + item.lineage.face"
+                :title="item.lineage.title" data-testid="artifact-lineage">{{ item.lineage.text }}</span>
               <p v-if="item.sourceVersionLabel">{{ item.sourceVersionLabel }}</p>
-              <p v-if="item.sourceArtifactIds.length">关联 {{ item.sourceArtifactIds.length }} 份先前成果或图表；编号 {{ item.sourceArtifactIds.join('、') }}</p>
-              <RouterLink v-if="item.sourceAlertId" :to="{ path: '/insights', query: { alert: item.sourceAlertId } }">返回异常提醒 #{{ item.sourceAlertId }}</RouterLink>
+              <p v-if="item.sourceArtifactIds.length" data-testid="artifact-predecessors">关联 {{ item.sourceArtifactIds.length }} 份先前成果或图表 · 编号 {{ item.sourceArtifactIds.join('、') }}</p>
             </details>
           </div>
           <span class="artifact-actions">
+            <RouterLink v-if="item.typeRaw === 'report' && item.artifactId" class="artifact-graph-link"
+              :to="projectGraphLocation('report', item.artifactId, '', 'upstream', 'list')">查看计算依据</RouterLink>
             <UiButton v-if="item.sessionId" variant="secondary" size="sm" data-testid="artifact-return-analysis"
               @click="router?.push({ name: 'chat', query: { session: item.sessionId } })"
             >返回分析会话</UiButton>
@@ -593,6 +645,7 @@ defineExpose({ loadArtifacts, reload })
               @click="openArtifact(item)"
             />
             <UiButton
+              v-if="access.canDelete"
               variant="danger"
               size="sm"
               :label="deleteButtonLabel({ pending: isPendingDelete(pendingDelete, item.artifactId), busy: deletingId === item.artifactId, label: '删除' })"
@@ -612,23 +665,36 @@ defineExpose({ loadArtifacts, reload })
         </div>
       </div>
 
+      <div v-if="hasMore" class="artifact-more">
+        <UiButton
+          variant="ghost"
+          size="sm"
+          :label="loadingMore ? '正在读取…' : '读取更多'"
+          :loading="loadingMore"
+          data-testid="artifact-more"
+          @click="loadArtifacts({ append: true })"
+        />
+      </div>
+      <p v-if="moreError" class="artifact-more-error" role="alert" data-testid="artifact-more-error">{{ moreError }}</p>
+    </template>
       <Teleport to="body">
-        <div v-if="previewId && previewPdf" class="artifact-pdf-overlay" data-testid="artifact-pdf-preview" @click.self="releasePreview">
-          <section class="artifact-pdf-dialog" role="dialog" aria-modal="true" :aria-label="findRow(previewId)?.filename || 'PDF 预览'">
+        <dialog v-if="previewId" ref="pdfDialog" class="artifact-pdf-overlay" :data-testid="previewPdf ? 'artifact-pdf-preview' : 'artifact-image-preview'"
+          :aria-label="findRow(previewId)?.title || '成果预览'" @cancel.prevent="releasePreview" @click.self="releasePreview">
+          <section class="artifact-pdf-dialog">
             <header>
-              <strong>{{ findRow(previewId)?.filename }}</strong>
+              <strong>{{ findRow(previewId)?.title }}</strong>
               <UiButton variant="secondary" size="sm" :loading="downloadingId === previewId" @click="downloadArtifact(findRow(previewId))">下载</UiButton>
               <UiButton variant="ghost" size="sm" @click="releasePreview">关闭</UiButton>
             </header>
             <p v-if="downloadError" class="artifact-download-error" role="alert">{{ downloadError }}</p>
-            <PdfPages :src="previewUrl" />
+            <PdfPages v-if="previewPdf" :src="previewUrl" />
+            <figure v-else class="artifact-preview" data-testid="artifact-preview">
+              <img :src="previewUrl" :alt="findRow(previewId)?.title || '成果内容'" />
+              <figcaption>{{ findRow(previewId)?.title }}</figcaption>
+            </figure>
           </section>
-        </div>
+        </dialog>
       </Teleport>
-      <figure v-if="previewId && !previewPdf" class="artifact-preview" data-testid="artifact-preview">
-        <img :src="previewUrl" :alt="findRow(previewId) ? findRow(previewId).filename : '产物内容'" />
-        <figcaption>{{ findRow(previewId) ? findRow(previewId).filename : '' }}</figcaption>
-      </figure>
 
       <UiErrorState
         v-if="actionError"
@@ -643,23 +709,12 @@ defineExpose({ loadArtifacts, reload })
         @retry="retryAction"
       />
 
-      <div v-if="hasMore" class="artifact-more">
-        <UiButton
-          variant="ghost"
-          size="sm"
-          :label="loadingMore ? '正在读取…' : '读取更多'"
-          :loading="loadingMore"
-          data-testid="artifact-more"
-          @click="loadArtifacts({ append: true })"
-        />
-      </div>
-      <p v-if="moreError" class="artifact-more-error" role="alert" data-testid="artifact-more-error">{{ moreError }}</p>
-    </template>
   </section>
 </template>
 
 <style scoped>
 .artifact-section {
+  min-width: 0;
   padding: var(--s-4) 0 var(--s-1);
   border-bottom: 1px solid var(--border-1);
 }
@@ -667,10 +722,11 @@ defineExpose({ loadArtifacts, reload })
 .artifact-filters {
   display: flex;
   flex-wrap: wrap;
-  align-items: flex-end;
+  align-items: flex-start;
   gap: 8px;
   padding-bottom: 12px;
 }
+.artifact-search { flex: 1 1 260px; min-width: 0; display: grid; gap: 4px; font-size: 13px; }
 .artifact-filters label {
   display: flex;
   flex-direction: column;
@@ -688,7 +744,9 @@ defineExpose({ loadArtifacts, reload })
   font: inherit;
   padding: 6px 8px;
 }
-.artifact-filter-actions { display: flex; gap: 4px; }
+.artifact-filters input { min-height: 44px; box-sizing: border-box; }
+.artifact-filter-actions { display: flex; gap: 4px; align-self: flex-start; margin-top: 20px; }
+.artifact-filter-actions .ui-button { min-height: 44px; }
 .artifact-filter-error { flex-basis: 100%; margin: 0; }
 .artifact-business-period { font-size: 13px; overflow-wrap: anywhere; }
 .artifact-tools {
@@ -742,12 +800,10 @@ defineExpose({ loadArtifacts, reload })
 }
 
 .artifact-name {
-  overflow: hidden;
   color: var(--text-1);
   font-size: var(--t-sm);
   font-weight: 600;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  overflow-wrap: anywhere;
 }
 
 .artifact-meta {
@@ -770,9 +826,11 @@ defineExpose({ loadArtifacts, reload })
   font-style: italic;
 }
 
-.artifact-desktop-provenance { display: flex; flex-direction: column; gap: var(--s-1); }
-.artifact-mobile-provenance { display: none; }
+.artifact-mobile-provenance { color: var(--text-2); font-size: var(--t-xs); overflow-wrap: anywhere; }
+.artifact-mobile-provenance summary { color: var(--accent); cursor: pointer; line-height: 2; }
+.artifact-mobile-provenance p { margin: 0 0 var(--s-1); }
 
+.artifact-graph-link { color: inherit; font-weight: 650; text-decoration: underline; align-self: center; }
 .artifact-actions {
   display: flex;
   flex: 0 0 auto;
@@ -782,19 +840,20 @@ defineExpose({ loadArtifacts, reload })
 
 /* 预览只绑 blob: 地址；限高是为了不让一张长图把整块面板顶走。 */
 .artifact-preview {
-  margin: var(--s-2) 0 0;
-  max-width: 100%;
+  display: grid; gap: 8px; place-items: center; margin: auto; padding: 12px; overflow: auto; min-height: 0;
+  max-width: 100%; box-sizing: border-box;
 }
 
 .artifact-preview img {
   display: block;
   max-width: 100%;
-  max-height: 240px;
+  max-height: 72dvh;
   border: 1px solid var(--border-1);
   border-radius: var(--r-sm);
 }
 
 .artifact-preview figcaption {
+  overflow-wrap: anywhere;
   margin-top: var(--s-1);
   color: var(--text-3);
   font-size: var(--t-xs);
@@ -811,7 +870,7 @@ defineExpose({ loadArtifacts, reload })
   font-size: var(--t-xs);
 }
 
-.artifact-pdf-overlay { position: fixed; z-index: 110; inset: 0; display: grid; place-items: center; padding: 12px; background: var(--overlay-scrim); }
+.artifact-pdf-overlay[open] { position: fixed; margin: 0; width: 100%; height: 100dvh; max-width: none; max-height: none; border: 0; color: inherit; box-sizing: border-box; z-index: 110; inset: 0; display: grid; place-items: center; padding: 12px; background: var(--overlay-scrim); }
 .artifact-pdf-dialog { display: flex; flex-direction: column; width: min(900px, 100%); height: calc(100vh - 24px); height: calc(100dvh - 24px); min-height: 0; overflow: hidden; border-radius: 10px; background: var(--surface-1); }
 .artifact-pdf-dialog header { display: flex; align-items: center; gap: 8px; padding: 10px 12px; border-bottom: 1px solid var(--border-1); }
 .artifact-pdf-dialog header strong { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -820,13 +879,19 @@ defineExpose({ loadArtifacts, reload })
 .artifact-pdf-dialog .pdf-pages { flex: 1; min-height: 0; }
 
 @media (max-width: 900px) {
+  .artifact-filters { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .artifact-search, .artifact-filter-actions, .artifact-filter-error { grid-column: 1 / -1; }
+  .artifact-filter-actions { margin-top: 0; flex-wrap: wrap; }
+  .artifact-filters input { width: 100%; }
   .artifact-item { flex-wrap: wrap; align-items: flex-start; }
   .artifact-main { flex-basis: calc(100% - 64px); overflow-wrap: anywhere; }
-  .artifact-desktop-provenance { display: none; }
   .artifact-mobile-provenance { display: block; color: var(--text-2); font-size: var(--t-xs); }
   .artifact-mobile-provenance summary { display: flex; align-items: center; min-height: 44px; cursor: pointer; color: var(--accent); }
   .artifact-mobile-provenance p { margin: 0 0 var(--s-1); overflow-wrap: anywhere; }
   .artifact-actions { flex-basis: 100%; flex-wrap: wrap; }
   .artifact-actions .ui-button { min-height: 44px; }
+}
+@media (max-width: 355px) {
+  .artifact-filters { grid-template-columns: minmax(0, 1fr); }
 }
 </style>

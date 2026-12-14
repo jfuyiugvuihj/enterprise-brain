@@ -62,9 +62,8 @@ export default { name: 'NotificationBell' }
 
 export const PANEL_TITLE = '通知'
 /** 空态说的是「后端确实报了没有」，不是「我没读到」：两句话不许互相顶替。 */
-export const EMPTY_TITLE = '现在没有要看的通知'
-export const EMPTY_DESCRIPTION = '有待办、告警或文档入库时会收到通知。'
-  + '这里为空只说明现在没有可读回来的条目，不等于公司一切正常，也不等于这一格坏了。'
+export const EMPTY_TITLE = '暂无通知'
+export const EMPTY_DESCRIPTION = '有新的待办或资料更新时，会在这里提醒你。'
 
 /* ==========================================================================
  * R385 · 缺席台账：GET /notifications 那台 sources 的唯一读取处与唯一文案处
@@ -105,27 +104,27 @@ export const EMPTY_DESCRIPTION = '有待办、告警或文档入库时会收到�
 /** 每一格账本的人话名。键 = 后端 contracts.py::NOTIFICATION_SOURCES 的取值；枚数与取值集合由
  *  r385-ledger-contract.test.js 现读后端真源对账（多一格、少一格、名字漂了都当场红）。 */
 export const LEDGER_LEGS = {
-  approval: '审批账本',
-  alert: '告警账本',
-  document: '文档账本',
+  approval: '审批通知',
+  alert: '异常提醒',
+  document: '资料通知',
 }
 
 /** 契约里「这本账答上了」的那一枚取值：它不是缺席，屏上一格字都不许多。 */
 export const LEDGER_ANSWERED = 'ok'
 
 /** 第四格真来了而本件还不认识它：宁可说一句笼统的真话，也不把后端那枚键直插人话位。 */
-const LEG_UNKNOWN = '有一格账本'
+const LEG_UNKNOWN = '部分通知'
 
 /** 下面三句是「为什么没答」的人话，逐枚对应后端真会交出来的那一枚 reason（取证见甲组用例）。 */
-const CAUSE_STORE = '它要的数据表在这台机器上还没准备好，要管理员把数据库迁移跑过才会恢复'
-const CAUSE_DENIED = '这个账号没有看它的权限，要问企业管理员'
-const CAUSE_INACTIVE = '这个账号已经停用，那一格不认它'
+const CAUSE_STORE = '服务暂时不可用，请联系管理员'
+const CAUSE_DENIED = '当前账号无权查看，请联系管理员'
+const CAUSE_INACTIVE = '当前账号已停用，请联系管理员'
 /** 表里没登记的原因：说一句短的实话，既不猜它为什么，也不把状态名端给人看。 */
-const CAUSE_UNKNOWN = '它没说明原因'
+const CAUSE_UNKNOWN = '请稍后刷新'
 
 /** 句子的两头：头说「谁没答」，尾把那两脸的分界钉在句子里——不含它 ≠ 那一类真的没有。 */
-const LEDGER_HEAD = '这次没答上来：'
-const LEDGER_TAIL = '。现在这些通知里不含它那一类，不代表那一类事情真的没有。'
+const LEDGER_HEAD = '暂时无法读取，'
+const LEDGER_TAIL = '。当前列表不包含这类通知。'
 
 /** 后端 reason_code -> 人话。键的合法性由 __tests__/r385-ledger-contract.test.js 现读后端真源判：
  *  一枚都不许是本件自造的状态名，也不许漏掉后端今天真会交出来的那几枚。 */
@@ -213,7 +212,7 @@ export function absenceLines(cells) {
  * ======================================================================== */
 
 /** 生命周期那一格在屏上叫什么。它不进 LEDGER_LEGS：那张表的键集合钉给后端那三枚源。 */
-const STATE_LEG_NAME = '已读状态账本'
+const STATE_LEG_NAME = '已读状态'
 
 /** 尾巴换一句：这一格不供数丢的不是某一类事项，是「谁读过什么」这本账。 */
 const STATE_LEG_TAIL = '。暂时无法确认未读数，列表可能包含已读或已清除的通知。'
@@ -286,7 +285,7 @@ export function bellAriaLabel(base, lines) {
 /**
  * 一次读取 = 一个请求，交回两样东西：计数账（lib 算）与台账（本件解析）。见上方取证段。
  */
-export async function readInboxPage({ source = ALL_FILTER, state = ALL_FILTER, limit = INBOX_PAGE_LIMIT, offset = 0 } = {}) {
+export async function readInboxPage({ source = ALL_FILTER, state = ALL_FILTER, limit = INBOX_PAGE_LIMIT, offset = 0, canManageAlerts = true } = {}) {
   const params = { state, limit, offset }
   if (source !== ALL_FILTER) params.source = source
   const response = await http.get(INBOX_PATH, { params })
@@ -294,7 +293,9 @@ export async function readInboxPage({ source = ALL_FILTER, state = ALL_FILTER, l
   const cells = ledgerCells(payload)
   const stateCell = stateLedgerCell(payload)
   // 状态那一格的话排在三格源账之后：本件不重排、不补格，只在末尾并上它自己那一句。
-  const lines = absenceLines(cells)
+  const lines = absenceLines(cells.filter(cell =>
+    canManageAlerts || cell.sourceType !== 'alert' || cell.reasonCode !== 'permission_denied'
+  ))
   const stateNote = stateLedgerCopy(stateCell)
   if (stateNote) lines.push(stateNote)
   return {
@@ -349,6 +350,8 @@ import UiEmptyState from './ui/UiEmptyState.vue'
 import UiErrorState from './ui/UiErrorState.vue'
 import UiLoadingState from './ui/UiLoadingState.vue'
 
+import { useWorkspaceAccess } from '../composables/useWorkspaceAccess'
+const access = useWorkspaceAccess()
 const router = inject(routerKey, null)
 const inbox = shallowRef(null)
 const rows = shallowRef([])
@@ -409,6 +412,7 @@ async function refresh() {
   try {
     const read = await readInboxPage({
       source: sourceFilter.value,
+      canManageAlerts: access.value.canManageAlerts,
       state: unreadOnly.value ? UNREAD_FILTER : ALL_FILTER,
       limit: pageSize,
       offset: offset.value,
@@ -434,7 +438,9 @@ async function refresh() {
   }
 }
 
-async function openPanel() {
+let opener = null
+async function openPanel(origin = null) {
+  opener = origin || bellEl.value
   open.value = true
   writeFailure.value = null
   await nextTick()
@@ -445,16 +451,18 @@ async function openPanel() {
 function closePanel() {
   if (!open.value) return
   open.value = false
-  focusTarget(bellEl.value)
+  focusTarget(opener || bellEl.value)
+  opener = null
 }
 
 function openAlert(row) {
   if (!router) return
   const current = router.currentRoute.value
   const sameAlert = current.name === 'insights' && current.query.alert === row.sourceId
+  const { assignee, unresolved } = current.name === 'insights' ? current.query : {}
   closePanel()
   return router.push({
-    name: 'insights', query: { alert: row.sourceId }, force: sameAlert, replace: sameAlert,
+    name: 'insights', query: { alert: row.sourceId, assignee, unresolved }, force: sameAlert, replace: sameAlert,
   })
 }
 
@@ -468,6 +476,19 @@ function openApproval(row) {
     query: { session: row.sessionId, approval: row.approvalId },
     force: sameApproval,
     replace: sameApproval,
+  })
+}
+
+function openExpenseReview(row) {
+  if (!router) return
+  closePanel()
+  const current = router.currentRoute.value
+  const sameRequest = current.name === 'approval' && current.query.expense === row.expenseRequestId
+  return router.push({
+    name: 'approval',
+    query: { tab: 'expense-review', expense: row.expenseRequestId },
+    force: sameRequest,
+    replace: sameRequest,
   })
 }
 
@@ -714,7 +735,7 @@ defineExpose({
           <select v-model="sourceFilter" data-testid="notification-source-filter" :disabled="Boolean(busy)" @change="firstPage">
             <option value="all">全部来源</option>
             <option value="approval">待确认事项</option>
-            <option value="alert">告警</option>
+            <option v-if="access.canManageAlerts" value="alert">异常提醒</option>
             <option value="document">文档</option>
           </select>
         </label>
@@ -785,7 +806,7 @@ defineExpose({
           </p>
           <div class="notif__row-actions">
             <UiButton
-              v-if="row.sourceType === 'alert' && /^[1-9]\d{0,18}$/.test(row.sourceId)"
+              v-if="access.canManageAlerts && row.sourceType === 'alert' && /^[1-9]\d{0,18}$/.test(row.sourceId)"
               variant="secondary"
               size="sm"
               label="查看告警"
@@ -797,6 +818,10 @@ defineExpose({
               size="sm"
               label="查看待确认操作"
               @click="openApproval(row)"
+            />
+            <UiButton
+              v-if="row.expenseRequestId" variant="secondary" size="sm" label="打开费用单"
+              @click="openExpenseReview(row)"
             />
             <UiButton
               v-if="row.documentReference"
@@ -937,12 +962,22 @@ defineExpose({
   max-height: min(680px, calc(100vh - 112px));
   max-height: min(680px, calc(100dvh - 112px));
   padding: var(--s-4);
-  background: var(--surface-2);
+  background: var(--surface-1);
   border: 1px solid var(--border-2);
   border-radius: var(--r-md);
-  box-shadow: var(--shadow-2);
+  box-shadow: var(--shadow-3);
+  overscroll-behavior: contain;
+  box-sizing: border-box;
 }
 
+.notif__panel:focus { outline: none; }
+@media (max-width: 760px) {
+  .notif__panel { box-shadow: 0 10px 35px rgb(16 34 70 / 18%), 0 0 0 100vmax rgb(18 32 58 / 25%); }
+  .notif__panel .ui-button { min-height: 40px; }
+  .notif__panel .notif__title { font-size: 19px; }
+  .notif__panel .notif__row-title { font-size: 15px; }
+  .notif__panel .notif__row-detail { font-size: 14px; }
+}
 .notif__head {
   display: grid;
   grid-template-columns: 1fr auto;
@@ -953,7 +988,7 @@ defineExpose({
 .notif__title {
   margin: 0;
   color: var(--text-1);
-  font-size: var(--t-md);
+  font-size: 18px;
   font-weight: 700;
 }
 
@@ -1013,16 +1048,16 @@ defineExpose({
 .notif__row {
   display: grid;
   gap: var(--s-1);
-  padding-bottom: var(--s-3);
-  border-bottom: 1px solid var(--border-1);
-}
-
-.notif__row:last-child {
-  padding-bottom: 0;
-  border-bottom: 0;
+  background: var(--surface-2);
+  padding: 12px;
+  border-radius: 10px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+  border: 1px solid var(--border-1);
 }
 
 .notif__row-title {
+  font-weight: 650;
   margin: 0;
   color: var(--text-1);
   font-size: var(--t-sm);
@@ -1048,6 +1083,8 @@ defineExpose({
 
 .notif__row-actions {
   display: flex;
+  flex-wrap: wrap;
+  margin-top: 6px;
   gap: var(--s-2);
 }
 
@@ -1061,6 +1098,7 @@ defineExpose({
   font-size: var(--t-sm);
 }
 
+.notif__filters { justify-content: space-between; margin-bottom: 6px; }
 .notif__filters select {
   padding: var(--s-1) var(--s-2);
   border: 1px solid var(--border-1);
@@ -1074,6 +1112,8 @@ defineExpose({
 }
 
 .notif__foot {
+  border-top: 1px solid var(--border-1);
+  padding-top: 12px;
   display: flex;
   justify-content: flex-end;
   flex-wrap: wrap;

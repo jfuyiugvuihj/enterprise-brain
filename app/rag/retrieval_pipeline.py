@@ -58,6 +58,11 @@ def requested_document_names(query: str) -> frozenset[str]:
     return frozenset(names)
 
 
+def selection_question(query: str) -> str:
+    """The UI's file list is a filter, not a search term or a citation."""
+    return re.sub(r"^仅依据以下文件(?:《[^》\r\n]+》)+回答：\n", "", query, count=1)
+
+
 def document_query_predicate(query: str, scope, document_names=None):
     names = requested_document_names(query) if document_names is None else frozenset(document_names)
     return lambda hit: scope.allows(hit) and (
@@ -742,6 +747,79 @@ def pack_hit_list(hits: list[dict], room_tokens: int):
     )
 
 
+def _selection_passages(query: str, ranked: list[dict], names, room: int) -> list[dict]:
+    """Keep one relevant contiguous passage per explicitly selected, authorized source."""
+    sources = {name: [] for name in names}
+    for hit in ranked:
+        if hit.get("source") in sources and hit.get("content"):
+            sources[hit["source"]].append(hit)
+    sources = {name: hits for name, hits in sources.items() if hits}
+    if not sources:
+        return []
+    # Reserve the tool's source labels too. Otherwise a second packing pass
+    # silently removes the last source even when the bodies themselves fit.
+    available = room - sum(text_pack_tokens(name) + 38 for name in sources)
+    limit = available // len(sources)
+    if limit < 48:
+        return ranked
+    words = set(re.findall(r"(?=([\u4e00-\u9fff]{2}))", query))
+    codes = set(re.findall(r"[A-Za-z]+\d*(?:[-_]\w*[0-9])+|[A-Za-z]+\d+", query, re.ASCII))
+    record_start = None
+    if len(codes) > 1:
+        alternatives = "|".join(re.escape(code) for code in sorted(codes, key=lambda code: (-len(code), code)))
+        record_start = re.compile(rf"(?mi)^[ \t]*(\|[ \t]*)?({alternatives})(?![\w-])")
+    record_date = re.compile(r"\d{4}-\d{1,2}-\d{1,2}|\d{1,2}\s*月\s*\d{1,2}\s*日")
+
+    def windows(text):
+        # Do not join fragments across a missing line or across two pages.
+        parts = re.split(r"(?<=[。\n！？；])", text)
+        sizes = [text_pack_tokens(part) for part in parts]
+        for i, part in enumerate(parts):
+            if not part.strip():
+                continue
+            cost, length, stop = 0, 0, i
+            while stop < len(parts) and cost + sizes[stop] <= limit and length + len(parts[stop]) <= DOC_HIT_CONTENT_CHARS:
+                cost += sizes[stop]
+                length += len(parts[stop])
+                stop += 1
+            if stop > i:
+                yield "".join(parts[i:stop]).strip()
+            else:
+                yield part[:min(limit, DOC_HIT_CONTENT_CHARS)]
+
+    def score(text):
+        # Prefer rows that carry the requested measurements over introductions
+        # repeating just a filename or a project code.
+        records, table_records, record_chars = set(), set(), 0
+        if record_start:
+            starts = list(record_start.finditer(text))
+            for current, following in zip(starts, [*starts[1:], None]):
+                section = text[current.end():following.start() if following else len(text)]
+                is_table_row = bool(current[1])
+                if is_table_row:
+                    section = section.split("\n", 1)[0]
+                elif not re.match(r"[ \t]*(?:行|单|批|[:：])", section):
+                    continue
+                if record_date.search(section):
+                    records.add(current[2].casefold())
+                    record_chars += min(len(section), 260)
+                    if is_table_row:
+                        table_records.add(current[2].casefold())
+        matched = sum(word in text for word in words)
+        identifiers = sum(code in text for code in codes)
+        measurements = len(re.findall(r"\d+(?:\.\d+)?[%％]|\d+\.\d+", text))
+        return len(records), len(table_records), record_chars, matched + 3 * identifiers + 2 * min(measurements, 4)
+
+    selected = []
+    for hits in sources.values():
+        passages = ((score(part), hit, part) for hit in hits for part in windows(hit["content"]))
+        best = max(passages, key=lambda row: row[0], default=None)
+        if best:
+            _, hit, part = best
+            selected.append({**hit, "content": part})
+    return selected
+
+
 def _pack_source_labels(hits: list[dict], limit: int = 3) -> str:
     """装箱账里那几条被丢掉的来源名：逐条截到 40 字，最多列 ``limit`` 条，后面折叠计数。"""
     labels = [str(hit.get("source") or "unknown")[:40] for hit in hits[:limit]]
@@ -938,7 +1016,7 @@ class RetrievalPipeline:
                tier: str | None = None,
                owner_id: str | None = None,
                context_pack: bool = False,
-               config: dict | None = None, project_hit=None) -> tuple[list[dict], list[str]]:
+               config: dict | None = None, project_hit=None, selected_sources=()) -> tuple[list[dict], list[str]]:
         """
         执行完整检索管线。
         返回 (重排后的文档列表, 改写版本列表)
@@ -958,7 +1036,10 @@ class RetrievalPipeline:
         stages = RETRIEVAL_DEBUG_STAGES.get()
         stage_started = perf_counter()
         tier = resolve_rewrite_tier(tier)
-        if should_rewrite_query(query, tier):
+        if selected_sources:
+            query = selection_question(query)
+            rewritten = {}
+        elif should_rewrite_query(query, tier):
             # R695：rewrite 段的生产发点开在这一发外面。身份从 ``config`` 进来（枚与枚的接线见
             # ``RetrievalPipeline.search_for_principal`` 与 app/rag/retrieval_pipeline.py::retrieval_turn_config）。
             # 这里刻意不给 ``QueryRewriter.rewrite`` 加形参：R43a 的硬门钉着它的签名只剩一枚
@@ -994,7 +1075,8 @@ class RetrievalPipeline:
             futures = {}
             for q in queries:
                 futures[ex.submit(copy_context().run, self.semantic.search, q, 8, where)] = ("sem", q)
-                futures[ex.submit(self.bm25.search, q, 8, pred)] = ("bm25", q)
+                keyword_count = max(8, 6 * len(selected_sources))
+                futures[ex.submit(self.bm25.search, q, keyword_count, pred)] = ("bm25", q)
             for f in as_completed(futures):
                 kind, q = futures[f]
                 try:
@@ -1048,7 +1130,9 @@ class RetrievalPipeline:
         stage_started = _record_debug_stage(stages, "fusion", stage_started, count=len(fused))
 
         # ④ Cross-Encoder 重排
-        ranked = self.reranker.rerank(query, fused, top_k=top_k)
+        ranked = self.reranker.rerank(query, fused, top_k=len(fused) if selected_sources else top_k)
+        if selected_sources:
+            ranked = _selection_passages(query, ranked, selected_sources, context_pack_room())[:top_k]
         if stages is not None:
             reason = getattr(self.reranker, "unavailable_reason", "") if fused else ""
             _record_debug_stage(stages, "reranked", stage_started, count=len(ranked),
@@ -1115,6 +1199,9 @@ class RetrievalPipeline:
                 target = {"sheet": exact_row[1].strip().strip('"“”《》'), "row": int(exact_row[2])}
         started = perf_counter()
         with pin_retrieval_config():
+            selection = tuple(dict.fromkeys(document_names or ()))
+            grouped = (context_pack and 2 <= len(selection) <= min(top_k, 5)
+                       and not any(name.lower().endswith((".xlsx", ".csv")) for name in selection))
             found = self.search(
                 query, top_k=top_k, where=scope.filters, pred=document_query_predicate(query, scope, document_names), tier=tier,
                 owner_id=owner_id, context_pack=context_pack,
@@ -1122,6 +1209,7 @@ class RetrievalPipeline:
                 config=retrieval_turn_config(principal),
                 project_hit=(spreadsheet_projector(principal, scope, target=target) if target
                              else spreadsheet_projector(principal, scope)),
+                **({"selected_sources": selection} if grouped else {}),
             )
             duration_ms = round((perf_counter() - started) * 1000, 2)
             record_retrieval_scope(principal, scope, hit_count=len(found[0]))

@@ -547,9 +547,10 @@ class ArtifactRegistry:
                 scope[key] = metadata[key]
             elif key in raw:
                 scope[key] = raw[key]
-        calculation_ids = metadata.get("calculation_run_ids")
-        if isinstance(calculation_ids, list) and all(isinstance(item, str) and item for item in calculation_ids):
-            scope["calculation_run_ids"] = calculation_ids
+        for key in ("calculation_run_ids", "source_version_ids"):
+            identifiers = metadata.get(key)
+            if isinstance(identifiers, list) and all(isinstance(item, str) and item for item in identifiers):
+                scope[key] = identifiers
         for key in ("source_documents", "source_artifact_ids"):
             if key in metadata:
                 scope[key] = metadata[key]
@@ -657,6 +658,7 @@ class ArtifactRegistry:
         source_artifact_ids: list[str] | None = None,
         source_alert_id: int | None = None,
         report_part_key: str = '',
+        source_version_ids: list[str] | None = None,
     ) -> ArtifactRecord:
         """Store the bytes' row, and - when the caller knows them - the turn that made them.
 
@@ -697,6 +699,7 @@ class ArtifactRegistry:
                 "department_ids": departments,
                 "classification": classification,
                 "visibility": visibility,
+                **({'required_department_ids': departments} if principal.department_ids else {}),
             },
         )
         if calculation_run_ids:
@@ -709,6 +712,8 @@ class ArtifactRegistry:
             record.metadata['source_alert_id'] = int(source_alert_id)
         if report_part_key:
             record.metadata['report_part_key'] = str(report_part_key)
+        if source_version_ids is not None:
+            record.metadata["source_version_ids"] = list(dict.fromkeys(source_version_ids))
         with self._lock:
             return self._write(record)
 
@@ -800,8 +805,16 @@ def artifact_sources_allowed(record: ArtifactRecord, principal: Principal, *, _v
     from app.storage.calculations import calculation_storage
     from app.storage.datasets import dataset_registry
     from app.common.permissions import ACTION_VIEW
-    from app.common.policy import authorization_decision
+    from app.common.policy import authorization_decision, is_administrator
+    from app.storage.department_mapping import mapping_for_path, rejected_older_output
 
+    from app.common.departments import canonical_department
+
+    required_departments = record.metadata.get('required_department_ids')
+    if required_departments and not is_administrator(principal):
+        current_departments = {canonical_department(value) for value in (principal.department, *principal.department_ids)}
+        if record.owner_id != principal.user_id or not {canonical_department(value) for value in required_departments}.issubset(current_departments):
+            return False
     visited = set(_visited or ())
     if record.artifact_id in visited:
         return False
@@ -814,8 +827,11 @@ def artifact_sources_allowed(record: ArtifactRecord, principal: Principal, *, _v
         if not artifact_sources_allowed(source_artifact, principal, _visited=visited):
             return False
 
-    if record.source_version_id:
-        source = dataset_registry.scope_for_version(record.source_version_id)
+    version_ids = dict.fromkeys([record.source_version_id, *record.metadata.get("source_version_ids", [])])
+    for version_id in filter(None, version_ids):
+        if not is_administrator(principal) and rejected_older_output(version_id, record.created_at):
+            return False
+        source = dataset_registry.scope_for_version(version_id)
         if not authorization_decision(principal, source, action=ACTION_VIEW, require_resource_scope=True).allowed:
             return False
     for run_id in record.metadata.get("calculation_run_ids", []):
@@ -840,6 +856,14 @@ def artifact_sources_allowed(record: ArtifactRecord, principal: Principal, *, _v
             index = indexes.get(source.get("index_version_id"))
             if historical is None or not scope.allows(historical):
                 return False
+            path = str(historical.get('storage_path') or '')
+            if (not is_administrator(principal) and Path(path).suffix.lower() in {'.csv', '.xlsx'}):
+                try:
+                    mapping = mapping_for_path(path)
+                except (RuntimeError, OSError):
+                    return False
+                if mapping is not None and (not mapping or record.created_at < mapping['published_at'].isoformat()):
+                    return False
             if index is None or index.index_id != document_index_id(source["source_name"]) or index.status not in {"published", "superseded"}:
                 return False
     return True
@@ -861,6 +885,7 @@ def register_artifact(
     source_artifact_ids: list[str] | None = None,
     source_alert_id: int | None = None,
     report_part_key: str = '',
+    source_version_ids: list[str] | None = None,
 ) -> ArtifactRecord:
     return artifact_registry.register(
         storage_path,
@@ -877,4 +902,5 @@ def register_artifact(
         source_artifact_ids=source_artifact_ids,
         source_alert_id=source_alert_id,
         report_part_key=report_part_key,
+        source_version_ids=source_version_ids,
     )

@@ -540,8 +540,8 @@ def KNIFE_ONE():
         REPO / AUTH_REL,
         edits=[
             (
-                ('USER_LOOKUP_COLUMNS: tuple[str, ...] = ("username", "role", "department", "auth_version", "must_change_password", "status")',),
-                ('USER_LOOKUP_COLUMNS: tuple[str, ...] = ("id", "username", "role", "department", "auth_version", "must_change_password", "status")',),
+                ('USER_LOOKUP_COLUMNS: tuple[str, ...] = ("username", "role", "department", "auth_version", "must_change_password", "status", "department_ids")',),
+                ('USER_LOOKUP_COLUMNS: tuple[str, ...] = ("id", "username", "role", "department", "auth_version", "must_change_password", "status", "department_ids")',),
             )
         ],
     )

@@ -221,7 +221,9 @@ def test_report_includes_business_findings_from_real_filtered_rows():
     assert "管理摘要" in text and "建议与限制" in text
     assert "1,310" in text and "187.14" in text
     assert "销售" in text and "36.64%" in text
-    assert "expenses:v1" in text and "2026-10-01" in text and "2026-10-07" in text
+    assert facts["version_id"] == "expenses:v1"
+    assert "第 1 版" in text and "expenses:v1" not in text
+    assert "2026-10-01" in text and "2026-10-07" in text
     assert "单位未标注" in text and "890" not in text
 
 

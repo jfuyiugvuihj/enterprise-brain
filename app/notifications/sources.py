@@ -22,6 +22,8 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+from datetime import datetime
+from hashlib import sha256
 from typing import Any
 
 from fastapi import HTTPException
@@ -29,13 +31,17 @@ from fastapi.concurrency import run_in_threadpool
 
 from app.api.v1 import alerts as alerts_api
 from app.api.v1 import chat as chat_api
+from app.approval import workflow as expense_workflow
+from app.common import auth, department_directory, job_roles
 from app.documents.index_policy import INDEX_STATUS_INDEXED
 from app.notifications.contracts import (
     SOURCE_ALERT,
     APPROVAL_SOURCE_PREFIX,
+    EXPENSE_SOURCE_PREFIX,
     SOURCE_APPROVAL,
     SOURCE_DOCUMENT,
     Notification,
+    notification_order,
     make_notification_id,
 )
 from app.storage import pending_approvals
@@ -48,9 +54,6 @@ SOURCE_WINDOW = 50
 #: GET /alerts 那一腿自己永远只交 100 行。这一层界比 SOURCE_WINDOW 更早生效，所以本文件把它
 #: 写成常量而不是裸数字：撞上了要在 is_exact 上留一笔，而不是让收件箱显得「查过了，只有这些」。
 ALERT_LEG_PAGE = 100
-
-#: 排序缺省值：created_at 读不到时沉到最旧，不参与编造一个时间。
-_SORT_FALLBACK = '-'
 
 #: 存储拒答时这一格的说法。本文件不发明这个词：它就是 ErrorEnvelope.code 里那一枚，也是
 #: chat / dashboard / 通知出口三处对同一件事已经在吐的那一枚，R366 已经用它登记过告警腿。
@@ -93,11 +96,7 @@ def _sorted_window(
     items: list[Notification], window: int = SOURCE_WINDOW
 ) -> tuple[list[Notification], bool]:
     """新在前，截成一页读得动的长度，并如实报告有没有因此丢东西。"""
-    ordered = sorted(
-        items,
-        key=lambda item: (str(item.created_at or _SORT_FALLBACK), item.id),
-        reverse=True,
-    )
+    ordered = sorted(items, key=notification_order, reverse=True)
     if len(ordered) <= window:
         return ordered, False
     return ordered[:window], True
@@ -111,6 +110,39 @@ def _approval_detail(record: Any) -> tuple[str, str]:
     if expires:
         detail += f'；行动窗口至 {expires}'
     return '有一轮回答在等你决定', detail
+
+
+def expense_notice(row: dict) -> Notification:
+    identity = str(row['id'])
+    step = row['current_step']
+    stamp = row['assigned_at']
+    assigned = stamp.isoformat() if isinstance(stamp, datetime) else stamp
+    revision = sha256(str(assigned).encode('utf-8')).hexdigest()[:24]
+    source_id = f'{EXPENSE_SOURCE_PREFIX}{identity}:{step}:{revision}'
+    stage = '部门一审' if step == 1 else '财务复核'
+    return Notification(
+        id=make_notification_id(SOURCE_APPROVAL, source_id),
+        source_type=SOURCE_APPROVAL,
+        source_id=source_id,
+        title=f'有一笔费用待{stage}',
+        detail=f"{row['applicant']} · {row['expense_type']} · {row['amount']} 元",
+        created_at=str(assigned or '-'),
+        reference={'expense_request_id': identity},
+    )
+
+
+async def assigned_expenses(principal, request_id: str | None = None) -> list[dict]:
+    """Use the same current approval eligibility as the actual assigned list."""
+    if auth._using_memory_store():
+        return []
+    try:
+        return await run_in_threadpool(
+            expense_workflow.list_requests, principal, view='assigned', request_id=request_id,
+        )
+    except (expense_workflow.Forbidden, job_roles.ActorChanged):
+        return []
+    except (auth.UserStoreUnavailable, department_directory.DirectoryUnavailable) as exc:
+        raise HTTPException(status_code=503, detail=STORAGE_UNAVAILABLE) from exc
 
 
 async def approval_candidates(principal) -> SourceBundle:
@@ -152,16 +184,45 @@ async def approval_candidates(principal) -> SourceBundle:
                 reference={'session_id': session_id, 'approval_id': approval_id},
             )
         )
+    expense_unavailable = False
+    try:
+        items.extend(expense_notice(row) for row in await assigned_expenses(principal))
+    except HTTPException as exc:
+        if exc.status_code != 503:
+            raise
+        expense_unavailable = True
     windowed, truncated = _sorted_window(items)
     return SourceBundle(
         source_type=SOURCE_APPROVAL,
         items=windowed,
-        truncated=truncated,
+        truncated=truncated or expense_unavailable,
         scanned=len(items),
     )
 
 
-async def alert_candidates(request) -> SourceBundle:
+def alert_notification(row: dict, username: str) -> Notification | None:
+    status = str(row.get('status') or alerts_api.ALERT_STATUS_OPEN)
+    alert_id = row.get('id')
+    if alert_id is None or status in alerts_api.ALERT_TERMINAL_STATUSES or row.get('recovered_at'):
+        return None
+    assigned_at = row.get('assigned_at')
+    assigned_here = username and row.get('assignee') == username and assigned_at
+    identity = str(alert_id)
+    if assigned_here:
+        revision = sha256(str(assigned_at).encode('utf-8')).hexdigest()[:24]
+        identity += f'#a{revision}'
+    return Notification(
+        id=make_notification_id(SOURCE_ALERT, identity),
+        source_type=SOURCE_ALERT,
+        source_id=str(alert_id),
+        title='有一条异常提醒派给你' if assigned_here else '有一条告警还没关闭',
+        detail=str(row.get('message') or '-'),
+        created_at=str(assigned_at if assigned_here else row.get('created_at') or '-'),
+        reference={'alert_id': int(alert_id)},
+    )
+
+
+async def alert_candidates(request, username: str = '') -> SourceBundle:
     """告警：直接调那个端点本身，于是闸门、行级归属与行投影都只有一份定义。
 
     staff 走到这里会被 list_alerts 内的资源级闸门拒成 403。处理方式沿用看板那一条：这一格不供
@@ -186,26 +247,7 @@ async def alert_candidates(request) -> SourceBundle:
             return _omitted(SOURCE_ALERT, reason)
         raise
     rows = [dict(row) for row in (payload.get('alerts') or [])]
-    items: list[Notification] = []
-    for row in rows:
-        status = str(row.get('status') or alerts_api.ALERT_STATUS_OPEN)
-        if status in alerts_api.ALERT_TERMINAL_STATUSES or row.get('recovered_at'):
-            # 已经关掉的那一条不是待办：告警屏里它还在（处置台账要看），收件箱不该再催一次人。
-            continue
-        alert_id = row.get('id')
-        if alert_id is None:
-            continue
-        items.append(
-            Notification(
-                id=make_notification_id(SOURCE_ALERT, alert_id),
-                source_type=SOURCE_ALERT,
-                source_id=str(alert_id),
-                title='有一条告警还没关闭',
-                detail=str(row.get('message') or '-'),
-                created_at=str(row.get('created_at') or '-'),
-                reference={'alert_id': int(alert_id)},
-            )
-        )
+    items = [notice for row in rows if (notice := alert_notification(row, username)) is not None]
     windowed, truncated = _sorted_window(items)
     return SourceBundle(
         source_type=SOURCE_ALERT,

@@ -26,17 +26,18 @@ from datetime import datetime, timezone, timedelta
 from fastapi import APIRouter, UploadFile, File, Form, Request as FastAPIRequest, Response as FastAPIResponse, HTTPException
 from fastapi.responses import FileResponse, StreamingResponse
 from app.common.no_store import NO_STORE_HEADERS
-from pydantic import BaseModel, PrivateAttr
+from pydantic import BaseModel, Field, PrivateAttr
 
 from app.agents.contracts import AuthorizationDecision, ErrorEnvelope, Principal
 from app.agents.evidence import (
     ClaimsDenominatorError,
     coerce_agent_result,
     eval_payload_for_answer,
+    search_plan_only,
 )
 from app.common import auth
 from app.common import reliable_queue
-from app.common.audit import record_audit
+from app.common.audit import record_audit, record_resource_denials
 from app.storage import pending_approvals
 from app.common.authorization import authorize_request, principal_from_request
 from app.rag import ocr as ocr_channel
@@ -138,6 +139,7 @@ class CancelGeneration(threading.Event):
         self.session_id = session_id
         self.epoch = epoch
         self.terminal_reserved = False
+        self.stop_reason = ""
 
 
 # 只反映在飞的运行：register 放入本代，运行收尾（正常/异常/取消/客户端断连）在 finally 里弹出。
@@ -441,6 +443,8 @@ def _document_source_row(worker: str, evidence: dict) -> dict | None:
         "document_version_id": evidence.get("document_version_id"),
         "index_version_id": evidence.get("index_version_id"),
         "content_sha256": metadata.get("content_sha256"),
+        **({'department_mapping_revision': metadata['department_mapping_revision']}
+           if metadata.get('department_mapping_revision') else {}),
         # 这两项就是 ``scope.allows`` 的判据，留在事件里是为了"这条为什么能看"可复核。
         "classification": metadata.get("classification"),
         "department": metadata.get("department"),
@@ -773,6 +777,20 @@ def _cache_source_manifest(question: str, scope: str, source_rows: dict[str, dic
     return True
 
 
+def _answer_profile_scope(authorization_scope: str, principal) -> str:
+    """Keep the permission scope intact and vary cached prose by the saved settings."""
+    from app.memory.profile import get_profile
+
+    username = principal.get("username") if isinstance(principal, dict) else getattr(principal, "username", None)
+    if not authorization_scope or not username:
+        return ""
+    row = get_profile(str(username).strip())
+    if not row:
+        return authorization_scope
+    marker = json.dumps([row.get("position"), row.get("preferences"), str(row.get("updated_at") or "")])
+    return authorization_scope + ":profile:" + hashlib.sha256(marker.encode()).hexdigest()
+
+
 def _cached_source_manifest(question: str, scope: str) -> dict[str, dict] | None:
     """判据③（读侧）：读回那一轮的证据快照；读不出来返回 ``None``，由命中腿什么都不发。
 
@@ -923,7 +941,7 @@ def _classify_document_rows(
 
     旧实现只交给调用方一个过滤后的列表，于是「目录里没有这份文档」和「文档在，
     只是你没权看」长成同一张脸（R163 矩阵 document_route 那格 B 类红的根因）。
-    这里把两个结论分开返回，并给每一条被拒的行在既有 record_audit 通路上留一笔：
+    这里把两个结论分开返回，并给每一条被拒的行在审计日志上留一笔：
     主体 / 文件名（文档腿的资源标识，与 _authorize_document_request 同一个口径）/
     判定结果。文档正文一个字都不进台账。
 
@@ -934,19 +952,27 @@ def _classify_document_rows(
     principal = _document_principal_or_error(request)
     visible: list[dict] = []
     withheld: list[tuple[str, str]] = []
-    for row in rows:
-        filename = str(row.get("filename") or "")
-        decision = _document_authorization_decision(principal, filename, row, action)
-        if decision.allowed:
-            visible.append(public_document_row(row))
-            continue
-        # A list may explain a clearance restriction within the caller's scope.
-        # Files belonging solely to another department must contribute no count.
-        if decision.reason_code == 'clearance_insufficient':
-            base_scope = {**_document_resource_scope(filename, row), 'classification': 1, 'visibility': 'private'}
-            if authorization_decision(principal, base_scope, action=ACTION_VIEW, require_resource_scope=True).allowed:
-                withheld.append((filename, decision.reason_code))
-        record_audit(principal, action, "denied", filename, decision.reason_code)
+    denials: list[tuple[str, str]] = []
+    try:
+        for row in rows:
+            filename = str(row.get("filename") or "")
+            decision = _document_authorization_decision(principal, filename, row, action)
+            if decision.allowed:
+                visible.append(public_document_row(row))
+                continue
+            denials.append((filename, decision.reason_code))
+            # Only same-scope clearance restrictions may contribute to the public count.
+            if decision.reason_code == 'clearance_insufficient':
+                base_scope = {**_document_resource_scope(filename, row), 'classification': 1, 'visibility': 'private'}
+                if authorization_decision(principal, base_scope, action=ACTION_VIEW, require_resource_scope=True).allowed:
+                    withheld.append((filename, decision.reason_code))
+    finally:
+        # Retain decisions even if a later row fails. A catalogue/inbox refresh should
+        # not need a separate PostgreSQL connection and commit for every hidden file.
+        if len(denials) == 1:
+            record_audit(principal, action, "denied", *denials[0])
+        elif denials:
+            record_resource_denials(principal, action, denials)
     return visible, withheld
 
 
@@ -1174,6 +1200,8 @@ def _steps_with_history_sources(steps, sources, *, request_id: str = ""):
         reference = {"type": _HISTORY_SOURCE_STEP, "filename": filename,
                      "document_version_id": source.get("document_version_id"),
                      "index_version_id": source.get("index_version_id")}
+        if source.get('department_mapping_revision'):
+            reference['department_mapping_revision'] = source['department_mapping_revision']
         if location := document_locator(source.get("locator")):
             reference["locator"] = location
         if "#version=" in str(source.get("source_id") or ""):
@@ -1185,6 +1213,38 @@ def _steps_with_history_sources(steps, sources, *, request_id: str = ""):
     return stored
 
 
+def _session_title(question: str) -> str:
+    """Use the question, not the automatic document selection, in the history list."""
+    plain = re.sub(r"^仅依据以下文件(?:《[^》\r\n]+》)+回答：\r?\n", "", question)
+    return (plain.strip() or question)[:30]
+
+
+def _restore_scoped_titles(owned: list[dict]) -> None:
+    """Expand old truncated titles only for already authorized sessions, without rewriting history."""
+    stale = {row["id"]: row for row in owned if str(row.get("title") or "").startswith("仅依据以下文件《")}
+    if not stale:
+        return
+    if _session_database_available():
+        with _sess_conn() as conn:
+            _require_sessions_read_schema(conn, "session_messages")
+            first_questions = conn.execute(
+                """SELECT DISTINCT ON (session_id) session_id, content
+                   FROM session_messages WHERE role = 'user' AND session_id = ANY(%s)
+                   ORDER BY session_id, id""", (list(stale),)
+            ).fetchall()
+    else:
+        first_questions = [
+            {"session_id": sid, "content": next((m["content"] for m in _MEM_SESSION_MESSAGES.get(sid, [])
+                                               if m["role"] == "user"), "")}
+            for sid in stale
+        ]
+    for question in first_questions:
+        original = question["content"] or ""
+        row = stale[question["session_id"]]
+        if row["title"] == original[:30]:
+            row["title"] = _session_title(original)
+
+
 def _save_message(session_id: str, role: str, content: str, steps: list | None = None, *, sources=None):
     steps = _steps_with_history_sources(steps, sources)
     now = datetime.now(_tz).isoformat()
@@ -1194,7 +1254,7 @@ def _save_message(session_id: str, role: str, content: str, steps: list | None =
             {"role": role, "content": content, "steps": steps or [], "created_at": now}
         )
         if role == "user" and not session["title"]:
-            session["title"] = content[:30]
+            session["title"] = _session_title(content)
         session["updated_at"] = now
         return len(_MEM_SESSION_MESSAGES[session_id]) - 1
     with _sess_conn() as conn:
@@ -1203,7 +1263,7 @@ def _save_message(session_id: str, role: str, content: str, steps: list | None =
             (session_id, role, content, json.dumps(steps or [], ensure_ascii=False), now),
         ).fetchone()
         if role == "user":
-            title = content[:30]
+            title = _session_title(content)
             conn.execute(
                 "UPDATE sessions SET title = %s, updated_at = %s WHERE id = %s AND title = ''",
                 (title, now, session_id),
@@ -1633,6 +1693,9 @@ class AskRequest(BaseModel):
     weekly_data_only: bool = False
     metric_definition_id: str | None = None
     expected_metric_binding_sha256: str | None = None
+    refresh_calculation_id: str | None = Field(default=None, min_length=1, max_length=128)
+    regenerate_calculation_id: str | None = Field(default=None, min_length=1, max_length=128)
+    refresh_scoped_answer: bool = False
     _alert_context: dict = PrivateAttr(default_factory=dict)
     _data_context: dict = PrivateAttr(default_factory=dict)
     idempotency_key: str = ""
@@ -3106,6 +3169,8 @@ def _enqueue_ask_turn(
         payload['expected_document_versions'] = request.expected_document_versions
     if request.weekly_data_only:
         payload['weekly_data_only'] = True
+    if request.regenerate_calculation_id or request.refresh_scoped_answer:
+        payload['regenerate'] = True
     if request._alert_context:
         payload['data_context'] = request._alert_context
     elif request._data_context:
@@ -3178,6 +3243,29 @@ async def ask(request: AskRequest, http_request: FastAPIRequest = None):
     # R32：先验取值再动手。这一行必须在建表、绑会话、落库、入队、模型之前，
     # 非法档位留下的是零副作用，而不是"跑了一半再告诉调用方字段写错了"。
     _require_valid_lane(request)
+    if request.refresh_scoped_answer:
+        from app.agents.task_review import refreshable_scoped_answer
+
+        documents = request.document_filenames or []
+        if (len(documents) != 1 or request.alert_id is not None or request.weekly_data_only
+                or request.refresh_calculation_id or request.regenerate_calculation_id or request.expected_document_versions is not None
+                or request.metric_definition_id is not None or request.expected_data_version_id is not None
+                or not refreshable_scoped_answer(request.message, documents[0], with_data=bool(request.data_filename))):
+            raise HTTPException(status_code=400, detail="请从能核对来源的制度答复或分题分析重新查询。")
+    if request.regenerate_calculation_id:
+        from app.api.v1.calculations import prepare_render_regeneration
+
+        if (request.refresh_calculation_id or request.alert_id is not None or request.document_filenames
+                or request.metric_definition_id is not None or request.expected_data_version_id is not None
+                or request.expected_document_versions is not None or request.weekly_data_only):
+            raise HTTPException(status_code=400, detail="请从这条计算记录单独重新生成成果。")
+        current = prepare_render_regeneration(
+            request.regenerate_calculation_id, http_request, request_principal,
+            session_id=request.session_id, question=request.message,
+        )
+        request.data_filename = current.filename
+        request._data_context = {"filename": current.filename, "version_id": current.version_id,
+                                 "sha256": current.content_sha256, "query": request.message}
     if request.metric_definition_id is not None and (not request.data_filename or not request.expected_data_version_id):
         raise HTTPException(status_code=400, detail={
             'code': 'metric_context_required', 'message': '选择指标口径时须同时指定数据文件与预览版本。',
@@ -3186,19 +3274,59 @@ async def ask(request: AskRequest, http_request: FastAPIRequest = None):
         raise HTTPException(status_code=400, detail={
             'code': 'metric_context_required', 'message': '核对指标口径时须指定原指标。',
         })
-    if request.expected_data_version_id is not None:
+    if request.refresh_calculation_id is not None:
+        from app.api.v1.calculations import prepare_metric_refresh
+
+        if (request.alert_id is not None or request.document_filenames
+                or request.expected_document_versions is not None or request.weekly_data_only):
+            raise HTTPException(status_code=400, detail="请从这条计算记录单独刷新数据。")
+        current, query, binding = prepare_metric_refresh(request.refresh_calculation_id, http_request, request_principal)
+        request.data_filename = current.filename
+        request.message = query
+        request.lane = "analysis"
+        request._data_context = {
+            "filename": current.filename, "version_id": current.version_id, "sha256": current.content_sha256,
+            "query": query, "metric_binding": binding, "metric_from_example": True,
+            "refresh_metric_result": True,
+        }
+    auto_resolution = None
+    if (not request.regenerate_calculation_id and request.refresh_calculation_id is None
+            and request.metric_definition_id is None and request.data_filename and not request.document_filenames
+            and request.alert_id is None and not request.weekly_data_only
+            and _declared_lane(request) in ("", "analysis")):
+        from app.semantics.examples import parse_metric_example
+
+        auto_resolution = parse_metric_example(request.message)
+    if request.refresh_calculation_id is None and (request.expected_data_version_id is not None or auto_resolution):
         from app.api.v1.data import _authorized_dataset
         from app.common.permissions import ACTION_ANALYZE
         record = _authorized_dataset(http_request, request.data_filename, ACTION_ANALYZE)
-        if record.version_id != request.expected_data_version_id:
-            raise HTTPException(status_code=409, detail='dataset_version_changed')
-        request._data_context = {'filename': record.filename, 'version_id': record.version_id,
-            'sha256': record.content_sha256, 'query': request.message}
+        if request.expected_data_version_id is not None:
+            if record.version_id != request.expected_data_version_id:
+                raise HTTPException(status_code=409, detail='dataset_version_changed')
+            request._data_context = {'filename': record.filename, 'version_id': record.version_id,
+                'sha256': record.content_sha256, 'query': request.message}
+        if auto_resolution:
+            from app.semantics.examples import AmbiguousMetricExample, resolve_metric_example
+
+            try:
+                match = resolve_metric_example(auto_resolution, request_principal.user_id, record,
+                                               principal=request_principal)
+            except AmbiguousMetricExample as exc:
+                raise HTTPException(status_code=409, detail={'code': 'metric_example_ambiguous', 'message': str(exc)}) from exc
+            if match:
+                binding, query = match
+                request._data_context = {
+                    'filename': record.filename, 'version_id': record.version_id,
+                    'sha256': record.content_sha256, 'query': query,
+                    'metric_binding': binding, 'metric_from_example': True,
+                }
         if request.metric_definition_id is not None:
             from app.semantics.execution import bind_metric, binding_digest
+            request._data_context["metric_selection_explicit"] = True
             try:
                 request._data_context['metric_binding'] = (bind_metric(request.metric_definition_id,
-                    request_principal.user_id, record) if request.metric_definition_id else None)
+                    request_principal.user_id, record, principal=request_principal) if request.metric_definition_id else None)
             except ValueError as exc:
                 raise HTTPException(status_code=400, detail={
                     'code': 'metric_binding_invalid', 'message': str(exc),
@@ -3240,8 +3368,10 @@ async def ask(request: AskRequest, http_request: FastAPIRequest = None):
         if request.data_filename and request.data_filename != evidence['filename']:
             raise HTTPException(status_code=400, detail='validation_error')
         request.data_filename = evidence['filename']
-        alert_context = {**evidence, 'alert_id': request.alert_id,
-            'query': (evidence.get('query') or '') + f"，按{evidence.get('dimension') or '部门'}汇总{evidence['metric']}与记录数"}
+        group = f"按{evidence['dimension']}" if evidence.get('dimension') else ''
+        observed_query = evidence.get('query') or ''
+        summary_query = '，'.join(filter(None, (observed_query, f"{group}汇总{evidence['metric']}与记录数")))
+        alert_context = {**evidence, 'alert_id': request.alert_id, 'query': summary_query}
         request._alert_context = alert_context
     original_msg = request.message
     if request.weekly_data_only and (not request.data_filename or request.document_filenames):
@@ -3255,7 +3385,7 @@ async def ask(request: AskRequest, http_request: FastAPIRequest = None):
             version, _decision = _authorize_document_request(http_request, name, ACTION_VIEW)
             if expected_documents is not None and expected_documents.get(name) != str(version.get('version') or ''):
                 raise HTTPException(status_code=409, detail='document_version_changed')
-        if not request.data_filename:
+        if not request.data_filename and not request.refresh_scoped_answer:
             from app.agents.orchestrator import multi_agent_graph
             from app.agents.task_review import legacy_document_selection_unpinned, requested_documents_valid
 
@@ -3269,13 +3399,14 @@ async def ask(request: AskRequest, http_request: FastAPIRequest = None):
         original_msg = re.sub(r'^仅依据以下文件(?:《[^》\r\n]+》)+回答：\n', '', original_msg)
         original_msg = '仅依据以下文件' + ''.join('《' + name + '》' for name in names) + '回答：\n' + original_msg
         request.document_filenames = names
-    orchestration_msg = original_msg
-    if not request.document_filenames and _should_use_data_context(original_msg, request.data_filename):
+    metric_from_example = request._data_context.get('metric_from_example')
+    orchestration_msg = request._data_context['query'] if metric_from_example else original_msg
+    if metric_from_example or (not request.document_filenames and _should_use_data_context(original_msg, request.data_filename)):
         # R709：这一处只管「要不要额外检索文档」。问句含制度词时不改写，文档腿留下；
         # 点名的数据集照旧跟着这一轮走（下面 user_ctx 那一格），本枚判断否决不到它。
         orchestration_msg = (
             f"请仅使用数据分析工具分析数据文件《{request.data_filename}》。"
-            f"用户问题：{original_msg}"
+            f"用户问题：{orchestration_msg}"
         )
     # R126：读历史必须排在写本轮之前。这句的下一句原先就是 _save_message(..., "user", ...)，
     # 于是 _rewrite_followup 取到的「上一问」永远是本轮自己。落库挪到改写之后，会话里
@@ -3312,7 +3443,8 @@ async def ask(request: AskRequest, http_request: FastAPIRequest = None):
             from app.agents.orchestrator import report_body_from_export_prompt
 
             completed_report = bool(report_body_from_export_prompt(request.message))
-        rewritten_msg = (orchestration_msg if targeted_edit or completed_report
+        rewritten_msg = (orchestration_msg if request.regenerate_calculation_id or request.refresh_scoped_answer
+                         or metric_from_example or targeted_edit or completed_report
                          else _rewrite_followup(thread_id, orchestration_msg))
     finally:
         reset_turn_identity(turn_identity_token)
@@ -3357,6 +3489,9 @@ async def ask(request: AskRequest, http_request: FastAPIRequest = None):
         if request.weekly_data_only:
             user_ctx = user_ctx or {'username': username}
             user_ctx['weekly_data_only'] = True
+        if request.regenerate_calculation_id or request.refresh_scoped_answer:
+            user_ctx = user_ctx or {'username': username}
+            user_ctx['regenerate'] = True
         if alert_context:
             user_ctx = user_ctx or {'username': username}
             user_ctx['data_context'] = alert_context
@@ -3411,17 +3546,25 @@ async def ask(request: AskRequest, http_request: FastAPIRequest = None):
     # 任何授权输入；由 tests/test_answer_cache_scope.py 钉住「全局键谁都不许回读，带作用域的也不许被空 scope 读到」。
     from app.rag.retrieval_pipeline import requested_document_names
     from app.agents.policy_deadlines import expense_date_question
-    answer_scope = answer_cache_scope(request_principal, username=username)
-    use_answer_cache = bool(answer_scope) and not (
+    from app.knowledge_graph.project_retrieval import graph_retrieval_enabled_for
+    from app.approval.assistant import requested_expense_standard
+    authorization_scope = answer_cache_scope(request_principal, username=username)
+    if authorization_scope and requested_expense_standard(rewritten_msg):
+        # Earlier answers could include unrelated spreadsheet passages.
+        authorization_scope += ":expense-policy-v1"
+    use_answer_cache = bool(authorization_scope) and not (
         request.data_filename or request.document_filenames or requested_document_names(rewritten_msg)
         or expense_date_question(rewritten_msg)[0]
+        or graph_retrieval_enabled_for(request.message) or graph_retrieval_enabled_for(rewritten_msg)
     )
-    cached = get_cached_answer(rewritten_msg, scope=answer_scope) if use_answer_cache else None
+    answer_scope = await asyncio.to_thread(_answer_profile_scope, authorization_scope, request_principal) if use_answer_cache else ""
+    use_answer_cache = bool(answer_scope)
+    cached = get_cached_answer(rewritten_msg, scope=answer_scope) if use_answer_cache and not request.regenerate_calculation_id else None
     manifest = _cached_source_manifest(rewritten_msg, answer_scope) if cached else None
     if cached and manifest and not _current_document_sources_allowed(manifest.values(), request_principal):
         cached = None
     if cached and (
-        not _answer_body(cached) or _legacy_hidden_row_totals(cached, request_principal)
+        not _answer_body(cached) or search_plan_only(cached) or _legacy_hidden_row_totals(cached, request_principal)
     ):
         # R439：缓存里躺着一句只剩内部交接标记的条目——改前的树真产过（run9 的 data-09 交回
         # 15 个字，收尾把那句当终答写进了 ``cache_answer``），后来说不出这句话从哪来。
@@ -3504,6 +3647,28 @@ async def ask(request: AskRequest, http_request: FastAPIRequest = None):
             },
         )
 
+    worker_future = None
+    pre_execution_terminal_recorded = False
+
+    def record_before_execution(outcome: str) -> None:
+        from app.agents.orchestrator import _record_trace
+        from app.trace.store import default_trace_store
+
+        nonlocal pre_execution_terminal_recorded
+        if pre_execution_terminal_recorded:
+            return
+        pre_execution_terminal_recorded = True
+        trace_store = default_trace_store()
+        identity = dict(trace_id=trace_id, request_id=request_id, task_id=task_id,
+                        owner_id=str(getattr(request_principal, "user_id", "") or ""))
+        _record_trace(trace_store, **identity, event_type="request.started", status="queued",
+                      payload={"session_id": thread_id, **lane_readout})
+        timed_out = outcome == "task_timeout"
+        _record_trace(trace_store, **identity,
+                      event_type="request.failed" if timed_out else "request.cancelled",
+                      status="failed" if timed_out else "cancelled",
+                      payload={"session_id": thread_id, **({"error_code": outcome} if timed_out else {})})
+
     async def generate():
         # 注册与 finally 弹出必须在同一个帧里：generate() 一行都没跑就被 aclose() 时
         # 根本不会注册，注册过则无论正常收尾、抛异常、被取消还是客户端走人都走得到
@@ -3514,11 +3679,18 @@ async def ask(request: AskRequest, http_request: FastAPIRequest = None):
                 async for chunk in stream:
                     yield chunk
         finally:
-            release_request(cancel_event)
+            # The browser may close the stream as soon as /cancel acknowledges it.
+            # A request that never entered the worker still needs a terminal record.
+            try:
+                if cancel_event.is_set() and (worker_future is None or worker_future.cancel()):
+                    record_before_execution(cancel_event.stop_reason or "cancelled")
+            finally:
+                release_request(cancel_event)
 
     async def _ask_stream(cancel_event: CancelGeneration):
         from app.agents.orchestrator import run_with_stream
 
+        nonlocal worker_future
         budget = RequestBudget(float(os.getenv("CHAT_REQUEST_TIMEOUT", "300")))
         heartbeat_interval = float(os.getenv("SSE_HEARTBEAT_INTERVAL", "15"))
         result_queue: qmod.Queue = qmod.Queue()
@@ -3603,9 +3775,11 @@ async def ask(request: AskRequest, http_request: FastAPIRequest = None):
                 waiting = True
                 yield sse_event("status", {"type": "status", "content": "⏳ 前方有分析任务，正在排队等待..."})
             if cancel_event.is_set():
+                record_before_execution("cancelled")
                 yield sse_event("cancelled", {"type": "cancelled", "session_id": thread_id})
                 return
             if budget.expired():
+                record_before_execution("task_timeout")
                 yield sse_event("error", {"type": "error", "content": "等待分析资源超时，请稍后重试"})
                 return
             if time.monotonic() - last_queue_heartbeat >= heartbeat_interval:
@@ -3698,7 +3872,8 @@ async def ask(request: AskRequest, http_request: FastAPIRequest = None):
             if cancel_event.is_set() or is_request_cancelled(thread_id, epoch=cancel_event.epoch):
                 # 还没开工的 _run 直接取消；已经在跑的 cancel() 返回 False，由编排里的
                 # 检查点协同退出——线程不能强杀，这里不假装能。
-                agent_future.cancel()
+                if worker_future.cancel():
+                    record_before_execution("cancelled")
                 _ASK_STATS.observe((time.time() - start_time) * 1000)
                 yield canonical_sse_event(
                     "request.cancelled",
@@ -3713,6 +3888,10 @@ async def ask(request: AskRequest, http_request: FastAPIRequest = None):
                 yield sse_event("cancelled", {"type": "cancelled", "session_id": thread_id})
                 break
             if budget.expired():
+                cancel_event.stop_reason = "task_timeout"
+                cancel_event.set()
+                if worker_future.cancel():
+                    record_before_execution("task_timeout")
                 _ASK_STATS.observe((time.time() - start_time) * 1000, error=True)
                 yield canonical_sse_event(
                     "request.failed",
@@ -3794,6 +3973,10 @@ async def ask(request: AskRequest, http_request: FastAPIRequest = None):
                     intr = check_interrupt(thread_id)
                 except Exception:
                     intr = None
+                if not intr and search_plan_only(full_text):
+                    # A failed lookup can return an intention plus search terms.
+                    # Send the existing no-answer event, never a cacheable result.
+                    full_text = ""
                 if not full_text and intr:
                     full_text = hitl_park_text(intr)
                 if cumulative_text and not full_text.startswith(cumulative_text):
@@ -3830,7 +4013,9 @@ async def ask(request: AskRequest, http_request: FastAPIRequest = None):
                     # _save_message 落进会话历史，散文里再夹一遍码名就永久洗不掉了
                     # （R16；前端渲染期的清洗救得了新消息，救不了历史行）。
                     failure_text = "本轮未产出任何结论，请重试或补充数据范围。"
-                    _save_message(thread_id, "assistant", failure_text, steps_log)
+                    _save_message(thread_id, "assistant", failure_text, [
+                        *steps_log, {"tool": "answer", "label": "生成回答", "status": "failed"},
+                    ])
                     saved = True
                     yield sse_event("error", {"type": "error", "content": failure_text})
                     yield canonical_sse_event(
@@ -3935,7 +4120,11 @@ async def ask(request: AskRequest, http_request: FastAPIRequest = None):
                 # R154 判据②：出处行带生效日期；判据③：本轮答案进了缓存就把这份证据快照
                 # 一起存下，命中的那一轮才交得出来源清单。盖章先于存表，也先于发事件。
                 _stamp_source_publications(source_rows)
-                if answer_cached and (
+                # A profile edit while this turn was running may have reached the
+                # worker after cache lookup. Do not store under a stale version.
+                if answer_cached and answer_scope == await asyncio.to_thread(
+                    _answer_profile_scope, authorization_scope, request_principal
+                ) and (
                     not source_rows or _cache_source_manifest(rewritten_msg, answer_scope, source_rows)
                 ):
                     cache_answer(rewritten_msg, full_text, scope=answer_scope)
@@ -5118,6 +5307,21 @@ def _cited_document_rows(content: str, catalog: list[dict]) -> list[dict]:
     return cited
 
 
+def _spreadsheet_source_current(row, revision, principal) -> bool:
+    if is_administrator(principal):
+        return True
+    path = str(row.get('storage_path') or '')
+    if Path(path).suffix.lower() not in {'.csv', '.xlsx'}:
+        return True
+    from app.storage.department_mapping import MappingUnavailable, mapping_for_path
+
+    try:
+        mapping = mapping_for_path(path)
+    except (MappingUnavailable, OSError):
+        return False
+    return mapping is None or bool(mapping and mapping['revision'] == revision)
+
+
 def _current_document_sources_allowed(sources, principal) -> bool:
     catalog = {str(row.get("filename")): row for row in _history_catalog_rows()}
     try:
@@ -5125,7 +5329,9 @@ def _current_document_sources_allowed(sources, principal) -> bool:
     except RetrievalScopeError:
         return False
     return all((row := catalog.get(str(source.get("source") or ""))) is not None
-               and scope.allows(row) for source in sources)
+               and scope.allows(row)
+               and _spreadsheet_source_current(row, source.get('department_mapping_revision'), principal)
+               for source in sources)
 
 
 def _legacy_hidden_row_totals(content, principal) -> bool:
@@ -5168,6 +5374,11 @@ def _history_version_sources(steps, scope, version_rows=None):
     return sources
 
 
+def _history_source_revisions(steps):
+    return {step.get('filename'): step.get('department_mapping_revision') for step in steps
+            if isinstance(step, dict) and step.get('type') == _HISTORY_SOURCE_STEP}
+
+
 def _history_scope_face(messages, principal, session_id: str) -> tuple[list[dict], int]:
     """回读时把每一轮重新过一遍检索闸门（app/rag/filters.py 的 ``scope.allows``）。
 
@@ -5205,6 +5416,7 @@ def _history_scope_face(messages, principal, session_id: str) -> tuple[list[dict
         row = dict(message)
         steps = row.get("steps") or []
         answer_request = None
+        dataset_names = set()
         if row.get("role") == "assistant":
             named = {str(step["filename"]) for step in steps if isinstance(step, dict)
                      and step.get("type") == _HISTORY_SOURCE_STEP and step.get("filename")}
@@ -5213,13 +5425,25 @@ def _history_scope_face(messages, principal, session_id: str) -> tuple[list[dict
             row["steps"] = [step for step in steps if not isinstance(step, dict)
                             or step.get("type") not in {_HISTORY_SOURCE_STEP, _HISTORY_REQUEST_STEP}]
             cited = _cited_document_rows(row.get("content"), catalog)
+            # A workbook may also have a separately authorized document copy.
+            # A calculation mentioning the file is evidence of a data read, unless
+            # the turn actually recorded that file as a document source as well.
+            if answer_request:
+                try:
+                    dataset_names = calculation_storage.turn_visible_datasets(principal, session_id, answer_request)
+                except Exception:
+                    dataset_names = set()
+                cited = [item for item in cited if item.get('filename') not in dataset_names or item.get('filename') in named]
             cited.extend(item for item in catalog if item.get("filename") in named and item not in cited)
         else:
             named, cited = set(), []
-        blocked = [item for item in cited if scope is None or not scope.allows(item)]
+        source_revisions = _history_source_revisions(steps)
+        blocked = [item for item in cited if scope is None or not scope.allows(item)
+                   or not _spreadsheet_source_current(item, source_revisions.get(item.get('filename')), principal)]
         # A deleted source or unreadable catalog must not erase the permission check.
-        named.update(re.findall(r'《([^》]+\.(?:pdf|docx?|xlsx?|csv|txt|md))》',
-                                str(row.get("content") or ""), re.I))
+        bracketed = re.findall(r'《([^》]+\.(?:pdf|docx?|xlsx?|csv|txt|md))》',
+                                str(row.get("content") or ""), re.I)
+        named.update(name for name in bracketed if name not in dataset_names)
         missing_source = row.get("role") == "assistant" and any(
             not any(item.get("filename") == name for item in catalog) for name in named)
         protected_data = row.get("role") == "assistant" and (
@@ -5232,6 +5456,10 @@ def _history_scope_face(messages, principal, session_id: str) -> tuple[list[dict
                     row["request_id"] = answer_request
                 if historical:
                     row["sources"] = historical
+                # Old turns may have recorded a search plan as a completed answer.
+                # Flag these for the same report guard without changing saved text.
+                if row.get("role") == "assistant" and search_plan_only(row.get("content")):
+                    row["steps"].append({"tool": "answer", "label": "生成回答", "status": "failed"})
                 readout.append(row)
                 continue
             protected_data = True
@@ -5259,6 +5487,12 @@ async def list_sessions(request: FastAPIRequest):
     principal = _session_principal_or_error(request)
     try:
         sessions = _list_sessions()
+        owned = [
+            session
+            for session in sessions
+            if session_registry.is_owned_by(session.get("id", ""), principal)
+        ]
+        _restore_scoped_titles(owned)
     except ChatSchemaNotMigratedError as exc:
         # R397：与写腿 ask 同一枚具名错、同一个码（行号会漂，故这里只点名字不点行号）。
         # 只接这一种：驱动缺失那类 RuntimeError 照旧往上抛，不许顺手洗成 503。
@@ -5267,13 +5501,7 @@ async def list_sessions(request: FastAPIRequest):
             f"route=list_sessions code=storage_unavailable reason={exc}"
         )
         raise HTTPException(status_code=503, detail="storage_unavailable") from exc
-    return {
-        "sessions": [
-            session
-            for session in sessions
-            if session_registry.is_owned_by(session.get("id", ""), principal)
-        ]
-    }
+    return {"sessions": owned}
 
 
 def _attach_current_request(messages: list[dict], saved: dict, principal, *, pending_request_id: str = '') -> list[dict]:
@@ -5610,6 +5838,30 @@ def _document_index_error(
     )
 
 
+def _same_indexed_upload(existing, storage_path, *, owner_id, department, classification, written):
+    """Compare uploaded bytes, not text containing temporary Word/PDF table anchors."""
+    if (not existing or existing.get("parse_status") != "ready"
+            or existing.get("index_status") != INDEX_STATUS_INDEXED
+            or existing.get("classification") != classification
+            or existing.get("owner_id") != owner_id
+            or (existing.get("department") or "") != department
+            or existing.get("size_bytes") != written):
+        return False
+    try:
+        previous = Path(existing["storage_path"]).resolve()
+        if not previous.is_relative_to(Path(DOCUMENTS_DIR).resolve()):
+            return False
+        with previous.open("rb") as old_file, Path(storage_path).open("rb") as new_file:
+            while True:
+                block = old_file.read(1024 * 1024)
+                if block != new_file.read(1024 * 1024):
+                    return False
+                if not block:
+                    return True
+    except (KeyError, OSError, TypeError):
+        return False
+
+
 def _publish_uploaded_document_pg(*, filename, version, owner_id, classification,
                                   department, storage_path, written, content, existing, pdf_pages=None, pdf_extraction=None, text_origins=None):
     from app.documents.catalog import _record_local_version, lock_latest_document_index_scope
@@ -5618,7 +5870,7 @@ def _publish_uploaded_document_pg(*, filename, version, owner_id, classification
     version_meta = None
     outcome = None
 
-    def check_catalog(connection):
+    def check_scope(connection):
         current = lock_latest_document_index_scope(connection, filename)
         if (current is None) != (existing is None) or (current is not None and current[0] != version - 1):
             raise IndexPublicationError("catalog", "document changed during upload")
@@ -5627,6 +5879,24 @@ def _publish_uploaded_document_pg(*, filename, version, owner_id, classification
             existing.get("visibility") or "private", existing.get("owner_id"),
         ):
             raise IndexPublicationError("catalog", "document scope changed during upload")
+        return current
+
+    if _same_indexed_upload(existing, storage_path, owner_id=owner_id, department=department,
+                            classification=classification, written=written):
+        # A concurrent replacement, deletion or permission change invalidates the
+        # read used to authorize this upload. Return only a real, searchable version.
+        transaction = retriever._open_vector_mirror()
+        try:
+            check_scope(transaction.connection)
+            if document_vector_rows(filename=filename, connection=transaction.connection):
+                check_scope(transaction.connection)
+                return False, "文件内容未变化，已跳过", existing, None
+        finally:
+            transaction.rollback()
+            transaction.close()
+
+    def check_catalog(connection):
+        current = check_scope(connection)
         _upsert_document(filename, classification, department, owner_id, size_bytes=written,
                          parse_status="ready", connection=connection)
         if current is None and lock_latest_document_index_scope(connection, filename) is not None:
@@ -5654,8 +5924,11 @@ def _publish_uploaded_document_pg(*, filename, version, owner_id, classification
     index_options = {"pdf_pages": pdf_pages} if pdf_pages else {}
     if text_origins is not None:
         index_options["text_origins"] = text_origins
+    # A failed version, scope change or edited file still needs a publication,
+    # even if a previous version happened to yield the same searchable text.
     added, message = retriever.add_document(filename, content, classification, department,
-                                           before_write=check_catalog, commit_with=publish, **index_options)
+                                           before_write=check_catalog, commit_with=publish,
+                                           force_reembed=existing is not None, **index_options)
     if not added:
         return False, message, None, None
     try:
@@ -6118,6 +6391,13 @@ async def upload_document(file: UploadFile = File(...),
                 "index publication failed; the stored file and its catalog row remain",
             ) from exc
     if ok:
+        if owner_id and index_publication.get("status") == "published":
+            from app.api.v1.intelligence import _graph
+            from app.knowledge_graph.document_extraction import schedule_document_extraction
+
+            await asyncio.to_thread(
+                schedule_document_extraction, inspection.display_filename, version_meta["version"], graph=_graph,
+            )
         from app.agents.tools import rebuild_bm25
         rebuild_future = _executor.submit(rebuild_bm25)
         rebuild_future.add_done_callback(
@@ -6156,19 +6436,20 @@ async def upload_document(file: UploadFile = File(...),
             os.remove(file_path)
         # 这份正文已经在索引里（同名的上一个版本），所以状态是 indexed 而不是 excluded；
         # 没有新增可检索内容这件事由 index_publication.reason 说清楚。
+        retained_version = (version_meta or existing or {}).get("version", next_version)
         return _document_upload_result(
             pdf_extraction=pdf_extraction,
             filename=inspection.display_filename,
             stored_name=None,
             resource_id=resource_id,
-            version_meta={"version": next_version, "size_bytes": written, "parse_status": "ready"},
+            version_meta={"version": retained_version, "size_bytes": written, "parse_status": "ready"},
             owner_id=owner_id,
             department=department,
             index_status=INDEX_STATUS_INDEXED,
             index_reason="",
             index_message=notice,
             index_publication=_unpublished_index_outcome(
-                inspection.display_filename, next_version, refusal
+                inspection.display_filename, retained_version, refusal
             ),
             status="skipped",
             message=notice,

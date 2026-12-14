@@ -7,6 +7,15 @@ from app.agents.policy_deadlines import expense_date_question, expense_date_repl
 from app.agents.task_review import policy_deadline_documents, policy_identity, policy_review_text, turn_clarification
 
 
+def test_spaced_chinese_date_selects_the_exact_reimbursement_day():
+    from app.agents.policy_deadlines import policy_occurrence_bounds
+
+    day = date(2026, 10, 8)
+    assert policy_occurrence_bounds("2026 年 10 月 8 日在上海出差，住宿费上限是多少？") == (day, day)
+    assert policy_occurrence_bounds("2026 年 10 月 8 日至 2026年10月10日的标准") == (day, date(2026, 10, 10))
+    assert policy_occurrence_bounds("发生日期：2026 年 10 月 8 日，提交日期：2026 年 10 月 13 日") == (day, day)
+
+
 def test_reimbursement_week_is_not_substituted_with_today():
     question = "以2026年11月12日为今天。我上周出差，最晚哪天交报销材料？"
     intent, event = expense_date_question(question)

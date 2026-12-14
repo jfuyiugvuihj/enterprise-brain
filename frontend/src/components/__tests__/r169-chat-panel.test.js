@@ -290,7 +290,7 @@ describe('R169 Q2 · 发问真的上屏、真的带四格（跑真 send() + 真�
     expect(turn.content).toContain('第一段。')
     expect(turn.content).toContain('第二段。')
     expect(turn.lane).toMatchObject({ lane: 'analysis', source: 'explicit', declared: 'analysis' })
-    expect(b.laneFaceText(turn.lane)).toContain('你选的')
+    expect(b.laneFaceText(turn.lane)).toContain('手动选择')
     expect(messages.value[0].content).toBe('做个趋势')
   })
 
@@ -355,7 +355,7 @@ describe('R169 Q3 · 取消是两步，且四种结果四张脸（跑真 request
     authedFetch.mockResolvedValue(jsonResponse({ cancelled: false }))
     await b.confirmCancel()
     await settled()
-    expect(b.streamNote.value).toBe('当前没有在飞的回答；取消标记已留给下一轮处理，不能据此认定待确认动作已拒绝。')
+    expect(b.streamNote.value).toBe('暂未确认停止。如果回答已经完成，结果会保留。如有待确认操作，请打开待办核对。')
     expect(b.noteTone.value).toBe('warn')
     expect(messages.value[0].content, '没停掉任何东西就不该改口说这一轮被中断').toBe('已经有半截正文。')
   })
@@ -517,7 +517,7 @@ describe('R169 Q4 · 报告那一腿的确认门（SSR 真产物 + 跑真 approv
     messages.value = [{ role: 'assistant', content: '先问一句', mid: 'm8' }]
     const html = await renderToString(h(ChatPanel))
     expect(html).toContain('class="hitl-card"')
-    expect(html).toContain('需要确认')
+    expect(html).toContain('请确认操作')
     expect(html).toContain('生成这份报告')
     expect(html).toContain('确认执行')
     expect(html).toContain('data-testid="hitl-reject"')

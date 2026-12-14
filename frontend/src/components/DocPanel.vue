@@ -358,6 +358,8 @@ const emit = defineEmits(['ask'])
 import { computed, onDeactivated, onMounted, onUnmounted, reactive, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { http, errorDetail } from '../lib/http'
+import { normalizeError } from '../lib/errcodes'
+import { usePageReturn } from '../composables/usePageReturn'
 import { documentQuestion } from '../lib/document-selection'
 import DocumentPreviewModal from './DocumentPreviewModal.vue'
 import PdfExtractionReadout from './PdfExtractionReadout.vue'
@@ -369,6 +371,8 @@ import { advanceDelete, deleteButtonLabel, isPendingDelete } from './ArtifactLis
 // （classificationLabel：整数级就说「密级 N 级」，不替客户发明档位名字）。
 import { classificationLabel } from '../lib/provenance'
 import { fileAccessLabel, fileClassificationLevel, filterFileClassification } from '../lib/file-access'
+import UiSearchSuggestions from './ui/UiSearchSuggestions.vue'
+import { sortSuggestions } from '../composables/useSearchSuggestions'
 
 // 列表存的是【行】而不是裸文件名：GET /documents/catalog 每一行都带着
 // index_status / index_reason（app/documents/catalog.py 的 public_document_row），
@@ -417,7 +421,7 @@ const UPLOAD_LEVELS_BY_ROLE = Object.freeze({
   admin: Object.freeze([1, 2, 3]),
   auditor: Object.freeze([])
 })
-const allowedUploadLevels = computed(() => UPLOAD_LEVELS_BY_ROLE[props.userRole] || UPLOAD_LEVELS_BY_ROLE.staff)
+const allowedUploadLevels = computed(() => UPLOAD_LEVELS_BY_ROLE[props.userRole] || [])
 const canUpload = computed(() => allowedUploadLevels.value.length > 0)
 const searchQuery = ref('')
 const documentResults = ref(null)
@@ -452,8 +456,9 @@ watch(allowedUploadLevels, levels => {
 /** 密级与共享范围分开说：默认密级不能承诺跨部门公开。 */
 const classificationNote = computed(() => {
   if (!canUpload.value) return '当前角色不能上传资料。'
-  const levels = allowedUploadLevels.value.map(level => classificationWords(level)).join('、')
-  return `本次上传按 ${classificationWords(uploadClassification.value)} 上传，不选就是默认档 ${classificationWords(DEFAULT_UPLOAD_CLASSIFICATION)}：本部门成员可读，其他部门不可读，部门由服务端按你的账号判定。可选 ${levels}；2 级仅本部门负责人可读，3 级仅管理员与授权审计员可读；企业内共享需管理员对 1 级资料单独发布。`
+  if (Number(uploadClassification.value) === 3) return '管理员和有权访问该文档的审计员可读。'
+  if (Number(uploadClassification.value) === 2) return '管理员及授权范围内的负责人、审计员可读。'
+  return '默认限本部门和管理员查看。跨部门共享由管理员设置。'
 })
 
 /**
@@ -496,10 +501,14 @@ const preview = reactive({
   error: '',
   truncated: false,
   parseQuality: null,
+  pageNumber: null,
+  textLocationNotice: '',
 })
 const route = useRoute()
 const router = useRouter()
 let previewRequest = 0
+let catalogRequest = 0
+const checkingAccess = ref(false)
 
 function startProgressTimer(item) {
   item.progress = Math.max(item.progress, 5)
@@ -546,14 +555,14 @@ function createUploadItem(file) {
 // 后端把「为什么没入索引」编成了稳定码（app/documents/index_policy.py），这里只把码念成
 // 人话：句子不带数字，也不带码名——实测长度与阈值归服务端那句 notice 说，界面不另算一份。兜底这一句也不点屏名：服务端那句兜底长在 app/documents/index_policy.py:259（锚串 return "该文档未进入），它将来叫什么由 R422 那一单收口，本单一字不碰；界面这边不跟着报第三个名字。坐标现读自主树 c3d386c。
 const INDEX_REASON_TEXT = {
-  no_text_content: '解析出来是空的，正文里没有可检索的文字',
-  below_minimum_size: '正文太短，承载不了可检索的信息',
-  placeholder_skeleton: '正文以未填写的占位符为主，按模板骨架处理',
-  outline_only_shell: '只有小节标题、正文没有内容，按草稿骨架处理',
-  unchanged_content: '同名文档内容未变化，索引沿用了已有版本',
-  index_refused: '索引层拒绝了这份正文',
+  no_text_content: '没有读到可用文字，请检查文件是否为空白',
+  below_minimum_size: '正文太短，请补充内容后重新上传',
+  placeholder_skeleton: '大部分内容尚未填写，请填写后重新上传',
+  outline_only_shell: '目前只有小节标题，请补充正文后重新上传',
+  unchanged_content: '内容与已有版本相同',
+  index_refused: '暂时无法使用这份资料，请稍后重试',
 }
-const INDEX_REASON_UNKNOWN = '该文档未进入检索索引'
+const INDEX_REASON_UNKNOWN = '暂时无法使用这份资料进行问答'
 
 /** 三态分明：excluded 才有脸，indexed 不涂，键 absent 是 R49 之前入库的历史行。
  *  契约（catalog.py 的 public_document_row）明写客户端不许靠字段消失去推断，也不许把
@@ -567,10 +576,26 @@ function isExcluded(row) {
   return indexStatus(row) === INDEX_STATUS_EXCLUDED
 }
 
+function canUseDocument(row) {
+  return indexStatus(row) === INDEX_STATUS_INDEXED && statusWord(row.parse_status) !== 'failed'
+}
+
 function indexReasonText(row) {
   const reason = row.index_reason
   const known = typeof reason === 'string' && Object.prototype.hasOwnProperty.call(INDEX_REASON_TEXT, reason)
   return known ? INDEX_REASON_TEXT[reason] : INDEX_REASON_UNKNOWN
+}
+
+function uploadMessage(data) {
+  const version = Number.isInteger(data.version) && data.version > 0 ? '第 ' + data.version + ' 版' : ''
+  if (data.index_publication?.reason === 'unchanged_content') {
+    return '文件内容相同，已保留' + (version || '原版本') + '，没有新增版本。'
+  }
+  if (isExcluded(data)) return '文件已保留，暂不能用于问答。' + indexReasonText(data) + '。'
+  if (data.status === 'ok' && indexStatus(data) === 'indexed') {
+    return [version, '已可用于问答'].filter(Boolean).join(' · ')
+  }
+  return data.message || '上传完成'
 }
 
 const excludedDocs = computed(() => filteredDocs.value.filter(row => isExcluded(row)))
@@ -587,9 +612,18 @@ function resetDocumentFilters() {
 const filteredDocs = computed(() => {
   const scoped = filterFileClassification(docs.value, listClassification.value)
   if (!searchQuery.value) return scoped
-  const q = searchQuery.value.toLowerCase()
+  const q = searchQuery.value.trim().toLowerCase()
   return scoped.filter(row => row.filename.toLowerCase().includes(q))
 })
+const documentChoices = computed(() => listState.value === 'ready' && searchQuery.value.trim()
+  ? sortSuggestions(filteredDocs.value.map(row => ({
+    label: row.filename, category: '文档', row,
+    detail: [row.version && '第 ' + row.version + ' 版', stageTruth(row), rowFaceText(row)].filter(Boolean).join(' · '),
+  })), searchQuery.value) : [])
+
+function previewChoice({ row }) {
+  openDocument(row.filename, row.version)
+}
 
 /**
  * restricted 只按【形状】读：这一格只承认 count 与 message 两枚字段，别的一概不带进界面。
@@ -603,6 +637,7 @@ function readRestricted(payload) {
 
 /** 返回值就是「这一发列表读到了没有」：轮询那一格要据此决定读不读得到状态。 */
 async function loadDocs() {
+  const request = ++catalogRequest
   listState.value = 'loading'
   dismissNotice()
   // 上一轮那句「有 N 份看不见」不属于这一轮：重载先清，失败也清，不许留成陈话（与 DataPanel 同一条）。
@@ -611,6 +646,7 @@ async function loadDocs() {
     const res = await http.get('/documents/catalog', {
       params: { _ts: Date.now() }
     })
+    if (request !== catalogRequest) return false
     // 行原样留下，索引状态才有地方住；老部署只回一串文件名时也接得住（回退成 unrecorded）。
     docs.value = (res.data.documents || [])
       .map(item => (typeof item === 'string' ? { filename: item } : item))
@@ -618,9 +654,15 @@ async function loadDocs() {
     // 服务端这一腿答了「有 N 份你看不见」，界面就得说这句话；它没给就是真没有。
     restricted.value = readRestricted(res.data.restricted)
     listState.value = 'ready'
+    if (preview.open && !docs.value.some(row => row.filename === preview.filename)) {
+      resetDocumentPreview()
+      raiseNotice('这份文档已无法查看', '文档已被移除或共享范围已变化。请从列表选择其他文档。', false)
+    }
     return true
   } catch (err) {
+    if (request !== catalogRequest) return false
     listState.value = 'failed'
+    if (checkingAccess.value) resetDocumentPreview()
     docs.value = []
     restricted.value = null
     console.error('文档列表加载失败', err)
@@ -629,7 +671,15 @@ async function loadDocs() {
       : errorDetail(err, '文档列表加载失败')
     raiseNotice('文档列表没加载出来', detail, true)
     return false
+  } finally {
+    if (request === catalogRequest) checkingAccess.value = false
   }
+}
+
+function recheckDocumentAccess() {
+  if (document.hidden || checkingAccess.value) return
+  checkingAccess.value = true
+  void loadDocs()
 }
 
 async function fetchDocumentBlob(filename, inline = false, version = null) {
@@ -640,7 +690,7 @@ async function fetchDocumentBlob(filename, inline = false, version = null) {
   return res.data
 }
 
-async function openDocument(filename, version = null) {
+async function openDocument(filename, version = null, { pageNumber = null, section = '' } = {}) {
   resetDocumentPreview()
   const request = previewRequest
   preview.open = true
@@ -657,12 +707,14 @@ async function openDocument(filename, version = null) {
     })
     if (request !== previewRequest) return
     preview.kind = res.data.kind || 'text'
+    preview.pageNumber = pageNumber
+    preview.textLocationNotice = section ? '依据位置：' + section : ''
     preview.text = res.data.text || ''
     preview.truncated = Boolean(res.data.truncated)
     if (preview.kind === 'pdf') {
       preview.parseQuality = res.data.parse_quality ?? null
       const observedVersion = preview.parseQuality?.version
-      if (Number.isInteger(observedVersion) && observedVersion > 0) preview.version = observedVersion
+      if (version === null && Number.isInteger(observedVersion) && observedVersion > 0) preview.version = observedVersion
       const blob = await fetchDocumentBlob(filename, true, preview.version)
       if (request !== previewRequest) return
       preview.blobUrl = URL.createObjectURL(blob)
@@ -677,7 +729,10 @@ async function openDocument(filename, version = null) {
 function resetDocumentPreview() {
   previewRequest += 1
   preview.open = false
+  preview.text = ''
   preview.parseQuality = null
+  preview.pageNumber = null
+  preview.textLocationNotice = ''
   if (preview.blobUrl) {
     URL.revokeObjectURL(preview.blobUrl)
     preview.blobUrl = ''
@@ -687,17 +742,37 @@ function resetDocumentPreview() {
 function closeDocumentPreview() {
   resetDocumentPreview()
   if (route?.query.document !== preview.filename || preview.version === null) return
+  const back = router.options?.history?.state?.back
+  const via = route.query.via
+  if (['overview', 'project-graph'].includes(via) && back && router.resolve(back).name === via) {
+    router.back()
+    return
+  }
   const query = { ...route.query }
+  delete query.via
   delete query.document
   delete query.version
+  delete query.page
+  delete query.section
   router.replace({ query, hash: route.hash })
 }
 
-watch([() => route?.query.document, () => route?.query.version], ([filename, version]) => {
-  // A malformed version link must never open the latest version of the document.
-  if (typeof filename === 'string' && filename.trim() && typeof version === 'string'
-      && /^[1-9]\d*$/.test(version) && Number.isSafeInteger(Number(version))) {
-    openDocument(filename, version)
+function positiveQueryInteger(value) {
+  return typeof value === 'string' && /^[1-9]\d*$/.test(value) && Number.isSafeInteger(Number(value))
+}
+
+watch([
+  () => route?.query.document,
+  () => route?.query.version,
+  () => route?.query.page,
+  () => route?.query.section,
+], ([filename, version, page, section]) => {
+  // A malformed version link must never open the latest version.
+  if (typeof filename === 'string' && filename.trim() && positiveQueryInteger(version)) {
+    openDocument(filename, version, {
+      pageNumber: positiveQueryInteger(page) ? Number(page) : null,
+      section: typeof section === 'string' ? section.trim().slice(0, 300) : '',
+    })
   } else if (preview.version !== null) {
     resetDocumentPreview()
   }
@@ -722,7 +797,7 @@ function isEnterpriseShared(row) {
 }
 
 function canEnterpriseShare(row) {
-  return isAdmin.value && fileClassificationLevel(row) === 1 && indexStatus(row) === 'indexed'
+  return isAdmin.value && fileClassificationLevel(row) === 1 && canUseDocument(row)
 }
 
 async function setDocumentVisibility(filename, visibility) {
@@ -747,8 +822,10 @@ async function setDocumentVisibility(filename, visibility) {
 
 async function uploadFilesParallel(files) {
   const tasks = files.map(file => uploadSingleFile(file))
-  await Promise.allSettled(tasks)
-  await loadDocs()
+  const results = await Promise.allSettled(tasks)
+  // Successful uploads already refreshed the catalog. A failed or lost receipt
+  // may also have left a new version on the server.
+  if (results.some(result => result.status === 'rejected' || !result.value)) await loadDocs()
 }
 
 // 🔴 这两枚签名（uploadSingleFile(file) / createUploadItem(file)）钉在
@@ -790,19 +867,42 @@ async function uploadSingleFile(file) {
       item.progress = 100
       item.phase = 'done'
     }
-    item.msg = res.data.message || '上传完成'
+    item.msg = uploadMessage(res.data)
     // R338：把回执里那一格 PDF 提取读数搬上屏（形状见 app/api/v1/chat.py:4412）。
     // 🔴 判据⑤：上面 item.status / item.progress / item.msg 那几行一字未动 —— 这一格是【追加】，
     // 不是替换。「上传完成」与「这几页 OCR 没跑成、永远搜不到」两句同时为真，少任何一句都是假话；
     // status 为 skipped 那一支也不因它变成成功：那一支照旧走上面那张 ⏭️ 脸，这里只补读数。
     item.pdf = res.data.pdf_extraction ?? null
     item.pdfLines = pdfExtractionLines(item.pdf)
+    const filename = res.data.filename || item.name
+    const previous = docs.value.find(row => row.filename === filename)
+    if (previous && previous.version !== res.data.version) {
+      // Retire the old actions in the same render as the new receipt.
+      checkingAccess.value = true
+      selectedFiles.value.delete(filename)
+    }
     await loadDocs()
     // G01：回执落地才打开轮询窗口，盯的就是刚传的这一批。文件名取回执那一份，不拿本地
     // File.name 顶 —— 服务端会把显示名规范化，两串不是一回事。
     armUploadPoll([res.data.filename || item.name])
+    return true
   } catch (err) {
     stopProgressTimer(item)
+    const code = normalizeError(err).code
+    if (code === 'parse_failed' || code === 'index_publish_failed') {
+      item.status = 'error'
+      item.phase = 'error'
+      item.msg = code === 'parse_failed'
+        ? '文件已收到，但无法读取内容。请检查文件能否打开，再上传修复后的文件。'
+        : '暂时无法把这份资料用于问答，请稍后重新上传。'
+      return
+    }
+    if (!err?.response || err.response.status >= 500) {
+      item.status = 'uncertain'
+      item.phase = 'uncertain'
+      item.msg = '未收到上传结果，请核对列表中的版本和内容，避免重复上传。'
+      return
+    }
     item.status = 'error'
     item.phase = 'error'
     item.msg = err?.response?.data?.detail === 'storage_unavailable'
@@ -867,8 +967,11 @@ function onDrop(e) {
 // 批量删除
 const selectedFiles = ref(new Set())
 const allVisibleSelected = computed(() => filteredDocs.value.length > 0 && filteredDocs.value.every(row => selectedFiles.value.has(row.filename)))
-const selectedNotReady = computed(() => [...selectedFiles.value].some(name => indexStatus(docs.value.find(row => row.filename === name) || {}) !== 'indexed'))
-watch(docs, rows => { selectedFiles.value = new Set([...selectedFiles.value].filter(name => rows.some(row => row.filename === name))) })
+const selectedNotReady = computed(() => [...selectedFiles.value].some(name => !canUseDocument(docs.value.find(row => row.filename === name) || {})))
+watch(docs, rows => {
+  const visible = new Set(rows.map(row => row.filename))
+  selectedFiles.value = new Set([...selectedFiles.value].filter(name => visible.has(name)))
+}, { flush: 'sync' })
 
 function askDocuments(names) {
   emit('ask', { query: documentQuestion('请填写要查询或比较的问题：', names), prepare: true, filename: '', documentFilenames: names })
@@ -1071,7 +1174,9 @@ function clearUploads() {
 // 挂载期这一发列表是 R49 之前就有的既有行为；本单不在 onMounted 里加任何新的自动请求，
 // 上传之后的有限轮询只由「刚上传」那个动作打开（见 armUploadPoll）。
 onMounted(loadDocs)
+usePageReturn(recheckDocumentAccess)
 onUnmounted(() => {
+  catalogRequest++
   resetDocumentPreview()
   uploads.value.forEach(stopProgressTimer)
   stopUploadPoll()
@@ -1109,8 +1214,9 @@ onDeactivated(stopUploadPoll)
 
     <!-- 搜索 -->
     <div class="search-bar">
-      <span class="search-icon">🔍</span>
-      <input v-model="searchQuery" placeholder="搜索文档..." class="search-input" />
+      <UiSearchSuggestions v-model="searchQuery" label="搜索文档" placeholder="搜索文档或项目编号"
+        :items="documentChoices" :status="listState === 'ready' ? '' : listState === 'loading' ? '正在读取文档…' : '暂时无法读取文档，请重试。'"
+        @select="previewChoice" @submit="documentChoices.length === 1 && previewChoice(documentChoices[0])" />
       <span v-if="listState === 'ready' && (searchQuery || listClassification)" class="search-result" data-testid="document-search-count">
         {{ filteredDocs.length }}/{{ docs.length }}
       </span>
@@ -1124,7 +1230,7 @@ onDeactivated(stopUploadPoll)
         <option value="4">密级 4 级</option>
         <option value="unknown">未登记密级</option>
       </select>
-      <span class="classification-note">只筛选当前账号有权限查看的文件，不改变文件权限。</span>
+
     </div>
 
     <!-- 上传区（紧凑） -->
@@ -1134,7 +1240,7 @@ onDeactivated(stopUploadPoll)
          @drop.prevent="onDrop">
       <label class="upload-label">
         <span class="upload-icon">☁️</span>
-        <span>拖拽或点击上传 · 支持 PDF、DOCX、TXT、Markdown、Excel 和 CSV，可多选</span>
+        <span>上传文档 <small>支持 PDF、DOCX、TXT、Markdown、Excel 和 CSV，可多选</small></span>
         <input ref="uploadInput" data-testid="document-upload-input" type="file" hidden multiple accept=".pdf,.docx,.txt,.md,.xlsx,.csv" @change="onFileInput" />
       </label>
     </div>
@@ -1163,7 +1269,7 @@ onDeactivated(stopUploadPoll)
     <!-- 上传队列 -->
     <TransitionGroup name="queue">
       <div v-for="item in uploads" :key="item.id" :class="['upload-item', item.status]">
-        <span v-if="item.status === 'uploading'" class="sr-only" role="status">正在解析入库</span>
+        <span v-if="item.status === 'uploading'" class="sr-only" role="status">正在读取文档</span>
         <svg
           v-if="item.status === 'uploading'"
           class="upload-progress-ring"
@@ -1181,14 +1287,15 @@ onDeactivated(stopUploadPoll)
             stroke-dasharray="42 14"
           />
         </svg>
-        <span v-else>{{ item.status === 'done' ? '✅' : item.status === 'skipped' ? '⏭️' : '❌' }}</span>
+        <span v-else>{{ item.status === 'done' ? '✅' : item.status === 'skipped' ? '⏭️' : item.status === 'uncertain' ? '待核对' : '❌' }}</span>
         <div class="up-body">
           <div class="up-line">
             <span class="up-name">{{ item.name }}</span>
-            <span class="up-msg">{{ item.status === 'uploading' ? (item.phase === 'processing' ? '解析入库中...' : '上传中...') : item.msg }}</span>
+            <span class="up-msg">{{ item.status === 'uploading' ? (item.phase === 'processing' ? '正在读取文档…' : '正在上传…') : item.msg }}</span>
             <!-- 这一发【实际带出去的】那一档：界面说的与表单发的是同一枚值，不是选择框现在的样子。 -->
             <span class="up-class" data-testid="upload-item-classification">{{ classificationWords(item.classification) }}</span>
           </div>
+          <UiButton v-if="item.status === 'uncertain'" variant="secondary" size="sm" label="刷新文档列表" @click="loadDocs" />
           <PdfExtractionReadout
             v-if="item.pdfLines.length"
             :lines="item.pdfLines"
@@ -1210,7 +1317,7 @@ onDeactivated(stopUploadPoll)
             <div class="upload-progress-bar" :style="{ width: `${item.progress}%` }"></div>
           </div>
           <div v-if="item.status === 'uploading' || item.status === 'done'" class="upload-progress-meta">
-            <span>{{ item.phase === 'done' ? '上传完成' : item.phase === 'processing' ? '解析入库中...' : '上传中...' }}</span>
+            <span>{{ item.phase === 'done' ? '上传完成' : item.phase === 'processing' ? '正在读取文档…' : '正在上传…' }}</span>
             <span>{{ item.progress }}%</span>
           </div>
         </div>
@@ -1228,7 +1335,7 @@ onDeactivated(stopUploadPoll)
     />
 
     <!-- 批量操作栏（管理员可见） -->
-    <div v-if="filteredDocs.length > 0" class="batch-bar">
+    <div v-if="!checkingAccess && filteredDocs.length > 0" class="batch-bar">
       <label class="batch-toggle" @click.prevent="toggleAll">
         <input type="checkbox" :checked="allVisibleSelected" aria-label="选择当前列表全部文档" />
         <span class="batch-text">
@@ -1289,7 +1396,7 @@ onDeactivated(stopUploadPoll)
         @action="resetDocumentFilters"
       />
 
-      <TransitionGroup name="list" tag="div">
+      <TransitionGroup v-if="!checkingAccess" name="list" tag="div">
         <div v-for="row in filteredDocs" :key="row.filename" data-testid="doc-row"
              :class="['doc-row', { selected: selectedFiles.has(row.filename) }]"
              :data-index-status="indexStatus(row)"
@@ -1305,7 +1412,7 @@ onDeactivated(stopUploadPoll)
               <!-- R49②：被排除的那篇要在库里看得见，而且要看得见原因，
                    不许只留一个图标让人猜；也不许拿「这一步上传被跳过」冒充「这篇未索引」。 -->
               <span v-if="isExcluded(row)" class="doc-index-flag" data-testid="doc-index-status"
-                    data-index-status="excluded">未索引</span>
+                    data-index-status="excluded">暂不能用于问答</span>
               <!-- R288 G01：这一格只说读数说过的话。indexed 才有「已可检索」，excluded 走
                    上面那张未索引的脸（这里返回空串，一行不摆两句话），读不到就画读不到。 -->
               <span
@@ -1327,7 +1434,10 @@ onDeactivated(stopUploadPoll)
               />
             </div>
             <p v-if="isExcluded(row)" class="doc-index-reason" data-testid="doc-index-reason"
-               :data-index-reason="row.index_reason || ''">{{ indexReasonText(row) }}；文件与目录记录均已保留。</p>
+               :data-index-reason="row.index_reason || ''">{{ indexReasonText(row) }}。文件已保留。</p>
+            <p v-else-if="rowFaceKey(row) === 'failed'" class="doc-index-reason" data-testid="doc-index-reason">
+              文件已保留，但无法读取内容，暂不能用于问答。请检查文件能否打开，再上传修复后的文件。
+            </p>
             <!-- R313 · 格三：谁传的 / 多大 / 这一版到哪一步 —— 三句全读这一行已有的字段
                  （public_document_row 的 owner_id、size_bytes、parse_status），不为这一格多发一次请求，
                  也不要求后端加字段。裸值走 data-* 通道给测试与诊断，给人看的那一行只有中文。 -->
@@ -1335,13 +1445,13 @@ onDeactivated(stopUploadPoll)
                :data-owner-id="row.owner_id || ''"
                :data-size-bytes="sizeAttr(row)"
                :data-parse-status="row.parse_status || ''">
-              {{ ownerTruth(row) }} · {{ sizeTruth(row) }} · {{ stageTruth(row) }}
+              {{ [row.version && '第 ' + row.version + ' 版', row.owner_id && ownerTruth(row), row.size_bytes != null && sizeTruth(row), row.parse_status && stageTruth(row)].filter(Boolean).join(' · ') }}
             </p>
             <p class="doc-truth" data-testid="doc-file-access">{{ fileAccessLabel(row) }}</p>
           </div>
           <div class="doc-actions">
             <UiButton
-              v-if="indexStatus(row) === 'indexed'"
+              v-if="canUseDocument(row)"
               variant="secondary"
               size="sm"
               data-testid="document-ask"
@@ -1353,7 +1463,7 @@ onDeactivated(stopUploadPoll)
               size="sm"
               label="打开"
               data-testid="document-open"
-              @click.stop="openDocument(row.filename)"
+              @click.stop="openDocument(row.filename, row.version)"
             />
             <UiButton
               class="doc-open-btn"
@@ -1361,7 +1471,7 @@ onDeactivated(stopUploadPoll)
               size="sm"
               label="下载"
               data-testid="document-download"
-              @click.stop="downloadDocument(row.filename)"
+              @click.stop="downloadDocument(row.filename, row.version)"
             />
             <UiButton
               v-if="isAdmin && isEnterpriseShared(row)"
@@ -1406,26 +1516,15 @@ onDeactivated(stopUploadPoll)
         </div>
       </TransitionGroup>
 
-      <!-- R313 · 格二：那一腿服务端已经答了「有 N 份文档存在，但不在当前账号的可见范围内」
-           （restricted_summary，形状全站只此一份 —— R200），这一屏必须给它正脸。
-           句子用后端那一份原话，界面只补一个「没有列在这里」的标题；不点名任何一份文件 ——
-           点名一件对方无权访问的就是泄露，那两份投影里本来也没有名字。
-           列表有货时同样要说，所以它站在那条空态链之外单独一枚（同 DataPanel 的 data-files-restricted）。 -->
-      <UiErrorState
-        v-if="restrictedNotice"
-        :title="restrictedNotice.title"
-        :description="restrictedNotice.description"
-        :retryable="false"
-        :data-restricted-count="restrictedNotice.count"
-        data-testid="documents-restricted"
-        dense
-      />
+      <p v-if="restrictedNotice" class="upload-hint" data-testid="documents-restricted">
+        这里仅列出你有权查看的文档。如需查看其他资料，请联系管理员核对权限。
+      </p>
     </div>
 
     <!-- 底栏统计 -->
     <div v-if="listState === 'ready' && docs.length > 0" class="panel-footer">
       <span data-testid="document-filter-summary">显示 {{ filteredDocs.length }} / 当前账号可见 {{ docs.length }} 个文档</span>
-      <span v-if="excludedDocs.length" class="footer-excluded" data-testid="document-excluded-count">{{ excludedDocs.length }} 个未入索引</span>
+      <span v-if="excludedDocs.length" class="footer-excluded" data-testid="document-excluded-count">{{ excludedDocs.length }} 份暂不能用于问答</span>
       <span v-if="isAdmin" class="footer-hint">点击选择 · 批量删除</span>
     </div>
 
@@ -1433,10 +1532,12 @@ onDeactivated(stopUploadPoll)
       :open="preview.open"
       :filename="preview.filename"
       :document-version="preview.version"
+      :page-number="preview.pageNumber"
+      :text-location-notice="preview.textLocationNotice"
       :kind="preview.kind"
       :text="preview.text"
       :blob-url="preview.blobUrl"
-      :loading="preview.loading"
+      :loading="preview.loading || checkingAccess"
       :error="preview.error"
       :truncated="preview.truncated"
       @close="closeDocumentPreview"
@@ -1481,17 +1582,10 @@ onDeactivated(stopUploadPoll)
 
 /* ===== 搜索栏 ===== */
 .search-bar {
-  display: flex; align-items: center; gap: 6px;
-  margin: 10px 0; padding: 7px 10px;
-  background: color-mix(in srgb, var(--legacy-void) 3%, transparent); border-radius: 8px;
+  display: grid; gap: 6px; min-width: 0;
+  margin: 10px 0;
 }
-.search-icon { font-size: 13px; opacity: 0.5; }
-.search-input {
-  flex: 1; border: none; background: none; outline: none;
-  font-size: 12px; font-family: inherit; color: var(--legacy-ink-strong);
-}
-.search-input::placeholder { color: var(--legacy-ink-faint); }
-.search-result { font-size: 11px; color: var(--legacy-ink-soft); flex-shrink: 0; }
+.search-result { font-size: 13px; color: var(--ink-soft); }
 
 /* ===== 上传区 ===== */
 .drop-zone {
@@ -1513,7 +1607,7 @@ onDeactivated(stopUploadPoll)
 .upload-item.done { background: color-mix(in srgb, var(--legacy-ep-success) 4%, transparent); border-color: var(--legacy-ep-success-line); }
 .upload-item.error { background: color-mix(in srgb, var(--legacy-ep-danger) 4%, transparent); border-color: var(--legacy-ep-danger-line); }
 .up-body { flex: 1; min-width: 0; }
-.up-line { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.up-line { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; min-width: 0; }
 .sr-only {
   position: absolute;
   width: 1px;
@@ -1554,8 +1648,13 @@ onDeactivated(stopUploadPoll)
   color: var(--legacy-ink-soft);
   font-size: 10px;
 }
-.up-name { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 500; }
-.up-msg { color: var(--legacy-ep-success); flex-shrink: 0; }
+.up-name { flex: 1 1 15rem; min-width: 0; overflow-wrap: anywhere; font-weight: 500; }
+.up-msg { color: var(--legacy-ep-success); min-width: 0; overflow-wrap: anywhere; }
+.upload-item.skipped .up-msg, .upload-item.uncertain .up-msg { color: var(--text); }
+@media (max-width: 600px) {
+  .up-name, .up-msg { flex-basis: 100%; }
+  .upload-item { align-items: flex-start; }
+}
 .upload-item.error .up-msg { color: var(--legacy-ep-danger); }
 .clear-btn {
   display: block; width: 100%; padding: 4px; border: none; background: none;

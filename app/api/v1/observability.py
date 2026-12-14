@@ -624,6 +624,35 @@ async def retrieval_debug(payload: RetrievalDebugRequest, request: Request) -> d
     }
 
 
+@router.get("/traces", responses=_ERROR_RESPONSES)
+def recent_traces(request: Request, response: Response) -> dict[str, Any]:
+    """List recent task metadata for administrators without opening anyone's conversation."""
+    _require_action(request, ACTION_AUDIT, "traces")
+    _require_admin(request, ACTION_AUDIT, "traces")
+    response.headers.update(NO_STORE_HEADERS)
+    database = _trace_store().database
+    if database is None:
+        # A journal-only installation can only offer the existing process window.
+        from app.common.stage_timing import stage_latency_readout
+
+        report = stage_latency_readout()
+        report.pop("samples", None)
+        return {**report, "scope": "process"}
+    from app.trace.run_reader import TraceDatabaseUnavailable
+
+    limit = 60
+    try:
+        recent = database.recent_requests(limit)
+    except TraceDatabaseUnavailable:
+        _fail(503, "internal_error", "Task history is temporarily unavailable.", retryable=True)
+    items = {}
+    for row in recent:
+        key = row["trace_id"]
+        if key and len(key) <= MAX_TRACE_ID_CHARS:
+            items.setdefault(key, row)
+    return {"scope": "persisted", "limit": limit, "tasks": list(items.values())}
+
+
 @router.get("/traces/{trace_id}", responses=_ERROR_RESPONSES)
 async def read_trace(trace_id: str, request: Request, limit: int | None = None) -> dict[str, Any]:
     """Replay one recorded trace for an auditor."""

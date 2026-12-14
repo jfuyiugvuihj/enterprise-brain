@@ -43,7 +43,8 @@ def list_receipts(owner, department):
     with _connection() as conn:
         return conn.execute(
             "SELECT receipt_id, created_at, payload->>'expense_type' AS expense_type, "
-            "payload->>'expense_date' AS expense_date, payload->>'amount' AS amount, "
+            "payload->>'expense_date' AS expense_date, payload->>'lodging_city' AS lodging_city, "
+            "payload->>'amount' AS amount, "
             "payload->>'currency' AS currency FROM expense_precheck_receipts "
             "WHERE owner_id=%s AND department=%s ORDER BY created_at DESC, receipt_id DESC LIMIT 30",
             (owner, department),

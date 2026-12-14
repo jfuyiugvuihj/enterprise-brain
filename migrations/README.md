@@ -25,6 +25,13 @@ The runner loads `DATABASE_URL` from the process environment or local `.env`,
 validates that it is PostgreSQL, and reports failures without swallowing rollback.
 PostgreSQL must have PGVector installed before this catalog can be applied.
 
+`0040` and `0041` index the calculation and dataset versions the report recorded.
+`SELECT project_graph_rebuild_report_inputs()` rebuilds both report projections
+in one transaction. Alert-to-rule edges use the existing alert rule foreign key.
+`0042` indexes verified document endpoints. `SELECT project_graph_reset_document_index()`
+discards the derived document index and the next graph read rebuilds it from the
+durable review ledger. Queries still apply each source's current access rules.
+
 Migration `0025_pending_approval_instances.sql` adds nullable approval identity,
 execution claim and deadline, and queued history message fields. It keeps the
 existing single-awaiting-row constraint. Before rolling back the application,

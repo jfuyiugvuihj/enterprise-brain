@@ -2,7 +2,7 @@
  * R277 · 前端块 B「自查归真」的钉：G09 部门格归真 · 部门被拒那张脸 · G13/G18 屏面干净
  *
  * 派工词与本件的对应关系（判据①②之一④⑤，逐条有钉，摘钉即红）：
- *   ① 换一个非市场部的 staff 账号进这一屏，屏上不许再出现「没有权限做审批预审」。
+ *   ① 换一个非市场部的 staff 账号进这一屏，屏上不许再出现「当前账号无权进行费用自查」。
  *      做法＝部门格默认只可能是「登录账号自己的部门」或「空着由服务端补」（后端
  *      app/common/authorization.py::verify_department_self_report 放行这两条）。
  *      🔴 R237 定的「挂载即自动预审」是行为契约，本件反过来钉住【归真没有把它绕掉】：
@@ -17,6 +17,7 @@
  * 跑真客户端生命周期（onMounted 那一发预审是真发的），再把 SFC 编译出的 ssrRender 套在
  * 活 setupState 上出屏 —— 于是「格子里是什么」与「发出去的是什么」都是产品代码的结果。
  */
+import { provideWorkspaceAccess } from '../../composables/useWorkspaceAccess'
 import { readFileSync, existsSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 import { afterEach, describe, expect, it, vi } from 'vitest'
@@ -30,7 +31,7 @@ vi.mock('../../lib/http', async (importOriginal) => {
 })
 
 import ApprovalPanel from '../ApprovalPanel.vue'
-import { DEPARTMENT_KEY, http } from '../../lib/http'
+import { DEPARTMENT_KEY, ROLE_KEY, http } from '../../lib/http'
 
 const MYSELF = '研发部'
 const DEMO_DEPARTMENT = '市场部'
@@ -135,19 +136,27 @@ async function settle() {
 }
 
 /** 真挂一次这一屏：storedDepartment 就是登录响应里那枚部门（undefined = 账号压根没登记）。 */
-async function mountPanel(reply, storedDepartment) {
-  installStorage(storedDepartment === undefined ? {} : { [DEPARTMENT_KEY]: storedDepartment })
-  http.get.mockResolvedValue(PENDING_EMPTY)
+async function mountPanel(reply, storedDepartment, { role = 'staff', profile, directory } = {}) {
+  installStorage({ [ROLE_KEY]: role, ...(storedDepartment === undefined ? {} : { [DEPARTMENT_KEY]: storedDepartment }) })
+  http.get.mockImplementation(async (path) => {
+    if (path === '/profile') return { data: { profile: profile || { department: storedDepartment || '' } } }
+    if (path === '/admin/departments' && directory) return { data: { departments: directory } }
+    return PENDING_EMPTY
+  })
   http.post.mockImplementation(async () => reply)
   let instance = null
-  const app = createApp({
+  const Face = {
     __name: 'R277ApprovalHost',
     setup: ApprovalPanel.setup,
     render() {
       instance = getCurrentInstance()
       return h('div')
     },
-  })
+  }
+  const app = createApp({ setup() {
+    provideWorkspaceAccess({ value: role })
+    return () => h(Face)
+  } })
   app.config.warnHandler = () => {}
   app.provide(SSR_CONTEXT_KEY, {})
   app.provide(routeLocationKey, reactive({ name: 'approval', path: '/approval', query: {}, params: {}, meta: {}, fullPath: '/approval', hash: '' }))
@@ -155,6 +164,19 @@ async function mountPanel(reply, storedDepartment) {
   app.mount(node('#root'))
   await settle()
   live = { app, state: instance.setupState }
+  expect(precheckCalls()).toHaveLength(0)
+  live.state.form.amount = 125
+  live.state.form.expense_type = '住宿费'
+  await settle()
+  expect(live.state.canCheck).toBe(false)
+  live.state.form.expense_date = '2026-10-10'
+  live.state.lodgingCity = '苏州'
+  await settle()
+  expect(live.state.canCheck).toBe(false)
+  live.state.perNight = true
+  await settle()
+  expect(live.state.canCheck).toBe(true)
+  await live.state.submitCheck()
   return live.state
 }
 
@@ -222,18 +244,44 @@ describe('R277① · 部门那一格不再替员工填别人的部门', () => {
 
   it('①-2 账号登记了部门（非市场部）⇒ 格子里是本人的部门，发出去的也是它', async () => {
     const state = await mountPanel(okReply(), MYSELF)
-    expect(state.form.department).toBe(MYSELF)
+    expect(state.departmentName).toBe(MYSELF)
     const body = precheckCalls()[0][1]
-    expect(body.department).toBe(MYSELF)
-    expect(await screenHtml()).toContain('value="' + MYSELF + '"')
+    expect(body.department).toBe('')
+    expect(await screenHtml()).toContain(MYSELF)
   })
 
-  it('①-3 🔴 归真不是靠取消自动预审：部门空着也照样真发那一发，且整屏只有这一发写请求', async () => {
+  it('员工只能查看目录名，自查由服务端按本人归属处理', async () => {
+    await mountPanel(okReply(), 'old-local-dept', {
+      profile: { department: 'dept-rd', department_name: '研发与产品部' },
+    })
+    const html = await screenHtml()
+    expect(html).toContain('研发与产品部')
+    expect(html).not.toContain('old-local-dept')
+    expect(html).not.toMatch(/<input[^>]*data-testid="selfcheck-department"/)
+    expect(precheckCalls()[0][1].department).toBe('')
+    expect(http.get).not.toHaveBeenCalledWith('/admin/departments')
+  })
+
+  it('管理员目录用名称显示部门，提交时传所选的稳定编号', async () => {
+    const state = await mountPanel(okReply(), 'dept-hq', {
+      role: 'admin', profile: { department: 'dept-hq', department_name: '总部' },
+      directory: [{ key: 'dept-finance', name: '财务与预算部' }],
+    })
+    expect(await screenHtml()).toContain('data-testid="selfcheck-department-select"')
+    state.selectedDepartment = 'dept-finance'
+    expect(await screenHtml()).toContain('财务与预算部')
+    await state.submitCheck(true)
+    expect(precheckCalls().at(-1)[1]).toMatchObject({ department: '', department_key: 'dept-finance' })
+  })
+
+  it('①-3 未登记部门时自查仍由服务端判断归属，只有手动提交会发起核查', async () => {
     const state = await mountPanel(okReply())
-    expect(state.form.department).toBe('')
+    expect(state.departmentName).toBe('')
     const calls = precheckCalls()
-    expect(calls, '挂载即自动预审是 R237 的行为契约，不许用「不发了」躲开 G09').toHaveLength(1)
+    expect(calls, '挂载无自查，点击后恰好查询一次').toHaveLength(1)
     expect(calls[0][1].department, '留空 = 交给服务端按账号补，界面不许猜一枚部门').toBe('')
+    expect(calls[0][1].lodging_city).toBe('苏州')
+    expect(calls[0][1].amount_per_person_night).toBe(true)
     expect(http.post.mock.calls.map(call => String(call[0]))).toEqual(['/approval/precheck'])
     expect(await screenHtml()).not.toContain('value="' + DEMO_DEPARTMENT + '"')
   })
@@ -245,10 +293,10 @@ describe('R277②之一 · 部门被拒不顶「没有权限」，真无权限�
   it('②之一-1 后端真发的形状（信封带英文 message）：标题与句子说的都是部门这一格', async () => {
     await mountPanel(Promise.reject(departmentDenied()))
     const html = await screenHtml()
-    expect(html).toContain('部门那一格填的不是你的部门')
+    expect(html).toContain('只能查询本人所属部门的费用标准')
     expect(html).toContain('请求里写的部门不是你这个账号所属的部门')
-    expect(html).not.toContain('没有权限做审批预审')
-    expect(html).not.toContain('预审没有跑完')
+    expect(html).not.toContain('当前账号无权进行费用自查')
+    expect(html).not.toContain('未能完成自查')
     expect(html, '后端英文原句不许当人话上屏').not.toContain('department must match')
   })
 
@@ -257,18 +305,18 @@ describe('R277②之一 · 部门被拒不顶「没有权限」，真无权限�
     // reason_code 原样塞进 detail），所以这一枚桩照形状 1 打。
     await mountPanel(Promise.reject(wire403('permission_denied')))
     const html = await screenHtml()
-    expect(html).toContain('没有权限做审批预审')
-    expect(html).not.toContain('部门那一格填的不是你的部门')
+    expect(html).toContain('当前账号无权进行费用自查')
+    expect(html).not.toContain('只能查询本人所属部门的费用标准')
     expect(html).toContain('当前账号没有这项权限')
-    expect(html, '没权限那一发点重试不会变，这颗按钮不该在').not.toContain('重新预审')
+    expect(html, '没权限那一发点重试不会变，这颗按钮不该在').not.toContain('重新自查')
   })
 
   it('②之一-3 降级仍是第三张脸：不与上面两张共用一句话', async () => {
     await mountPanel(Promise.reject(degraded503()))
     const html = await screenHtml()
-    expect(html).toContain('知识库取不到报销标准')
-    expect(html).not.toContain('部门那一格填的不是你的部门')
-    expect(html).not.toContain('没有权限做审批预审')
+    expect(html).toContain('未能读取报销标准')
+    expect(html).not.toContain('只能查询本人所属部门的费用标准')
+    expect(html).not.toContain('当前账号无权进行费用自查')
   })
 })
 
@@ -283,8 +331,8 @@ describe('R277④ · 屏面上再无源码路径、路由名、英文装饰字�
     expect(text).not.toContain('/hitl/pending')
     expect(text, '人话句里不许夹裸码名').not.toMatch(/\b[a-z][a-z0-9]*_[a-z0-9]+\b/)
     // 反向自证这条扫描有正文可读：那句诚实话必须在屏上。
-    expect(text).toContain('取自你这个账号在系统里登记的部门')
-    expect(text).toContain('演示数据')
+    expect(text).toContain('自查仅供参考')
+    expect(text).not.toContain('演示数据')
   })
 
   it('④-2 面板头不再挂那枚英文装饰字（G18），屏名仍与 meta.title 同源', async () => {
@@ -295,11 +343,14 @@ describe('R277④ · 屏面上再无源码路径、路由名、英文装饰字�
     expect(html).toContain('待办事项')
   })
 
-  it('④-3 🔴 反证钉：披露句里那两枚数是表单真值，不是写死的常量', async () => {
+  it('④-3 表单展示本次输入，提交不混入演示值', async () => {
     const state = await mountPanel(okReply(), MYSELF)
     state.form.amount = 987654
     state.form.expense_type = '市内交通'
-    const text = visibleText(await screenHtml())
+    await settle()
+    const text = await screenHtml()
+    await state.submitCheck()
+    expect(precheckCalls().at(-1)[1]).toMatchObject({ amount: 987654, expense_type: '市内交通' })
     expect(text).toContain('987654')
     expect(text).toContain('市内交通')
     expect(text, '屏上那行「初始值是多少」还照着常量报，就是与表单各说各的').not.toContain('680')
@@ -319,22 +370,22 @@ describe('R277④ · 屏面上再无源码路径、路由名、英文装饰字�
 
 // ==================== 判据②之二 · 死控件清零：按钮的有无交给字典 ====================
 
-describe('R277②之二 · 「重新预审」不再跟着 !denied 摆，改吃字典那枚 retryable', () => {
+describe('R277②之二 · 「重新自查」不再跟着 !denied 摆，改吃字典那枚 retryable', () => {
   it('②之二-1 部门被拒那一发：字典判不可重发 ⇒ 这颗按钮不许在（改回 !denied 即红）', async () => {
     // 这一枚就是 G20 要清的那一族：denied 为假（它不是没权限），于是旧写法照样把按钮摆了出来，
     // 而按下去发出去的是同一枚必被拒的请求。字典早就是 retryable:false（errcodes.js:236）。
     await mountPanel(Promise.reject(departmentDenied()))
     const html = await screenHtml()
-    expect(html).toContain('部门那一格填的不是你的部门')
-    expect(html, '原样重发必然再被拒，这颗按钮就是一次注定失败的邀请').not.toContain('重新预审')
+    expect(html).toContain('只能查询本人所属部门的费用标准')
+    expect(html, '原样重发必然再被拒，这颗按钮就是一次注定失败的邀请').not.toContain('重新自查')
     expect(html).not.toContain('ui-error-retry')
   })
 
   it('②之二-2 反向自证：字典判可重发那一发（知识库此刻取不到）按钮照旧在 ⇒ 不是把钮一律摘掉', async () => {
     await mountPanel(Promise.reject(degraded503()))
     const html = await screenHtml()
-    expect(html).toContain('知识库取不到报销标准')
-    expect(html, '降级是「此刻取不到，稍后再取」，这颗按钮是真有救的').toContain('重新预审')
+    expect(html).toContain('未能读取报销标准')
+    expect(html, '降级是「此刻取不到，稍后再取」，这颗按钮是真有救的').toContain('重新自查')
   })
 
   it('②之二-3 🔴 源码形状钉：绑定与赋值两头都钉住，写回 !denied 或不问字典都红', () => {

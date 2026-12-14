@@ -158,6 +158,9 @@ export function sloNumberView(slot) {
     samples: countText(source.n, '条样本'),
     requiredSamples: countText(source.required_samples, '条'),
     shortfall: countText(source.shortfall, '条'),
+    p50Value: status === SLO_STATUS_MEASURED ? numberOrNull(source.p50_ms) : null,
+    p95Value: status === SLO_STATUS_MEASURED ? numberOrNull(source.p95_ms) : null,
+    shortfallCount: numberOrNull(source.shortfall),
     p50Text: durationText(source.p50_ms),
     p95Text: durationText(source.p95_ms),
     targetText: target === null
@@ -212,6 +215,7 @@ export function sloTierViews(report) {
       screenSource: textOf(isRecord(source.screen) ? source.screen.source : ''),
       endpoints: Array.isArray(source.endpoints) ? source.endpoints.map(item => textOf(item)) : [],
       observedRequests: countText(source.observed_requests, '个请求窗口'),
+      observedCount: numberOrNull(source.observed_requests),
       numbers: Object.keys(numbers).map(key => ({ ...sloNumberView(numbers[key]), key })),
       stages: Object.keys(stages).map(key => ({
         ...sloNumberView(stages[key]),

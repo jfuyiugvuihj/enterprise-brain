@@ -61,8 +61,8 @@ const SSR_CONTEXT_KEY = Symbol.for('v-scx')
 const SENT = '报销明细表.csv'
 const SERVER = 'sales.xlsx'
 /** 屏上那一句的三张脸（措辞出自 serverDataOf，本单一字未动，丁2 钉的就是它）。 */
-const NAMED = `这一轮算数用的表：${SERVER}`
-const UNSURE = '这一轮说不准是哪张表'
+const NAMED = `本轮数据来源：${SERVER}`
+const UNSURE = '未能确认唯一的数据表'
 const READ_KEY = 'serverDataFilename'
 const BARE_CODE = /[一-鿿][^<>]*\b[a-z][a-z0-9]*(_[a-z0-9]+)+/
 
@@ -269,7 +269,7 @@ describe('甲 · 队列回执那一格上屏：三态各有名字（走真轮询
     const line = onScreen(turn, 1)
     expect(line).toBe(NAMED)
     expect(line).not.toContain(SENT)
-    expect(mounted.state.dataTableOf(turn), '发依据那一句照旧说它自己的事').toBe(`本轮发问带的表：${SENT}`)
+    expect(mounted.state.dataTableOf(turn), '发依据那一句照旧说它自己的事').toBe(`已选择数据表：${SENT}`)
   })
 
   it('甲7 挂起等人拍板那一轮同样接得住：回执 status 不是 done 也照抄（后端两枚状态都发这一格）', async () => {
@@ -334,6 +334,11 @@ describe('丙 · 这一路的接缝（坐标现读，不抄本纸）', () => {
     expect(productionReaderLines().map(line => line.split(':').slice(2).join(':')).sort()).toEqual([
       // 请求方向：发出去时带的那一张（不是本单的账，r169 / r268 钉着）
       'data_filename: dataFilename,',
+      '&& row.parameters?.filename === msg.renderRequest.data_filename',
+      '...(source.dataFilename ? { data_filename: String(source.dataFilename).trim() } : {}),',
+      'message: text, data_filename: dataFilename, lane, documents: selectedDocuments,',
+      'refresh_scoped_answer: true, data_filename: dataFilename, document_filenames: selectedDocuments,',
+      'return send(request.data_filename, null, request)',
       // 响应方向三枚：SSE 两支解码处 + 本单补的队列道那一只读者
       `const read = typeof readout?.data_filename === 'string' ? readout.data_filename : ''`,
       'if (typeof data.data_filename === \'string\') state.terminalDataFilename = data.data_filename',
@@ -397,7 +402,7 @@ describe('丁 · 反证钉：接这一格没顺手改宽任何别人的账', () 
     const body = panel.slice(from, panel.indexOf('\n}', from))
     expect(body).toContain(`if (read === null) return ''`)
     expect(body).toContain(UNSURE)
-    expect(body).toContain('这一轮算数用的表：')
+    expect(body).toContain('本轮数据来源：')
     expect((body.match(/return/g) || []).length, '三态之外没许第四支').toBe(4)
   })
 

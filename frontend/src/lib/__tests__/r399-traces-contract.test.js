@@ -20,7 +20,6 @@ vi.mock('../../lib/http', async importOriginal => {
   return { ...actual, http: { get: vi.fn(), post: vi.fn() } }
 })
 
-import { errorText } from '../errcodes'
 import { http } from '../http'
 import {
   LEDGER_ABSENT_MESSAGE,
@@ -39,6 +38,7 @@ import {
   LEDGER_VERDICT_PENDING_TEXT,
   RUN_BACKEND_FIELDS,
   RUNS_DENIED_TITLE,
+  RUNS_DENIED_WHERE,
   RUNS_EMPTY_MESSAGE,
   RUNS_EMPTY_TITLE,
   RUNS_FACE_DENIED,
@@ -217,7 +217,7 @@ afterEach(() => {
 // ==================== 甲 · 对账：词表与字段名是不是后端此刻真发的那一套 ====================
 
 describe('R399 甲 · 对账（读 git show ' + REPO_REF + ':app/**）', () => {
-  it('零新增端点：本模块用到的两条地址，就是 observability 在册的那两枚 GET', () => {
+  it('单条记录与分步用时使用 observability 原有 GET 地址', () => {
     const source = observability()
     const registered = new Set()
     for (const match of source.matchAll(/@router\.get\(\s*"([^"]+)"/g)) registered.add(match[1])
@@ -300,7 +300,7 @@ describe('R399 乙 · 清单那一格', () => {
     expect(empty.face).toBe(RUNS_FACE_EMPTY)
     expect(off.title).not.toBe(empty.title)
     expect(off.description).not.toBe(empty.description)
-    expect(off.description).toContain('不是因为公司今天没有运行')
+    expect(off.description).toBe(RUNS_OFF_MESSAGE)
   })
 
   it('scope 不是 process：那是另一条腿的回答，本格不认，归读不出形状', () => {
@@ -334,7 +334,7 @@ describe('R399 乙 · 清单那一格', () => {
       failedTitle: RUNS_FAILED_TITLE,
     })
     expect([denied.face, unauthorized.face, failed.face]).toEqual([RUNS_FACE_DENIED, RUNS_FACE_UNAUTHORIZED, RUNS_FACE_FAILED])
-    expect(denied.description).toContain(errorText('permission_denied'))
+    expect(denied.description).toBe(RUNS_DENIED_WHERE)
     expect(denied.retryable).toBe(false)
     expect(unauthorized.retryable).toBe(false)
     // internal_error 在字典里就写着不可重试：那一枚「重新加载」不能靠取数层自己判（R368 口径）。
@@ -394,7 +394,7 @@ describe('R399 丙 · 乙丙两格各自归脸', () => {
 
   it('缺段句只念服务端点名的那几段：它没点名就一个字都不多', () => {
     expect(missingStageNote(ledgerViewFromResponse(ledgerPayload()).missing)).toBe(
-      '服务端说这几段没记到样本：多路查询改写、复审。这一格不替它编一段耗时。',
+      '整理问题、检查结果的用时未记录。',
     )
     expect(missingStageNote([])).toBe('')
     expect(missingStageNote(undefined)).toBe('')
@@ -405,7 +405,7 @@ describe('R399 丙 · 乙丙两格各自归脸', () => {
     expect(odd.eventLabel).toBe(TRACE_EVENT_UNKNOWN)
     expect(odd.statusLabel).toBe(TRACE_STATUS_UNKNOWN)
     expect(traceStageLabel('vectorize')).toBe(TRACE_STAGE_UNKNOWN)
-    // 原串只在 data-* 那一条通道上活着（供排查与 e2e 取数），不进文案。
+    // 行为判断需要事件原名，展示文字只用中文标签。
     const row = mapTraceEvent(traceEvent({ event_type: 'quantum.leap' }))
     expect(row.eventRaw).toBe('quantum.leap')
     expect(row.eventLabel).not.toContain('quantum')
@@ -415,7 +415,12 @@ describe('R399 丙 · 乙丙两格各自归脸', () => {
     const failed = mapTraceEvent(traceEvent({ status: 'failed', payload: {
       tool_name: 'export_report', error_code: 'validation_error', arguments: '内部原文',
     } }))
-    expect(failed.failureDetail).toBe('导出报告 · 提交的内容有不合规之处，请检查后重试。')
+    expect(failed.failureDetail).toBe('导出报告 · 请核对本次任务填写的内容和所选资料。')
+    const stopped = mapTraceEvent(traceEvent({ event_type: 'step.finished', status: 'failed', payload: {
+      worker: 'data', summary: { error_code: 'validation_error', detail: '原始数据' },
+    } }))
+    expect(stopped.failureDetail).toContain('分析数据 · 无法按指定条件计算')
+    expect(stopped.failureDetail).not.toContain('原始数据')
     expect(mapTraceEvent(traceEvent({ status: 'failed', payload: {
       tool_name: '内部名称', error_code: '内部原文',
     } })).failureDetail).toBe('')
@@ -443,6 +448,7 @@ describe('R399 丁 · 屏上没有一枚前端数出来的数', () => {
     expect(percentText(null)).toBe(UNRECORDED)
     expect(countText(null)).toBe(UNRECORDED)
     expect(durationText(12.3456)).toBe('12.35 毫秒')
+    expect(durationText(8946)).toBe('8.95 秒')
     expect(percentText(1.9864)).toBe('1.99%')
     expect(countText(7, '次')).toBe('7 次')
     expect(countText(7)).toBe('7 条')
@@ -458,11 +464,10 @@ describe('R399 丁 · 屏上没有一枚前端数出来的数', () => {
   it('条数那句念的是服务端给的 event_count 与 events_total：前端不数 events', () => {
     const full = traceViewFromResponse(eventsPayload())
     expect(full.face).toBe(RUNS_FACE_READY)
-    expect(eventCountNote(full)).toContain('记了 2 条')
+    expect(eventCountNote(full)).toBe('共 2 条记录。')
     const page = traceViewFromResponse(eventsPayload([traceEvent(), traceEvent({ sequence: 2 })], { event_count: 2, events_total: 5, truncated: true }))
     expect(page.truncated).toBe(true)
-    expect(eventCountNote(page)).toContain('这一屏按它给的上限读出 2 条')
-    expect(eventCountNote(page)).toContain('一共记了 5 条')
+    expect(eventCountNote(page)).toBe('共 5 条记录，此处显示 2 条。')
     // 未就绪的那一格不产句子：宁缺不猜。
     expect(eventCountNote(runsBlankView())).toBe('')
   })
@@ -487,13 +492,18 @@ describe('R399 丁 · 屏上没有一枚前端数出来的数', () => {
 // ==================== 戊 · 取数只发那一发 ====================
 
 describe('R399 戊 · 三枚读腿各自只发一发', () => {
-  it('清单那一发：GET /stage-latency，不带任何参数', async () => {
-    http.get.mockResolvedValue({ data: rosterPayload() })
+  it('管理员清单用持久记录，列表刷新不批量打开会话或任务详情', async () => {
+    http.get.mockResolvedValue({ data: { scope: 'persisted', limit: 60, tasks: [{
+      trace_id: 'old', lane: 'analysis', initiator: 'sales', outcome: 'failed', started_at: '2026-12-13T08:15:00Z',
+    }] } })
     const view = await loadRunRoster()
     expect(http.get).toHaveBeenCalledTimes(1)
-    expect(http.get.mock.calls[0][0]).toBe(STAGE_LATENCY_PATH)
+    expect(http.get.mock.calls[0][0]).toBe('/traces')
     expect(http.get.mock.calls[0][1]).toBeUndefined()
     expect(view.face).toBe(RUNS_FACE_READY)
+    expect(view.rows[0].summary).toMatchObject({ title: '数据分析', state: 'failed', owner: 'sales' })
+    expect(runsViewFromReport({ scope: 'persisted', tasks: [] }).face).toBe(RUNS_FACE_EMPTY)
+    expect(runsViewFromReport({ scope: 'persisted', tasks: [null] }).face).toBe(RUNS_FACE_MALFORMED)
   })
 
   it('事件那一发：GET /traces/<编号>；编号为空就一发都不发，也不替服务端说「没有」', async () => {
@@ -587,8 +597,8 @@ describe('R399 己 · 三格的全部句子两两不等', () => {
   })
 
   it('每一张脸都点名说自己那一格读的是什么，不互相顶名', () => {
-    expect(RUNS_DENIED_TITLE + RUNS_UNAUTHORIZED_TITLE + RUNS_OFF_TITLE + RUNS_MALFORMED_TITLE + RUNS_FAILED_TITLE + RUNS_EMPTY_TITLE).toMatch(/清单/)
-    expect(LEDGER_DENIED_TITLE + LEDGER_UNAUTHORIZED_TITLE + LEDGER_MALFORMED_TITLE + LEDGER_FAILED_TITLE + LEDGER_EMPTY_TITLE + LEDGER_ABSENT_TITLE).toMatch(/分段/)
+    expect(RUNS_DENIED_TITLE + RUNS_UNAUTHORIZED_TITLE + RUNS_OFF_TITLE + RUNS_MALFORMED_TITLE + RUNS_FAILED_TITLE + RUNS_EMPTY_TITLE).toMatch(/任务列表/)
+    expect(LEDGER_DENIED_TITLE + LEDGER_UNAUTHORIZED_TITLE + LEDGER_MALFORMED_TITLE + LEDGER_FAILED_TITLE + LEDGER_EMPTY_TITLE + LEDGER_ABSENT_TITLE).toMatch(/用时/)
   })
 
   it('本模块会交出的脸名是封闭集合，多一枚就红（面板按这张表分派画法）', () => {

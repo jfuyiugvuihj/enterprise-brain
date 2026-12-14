@@ -8,7 +8,7 @@ import { formatError } from './errcodes'
 // 入队失败的错误体是 {code, message} 对象（chat.py::_enqueue_ask_turn 的 503），老写法
 // `payload?.detail || detail` 会把整个对象塞进模板字面量，界面渲染成 [object Object]。
 import { normalizeError } from './errcodes'
-import { documentNamesFromQuestion, normalizeDocumentNames } from './document-selection'
+import { documentNamesFromQuestion, documentQuestion, normalizeDocumentNames } from './document-selection'
 
 // 会话状态放在模块级 shallowRef，面板卸载也不会丢：切走再回来还是同一份会话。
 // 等 V3 上了 router，这份 store 直接交给路由上下文接管。
@@ -39,7 +39,8 @@ function readNumber(value, fallback = 0) {
 
 export function titleOf(list) {
   const first = (list || []).find(m => m.role === 'user')
-  return first ? String(first.content || '').slice(0, 30) : ''
+  const original = String(first?.content || '')
+  return (documentQuestion(original, []).trim() || original).slice(0, 30)
 }
 
 export function persist() {
@@ -114,7 +115,8 @@ export function loadSessions() {
           })
         }
       } catch (_) { msgs = [] }
-      return { ...s, messages: msgs }
+      const title = s.title?.startsWith('仅依据以下文件《') ? titleOf(msgs) || s.title : s.title
+      return { ...s, title, messages: msgs }
     })
     return data.activeId || ''
   } catch (_) {
@@ -199,7 +201,7 @@ export function clearStoredSessions() {
 
 // 换人使用的收口：上一位用户的会话不能出现在下一位用户的界面里。
 // 登出与 401/过期都走 App.vue 的 goToLogin()，那条链只有一处出口，所以这里只被调用一次。
-export function resetSessions() {
+export function resetSessions({ memoryOnly = false } = {}) {
   // 先断流：不中止的话，在跑的回答会继续往 messages 里追加，等于清完又漏回去。
   abortStream()
   if (flushTimer) {
@@ -214,7 +216,7 @@ export function resetSessions() {
   hitl.value = null
   scrollOffset.value = 0
   loading.value = false
-  clearStoredSessions()
+  if (!memoryOnly) clearStoredSessions()
 }
 
 export async function removeSession(id) {
@@ -1062,7 +1064,7 @@ export function mergeServerSessions(rows) {
       continue
     }
     const next = { ...mine, fromServer: true }
-    if (!next.title && row.title) {
+    if ((!next.title || next.title.startsWith('仅依据以下文件《')) && row.title && row.title !== next.title) {
       next.title = row.title
       refreshed += 1
     }
@@ -1095,16 +1097,16 @@ export function sessionBodyMissing(id) {
  * 读不到时原样把落哪一格报出去（found / notFound / notYours / unreachable / badBody），
  * 面板据此说那一句人话；这一条一律不许「先切过去再说」——切过去是一条空会话，那就是假话。
  */
-export async function pullBackendMessages(id) {
+export async function pullBackendMessages(id, isCurrent = () => true) {
   const sessionId = textOf(id)
   if (!sessionId) return { outcome: SESSION_READ.badBody, messages: [], turnIds: false, error: null }
   const read = await readBackendSession(sessionId)
-  if (read.outcome !== SESSION_READ.found) return read
+  if (!isCurrent() || read.outcome !== SESSION_READ.found) return read
   const entry = sessions.value.find((item) => String(item.id) === sessionId)
   if (entry) {
     entry.messages = (read.messages || []).map((item) => ({ ...item }))
     entry.bodyFetched = true
-    if (!entry.title) entry.title = titleOf(entry.messages)
+    if (!entry.title || entry.title.startsWith('仅依据以下文件《')) entry.title = titleOf(entry.messages) || entry.title
     if (!entry.msgCount) entry.msgCount = entry.messages.filter((item) => item.role === 'user').length
   }
   if (activeId.value === sessionId) {

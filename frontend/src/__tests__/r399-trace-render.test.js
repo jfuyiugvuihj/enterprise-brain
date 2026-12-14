@@ -37,6 +37,8 @@ import TracePanel from '../components/TracePanel.vue'
 import {
   LEDGER_ABSENT_TITLE,
   LEDGER_EMPTY_TITLE,
+  LEDGER_DENIED_TITLE,
+  LEDGER_MALFORMED_TITLE,
   RUNS_DENIED_TITLE,
   RUNS_EMPTY_TITLE,
   RUNS_FAILED_TITLE,
@@ -149,7 +151,7 @@ function stubReads({ roster, events, ledger } = {}) {
       const traceId = config && config.params && config.params.trace_id
       slot = traceId ? 'ledger' : 'roster'
     } else if (typeof url === 'string' && url.startsWith(TRACE_EVENTS_PREFIX)) {
-      expect(url, '本件只投喂 run-0a1b 这一枚编号').toBe(TRACE_EVENTS_PREFIX + 'run-0a1b')
+      expect([TRACE_EVENTS_PREFIX + 'run-0a1b', TRACE_EVENTS_PREFIX + 'run-9f8e']).toContain(url)
       slot = 'events'
     } else {
       throw new Error('不该被请求的路径：' + String(url))
@@ -180,7 +182,7 @@ async function mountedPanel(location = '/traces') {
   return bindings
 }
 
-const render = bindings => renderToString(h({ ...TracePanel, setup: () => bindings }))
+const render = bindings => renderToString(createSSRApp({ ...TracePanel, setup: () => bindings }).use(bindings.__router))
 
 const visibleText = html => html
   .replace(/<!--[\s\S]*?-->/g, ' ')
@@ -220,16 +222,16 @@ async function screenAt({ roster, events, ledger, location, picked } = {}) {
 
 /** 某一格的句子只在那一格出现：三格并成一句含糊话，这一条就抓不到。 */
 function textOfCell(html, testId) {
-  const open = new RegExp('<section[^>]*data-testid="' + testId + '"[^>]*>').exec(html)
+  const open = new RegExp('<(section|details)[^>]*data-testid="' + testId + '"[^>]*>').exec(html)
   expect(open, '屏上没有 ' + testId + ' 这一格，量具失灵了').toBeTruthy()
   const rest = html.slice(open.index + open[0].length)
-  const close = rest.indexOf('</section>')
+  const close = rest.indexOf('</' + open[1] + '>')
   expect(close, testId + ' 那一格没有闭合，量具失灵了').toBeGreaterThan(-1)
   return visibleText(rest.slice(0, close))
 }
 
 function faceOfCell(html, testId) {
-  const match = new RegExp('<section[^>]*data-testid="' + testId + '"[^>]*data-face="([^"]*)"').exec(html)
+  const match = new RegExp('<(?:section|details)[^>]*data-testid="' + testId + '"[^>]*data-face="([^"]*)"').exec(html)
   expect(match, testId + ' 那一格没带 data-face').toBeTruthy()
   return match[1]
 }
@@ -251,16 +253,14 @@ beforeEach(() => {
 // ================= 甲 · 判据②：屏上的数就是回包里那一格的数 =================
 
 describe('R399 甲 · 三格只画服务端给的读数', () => {
-  it('清单两枚运行两行：行内每一格都念得出服务端那枚账', async () => {
+  it('任务列表显示真正的总用时，省去分段对账', async () => {
     const { html } = await screenAt({ roster: ROSTER_TWO, events: EVENTS_TWO, ledger: LEDGER_TWO })
     expect(faceOfCell(html, 'runs-cell')).toBe('ready')
     const cells = textOfCell(html, 'runs-cell')
-    // 3.9724 收成 3.97 是本仓唯一的加工（格式化），不是第二道算术：整数位与小数位都对得上原值。
-    for (const value of ['950.25', '912.5', '37.75', '3.97', '对不平', '对得平']) {
-      expect(cells, '服务端给的读数没上屏：' + value).toContain(value)
-    }
-    expect(html).toContain('data-testid="runs-table"')
-    expect(cells).not.toContain('演示')
+    expect(cells).toContain('950.25 毫秒')
+    expect(cells).not.toMatch(/912\.5|37\.75|3\.97|对不平|对得平|演示/)
+    expect(html).toContain('data-testid="task-card-run-0a1b"')
+    expect(html).toContain('data-testid="task-card-run-9f8e"')
   })
 
   it('刀2 靶子：那一格念的是服务端给的 event_count 与 events_total，不是数组长度', async () => {
@@ -271,27 +271,24 @@ describe('R399 甲 · 三格只画服务端给的读数', () => {
       picked: 'run-0a1b',
     })
     const cells = textOfCell(html, 'events-cell')
-    expect(cells).toContain('一共记了 7 条')
-    expect(cells).toContain('读出 2 条')
-    expect(cells, '前端把 events.length 当成了全集').not.toMatch(/一共记了 2 条/)
-    expect(cells).toContain('剩下的不在这屏上')
+    expect(cells).toContain('共 7 条记录，此处显示 2 条。')
   })
 
-  it('分段账那一格把 count / total / share / p50 / p95 原样画出来，缺段只念服务端点名的那一段', async () => {
+  it('显示每步用时，缺失时只说明哪步没有记录', async () => {
     const { html } = await screenAt({ roster: ROSTER_TWO, events: EVENTS_TWO, ledger: LEDGER_TWO, picked: 'run-0a1b' })
     const cells = textOfCell(html, 'ledger-cell')
-    for (const value of ['12.5', '887.5', '1.39', '98.61', '1 次', '检索本体']) {
-      expect(cells, '分段账少画了服务端给的那一格：' + value).toContain(value)
-    }
-    expect(cells).toContain('复审')
-    expect(cells, '服务端没点名的段也被这一格说成缺了').not.toContain('意图与路由决策：')
+    expect(cells).toContain('12.5 毫秒')
+    expect(cells).toContain('887.5 毫秒')
+    expect(cells).toContain('查找资料')
+    expect(cells).toContain('检查结果的用时未记录')
+    expect(cells).not.toMatch(/1\.39|98\.61|1 次|P50|P95|理解问题的用时未记录/)
   })
 
-  it('词表外的段名不猜中文：那一格说「未登记的分段」，也不把后端原串画上屏', async () => {
+  it('缺少可读的步骤名称时显示通用提示', async () => {
     const odd = traceStageReport({ missing_stages: [], stages: { telekinesis: { count: 1, total_ms: 5, share_pct: 100, p50_ms: 5, p95_ms: 5 } } })
     const { html } = await screenAt({ roster: ROSTER_TWO, events: EVENTS_TWO, ledger: odd, picked: 'run-0a1b' })
     const cells = textOfCell(html, 'ledger-cell')
-    expect(cells).toContain('未登记的分段')
+    expect(cells).toContain('步骤名称未记录')
     expect(cells, '后端原串被当成中文标签画上屏').not.toContain('telekinesis')
   })
 })
@@ -303,7 +300,7 @@ describe('R399 乙 · 刀1：off / malformed / failed / empty 四张脸两两不
     ['off', processReport({}, { enabled: false }), RUNS_OFF_TITLE],
     ['malformed', processReport({}, { scope: 'trace' }), RUNS_MALFORMED_TITLE],
     ['failed', failWith(500, 'internal_error'), RUNS_FAILED_TITLE],
-    ['empty', processReport({}), RUNS_EMPTY_TITLE],
+    ['empty', processReport({}), '暂无任务记录'],
   ]
 
   it('每一枚各说各话：自己的标题在，别人的标题一枚都不在', async () => {
@@ -329,7 +326,7 @@ describe('R399 乙 · 刀1：off / malformed / failed / empty 四张脸两两不
       const { html } = await screenAt({ roster: answer, events: EVENTS_TWO, ledger: LEDGER_TWO })
       const cells = textOfCell(html, 'runs-cell')
       expect(cells.replace(/[，。：；、]/g, ''), '这一格把「问不出」报成了读数').not.toMatch(/0/)
-      expect(html).not.toContain('data-testid="runs-table"')
+      expect(html).not.toContain('data-testid="task-card-')
     }
   })
 
@@ -348,7 +345,7 @@ describe('R399 乙 · 刀1：off / malformed / failed / empty 四张脸两两不
   it('分段账那一格读不出形状：说「读不出形状」，不并成零样本那句', async () => {
     const { html } = await screenAt({ roster: ROSTER_TWO, events: EVENTS_TWO, ledger: traceStageReport({ scope: 'process' }), picked: 'run-0a1b' })
     const cells = textOfCell(html, 'ledger-cell')
-    expect(cells).toContain('分段账的回包读不出形状')
+    expect(cells).toContain(LEDGER_MALFORMED_TITLE)
     expect(cells).not.toContain(LEDGER_EMPTY_TITLE)
     expect(faceOfCell(html, 'ledger-cell')).toBe('malformed')
   })
@@ -361,8 +358,8 @@ describe('R399 丙 · 刀3：403 是没权限，404 是真没有，401 是登录
     const gone = failWith(404, 'resource_not_found')
     const { html } = await screenAt({ roster: ROSTER_TWO, events: gone, ledger: gone, picked: 'run-0a1b' })
     const cells = textOfCell(html, 'events-cell')
-    expect(cells).toContain(TRACE_ABSENT_TITLE)
-    expect(cells).toContain('没记到')
+    expect(cells).toContain('没找到这条任务的经过')
+    expect(cells).toContain('核对任务编号')
     expect(cells).not.toContain(TRACE_FAILED_TITLE)
     expect(cells).not.toContain(TRACE_MALFORMED_TITLE)
     expect(cells).not.toContain(TRACE_DENIED_TITLE)
@@ -388,7 +385,7 @@ describe('R399 丙 · 刀3：403 是没权限，404 是真没有，401 是登录
     expect(html).not.toContain('data-testid="ui-error-retry"')
     // 三格各说各的没权限，不是同一句被复制三遍。
     expect(textOfCell(html, 'events-cell')).toContain(TRACE_DENIED_TITLE)
-    expect(textOfCell(html, 'ledger-cell')).toContain('这一次运行的分段账不向你开放')
+    expect(textOfCell(html, 'ledger-cell')).toContain(LEDGER_DENIED_TITLE)
   })
 
   it('401 是登录失效：既不说没权限，也不说没数据', async () => {
@@ -403,17 +400,17 @@ describe('R399 丙 · 刀3：403 是没权限，404 是真没有，401 是登录
   it('还没点选：屏上是「还没点选」，不替服务端说「没有」，也不发第二发', async () => {
     const { html } = await screenAt({ roster: ROSTER_TWO, events: EVENTS_TWO, ledger: LEDGER_TWO })
     expect(faceOfCell(html, 'events-cell')).toBe('idle')
-    expect(faceOfCell(html, 'ledger-cell')).toBe('idle')
+    expect(html).not.toContain('data-testid="ledger-cell"')
     const cells = textOfCell(html, 'events-cell')
-    expect(cells).toContain('还没点选哪一次运行')
+    expect(cells).toContain('先选一条任务')
     expect(cells).not.toContain(TRACE_ABSENT_TITLE)
-    expect(requested()).toEqual([STAGE_LATENCY_PATH])
+    expect(requested()).toEqual([STAGE_LATENCY_PATH, TRACE_EVENTS_PREFIX + 'run-0a1b', TRACE_EVENTS_PREFIX + 'run-9f8e'])
   })
 
   it('乙问不出不拖累甲：清单照旧两行，事件那一格自己说一句', async () => {
     const { html } = await screenAt({ roster: ROSTER_TWO, events: failWith(500, 'internal_error'), ledger: LEDGER_TWO, picked: 'run-0a1b' })
     expect(faceOfCell(html, 'runs-cell')).toBe('ready')
-    expect(html).toContain('data-testid="runs-table"')
+    expect(html).toContain('data-testid="task-card-run-0a1b"')
     expect(textOfCell(html, 'events-cell')).toContain(TRACE_FAILED_TITLE)
     expect(faceOfCell(html, 'ledger-cell')).toBe('ready')
   })
@@ -421,17 +418,13 @@ describe('R399 丙 · 刀3：403 是没权限，404 是真没有，401 是登录
 
 // ============ 戊 · 刀4：编号只有「清单里点」与「地址里带」两条来路 ============
 
-describe('R399 戊 · 刀4：屏上没有手输编号的框', () => {
-  it('唯一的取号控件是清单里点出来的下拉：全场零枚 <input>、零枚 <textarea>', async () => {
+describe('R399 戊 · 从任务列表或编号找到任务', () => {
+  it('主入口是后端任务列表，手输编号放在单独的展开项', async () => {
     const { html } = await screenAt({ roster: ROSTER_TWO, events: EVENTS_TWO, ledger: LEDGER_TWO })
-    expect(html, '清单那一格没画出那枚下拉').toContain('data-testid="pick-run"')
-    expect(html).toContain('data-testid="ui-select-trigger"')
-    expect(html).toContain('role="combobox"')
-    expect(html, '屏上出现了可手输的文本框').not.toMatch(/<input\b/)
-    expect(html).not.toMatch(/<textarea\b/)
-    // 候选就是服务端清单里那两枚编号，前端不补号也不排号（顺序 = 它给的那串键）。
-    const options = visibleText(html)
-    expect(options.indexOf('run-0a1b')).toBeLessThan(options.indexOf('run-9f8e'))
+    expect(html).toContain('data-testid="task-card-run-0a1b"')
+    expect(html).toContain('data-testid="task-card-run-9f8e"')
+    expect(html).toMatch(/<summary[^>]*>按编号查找<\/summary>/)
+    expect(html).toContain('maxlength="200"')
   })
 
   it('点中一枚：读腿只补那两发，编号写回地址', async () => {
@@ -449,7 +442,10 @@ describe('R399 戊 · 刀4：屏上没有手输编号的框', () => {
   it('深链 /traces?trace=<编号> 直接进：一进来就两格齐读，地址是主', async () => {
     const { bindings, html } = await screenAt({ roster: ROSTER_TWO, events: EVENTS_TWO, ledger: LEDGER_TWO, location: '/traces?trace=run-0a1b' })
     expect(bindings.picked.value).toBe('run-0a1b')
-    expect(requested()).toEqual([STAGE_LATENCY_PATH, STAGE_LATENCY_PATH + '?trace_id', TRACE_EVENTS_PREFIX + 'run-0a1b'])
+    expect(requested()).toEqual([
+      STAGE_LATENCY_PATH, STAGE_LATENCY_PATH + '?trace_id', TRACE_EVENTS_PREFIX + 'run-0a1b',
+      TRACE_EVENTS_PREFIX + 'run-0a1b', TRACE_EVENTS_PREFIX + 'run-9f8e',
+    ])
     expect(faceOfCell(html, 'events-cell')).toBe('ready')
     expect(faceOfCell(html, 'ledger-cell')).toBe('ready')
     expect(http.post).not.toHaveBeenCalled()

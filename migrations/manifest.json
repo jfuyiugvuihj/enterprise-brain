@@ -29,5 +29,16 @@
   "0028_indexed_text_source_locations.sql": "7809322192d6b6e167dfa557e8e790bfefdd5988c9e885a719c651dd57c5647c",
   "0029_retrieval_config_revisions.sql": "e025b1059bd0caeeb63e7c4660da12086f35143e781910155a2b929ae5340453",
   "0030_evaluation_runs.sql": "48271b5ba52520e97153277fba94fc00f3795c1d0fb07d39e7e90d0842fab7f5",
-  "0031_expense_precheck_receipts.sql": "59c03f061f76e9e65c7e9a5d7f85977c855b8610a7a1985159e9adb5000adb7c"
+  "0031_expense_precheck_receipts.sql": "59c03f061f76e9e65c7e9a5d7f85977c855b8610a7a1985159e9adb5000adb7c",
+  "0032_department_directory.sql": "08d98fe9ccadd971ff6656d8043e44ce7fb6158490ecb87e7991a3eb4fcdc309",
+  "0033_dataset_department_mappings.sql": "203b4c0a79cd24a9728c9278978ad8795bbdd20102f156b67554102ca9d4e02d",
+  "0034_job_roles.sql": "932778fee09714a962312c6a43b29412f9182410a011a72d8feedfe9abe2574e",
+  "0035_department_hierarchy.sql": "412f5dee10d3d13ae8dc2dc074cb5b10093a059fcd4b70504901b8a01208bf7a",
+  "0036_department_memberships.sql": "3fc732765236dbe31c3e5fc35157cec1fefcf179c05e76f30b000f4b11a6f9cf",
+  "0037_expense_workflow.sql": "bbbc7b0952714986a8718b301531f09f04188255aede3a688e594331324c8deb",
+  "0038_expense_company_process.sql": "bd3e52605265786a62328c607e521fcace24b1c2e63da1faf1eaa18cdc285de1",
+  "0039_expense_approval_grants.sql": "c8a060b281071345de53f7fb980985ac7ef9690b6d24ba9275e4f6e29c60b0cc",
+  "0040_project_graph_report_inputs.sql": "21c9b9f90cc2dc4f17bc8aea07f9f44b6d3f2eaa72cb69e7c5b007479f01c645",
+  "0041_project_graph_business_edges.sql": "677657d56554366f550e5cd5d58bc99f81b4ad7f3b90c724275594e0beeeb4ef",
+  "0042_project_graph_document_links.sql": "b8ab8dc35c9f9ffc9930a8674abd590e6bab0e45e115c0e9a33b6494202b03d5"
 }

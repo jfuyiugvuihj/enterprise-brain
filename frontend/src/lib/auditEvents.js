@@ -25,6 +25,7 @@
  *     表外只说「未登记的处置结果」并把原名留在诊断那一行 —— 审计屏把猜出来的中文当处置结果，
  *     比不翻译更坏。action 与 resource 是自由文本，原样端出来，不翻译也不截断。
  */
+import { diagnosticTime } from './diagnostic-time'
 import { UNRECORDED, faceOf, formatStamp } from './alerts'
 import { errorCodeLabel, errorCodeOf, errorText } from './errcodes'
 import { PERMISSION_DENIED, errorDetail, http } from './http'
@@ -96,6 +97,129 @@ export const AUDIT_OUTCOME_LABELS = {
   answered: '已回答',
 }
 export const AUDIT_OUTCOME_UNKNOWN = '未登记的处置结果'
+
+export const AUDIT_ACTION_NAMES = {
+  'auth:unauthenticated': '未登录的访问',
+  'resource:view': '查看资料或成果',
+  'resource:upload': '上传资料或提交申请',
+  'document:upload': '上传文档',
+  'resource:download': '下载资料',
+  'resource:delete': '删除资料',
+  'resource:analyze': '分析数据',
+  'resource:export': '导出成果',
+  'resource:approve': '处理审批或确认',
+  'audit:read': '查看审计',
+  'users:manage': '管理账号或权限',
+  'alerts:manage': '处理告警',
+  'password:change': '修改密码',
+}
+
+export const AUDIT_RESULT_NAMES = {
+  ...AUDIT_OUTCOME_LABELS,
+  allowed: '访问获准',
+  denied: '访问被拒绝',
+  success: '操作成功',
+  failure: '操作失败',
+  confirmed: '已确认',
+  succeeded: '执行成功',
+}
+
+export function auditActionName(code) {
+  return Object.hasOwn(AUDIT_ACTION_NAMES, code) ? AUDIT_ACTION_NAMES[code] : '操作名称未记录'
+}
+
+export function auditResultName(code) {
+  return Object.hasOwn(AUDIT_RESULT_NAMES, code) ? AUDIT_RESULT_NAMES[code] : '操作结果未记录'
+}
+
+const protectedPages = {
+  '/api/v1/admin/departments': {
+    area: '访问部门管理', GET: '查看部门列表', POST: '新增部门', PUT: '修改部门名称',
+  },
+  '/api/v1/admin/departments/parent': { area: '访问部门管理', PUT: '调整上级部门' },
+  '/api/v1/admin/job-roles': {
+    area: '访问岗位管理', GET: '查看岗位列表', POST: '新增岗位', PUT: '修改岗位名称',
+  },
+  '/api/v1/users': { area: '访问账号管理', GET: '查看账号列表', POST: '新增账号' },
+  '/api/v1/documents/catalog': { area: '访问资料目录', GET: '查看资料目录' },
+  '/api/v1/audit/events': { area: '访问操作审计', GET: '查看操作记录' },
+  '/api/v1/account': { area: '访问我的账号', GET: '查看账号信息' },
+}
+
+const recordedOperations = {
+  job_role_created: '新增岗位',
+  job_role_renamed: '修改岗位名称',
+  expense_approval_grant_updated: '调整费用审批权限',
+  expense_approval_process_updated: '调整费用审批流程',
+  expense_approval_department_reviewer_updated: '调整部门一审人',
+  department_created: '新增部门',
+  department_renamed: '修改部门名称',
+  department_parent_changed: '调整上级部门',
+  expense_approval_submitted: '提交费用申请',
+  expense_approval_decision: '审批费用申请',
+  expense_approval_reviewer_denied: '审批费用申请',
+  expense_approval_reassigned: '重新指派审批人',
+  expense_approval_withdrawn: '撤回费用申请',
+  operation_confirmed: '确认执行任务',
+  operation_rejected: '拒绝执行任务',
+  operation_execution_result: '执行已确认的任务',
+}
+
+const expenseStatuses = { pending: '等待下一步审批', approved: '审批已通过', rejected: '审批未通过', withdrawn: '已撤回' }
+const resourceNames = {
+  expense_workflow: '费用申请与审批', 'expense_workflow:grant': '费用审批权限', 'expense_workflow:company': '审批流程',
+  approval_precheck: '费用制度自查', departments: '部门管理', job_roles: '岗位管理', users: '账号管理',
+  semantics: '计算规则', notifications: '消息中心', document_retrieval: '资料查询',
+  dashboard_summary: '工作台概况', dashboard_trend: '工作台趋势', dashboard: '工作台',
+  project_graph: '关系探索', knowledge_graph_relation: '资料关系', document_extraction: '文档内容提取',
+  dataset_department_mapping: '表格部门设置', department_memberships: '部门归属',
+  retrieval_config: '资料查询设置', provenance: '计算依据', insights: '异常提醒',
+  open_dashboard_summary: '开放平台工作台概况', open_insights: '开放平台异常提醒',
+  open_approval_preview: '开放平台费用自查', audit_events: '操作审计', data_files: '经营数据',
+  document_catalog: '资料目录', artifacts: '成果中心', trace_runs: '任务排查',
+}
+
+export function auditActorName(username, role = '') {
+  if (username === 'anonymous' && (!role || role === 'unknown')) return '未登录'
+  return username || '未记录账号'
+}
+
+export function auditOperationName(row) {
+  if (Object.hasOwn(recordedOperations, row.reason)) return recordedOperations[row.reason]
+  if (row.action === 'users:manage' && row.resource === 'expense_workflow') return '访问费用审批设置'
+  if (row.action === 'resource:view' && row.resource === 'expense_workflow') return '查看费用申请与审批'
+  if (row.action === 'resource:upload' && row.resource === 'expense_workflow') return '发起费用单操作'
+  if (row.action !== 'auth:unauthenticated' && Object.hasOwn(resourceNames, row.resource)) {
+    return (row.action === 'resource:view' ? '查看' : '访问') + resourceNames[row.resource]
+  }
+  if (row.action !== 'auth:unauthenticated') return auditActionName(row.action)
+  if (row.pathsCapped) return '尝试访问多个页面'
+  if (!Object.hasOwn(protectedPages, row.resource)) return '尝试访问受保护的功能'
+  const page = protectedPages[row.resource]
+  return Object.hasOwn(page, row.requestMethod) ? page[row.requestMethod] : page.area
+}
+
+export function auditOperationResult(row) {
+  if (row.outcomeRaw === 'allowed') {
+    if (row.reason === 'expense_approval_submitted') return '等待审批'
+    if (row.reason === 'expense_approval_withdrawn') return '已撤回'
+    if (row.reason === 'expense_approval_reassigned') return '已重新指派'
+    if (row.reason === 'expense_approval_decision') {
+      return Object.hasOwn(expenseStatuses, row.expenseStatus) ? expenseStatuses[row.expenseStatus] : '已提交审批决定'
+    }
+    if (Object.hasOwn(recordedOperations, row.reason)) return '操作已完成'
+  }
+  return auditResultName(row.outcomeRaw)
+}
+
+export function auditResourceLabel(resource) {
+  const name = textOf(resource)
+  if (Object.hasOwn(resourceNames, name)) return resourceNames[name]
+  if (name.startsWith('expense_workflow:')) return '部门审批设置'
+  if (name.startsWith('job_roles:')) return '岗位'
+  if (name.startsWith('departments:')) return '部门'
+  return /^\/api(?:\/|$)/i.test(name) ? '' : name
+}
 
 export function auditOutcomeLabel(outcome) {
   const key = textOf(outcome)
@@ -181,12 +305,18 @@ export function auditFiltersNote(filters) {
 /** 一条事件 -> 屏上一行。取不到的格留「未记录」，不留空串、更不留 0。 */
 export function auditEventRow(event) {
   const source = isRecord(event) ? event : {}
+  const summary = isRecord(source.after_summary) ? source.after_summary : {}
   return {
     id: textOf(source.event_id) || 'audit-row-unaddressable',
     eventId: textOf(source.event_id),
     stampText: formatStamp(source.timestamp || source.created_at),
+    timestamp: textOf(source.timestamp || source.created_at),
     username: textOf(source.username),
     role: textOf(source.role),
+    requestMethod: textOf(summary.request_method).toUpperCase(),
+    pathsCapped: summary.paths_capped === true,
+    credential: textOf(summary.credential),
+    expenseStatus: textOf(summary.status),
     action: textOf(source.action),
     resource: textOf(source.resource),
     outcomeRaw: textOf(source.outcome),
@@ -222,10 +352,10 @@ export function auditLimitsView(limits) {
 function auditWindowText(window) {
   const maximum = numberOrNull(window?.max_events)
   if (maximum === null) return '本页查询近期已载入的审计记录。'
-  const earliest = formatStamp(window.earliest_at)
-  const latest = formatStamp(window.latest_at)
-  const capacity = `近期窗口最多包含 ${maximum.toLocaleString("zh-CN")} 条已载入记录。`
-  return earliest && latest ? `${capacity}本次窗口：${earliest} 至 ${latest}（UTC）。` : capacity
+  const earliest = diagnosticTime(window.earliest_at)
+  const latest = diagnosticTime(window.latest_at)
+  const capacity = `最多可查询最近 ${maximum.toLocaleString("zh-CN")} 条操作。`
+  return earliest && latest ? `${capacity}可查时间为 ${earliest} 至 ${latest}（本机时间）。` : capacity
 }
 
 export function auditCountsView(report) {
@@ -304,8 +434,9 @@ export function auditViewFromResponse(payload) {
   const emptyDescription = face === AUDIT_FACE_EMPTY_FILTERED ? AUDIT_EMPTY_FILTERED_DESCRIPTION : AUDIT_EMPTY_RECORDED_DESCRIPTION
   return {
     face,
-    title: beforeWindow ? '所选时间早于当前窗口' : (empty ? AUDIT_TITLES[face] : ''),
-    description: beforeWindow ? '本页只能查询近期窗口内的审计记录，请调整时间范围。' : (empty ? emptyDescription : ''),
+    beforeWindow,
+    title: beforeWindow ? '所选时间早于可查询范围' : (empty ? AUDIT_TITLES[face] : ''),
+    description: beforeWindow ? '请选择更近的日期。展开「查询范围」可查看最近收录的时间。' : (empty ? emptyDescription : ''),
     codeLabel: '',
     rows: rows.map(auditEventRow),
     counts,

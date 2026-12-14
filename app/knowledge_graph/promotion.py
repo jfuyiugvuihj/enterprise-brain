@@ -123,10 +123,15 @@ def promote_relation_to_definition(
     }
 
 
-def publish_reviewed_definition(graph, relation_id, *, principal, fields, source_version):
+def publish_reviewed_definition(graph, relation_id, *, principal, fields, source_version, shared=False):
     """Single publication per reviewed relation, including concurrent retries."""
+    from app.common.policy import is_administrator
+    from app.semantics.examples import EXAMPLE_PREFIX, encode_examples
     from app.semantics.execution import _formula_columns, _PERCENT_UNITS
 
+    if shared and not is_administrator(principal):
+        raise PermissionError("shared_metric_admin_required")
+    examples = encode_examples(fields.get("example_questions", ()))
     formula = _formula_columns(fields["formula"])
     if not formula or (formula[0] == "RATIO" and fields["unit"] not in (_PERCENT_UNITS | {"比例"})):
         raise ValueError("unsupported_metric_formula")
@@ -140,24 +145,28 @@ def publish_reviewed_definition(graph, relation_id, *, principal, fields, source
         reviewed_source = (record.verified_document, record.verified_document_version, record.verified_section)
         if reviewed_source != source_version:
             raise MetricDefinitionConflict("relation_review_changed")
-        rows = registry._table_definitions(record.owner_id)
-        existing = next((row for row in rows if row.source_relation_id == relation_id
-                         and row.owner_id == record.owner_id), None)
+        shared_owner = registry.scoped_shared_owner_id()
+        owner_id = shared_owner if shared else record.owner_id
+        existing = next((row for scope in (record.owner_id, shared_owner)
+                         for row in registry._table_definitions(scope)
+                         if row.source_relation_id == relation_id and row.owner_id == scope), None)
         verified_document = f"{record.verified_document}#version={record.verified_document_version}"
         if existing:
             if existing.verified_document != verified_document or existing.verified_section != record.verified_section:
                 raise MetricDefinitionConflict("relation_review_changed")
-            if (existing.metric_id, existing.definition_version, existing.formula, existing.unit,
-                existing.source_scope, existing.filters) != (
+            if (existing.owner_id != owner_id or
+                (existing.metric_id, existing.definition_version, existing.formula, existing.unit,
+                existing.source_scope, existing.filters,
+                tuple(term for term in existing.match_terms if term.startswith(EXAMPLE_PREFIX))) != (
                 fields["metric_id"], fields["definition_version"], fields["formula"], fields["unit"],
-                tuple(fields["source_scope"]), fields.get("filters") or {},
-            ):
+                tuple(fields["source_scope"]), fields.get("filters") or {}, examples,
+            )):
                 raise MetricDefinitionConflict("relation_definition_already_published")
             if record.promoted_definition_id != existing.definition_id:
                 record = graph.record_promotion(relation_id, principal=principal, definition_id=existing.definition_id)
             return record
         created = registry.register_metric_definition(
-            **fields, owner_id=record.owner_id, overwrite=False,
+            **fields, owner_id=owner_id, overwrite=False,
             verified_document=verified_document,
             verified_section=record.verified_section, verified_by=record.verified_by,
             verified_at=record.verified_at, source_relation_id=relation_id,
@@ -171,6 +180,8 @@ def publish_reviewed_definition(graph, relation_id, *, principal, fields, source
 
 
 def retire_reviewed_definition(graph, relation_id, *, principal):
+    from app.common.policy import is_administrator
+
     with registry._conn() as connection:
         connection.execute("SELECT pg_advisory_xact_lock(hashtextextended(%s, 0))", (relation_id,))
         record = graph.reviewable(relation_id, principal=principal)
@@ -178,11 +189,22 @@ def retire_reviewed_definition(graph, relation_id, *, principal):
             raise PermissionError("self_promotion_refused")
         if not record.promoted_definition_id:
             raise ValueError("relation_not_promoted")
+        shared_owner = registry.scoped_shared_owner_id()
+        existing = connection.execute(
+            "SELECT owner_id FROM metric_definitions WHERE metric_definition_id=%s "
+            "AND owner_id IN (%s, %s) AND source_relation_id=%s FOR UPDATE",
+            (record.promoted_definition_id, record.owner_id, shared_owner, relation_id),
+        ).fetchone()
+        if existing is None:
+            raise MetricDefinitionUnavailable("metric_definition_unavailable")
+        owner_id = existing["owner_id"]
+        if owner_id == shared_owner and not is_administrator(principal):
+            raise PermissionError("shared_metric_admin_required")
         # Reversing the catalog status takes effect before updating the graph pointer.
         row = connection.execute(
             "UPDATE metric_definitions SET status='retired' "
             "WHERE metric_definition_id=%s AND owner_id=%s AND source_relation_id=%s RETURNING metric_definition_id",
-            (record.promoted_definition_id, record.owner_id, relation_id),
+            (record.promoted_definition_id, owner_id, relation_id),
         ).fetchone()
         if not row:
             raise MetricDefinitionUnavailable("metric_definition_unavailable")

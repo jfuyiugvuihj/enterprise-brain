@@ -15,7 +15,8 @@
  */
 import { readFileSync } from 'node:fs'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import { h } from 'vue'
+import { h, ref } from 'vue'
+import { provideWorkspaceAccess } from '../composables/useWorkspaceAccess'
 import { renderToString } from '@vue/server-renderer'
 
 vi.mock('../lib/http', async (importOriginal) => {
@@ -82,7 +83,7 @@ function row(id, state = 'unread') {
 }
 
 /** 跑真 setup()：借最小宿主组件把实例上下文递进去（onMounted 挂在真实例上，SSR 不触发）。 */
-async function mountBindings() {
+async function mountBindings(role = 'manager') {
   let bindings = null
   const Probe = {
     name: 'R385Probe',
@@ -91,7 +92,10 @@ async function mountBindings() {
       return () => null
     },
   }
-  await renderToString(h(Probe))
+  await renderToString(h({ setup() {
+    provideWorkspaceAccess(ref(role))
+    return () => h(Probe)
+  } }))
   expect(bindings, '组件应交出可调用的 setup() 绑定').toBeTruthy()
   return bindings
 }
@@ -99,9 +103,9 @@ async function mountBindings() {
 const renderState = bindings => renderToString(h({ ...NotificationBell, setup: () => bindings }))
 
 /** 真读一次 + 真渲染一次，面板展开。交回 { bindings, html }。 */
-async function renderInbox(payload, open = true) {
+async function renderInbox(payload, open = true, role = 'manager') {
   http.get.mockResolvedValue({ data: payload })
-  const bindings = await mountBindings()
+  const bindings = await mountBindings(role)
   await bindings.refresh()
   bindings.open.value = open
   return { bindings, html: await renderState(bindings) }
@@ -141,9 +145,9 @@ describe('R385 甲 · 判据⑦：缺席句在真 HTML 上画得出', () => {
     const { html } = await renderInbox(inboxPayload(APPROVAL_SILENT))
     const text = ledgerTextOf(html)
     expect(text, '屏上根本没有这一段').toBeTruthy()
-    expect(text).toContain('审批账本这次没答上来')
-    expect(text).toContain('它要的数据表在这台机器上还没准备好')
-    expect(text).toContain('不代表那一类事情真的没有')
+    expect(text).toContain('审批通知暂时无法读取')
+    expect(text).toContain('服务暂时不可用，请联系管理员')
+    expect(text).toContain('当前列表不包含这类通知')
     expect((html.match(/data-testid="notification-ledger-item"/g) || [])).toHaveLength(1)
   })
 
@@ -151,7 +155,7 @@ describe('R385 甲 · 判据⑦：缺席句在真 HTML 上画得出', () => {
     const answering = await renderInbox(inboxPayload(ALL_ANSWERING))
     const missing = await renderInbox(inboxPayload(undefined))
     expect(answering.html).toBe(missing.html)
-    expect(answering.html).not.toContain('没答上来')
+    expect(answering.html).not.toContain('暂时无法读取')
     expect(answering.html).not.toContain('notification-ledger')
     expect(answering.html).not.toContain('系统正常')
   })
@@ -162,7 +166,7 @@ describe('R385 甲 · 判据⑦：缺席句在真 HTML 上画得出', () => {
     expect(clean.html).toContain(EMPTY_TITLE)
     expect(ledgerTextOf(clean.html)).toBe(null)
     expect(silent.html).toContain(EMPTY_TITLE)
-    expect(ledgerTextOf(silent.html)).toContain('审批账本')
+    expect(ledgerTextOf(silent.html)).toContain('审批通知')
     expect(silent.html.length).toBeGreaterThan(clean.html.length)
   })
 
@@ -174,10 +178,21 @@ describe('R385 甲 · 判据⑦：缺席句在真 HTML 上画得出', () => {
     }))
     const text = ledgerTextOf(html)
     expect((html.match(/data-testid="notification-ledger-item"/g) || [])).toHaveLength(2)
-    expect(text).toContain('审批账本')
-    expect(text).toContain('告警账本')
-    expect(text).toContain('这个账号没有看它的权限')
-    expect(text.split('这次没答上来')).toHaveLength(3)
+    expect(text).toContain('审批通知')
+    expect(text).toContain('异常提醒')
+    expect(text).toContain('当前账号无权查看')
+    expect(text.split('暂时无法读取')).toHaveLength(3)
+  })
+
+  it('员工不显示无权查看的异常提醒，仍会看到缺失的审批通知', async () => {
+    const { html } = await renderInbox(inboxPayload({
+      approval: cell({ included: false, reason_code: 'storage_unavailable' }),
+      alert: cell({ included: false, reason_code: 'permission_denied' }),
+      document: cell(),
+    }), true, 'staff')
+    expect(ledgerTextOf(html)).toContain('审批通知')
+    expect(ledgerTextOf(html)).not.toContain('异常提醒')
+    expect(ledgerTextOf(html)).not.toContain('当前账号无权查看')
   })
 
   it('读失败那一档不画缺席句：读不到时台账未知，不是「有一格没答」，也不留「系统正常」', async () => {
@@ -196,7 +211,7 @@ describe('R385 甲 · 判据⑦：缺席句在真 HTML 上画得出', () => {
       notifications: [row('alert:11'), row('document:a.md#v1')], total: 2, unread_total: 2, unread_returned: 2, returned: 2,
     }))
     expect((html.match(/data-testid="notification-row"/g) || [])).toHaveLength(2)
-    expect(ledgerTextOf(html)).toContain('审批账本')
+    expect(ledgerTextOf(html)).toContain('审批通知')
   })
 })
 
@@ -225,7 +240,7 @@ describe('R385 乙 · 判据②：后端那一格的原话上不了屏', () => {
       document: cell(),
     }))
     const text = ledgerTextOf(html)
-    expect(text).toContain('它没说明原因')
+    expect(text).toContain('请稍后刷新')
     expect(text).not.toContain('clearance_insufficient')
   })
 
@@ -234,7 +249,7 @@ describe('R385 乙 · 判据②：后端那一格的原话上不了屏', () => {
       ...ALL_ANSWERING, wiki: cell({ included: false, reason_code: 'storage_unavailable' }),
     }))
     const text = ledgerTextOf(html)
-    expect(text).toContain('有一格账本')
+    expect(text).toContain('部分通知')
     expect(text).not.toContain('wiki')
   })
 
@@ -251,8 +266,8 @@ describe('R385 乙 · 判据②：后端那一格的原话上不了屏', () => {
       approval: cell({ included: false, reason_code: 'permission_denied' }), alert: cell(), document: cell(),
     }))).html)
     expect(store).not.toBe(denied)
-    expect(store).toContain('数据库迁移')
-    expect(denied).toContain('企业管理员')
+    expect(store).toContain('服务暂时不可用，请联系管理员')
+    expect(denied).toContain('当前账号无权查看，请联系管理员')
   })
 })
 
@@ -299,7 +314,7 @@ describe('R385 丙 · 判据④：徽标、未读数、翻页都不经台账', (
 
   it('一次动作之后再读，台账跟着重算：不留上一轮的缺席句在屏上', async () => {
     const first = await renderInbox(inboxPayload(APPROVAL_SILENT))
-    expect(ledgerTextOf(first.html)).toContain('审批账本')
+    expect(ledgerTextOf(first.html)).toContain('审批通知')
     http.get.mockResolvedValue({ data: inboxPayload(ALL_ANSWERING) })
     await first.bindings.refresh()
     first.bindings.open.value = true
@@ -307,7 +322,9 @@ describe('R385 丙 · 判据④：徽标、未读数、翻页都不经台账', (
   })
 
   it('本件对未读数一枚算术都没做：unread 的任何一处出现都不带运算符，也没有第二处赋值', () => {
-    expect(bellCode).not.toMatch(/unread[^\n]*[-+*/]/)
+    const code = bellCode.replace(/data-testid="[^"]*"/g, '')
+    expect(code).not.toMatch(/\bunread\b[^\n]*[-+*/]/)
+    expect(code).not.toMatch(/\bunread_(?:total|returned)\b\s*[-+*/]/)
     expect(bellCode.match(/unread\.value\s*=/g) || []).toHaveLength(0)
     expect(bellCode.match(/inbox\.value\s*=/g) || []).toHaveLength(2)
   })
@@ -349,7 +366,7 @@ describe('R385 丁 · 判据⑦：位置不遮正文 + 读屏说得出', () => {
     }
     // 它在展开的面板里，而面板本身也得是可见的：整块 HTML 里那一句话不能只活在注释里。
     const outside = html.replace(/<!--[\s\S]*?-->/g, '')
-    expect(outside).toContain('审批账本这次没答上来')
+    expect(outside).toContain('审批通知暂时无法读取')
   })
 
   it('那条新块的样式里没有 position，也不开一枚新色值（判据⑤：只借既有 token）', () => {
@@ -372,12 +389,14 @@ describe('R385 丁 · 判据⑦：位置不遮正文 + 读屏说得出', () => {
     const line = absenceLines(ledgerCells({ sources: APPROVAL_SILENT }))[0]
     expect(dirty.bindings.ariaLabel.value).toBe('通知，3 条未读通知；' + line)
     const rendered = /aria-label="([^"]*)"/.exec(await renderState(dirty.bindings))
-    expect(rendered[1]).toContain('审批账本这次没答上来')
+    expect(rendered[1]).toContain('审批通知暂时无法读取')
   })
 
   it('角色差异不写死：组件源码里没有任何角色名，两脸的差别全来自响应那一格', () => {
     expect(bellCode).not.toMatch(/\b(staff|administrator|admin_role|manager)\b/)
-    expect(bellCode).not.toMatch(/administratorOnly|canManageAlerts|hasPermission/)
+    expect(bellCode.split('<template>')[0]).not.toMatch(/administratorOnly|hasPermission/)
+    expect(bellCode).toContain('canManageAlerts: access.value.canManageAlerts')
+    expect(bellCode).toContain('access.canManageAlerts && row.sourceType')
   })
 
   it('一次读取只发一个请求：读一次 = 一次 http.get，台账不是第二次问出来的', async () => {

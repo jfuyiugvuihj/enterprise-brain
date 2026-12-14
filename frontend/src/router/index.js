@@ -26,6 +26,8 @@ import { createRouter, createWebHistory } from 'vue-router'
 
 import AdminPanel from '../components/AdminPanel.vue'
 import ApprovalPanel from '../components/ApprovalPanel.vue'
+import ExpenseRequestPage from '../components/expense/ExpenseRequestPage.vue'
+import ExpenseWorkflowConfig from '../components/expense/ExpenseWorkflowConfig.vue'
 import ArtifactsPanel from '../components/ArtifactsPanel.vue'
 import AuditEventsPanel from '../components/AuditEventsPanel.vue'
 import ChatPanel from '../components/ChatPanel.vue'
@@ -33,6 +35,7 @@ import DashboardPanel from '../components/DashboardPanel.vue'
 import EvaluationsPanel from '../components/EvaluationsPanel.vue'
 import FeedPanel from '../components/FeedPanel.vue'
 import GraphPanel from '../components/GraphPanel.vue'
+const ProjectGraphPanel = () => import('../components/project-graph/ProjectGraphPanel.vue')
 import InsightPanel from '../components/InsightPanel.vue'
 import ProfilePanel from '../components/ProfilePanel.vue'
 import SloPanel from '../components/SloPanel.vue'
@@ -55,7 +58,7 @@ export const DEFAULT_SCREEN = 'overview'
  *   tabs      「喂料」这类一屏多标签才有：标签清单，值就是 feed-tabs.js 那张表
  *   primary   false = 不进一级导航。只有图谱这一条，理由写在它下面
  *   navigationRoles 可见此附加导航的角色；数据权限由服务端校验。
- *   keepAlive 切走不卸载。只有对话这一条，理由见 cachedScreens
+ *   keepAlive 切走不卸载。对话和费用申请保留草稿，理由见 cachedScreens
  *   legacyScreenOf 挂在老地址上（下面那组派生 redirect），值是它现在真正落到的屏
  */
 export const routes = [
@@ -82,10 +85,16 @@ export const routes = [
     meta: { screen: true, title: '智能助手', icon: 'M5 6h14v10H9l-4 4zM8 10h8M8 13h5', keepAlive: true },
   },
   {
+    path: '/project-graph',
+    name: 'project-graph',
+    component: ProjectGraphPanel,
+    meta: { screen: true, title: '关系探索', icon: 'M7 6h.01M17 7h.01M12 18h.01M9 7l6 0M8 8l3 8m5-7-3 7M9 6a2 2 0 1 1-4 0 2 2 0 0 1 4 0Zm10 1a2 2 0 1 1-4 0 2 2 0 0 1 4 0Zm-5 11a2 2 0 1 1-4 0 2 2 0 0 1 4 0Z' },
+  },
+  {
     path: '/insights',
     name: 'insights',
     component: InsightPanel,
-    meta: { screen: true, title: '异常提醒', icon: 'M4 17l5-5 4 3 7-8M17 7h3v3' },
+    meta: { screen: true, title: '异常提醒', navigationRoles: ['manager', 'admin'], icon: 'M4 17l5-5 4 3 7-8M17 7h3v3' },
   },
   {
     path: '/approval',
@@ -95,6 +104,12 @@ export const routes = [
     // R174 判据③ · 定名「审批与待办」：这一屏今天挂着真待办（GET /hitl/pending）与真审批
     // （POST /approve），而「报销」是一枚业务专属词 —— 客户一装机就以为产品只管报销。
     meta: { screen: true, title: '待办事项', icon: 'M6 4h12v16H6zM9 9h6M9 13h6M9 17h3M5 12l3 3 6-7' },
+  },
+  {
+    path: '/expense-approval',
+    name: 'expense-approval',
+    component: ExpenseRequestPage,
+    meta: { screen: true, keepAlive: true, title: '费用申请', icon: 'M6 3h12v18H6zM9 8h6m-6 4h6m-6 4h3' },
   },
   {
     path: '/tools/expense-selfcheck',
@@ -131,12 +146,15 @@ export const routes = [
     component: ProfilePanel,
     meta: { screen: true, title: '我的账号', primary: false },
   },
-  // 图谱治理从管理员的系统管理菜单进入，已有深链继续可用。资料权限由服务端校验。
+  // D13①（计划书 §6.1）撤的是图谱的一级入口，不是功能：它的定位早已裁定为「候选断言采集表」
+  // 而非推理引擎（docs/design/knowledge-graph-positioning.md），摆在侧栏一级就是误导使用者。
+  // primary:false 让它派生不出导航项，但 /graph 是真地址：这一条就是 §44.1 留给 R104 的
+  // 「非一级落点」，图谱屏从此既能被深链转发，也不会再出现在侧栏里。
   {
     path: '/graph',
     name: 'graph',
     component: GraphPanel,
-    meta: { screen: true, title: '知识图谱', icon: 'M5 5h4v4H5zM15 5h4v4h-4zM10 15h4v4h-4zM9 7h6M7 9l5 6m5-6-5 6', primary: false, administratorOnly: true },
+    meta: { screen: true, title: '知识图谱', primary: false },
   },
   // R316 判据① · 「账号与角色」是一屏，但今天不派生一级入口：判据④ 要求员工侧看不见它，
   // 而侧栏是 navigation 的派生视图 —— 壳层认得出角色这一条今天已经接上了：App.vue 侧栏那枚
@@ -149,6 +167,12 @@ export const routes = [
     name: 'admin',
     component: AdminPanel,
     meta: { screen: true, title: '账号与角色', icon: 'M8 11a3 3 0 1 0 0-6 3 3 0 0 0 0 6ZM3 20c0-3 2.2-4.8 5-4.8s5 1.8 5 4.8M15 8h6M15 12h6M15 16h4', primary: false, administratorOnly: true },
+  },
+  {
+    path: '/admin/expense-approval',
+    name: 'expense-approval-settings',
+    component: ExpenseWorkflowConfig,
+    meta: { screen: true, title: '费用审批设置', icon: 'M6 3h12v18H6zM9 8h6m-6 4h6m-6 4h3', primary: false, administratorOnly: true },
   },
   // R399 判据①（甲案）· 「运行留痕」是一屏，写法逐字照上面 /admin 那一枚先例：primary:false 派生不出
   // 一级入口，administratorOnly:true 让它只长进管理员那一份入口清单（administratorNavigation 就是
@@ -163,7 +187,7 @@ export const routes = [
     path: '/traces',
     name: 'traces',
     component: TracePanel,
-    meta: { screen: true, title: '运行记录', icon: 'M4 7h16M4 12h10M4 17h6M14 12l3 3 5-6', primary: false, administratorOnly: true },
+    meta: { screen: true, title: '任务排查', icon: 'M4 7h16M4 12h10M4 17h6M14 12l3 3 5-6', primary: false, administratorOnly: true },
   },
   // R505 判据 A · 「服务等级目标」是一屏：GET /api/v1/slo 这条读腿今天在前端零消费者，而它交的全是
   // 欠账 —— 三档的每一个数字格都写着「欠样本」或「不可测」，目标值按 policy A 登记、实测仍受样本闸控制。写法逐字照上面 /admin 与
@@ -174,7 +198,7 @@ export const routes = [
     path: '/slo',
     name: 'slo',
     component: SloPanel,
-    meta: { screen: true, title: '服务等级目标', icon: 'M4 18a8 8 0 1 1 16 0M12 18l4-5', primary: false, administratorOnly: true },
+    meta: { screen: true, title: '响应速度', icon: 'M4 18a8 8 0 1 1 16 0M12 18l4-5', primary: false, administratorOnly: true },
   },
   // R505 判据 B · 「评测报告」是一屏，但它不跑分：那条出口自己就写着 runs_on_request=false，
   // 屏上把这句原话、它给的理由与那句只在命令行上敲的命令一起端出来，零枚「立即运行」按钮。
@@ -184,7 +208,7 @@ export const routes = [
     path: '/evaluations',
     name: 'evaluations',
     component: EvaluationsPanel,
-    meta: { screen: true, title: '评测报告', icon: 'M5 6h5M5 12h5M5 18h5M13 6l2 2 3-3M13 12l2 2 3-3M13 18l2 2 3-3', primary: false, administratorOnly: true },
+    meta: { screen: true, title: '回答评测', icon: 'M5 6h5M5 12h5M5 18h5M13 6l2 2 3-3M13 12l2 2 3-3M13 18l2 2 3-3', primary: false, administratorOnly: true },
   },
   // R505 判据 C · 「审计事件」是一屏，而且只读：那条出口自己写着它永不写入一枚 allowed 事件。
   // 这一屏把「这一页是全部还是头一段」摆在明面上 —— 三枚计数、一枚截断旗与那格上限逐格印，
@@ -193,7 +217,7 @@ export const routes = [
     path: '/audit/events',
     name: 'audit-events',
     component: AuditEventsPanel,
-    meta: { screen: true, title: '审计事件', icon: 'M12 4l7 3v5c0 4-3 7-7 8-4-1-7-4-7-8V7zM9 12l2 2 4-4', primary: false, navigationRoles: ['admin', 'auditor'] },
+    meta: { screen: true, title: '操作审计', icon: 'M12 4l7 3v5c0 4-3 7-7 8-4-1-7-4-7-8V7zM9 12l2 2 4-4', primary: false, navigationRoles: ['admin', 'auditor'] },
   },
   // R136 判据② · 老地址不许白屏：/docs、/data 是合屏之前的两屏，存量链接与总览往
   // @goto 发的落点今天仍指着这两个名字。这一组由 FEED_TABS 派生，于是「加第三枚标签」
@@ -242,9 +266,14 @@ function secondaryNavigationForRole(role) {
 export const administratorNavigation = secondaryNavigationForRole(ADMINISTRATOR_ROLE)
 
 /** 根据账号角色派生附加入口。页面的数据读取权限由服务端校验。 */
+export function canVisit(meta, role) {
+  if (meta?.administratorOnly && role !== ADMINISTRATOR_ROLE) return false
+  return !meta?.navigationRoles || meta.navigationRoles.includes(role)
+}
+
 export function navigationForRole(role) {
-  const extra = secondaryNavigationForRole(String(role || ''))
-  return extra.length ? [...navigation, ...extra] : navigation
+  const visible = routes.filter(record => isPrimaryScreen(record) && canVisit(record.meta, role))
+  return [...visible.map(navigationItem), ...secondaryNavigationForRole(role)]
 }
 
 /**
@@ -279,5 +308,8 @@ export const cachedScreens = routes
  */
 export function createAppRouter({ history } = {}) {
   const router = createRouter({ history: history || createWebHistory(), routes })
+  router.beforeEach(to => to.name === 'expense-selfcheck' && to.hash === '#expense-workflow-title'
+    ? { name: 'expense-approval', query: to.query, replace: true }
+    : true)
   return router
 }

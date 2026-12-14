@@ -57,7 +57,7 @@ function focusables() {
 }
 
 function onKeydown(event) {
-  if (!props.modelValue) return
+  if (!props.modelValue || event.defaultPrevented || event.isComposing) return
   if (props.closeOnEsc && shouldCloseOnKey(event.key, event.target?.tagName)) {
     event.preventDefault()
     openNext(false)
@@ -87,9 +87,9 @@ watch(
         const nodes = focusables()
         ;(nodes[0] || panel.value)?.focus?.()
       })
-      document.addEventListener('keydown', onKeydown, true)
+      document.addEventListener('keydown', onKeydown)
     } else {
-      document.removeEventListener('keydown', onKeydown, true)
+      document.removeEventListener('keydown', onKeydown)
       if (restoreFocusTo?.focus) restoreFocusTo.focus()
       restoreFocusTo = null
     }
@@ -97,7 +97,7 @@ watch(
 )
 
 onBeforeUnmount(() => {
-  if (typeof document !== 'undefined') document.removeEventListener('keydown', onKeydown, true)
+  if (typeof document !== 'undefined') document.removeEventListener('keydown', onKeydown)
 })
 
 function close() {

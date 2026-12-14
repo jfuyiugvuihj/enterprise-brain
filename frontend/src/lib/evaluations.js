@@ -1,34 +1,7 @@
-/**
- * R505 · 「评测报告」这一屏唯一的取数点与判脸点
- *
- * 病（开工现取，基点 85572c1）：GET /api/v1/evaluations 在前端零消费者（rg -nF "/evaluations"
- * frontend/src 除 </slot> 那种误命中外 0 枚生产命中）。出口早就在树：
- * app/api/v1/observability.py:1159 那条 GET。它交的是「这台机器上存着哪些评测报告、
- * 评测集在哪儿、以及为什么这一屏不能跑分」，本层原样转达，一格都不加。
- *
- * 🔴 这一屏存在的全部意义是判据 B：不许做成能触发跑分的样子。
- *   ① 载荷自己就写着这件事：execution.runs_on_request 恒为 false（observability.py:1627），
- *      reason（app/api/v1/observability.py:1182-1185）说的是「评测要把整条检索与模型栈按每一题跑一遍，不该塞进一发只读的管理
- *      请求」，command_template（app/api/v1/observability.py:1186，值出自 app/api/v1/observability.py:64 那枚常量）是给人在命令行上敲的那一句。
- *      屏上把这三样如实端出来：只读、可选中复制、零枚「立即运行」按钮 —— 摆一枚按下去什么都不会
- *      发生的按钮，就是 R32 明令禁的假控件。
- *   ② reports 为空时后端答的是 status = no_reports（app/api/v1/observability.py:1173 那一格按 summaries 是否为空分档）：
- *      这一屏走空态脸，说「这台机器上一份评测报告都还没有」，绝不画一枚 0 分。
- *   ③ 报告读不读得出来是报告自己的事：status 有三档（ok / unreadable / too_large，app/api/v1/observability.py:447 与 :457、
- *      app/api/v1/observability.py:465 写出来的字面量），unreadable 那一行屏上就写「这份文件读不出指标」，metrics 空对象
- *      不当成「指标都是零」。
- *
- * 三条不变量（钉在 src/lib/__tests__/r505-evaluations-contract.test.js）：
- *  ① 数只从服务端来：case_count、reports_total、metrics 里那些比值与延迟，全是回包读数；
- *     本层不平均、不加权、不排名，唯一的加工是格式化与查词表。
- *  ② 三张失败脸分开留名（判据 D）：403 / 503 / 500 各一张，另加 401 与「回包读不出形状」。
- *     这一屏的 403 与另两屏不同源：它过的是 admin 角色加 evaluation:read 那道闸
- *     （observability.py:1162 走 _require_admin），不是审计那一项。
- *  ③ 词表封闭：报告的 status、source、套件的 exists 都对照后端字面量，表外只说「未登记」。
- */
+/** 已保存评测报告的读取与显示。站内答题由 EvaluationRuns 管理。 */
 import { UNRECORDED, faceOf, formatStamp } from './alerts'
-import { errorCodeLabel, errorCodeOf, errorText } from './errcodes'
-import { PERMISSION_DENIED, errorDetail, http } from './http'
+import { errorCodeOf, errorText } from './errcodes'
+import { PERMISSION_DENIED, http } from './http'
 import { countText } from './traces'
 
 /** 这一屏唯一的一条读腿：app/api/v1/observability.py:1159 那条 GET。 */
@@ -56,25 +29,23 @@ export const EVAL_STATUS_REPORTS = 'reports_available'
 
 export const EVALUATIONS_STORAGE_CODE = 'storage_unavailable'
 
-export const EVAL_LOADING_TEXT = '正在读这台机器上的评测报告'
+export const EVAL_LOADING_TEXT = '正在读取已保存的报告…'
 export const EVAL_TITLES = {
-  [EVAL_FACE_LOADING]: '正在读评测报告',
+  [EVAL_FACE_LOADING]: '正在读取报告',
   [EVAL_FACE_READY]: '',
-  [EVAL_FACE_EMPTY]: '这台机器上一份评测报告都还没有',
-  [EVAL_FACE_UNAUTHORIZED]: '这些评测报告要重新登录才读得到',
-  [EVAL_FACE_DENIED]: '这些评测报告不向你开放',
-  [EVAL_FACE_STORAGE]: '报告落不到这台机器上：存储不可用',
-  [EVAL_FACE_MALFORMED]: '这份评测回执读不出形状',
-  [EVAL_FACE_FAILED]: '评测报告没读回来',
+  [EVAL_FACE_EMPTY]: '暂无已保存的报告',
+  [EVAL_FACE_UNAUTHORIZED]: '请重新登录后查看',
+  [EVAL_FACE_DENIED]: '当前账号无法查看报告',
+  [EVAL_FACE_STORAGE]: '暂时无法读取已保存的报告',
+  [EVAL_FACE_MALFORMED]: '报告列表暂时无法显示',
+  [EVAL_FACE_FAILED]: '报告列表读取失败',
 }
 export const EVAL_EMPTY_DESCRIPTION =
-  '在服务器上运行评测并保存结果后，可在这里查看报告。'
+  '你可以在上方开始测试，完成后直接在「历次结果」查看。'
 
 /** 403 那句要说清是哪道闸：这一屏过的是管理员角色加评测读权，与审计那一项不是同一道。 */
 export const EVAL_DENIED_WHERE =
-  '这条出口先要系统管理员角色，再要评测读取这一项权限；员工、部门负责人与审计人员的账号打进来'
-  + '拿回的都是这一发 403。请让企业管理员核对角色与这一项权限后再来读——'
-  + '重新登录本身不会让这两样出现，界面上也没有一处能把评测跑起来。'
+  '请由企业管理员查看报告。'
 
 // ==================== 执行那一格（判据 B 的主证） ====================
 
@@ -99,9 +70,9 @@ export function evaluationExecutionView(execution) {
 
 /** 报告那一条自己能不能读出指标：三档都来自 observability.py 里写出的字面量。 */
 export const EVAL_REPORT_STATUS_LABELS = {
-  ok: '读得出指标',
-  unreadable: '这份文件读不出指标：宁可不画，也不拿零冒充',
-  too_large: '这份文件超过出口的上限，回执没去读它',
+  ok: '可以查看',
+  unreadable: '报告内容无法读取',
+  too_large: '报告过大，无法在这里查看',
 }
 export const EVAL_REPORT_STATUS_UNKNOWN = '未登记的报告状态'
 
@@ -149,8 +120,8 @@ export function evalBoolText(value, yes, no) {
 
 const metricLabels = {
   total: ['总题数', '题'],
-  answer_correctness: ['回答正确率', '%'],
-  evidence_coverage: ['证据覆盖率', '%'],
+  answer_correctness: ['答对的比例', '%'],
+  evidence_coverage: ['能找到依据的比例', '%'],
   unsupported_claim_rate: ['无证据支持的回答占比', '%'],
   latency_count: ['耗时测量样本数', '次'],
   latency_average: ['平均耗时', '毫秒'],
@@ -213,7 +184,7 @@ export function evalSuiteRow(row) {
   return {
     id: textOf(source.id) || UNRECORDED,
     exists: typeof source.exists === 'boolean' ? source.exists : null,
-    existsText: evalBoolText(source.exists, '这台机器上有这份文件', '这台机器上没有这份文件'),
+    existsText: evalBoolText(source.exists, '可用', '暂不可用'),
     caseCountText: countText(source.case_count, '题'),
     categories: Array.isArray(source.categories) ? source.categories.map(item => textOf(item)) : [],
     truncatedText: evalBoolText(source.truncated, '题号清单在这一发里被截过', '没截'),
@@ -286,7 +257,7 @@ export function evaluationsViewFromResponse(payload) {
     return {
       face: EVAL_FACE_MALFORMED,
       title: EVAL_TITLES[EVAL_FACE_MALFORMED],
-      description: '回执里读不到报告清单或评测集清单：这一屏宁可什么都不画，也不拿一份空对象当「没有报告」。',
+      description: '请重新读取报告列表。',
       codeLabel: '',
       report: null,
       rows: [],
@@ -320,12 +291,11 @@ export function evaluationsViewFromError(err) {
   const status = Number(err && err.response ? err.response.status : err && err.status) || 0
   const code = errorCodeOf(err)
   const face = faceOf({ failed: true, code })
-  const message = errorDetail(err, '')
-  const shell = view => ({
+  const shell = (view, description) => ({
     face: view,
     title: EVAL_TITLES[view],
-    description: message,
-    codeLabel: errorCodeLabel(err),
+    description,
+    codeLabel: '',
     report: null,
     rows: [],
     suites: [],
@@ -333,17 +303,16 @@ export function evaluationsViewFromError(err) {
     limits: evalLimitsView(null),
     head: evalHeadView(null),
   })
-  if (face === 'unauthorized' || status === 401) return shell(EVAL_FACE_UNAUTHORIZED)
+  if (face === 'unauthorized' || status === 401) {
+    return shell(EVAL_FACE_UNAUTHORIZED, errorText('authentication_required'))
+  }
   if (face === 'denied' || status === 403 || code === PERMISSION_DENIED) {
-    return {
-      ...shell(EVAL_FACE_DENIED),
-      description: errorDetail(err, errorText(PERMISSION_DENIED)) + EVAL_DENIED_WHERE,
-    }
+    return shell(EVAL_FACE_DENIED, errorText(PERMISSION_DENIED) + EVAL_DENIED_WHERE)
   }
   if (status === 503 || code === EVALUATIONS_STORAGE_CODE) {
-    return { ...shell(EVAL_FACE_STORAGE), description: message || errorText(EVALUATIONS_STORAGE_CODE) }
+    return shell(EVAL_FACE_STORAGE, '请稍后再查看，或请管理员检查。')
   }
-  return shell(EVAL_FACE_FAILED)
+  return shell(EVAL_FACE_FAILED, '请重新读取报告列表。')
 }
 
 /** 只有这两张脸值得再来一次：权限、角色、存储都得有人先动手，重放同一发不改变结果。 */

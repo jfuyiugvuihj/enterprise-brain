@@ -54,7 +54,7 @@ describe('V7-1 · 知识图谱的关系只可能是库里的真关系', () => {
 
   it('SSR 首屏（还没发过请求）画空态，屏上不存在任何连线', async () => {
     const html = await render(GraphPanel)
-    expect(html).toContain('当前账号没有可查看的关系')
+    expect(html).toContain('知识库里还没有已登记的关系')
     expect(html).not.toContain('差旅费')
   })
 })

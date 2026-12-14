@@ -30,7 +30,7 @@ describe('GraphPanel · V7-1 不变量 + A-3-1 接线', () => {
   it('SSR 首屏画的是原语空态，不是手搓 div', async () => {
     const html = await render(GraphPanel)
     expect(html).toContain('data-testid="ui-empty-state"')
-    expect(html).toContain('当前账号没有可查看的关系')
+    expect(html).toContain('知识库里还没有已登记的关系')
     expect(html).not.toContain('class="empty-state"')
   })
 
@@ -252,7 +252,7 @@ describe('DashboardPanel · 总览的四处状态 + 被吞掉的证据查询失�
 
   it('三处「没有内容」全部改吃原语，且原文案一字不改地保留', () => {
     const s = source('DashboardPanel.vue')
-    for (const copy of ['当前没有异常线索', '上传制度或业务文档后显示在这里', '查询指标口径后显示证据']) {
+    for (const copy of ['当前没有异常线索', '上传制度或业务文档后显示在这里', '查计算规则和依据']) {
       expect(s).toContain(`title="${copy}"`)
     }
     expect(s).not.toContain('class="empty-state"')
@@ -264,7 +264,7 @@ describe('DashboardPanel · 总览的四处状态 + 被吞掉的证据查询失�
     const s = source('DashboardPanel.vue')
     expect(s).not.toMatch(/\}\s*catch\s*\{/)
     expect(s).toMatch(/\} catch \(err\) \{[\s\S]*?evidenceError\.value = [\s\S]*?\}/)
-    expect(s).toMatch(/v-if="evidenceError"[\s\S]*?v-else-if="metricContext"[\s\S]*?v-else title="查询指标口径后显示证据"/)
+    expect(s).toMatch(/v-if="evidenceError"[\s\S]*?v-else-if="metricContext"[\s\S]*?v-else title="查计算规则和依据"/)
   })
 
   it('无权限与真失败分两张脸，且都不把 detail 原样插值上屏', () => {

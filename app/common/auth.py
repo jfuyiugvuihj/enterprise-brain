@@ -606,14 +606,17 @@ def list_users(*, denial: str = DENIAL_LEGACY_EMPTY_ROSTER) -> list[dict]:
         return [dict(r) for r in rows]
 
 
-def create_user(username: str, password: str, role: str = "staff", department: str | None = None) -> tuple[bool, str]:
+def create_user(username: str, password: str, role: str = "staff", department: str | None = None,
+                *, job_role_id: str | None = None, actor=None) -> tuple[bool, str]:
     if not username or not password:
         return False, "用户名和密码不能为空"
     if len(password) < 6:
         return False, "密码至少 6 位"
-    if role not in CREATABLE_ROLES:  # R357：真源在 app/common/permissions.py，本处只 import
+    if not job_role_id and role not in CREATABLE_ROLES:  # R357：真源在 app/common/permissions.py，本处只 import
         return False, f"非法角色: {role}"
 
+    if job_role_id and _using_memory_store():
+        raise UserStoreUnavailable('job role assignment')
     if _memory_store_denied("user creation"):
         return False, "production_user_store_unavailable"
     if _using_memory_store():
@@ -631,6 +634,16 @@ def create_user(username: str, password: str, role: str = "staff", department: s
     try:
         with _get_conn() as conn:
             hsh = bcrypt.hashpw(password.encode(), bcrypt.gensalt()).decode()
+            if job_role_id:
+                from app.common import job_roles
+
+                conn.execute('LOCK TABLE users IN SHARE ROW EXCLUSIVE MODE')
+                job_roles.verify_actor(conn, actor)
+                role = job_roles.role_in_connection(conn, job_role_id)['role']
+                job_roles.require_department(role, department)
+                conn.execute('INSERT INTO users (username, password_hash, role, department, job_role_id) '
+                             'VALUES (%s, %s, %s, %s, %s)', (username, hsh, role, department, job_role_id))
+                return True, '创建成功'
             conn.execute(
                 "INSERT INTO users (username, password_hash, role, department) VALUES (%s, %s, %s, %s)",
                 (username, hsh, role, department),
@@ -650,7 +663,7 @@ def create_user(username: str, password: str, role: str = "staff", department: s
 #: 200 + `[]`，所以这条对账由 `tests/test_r495_session_owner_namespace_is_declared.py`
 #: 拿这里的真源现读着盯：要补 `id`，必须与台账迁移、`SESSION_OWNER_NAMESPACE` 改值
 #: 同单进行，否则写腿当场抛 `SessionOwnerNamespaceError`、常驻钉当场红。
-USER_LOOKUP_COLUMNS: tuple[str, ...] = ("username", "role", "department", "auth_version", "must_change_password", "status")
+USER_LOOKUP_COLUMNS: tuple[str, ...] = ("username", "role", "department", "auth_version", "must_change_password", "status", "department_ids")
 USER_LOOKUP_SQL = (
     "SELECT " + ", ".join(USER_LOOKUP_COLUMNS) + " FROM users WHERE username = %s"
 )
@@ -666,7 +679,7 @@ def _project_user_row(row) -> dict | None:
     if row is None:
         return None
     record = dict(row)
-    defaults = {'auth_version': 0, 'must_change_password': False, 'status': 'active'}
+    defaults = {'auth_version': 0, 'must_change_password': False, 'status': 'active', 'department_ids': []}
     return {column: record.get(column, defaults.get(column)) for column in USER_LOOKUP_COLUMNS}
 
 
@@ -713,13 +726,14 @@ def upsert_sso_user(username: str, role: str = "staff", department: str | None =
     try:
         with _get_conn() as conn:
             conn.execute('LOCK TABLE users IN SHARE ROW EXCLUSIVE MODE')
-            row = conn.execute("SELECT username, role, status FROM users WHERE username = %s", (username,)).fetchone()
+            row = conn.execute('SELECT username, role, status, department, job_role_id FROM users WHERE username = %s',
+                               (username,)).fetchone()
             if row:
-                _guard_last_administrator(row, conn, role=role)
-                conn.execute(
-                    "UPDATE users SET role = %s, department = %s WHERE username = %s",
-                    (role, department, username),
-                )
+                if row['job_role_id'] is None:
+                    _guard_last_administrator(row, conn, role=role)
+                    if row['role'] != role or (row['department'] or '') != (department or ''):
+                        conn.execute('UPDATE users SET role = %s, department = %s, auth_version = auth_version + 1 '
+                                     'WHERE username = %s', (role, department, username))
             else:
                 placeholder = bcrypt.hashpw(secrets.token_urlsafe(24).encode(), bcrypt.gensalt()).decode()
                 conn.execute(
@@ -950,10 +964,17 @@ def update_department(username: str, department: str | None) -> tuple[bool, str]
         row["department"] = department or ""
         return True, "部门已更新"
     with _get_conn() as conn:
-        cur = conn.execute(
-            "UPDATE users SET department = %s WHERE username = %s",
-            (department, username),
-        )
+        row = conn.execute('SELECT department, role, job_role_id, department_ids FROM users WHERE username = %s FOR UPDATE',
+                           (username,)).fetchone()
+        if row is None:
+            return False, USER_NOT_FOUND
+        if row['department_ids'] and not str(department or '').strip():
+            return False, '请先取消兼任部门，再清除主部门。'
+        if row['job_role_id'] and row['role'] == 'manager' and not str(department or '').strip():
+            return False, '部门负责人需要先分配部门。'
+        cur = conn.execute('UPDATE users SET department = %s, auth_version = auth_version + %s, '
+                           'department_ids = array_remove(department_ids, %s) WHERE username = %s',
+                           (department, int((row['department'] or '') != (department or '')), department, username))
         conn.commit()
         if cur.rowcount == 0:
             return False, USER_NOT_FOUND
@@ -987,8 +1008,8 @@ def update_role(username: str, role: str) -> tuple[bool, str]:
         row = conn.execute('SELECT username, role, status FROM users WHERE username=%s', (username,)).fetchone()
         _guard_last_administrator(row, conn, role=role)
         cur = conn.execute(
-            "UPDATE users SET role = %s WHERE username = %s",
-            (role, username),
+            'UPDATE users SET role = %s, auth_version = auth_version + CASE WHEN role = %s AND job_role_id IS NULL THEN 0 ELSE 1 END, '
+            'job_role_id = NULL WHERE username = %s', (role, role, username),
         )
         conn.commit()
         if cur.rowcount == 0:

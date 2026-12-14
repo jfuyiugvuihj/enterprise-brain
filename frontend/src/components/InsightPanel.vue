@@ -37,6 +37,8 @@ export default { name: 'InsightPanel' }
 import { computed, nextTick, onMounted, ref, watch } from 'vue'
 import { RouterLink, useRoute, useRouter } from 'vue-router'
 import { http } from '../lib/http'
+import { projectGraphLocation } from '../lib/project-graph'
+import { datasetVersionLabel } from '../lib/analysis-reuse'
 import { useChatArtifactDownload } from '../composables/useChatArtifactDownload'
 import { loading as analysisLoading, hitl } from '../lib/sessions'
 import {
@@ -61,6 +63,7 @@ import {
   emptyRuleForm,
   faceOf,
   fetchAlert,
+  fetchAlertAssignees,
   fetchAlerts,
   fetchRules,
   mapAlertRow,
@@ -73,6 +76,8 @@ import {
 } from '../lib/alerts'
 import { UiButton, UiEmptyState, UiErrorState, UiField, UiLoadingState, UiSelect } from './ui'
 import AlertPeriodComparison from './AlertPeriodComparison.vue'
+import UiSearchSuggestions from './ui/UiSearchSuggestions.vue'
+import { sortSuggestions } from '../composables/useSearchSuggestions'
 
 const emit = defineEmits(['ask'])
 const route = useRoute()
@@ -86,16 +91,18 @@ function analyzeAlert(item) {
   const rule = rules.value.find(row => row.id === item.ruleId)
   const query = [
     item.evidence && !item.evidence.metric_definition
-      ? `按${item.evidence.dimension || '部门'}汇总${item.evidence.metric}与记录数，分析以下阈值提醒；说明计算事实、需核对资料和处理建议，不生成图表或报告。`
+      ? `${item.evidence.dimension ? '按' + item.evidence.dimension : ''}汇总${item.evidence.metric}与记录数，分析以下阈值提醒；说明计算事实、需核对资料和处理建议，不生成图表或报告。`
       : '',
     !item.evidence
       ? '请核查以下异常提醒，说明需要补充核对的资料和建议处理步骤。历史提醒未记录原始数据，不推测具体计算或原因。'
       : '',
     item.evidence?.metric_definition
-      ? `请解释已记录的观测结果，保留原口径与计算值，并列出核对资料和处理建议。观测值：${item.evidence.current} ${item.evidence.unit}；指标口径版本：${item.evidence.metric_definition.definition_version}；公式：${item.evidence.metric_definition.formula}`
+      ? `请解释已记录的观测结果，沿用原计算规则和结果，并列出核对资料和处理建议。观测值：${item.evidence.current} ${item.evidence.unit}；计算规则版本：${item.evidence.metric_definition.definition_version}；公式：${item.evidence.metric_definition.formula}`
       : '',
     `提醒编号：${item.id}；状态：${item.statusLabel}`,
     `提醒内容：${item.message}`,
+    item.evidence?.period ? `本次检查的期间：${item.evidence.period}` : '',
+    item.evidence?.filter ? `本次检查的筛选：${item.evidence.filter}` : '',
     item.analysis ? `已有分析：${item.analysis}` : '',
     item.createdAt ? `触发时间：${item.createdAt}` : '',
     `所属部门：${item.departmentText}`,
@@ -119,6 +126,10 @@ function filtersFromRoute(query) {
 
 const alertFilterDraft = ref(filtersFromRoute(route?.query))
 const alertFilters = ref({ ...alertFilterDraft.value })
+const alertListQuery = computed(() => ({
+  assignee: alertFilters.value.assignee || undefined,
+  unresolved: alertFilters.value.unresolved ? 'true' : undefined,
+}))
 const alertFiltersActive = computed(() => !hasAlertTarget.value && Boolean(alertFilters.value.assignee || alertFilters.value.unresolved))
 const alertStatusFilters = [
   { label: '全部状态', value: false },
@@ -126,6 +137,11 @@ const alertStatusFilters = [
 ]
 
 const rules = ref([])
+const rulesHeading = ref(null)
+const targetedRuleId = computed(() => typeof route?.query?.rule === 'string' ? route.query.rule : '')
+const visibleRules = computed(() => targetedRuleId.value
+  ? rules.value.filter(rule => String(rule.id) === targetedRuleId.value)
+  : rules.value)
 const rulesLoading = ref(true)
 const rulesFailure = ref(null)
 
@@ -150,7 +166,7 @@ const dataFileOptions = computed(() => [
   ...(ruleForm.value.versionPolicy === 'follow_latest' ? [{ value: '', label: '全部授权可见资料' }] : []),
   ...dataFiles.value.map(file => ({
   value: file.filename,
-  label: `${file.filename} · ${file.version_id || '版本未记录'}`,
+  label: `${file.filename} · ${datasetVersionLabel(file.version_id) || '版次未记录'}`,
 }))])
 const selectedDataFile = computed(() => dataFiles.value.find(file => file.filename === ruleForm.value.dataFilename) || null)
 const metricDefinitions = ref([])
@@ -158,7 +174,7 @@ const metricCatalogLoading = ref(false)
 const metricCatalogFailed = ref(false)
 let metricCatalogRequest = 0
 const applicableRuleMetrics = computed(() => metricDefinitions.value.filter(metric =>
-  metric.execution?.supported === true && metric.binding_sha256 && metric.source_scope?.some(scope =>
+  metric.sharing !== 'authorized' && metric.execution?.supported === true && metric.binding_sha256 && metric.source_scope?.some(scope =>
     scope === selectedDataFile.value?.filename || scope === selectedDataFile.value?.dataset_id,
   ),
 ))
@@ -208,6 +224,9 @@ const closeNote = ref('')
 const assignOpen = ref('')
 const assignDrafts = ref({})
 const assignErrors = ref({})
+const assignCandidates = ref([])
+const assignStatus = ref('')
+let assignSequence = 0
 // 回执与失败都挂在「哪一行」上：只画在当前处置过的那一条上。
 const actionReceipt = ref(null)
 const actionFailure = ref(null)
@@ -229,6 +248,16 @@ const rulesFace = computed(() => {
 const denied = computed(() => alertsFace.value === 'denied')
 const canManage = computed(() => !denied.value)
 const alertFiltersBusy = computed(() => alertsLoading.value || disposing.value !== '')
+
+function matchingNames(names, term) {
+  const query = String(term || '').trim().toLowerCase()
+  return sortSuggestions([...new Set(names)].filter(name => name && name.toLowerCase().includes(query))
+    .map(label => ({ label })), query)
+}
+const responsibleNames = computed(() => matchingNames(
+  alertsFace.value === 'list' ? alerts.value.map(alertOwner) : [], alertFilterDraft.value.assignee,
+))
+const matchingAssignees = computed(() => matchingNames(assignCandidates.value, assignDrafts.value[assignOpen.value]))
 
 // 计数格在读取失败时给的是「没读到」而不是 0：0 只可能来自真拿到空数组。
 function countText(face, rows) {
@@ -255,6 +284,9 @@ async function loadAlerts() {
   pendingCloseId.value = ''
   closeNote.value = ''
   assignOpen.value = ''
+  ++assignSequence
+  assignCandidates.value = []
+  assignStatus.value = ''
   assignDrafts.value = {}
   assignErrors.value = {}
   actionReceipt.value = null
@@ -292,7 +324,7 @@ async function loadAlerts() {
 
 async function applyAlertFilters() {
   const next = { ...alertFilterDraft.value, assignee: alertFilterDraft.value.assignee.trim() }
-  if (route?.query?.assignee !== undefined || route?.query?.unresolved !== undefined) {
+  if (router && route?.name === 'insights') {
     const current = filtersFromRoute(route.query)
     if (current.assignee !== next.assignee || current.unresolved !== next.unresolved) {
       await router.replace({ query: {
@@ -357,6 +389,13 @@ function loadAll() {
   return Promise.all([loadAlerts(), loadRules()])
 }
 
+function resetRuleForm() {
+  ruleForm.value = emptyRuleForm()
+  ruleErrors.value = {}
+  ruleSaveFailure.value = null
+  ruleVersionStale.value = false
+}
+
 async function runManualCheck(ruleIds = null) {
   checking.value = true
   checkFailure.value = null
@@ -382,7 +421,7 @@ async function addRule() {
   ruleErrors.value = verdict.errors
   if (!verdict.ok) return
   if (ruleForm.value.metricDefinitionId && !selectedRuleMetric.value) {
-    ruleErrors.value.metric = '请重新选择当前可用的指标口径。'
+    ruleErrors.value.metric = '请重新选择可用的计算规则。'
     return
   }
   if (ruleForm.value.versionPolicy === 'fixed' && (ruleVersionStale.value || !selectedDataFile.value || !selectedDataFile.value.version_id)) {
@@ -399,12 +438,12 @@ async function addRule() {
         ? { expectedVersionId: selectedDataFile.value.version_id }
         : {}),
     })
-    ruleForm.value = emptyRuleForm()
+    resetRuleForm()
   } catch (err) {
     if (err?.response?.status === 409 && err.response.data?.detail === 'metric_definition_changed') {
       ruleSaveFailure.value = {
-        title: '指标口径已变化',
-        description: '请重新选取口径，核对当前版本和公式后再新增规则。',
+        title: '计算规则已更新',
+        description: '请重新选择计算规则，核对版本和公式后再保存。',
       }
       await loadRuleMetricCatalog()
       return
@@ -494,7 +533,7 @@ function canDispose(action, item) {
 
 function closeLabel(item) {
   if (disposalBusy('close', item)) return '关闭中'
-  return Boolean(item && item.id) && pendingCloseId.value === item.id ? '确认关闭？' : '关闭'
+  return Boolean(item && item.id) && pendingCloseId.value === item.id ? '确认处理完毕' : '处理完毕'
 }
 
 function cancelCloseAlert() {
@@ -515,10 +554,23 @@ function askCloseAlert(item) {
 }
 
 /** 指派分两步：先点亮输入框，填完登录用户名再发。空着一个请求都不发。 */
-function openAssign(item) {
-  if (!item || !item.id) return
+async function openAssign(item) {
+  if (!canDispose('assign', item)) return
+  const sequence = ++assignSequence
   assignOpen.value = assignOpen.value === item.id ? '' : item.id
   assignErrors.value = { ...assignErrors.value, [item.id]: '' }
+  assignCandidates.value = []
+  if (!assignOpen.value) return
+  assignStatus.value = '正在核对可指派人员…'
+  try {
+    const names = await fetchAlertAssignees(item.id)
+    if (sequence !== assignSequence) return
+    if (!Array.isArray(names)) throw new Error()
+    assignCandidates.value = names.filter(name => typeof name === 'string')
+    assignStatus.value = ''
+  } catch {
+    if (sequence === assignSequence) assignStatus.value = '暂时无法读取建议，可以直接输入完整账号。'
+  }
 }
 
 function assigningTo(item) {
@@ -527,6 +579,7 @@ function assigningTo(item) {
 
 function setAssignDraft(item, value) {
   if (!item || !item.id) return
+  assignErrors.value = { ...assignErrors.value, [item.id]: '' }
   assignDrafts.value = { ...assignDrafts.value, [item.id]: String(value === null || value === undefined ? '' : value) }
 }
 
@@ -668,6 +721,9 @@ onMounted(() => {
   loadRuleDataFiles()
   focusAlertHeading()
 })
+watch(targetedRuleId, id => {
+  if (id) nextTick(() => rulesHeading.value?.focus())
+}, { immediate: true })
 watch(() => route?.query, (query, previous) => {
   if (route?.name !== 'insights') return
   const changedFilters = query?.assignee !== previous?.assignee || query?.unresolved !== previous?.unresolved
@@ -699,7 +755,7 @@ watch(() => route?.query, (query, previous) => {
       <section class="panel-card" data-testid="alerts-card" :data-face="alertsFace">
         <div class="section-head">
           <h4 ref="alertHeading" tabindex="-1">{{ hasAlertTarget ? '告警详情' : '异常记录' }}</h4>
-          <RouterLink v-if="hasAlertTarget" :to="{ name: 'insights' }" class="ui-button ui-button--ghost ui-button--sm">
+          <RouterLink v-if="hasAlertTarget" :to="{ name: 'insights', query: alertListQuery }" class="ui-button ui-button--ghost ui-button--sm">
             返回异常记录
           </RouterLink>
           <UiButton
@@ -713,8 +769,12 @@ watch(() => route?.query, (query, previous) => {
         </div>
 
         <form v-if="!hasAlertTarget && !denied" class="alert-filters" @submit.prevent="applyAlertFilters">
-          <UiField v-model="alertFilterDraft.assignee" label="负责人" placeholder="输入登录用户名" type="search"
-            size="sm" :disabled="alertFiltersBusy" />
+          <label class="assignee-search">负责人
+            <UiSearchSuggestions v-model="alertFilterDraft.assignee" label="负责人" placeholder="输入登录用户名"
+              show-when-empty :disabled="alertFiltersBusy" :items="responsibleNames"
+              empty-hint="当前列表里没有匹配的负责人。也可输入完整账号筛选。"
+              @select="alertFilterDraft.assignee = $event.label" @submit="applyAlertFilters" />
+          </label>
           <UiSelect v-model="alertFilterDraft.unresolved" label="处置状态" :options="alertStatusFilters"
             size="sm" :disabled="alertFiltersBusy" />
           <div class="alert-filter-actions">
@@ -757,21 +817,22 @@ watch(() => route?.query, (query, previous) => {
                 <p v-if="item.closeNote" class="alert-close-note" data-testid="alert-close-note"><strong>关闭说明</strong> {{ item.closeNote }}</p>
                 <p v-if="item.recoveredAt" data-testid="alert-recovered">{{ item.recoveredAt }} 恢复正常。</p>
               </div>
+              <RouterLink v-if="item.id" class="graph-entry-link" :to="projectGraphLocation('alert', item.id, '', 'upstream')">追溯告警依据</RouterLink>
               <details v-if="item.evidence || item.analysis" data-testid="alert-evidence">
                 <summary>计算依据与历次观察</summary>
                 <p v-if="item.analysis" class="record-analysis">{{ item.analysis }}</p>
                 <template v-if="item.evidence">
-                  <p>{{ item.evidence.filename }} · 版本 {{ item.evidence.version_id }}</p>
+                  <p>{{ item.evidence.filename }} · {{ datasetVersionLabel(item.evidence.version_id) || '版次未记录' }}</p>
                   <p>版本策略：{{ item.evidence.versionPolicyText }}</p>
                   <p>{{ item.evidence.period }}；{{ item.evidence.filter }}；{{ item.evidence.unit }}</p>
                   <p v-if="item.evidence.metric_definition">
-                    {{ item.evidence.metric_definition.metric_name }} · 口径版本 {{ item.evidence.metric_definition.definition_version }} · {{ item.evidence.metric_definition.formula }}
+                    {{ item.evidence.metric_definition.metric_name }} · 计算规则版本 {{ item.evidence.metric_definition.definition_version }} · {{ item.evidence.metric_definition.formula }}
                   </p>
                   <p>纳入 {{ item.evidence.rows }} 条，指标 {{ item.evidence.current }}，阈值 {{ item.evidence.threshold }}。</p>
                   <p v-for="part in item.evidence.contributions" :key="part.label">{{ part.label }}：{{ part.value }}（构成不等于原因）</p>
                   <AlertPeriodComparison v-if="item.evidence.comparison" :evidence="item.evidence" />
                   <template v-for="(observation, index) in item.observations" :key="index">
-                    <p>{{ observation.observed_at }} · {{ observation.version_id }}<template v-if="observation.metric_definition"> · 口径版本 {{ observation.metric_definition.definition_version }}</template> · {{ observation.current }} · {{ observation.breached ? '触发' : '恢复' }}</p>
+                    <p>{{ observation.observed_at }} · {{ datasetVersionLabel(observation.version_id) || '版次未记录' }}<template v-if="observation.metric_definition"> · 计算规则版本 {{ observation.metric_definition.definition_version }}</template> · {{ observation.current }} · {{ observation.breached ? '触发' : '恢复' }}</p>
                     <details v-if="observation.comparison && index < item.observations.length - 1">
                       <summary>查看这次观察的两期明细</summary>
                       <AlertPeriodComparison :evidence="observation" />
@@ -808,7 +869,7 @@ watch(() => route?.query, (query, previous) => {
                   variant="secondary"
                   :disabled="!canDispose('ack', item)"
                   :loading="disposalBusy('ack', item)"
-                  label="确认"
+                  label="确认收到"
                   :title="ALERT_ACTION_NOTES.ack"
                   data-testid="alert-ack"
                   @click="runDisposal(item, 'ack')"
@@ -849,14 +910,16 @@ watch(() => route?.query, (query, previous) => {
               <UiButton v-if="rowActionNote(item)" size="sm" variant="ghost" label="重新加载"
                 :loading="alertsLoading" @click="loadAlerts" />
               <div v-if="assigningTo(item)" class="assign-form" data-testid="assign-form">
-                <UiField
-                  :model-value="assignDrafts[item.id] || ''"
-                  label="派给谁"
-                  hint="填写对方的登录用户名。对方须能查看和处理这条提醒。"
-                  :error="assignErrors[item.id] || ''"
-                  :disabled="disposing !== ''"
-                  @update:model-value="value => setAssignDraft(item, value)"
-                />
+                <label class="assignee-search">派给谁
+                  <UiSearchSuggestions :model-value="assignDrafts[item.id] || ''" label="派给谁"
+                    placeholder="选择或输入完整账号" show-when-empty :items="matchingAssignees"
+                    :status="assignStatus" :disabled="disposing !== ''"
+                    empty-hint="没有匹配的建议，可直接输入完整账号。"
+                    @select="setAssignDraft(item, $event.label)"
+                    @update:model-value="value => setAssignDraft(item, value)" />
+                </label>
+                <p class="alert-note">仅建议本人和参与过这条提醒、目前仍能处理的人。确认后才会指派。</p>
+                <p v-if="assignErrors[item.id]" role="alert">{{ assignErrors[item.id] }}</p>
                 <UiButton
                   size="sm"
                   variant="primary"
@@ -939,7 +1002,8 @@ watch(() => route?.query, (query, previous) => {
 
         <section class="panel-card" data-testid="rules-card" :data-face="rulesFace">
           <div class="section-head">
-            <h4>告警规则</h4>
+            <h4 ref="rulesHeading" tabindex="-1">{{ targetedRuleId ? '告警规则详情' : '告警规则' }}</h4>
+            <RouterLink v-if="targetedRuleId" :to="{ name: 'insights' }" class="ui-button ui-button--ghost ui-button--sm">返回全部规则</RouterLink>
             <UiButton
               size="sm"
               variant="ghost"
@@ -963,19 +1027,20 @@ watch(() => route?.query, (query, previous) => {
             @retry="loadRules"
           />
           <UiEmptyState
-            v-else-if="rulesFace === 'empty'"
-            :title="RULES_EMPTY_TITLE"
-            :description="RULES_EMPTY_DESCRIPTION"
+            v-else-if="!visibleRules.length"
+            :title="targetedRuleId ? '这条告警规则不可用' : RULES_EMPTY_TITLE"
+            :description="targetedRuleId ? '' : RULES_EMPTY_DESCRIPTION"
             dense
           />
           <div v-else class="record-list" data-testid="rule-rows">
-            <article v-for="item in rules" :key="item.id" class="rule-item">
+            <article v-for="item in visibleRules" :key="item.id" class="rule-item">
               <div class="record-body">
                 <strong>{{ item.name }}</strong>
                 <p class="rule-rule">{{ item.metricText }} {{ item.opLabel }} {{ item.thresholdText }}</p>
                 <p class="rule-version" data-testid="rule-version-policy">{{ item.versionPolicyText }}</p>
-                <p v-if="item.options.metric_reference" class="rule-version">指标口径版本 {{ item.options.metric_reference.definition_version }}</p>
+                <p v-if="item.options.metric_reference" class="rule-version">计算规则版本 {{ item.options.metric_reference.definition_version }}</p>
                 <p v-if="item.options.compare_previous" class="rule-version">已开启上期比较</p>
+                <RouterLink v-if="item.id" class="graph-entry-link" :to="projectGraphLocation('rule', item.id, '', 'upstream')">追溯规则依据</RouterLink>
               </div>
               <div class="record-meta">
                 <span v-if="!item.enabled" class="chip">已停用</span>
@@ -1045,7 +1110,7 @@ watch(() => route?.query, (query, previous) => {
                 可选一个文件限定范围，也可以留空检查全部授权资料。
               </p>
               <p v-if="ruleForm.versionPolicy === 'fixed' && selectedDataFile" class="rule-data-source__version" data-testid="selected-rule-version">
-                当前绑定版本：{{ selectedDataFile.version_id || '未记录版本号' }}
+                当前绑定版本：{{ datasetVersionLabel(selectedDataFile.version_id) || '版次未记录' }}
               </p>
             </div>
             <UiField v-model="ruleForm.query" label="期间与筛选" hint="例如：2026-10-01至2026-10-31，仅统计已支付。使用真实列名和值" :error="ruleErrors.query" :disabled="!canManage || savingRule" />
@@ -1071,8 +1136,8 @@ watch(() => route?.query, (query, previous) => {
               :disabled="!canManage || savingRule"
               data-testid="rule-metric-definition"
             />
-            <p v-if="metricCatalogLoading" class="rule-data-source__hint" role="status">正在读取指标口径…</p>
-            <p v-if="metricCatalogFailed" class="rule-data-source__hint" role="status">指标口径暂时无法读取。仍可按数据列配置告警。</p>
+            <p v-if="metricCatalogLoading" class="rule-data-source__hint" role="status">正在读取计算规则…</p>
+            <p v-if="metricCatalogFailed" class="rule-data-source__hint" role="status">计算规则暂时无法读取。仍可按数据列配置告警。</p>
             <p v-if="selectedRuleMetric" class="rule-data-source__hint">{{ selectedRuleMetric.formula }} · 单位 {{ selectedRuleMetric.unit }}</p>
             <UiField
               v-if="!selectedRuleMetric"
@@ -1106,6 +1171,8 @@ watch(() => route?.query, (query, previous) => {
                 data-testid="create-rule"
                 @click="addRule"
               />
+              <UiButton variant="ghost" label="取消填写" :disabled="savingRule || !canManage"
+                data-testid="cancel-rule-draft" @click="resetRuleForm" />
             </div>
             <UiErrorState
               v-if="ruleSaveFailure"
@@ -1126,6 +1193,7 @@ watch(() => route?.query, (query, previous) => {
 </template>
 
 <style scoped>
+.graph-entry-link { display: inline-block; margin: 4px 0; color: inherit; font-weight: 650; text-decoration: underline; }
 .head-stats {
   display: grid;
   grid-template-columns: repeat(2, minmax(90px, 1fr));
@@ -1351,21 +1419,31 @@ watch(() => route?.query, (query, previous) => {
 .alert-filters {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(min(100%, 10rem), 1fr));
-  align-items: end;
+  align-items: start;
   gap: var(--s-2);
   margin-bottom: var(--s-3);
 }
 
 .alert-filter-actions {
   display: flex;
+  margin-top: 22px;
   flex-wrap: wrap;
   gap: var(--s-2);
 }
 
 .assign-form {
   display: grid;
+  min-width: 0;
+  grid-template-columns: minmax(0, 1fr);
   gap: var(--s-2);
   margin-top: var(--s-2);
+}
+
+.assignee-search { display: grid; gap: 5px; min-width: 0; font-size: var(--t-sm); }
+.assign-form :deep(.ui-button) { min-height: 44px; }
+@media (max-width: 700px) {
+  .alert-filters { grid-template-columns: minmax(0, 1fr); }
+  .alert-filter-actions { margin-top: 0; }
 }
 
 .alert-action-error {

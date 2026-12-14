@@ -84,9 +84,9 @@ class _Table:
         self.statements.append(text)
         if text.startswith('lock table users'):
             return _Result()
-        if text.startswith('select username, role, status from users where username'):
+        if text.startswith('select username, role, status, department, job_role_id from users where username'):
             hit = self._by_name(params[0])
-            return _Result(row={**hit,'status':hit.get('status','active')} if hit else None)
+            return _Result(row={**hit, 'job_role_id': hit.get('job_role_id'), 'status': hit.get('status', 'active')} if hit else None)
         if text.startswith("select to_regclass"):
             return _Result(row={"table_name": "users"})
         if text.startswith("select count(*) as c from users"):
@@ -104,9 +104,10 @@ class _Table:
             )
         if text.startswith('select username, role, department,'):
             hit = self._by_name(params[0])
-            return _Result(row={**hit,'auth_version':0,'must_change_password':False,'status':'active'} if hit else None)
+            return _Result(row={**hit,'auth_version':hit.get('auth_version', 0),'must_change_password':False,'status':'active'} if hit else None)
         if text.startswith('update users set role'):
-            hit = self._by_name(params[2]);hit.update(role=params[0],department=params[1])
+            hit = self._by_name(params[2])
+            hit.update(role=params[0], department=params[1], auth_version=hit.get('auth_version', 0) + 1)
             return _Result(rowcount=1)
         if text.startswith('select id, username, role, department, created_at,'):
             return _Result(rows=[{**{key:row[key] for key in ('id','username','role','department','created_at')},
@@ -305,7 +306,7 @@ def test_the_pg_branch_swallows_the_missing_mint_into_that_exact_message(monkeyp
     assert auth.upsert_sso_user(SSO_USER, role="manager", department="sales") == PG_SYMPTOM
     assert env.table.rows == [], "症状必须只来自铸口令，不许留下半笔写入"
     assert env.table.commits == 0, env.table.statements
-    assert any(stmt.startswith("select username, role, status from users") for stmt in env.table.statements)
+    assert any(stmt.startswith("select username, role, status, department, job_role_id from users") for stmt in env.table.statements)
     assert not any(stmt.startswith("insert into users") for stmt in env.table.statements)
 
 
@@ -517,7 +518,7 @@ def test_the_placeholder_never_leaves_the_user_store(monkeypatch):
     for user in auth.list_users():
         assert "password_hash" not in user
     assert auth.get_user(SSO_USER) == {"username": SSO_USER, "role": "staff", "department": "ops",
-        'auth_version':0,'must_change_password':False,'status':'active'}
+        'auth_version':0,'must_change_password':False,'status':'active','department_ids':[]}
     assert digest not in json.dumps(auth.list_users(), ensure_ascii=False)
     assert digest not in "\n".join(env.logger.records), env.logger.records
 
@@ -570,8 +571,8 @@ def test_an_existing_user_never_remints_its_password(monkeypatch):
     assert env.table._by_name(SSO_USER)["password_hash"] == keep
     assert [stmt.split(")")[0] for stmt in env.table.statements] == [
         "lock table users in share row exclusive mode",
-        "select username, role, status from users where username = %s",
-        "update users set role = %s, department = %s where username = %s",
+        "select username, role, status, department, job_role_id from users where username = %s",
+        "update users set role = %s, department = %s, auth_version = auth_version + 1 where username = %s",
     ], env.table.statements
     assert env.table.commits == 1
     assert not any(stmt.startswith("insert") for stmt in env.table.statements)
@@ -593,3 +594,17 @@ def test_the_bootstrap_admin_seed_is_untouched(monkeypatch):
     assert table.rows[0]["username"] == "admin" and table.rows[0]["role"] == "admin"
     assert table.rows[0]["password_hash"] == boot
     assert table.commits == 1, table.statements
+
+
+def test_sso_sign_in_preserves_the_scope_of_a_job_assigned_account(monkeypatch):
+    monkeypatch.setenv('SSO_ENABLED', '1')
+    monkeypatch.setenv('SSO_SHARED_TOKEN', 'edge-token')
+    env = _pg(monkeypatch, rows=[
+        {'id': 4, 'username': SSO_USER, 'password_hash': 'unchanged', 'role': 'auditor',
+         'department': 'audit', 'created_at': 'now', 'job_role_id': 'job-audit', 'auth_version': 4},
+    ])
+    response = _route_client().post('/api/v1/sso/login', headers=_sso_headers())
+    assert response.status_code == 200, response.text
+    assert response.json()['role'] == 'auditor' and response.json()['department'] == 'audit'
+    assert auth.verify_token(response.json()['token'])['auth_version'] == 4
+    assert not any(statement.startswith('update users') for statement in env.table.statements)

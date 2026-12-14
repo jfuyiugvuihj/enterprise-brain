@@ -65,12 +65,8 @@ export function shortId(value) {
 }
 
 /** 后端没有这一条、这台浏览器也翻不到：真没有可回看的东西。 */
-export const REPLAY_NONE = '这一笔没有可回看的对话：后端说没有这一条会话，这台浏览器里也翻不到，'
-  + '所以这一行不给跳转，也不会替你新开一份。'
-
-/** 后端没有、只有这台浏览器还留着：与上面那句不是一回事，单独一句（判据②原话「别并格」）。 */
-export const REPLAY_LOCAL_ONLY = '这一条只在这台浏览器里：后端已经没有这一条会话了。换台机器、换个浏览器打开同一串链接就回不去，'
-  + '所以这一行仍然不给跳转 —— 要落的那一份正文已经不在了。'
+export const REPLAY_NONE = '暂时无法回看原对话。'
+export const REPLAY_LOCAL_ONLY = '此浏览器留有记录，但原对话已无法在线查看。'
 </script>
 
 <script setup>
@@ -93,11 +89,10 @@ const emit = defineEmits(['decide', 'open'])
 
 const labels = computed(() => rowLabels(props.row))
 const face = computed(() => rowFace({ busy: props.busy, outcome: props.outcome }))
-const requestShort = computed(() => shortId(props.row.requestId))
 const statusTitles = {
-  awaiting: '等你拍板',
+  awaiting: '待你确认',
   processing: '确认正在处理',
-  resumed: '已续跑',
+  resumed: '已确认并继续处理',
   refused: '已驳回',
   abandoned: '本轮处理已取消',
   stale: '这条确认已失效',
@@ -126,10 +121,12 @@ const replayBasis = computed(() => String((props.replay && props.replay.basis) |
       <span v-for="(label, index) in labels" :key="index" class="chip">{{ label }}</span>
     </div>
 
-    <p class="hitl-row__meta">
-      <span v-if="row.createdAt">挂起于 {{ row.createdAt }}</span>
-      <span v-if="row.status === 'awaiting' && row.expiresAt">· 超过 {{ row.expiresAt }} 就不再算挂着</span>
-      <span v-if="requestShort" class="hitl-row__trace">请求 #{{ requestShort }}</span>
+    <p v-if="row.createdAt || (actionable && row.expiresAt)" class="hitl-row__meta">
+      <span v-if="row.createdAt">发起时间　{{ row.createdAt }}</span>
+      <span v-if="actionable && row.expiresAt">确认期限　{{ row.expiresAt }}</span>
+    </p>
+    <p v-if="actionable && canOpen && !busy && !outcome" class="hitl-row__hint">
+      {{ row.steps.includes('export') ? '批准后将导出报告。请先核对原问题、统计期间和数据范围。' : row.steps.includes('chart') ? '批准后将生成图表。请先核对原问题和所选数据。' : '请先回到原对话，核对要执行的操作。' }}
     </p>
 
     <div class="hitl-row__actions">
@@ -204,15 +201,15 @@ const replayBasis = computed(() => String((props.replay && props.replay.basis) |
   font-weight: 600;
 }
 
-.hitl-row__meta {
-  color: var(--ink-soft);
-  font-size: var(--t-xs);
+.hitl-row__meta, .hitl-row__hint {
+  margin: 0;
+  line-height: 1.6;
+  color: var(--text-2);
+  font-size: var(--t-sm);
 }
 
-.hitl-row__trace {
-  color: var(--ink-faint);
-  font-family: var(--font-mono);
-  font-size: var(--t-xs);
+.hitl-row__actions :deep(button) {
+  min-height: 44px;
 }
 
 .hitl-row__noturn {

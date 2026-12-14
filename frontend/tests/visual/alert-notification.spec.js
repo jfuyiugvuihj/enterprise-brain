@@ -31,14 +31,16 @@ test('从告警通知打开准确的当前记录，并安全处理权限变化',
     return route.fallback()
   })
 
-  await page.goto('/insights')
+  await page.goto('/insights?assignee=manager-tester&unresolved=true')
   await expect(page.getByTestId('alert-rows')).toContainText(recent.message)
   await page.getByTestId('notification-trigger').click()
   const rows = page.getByTestId('notification-row')
   await expect(rows.filter({ hasText: '同号的文档通知' }).getByRole('button', { name: '查看告警' })).toHaveCount(0)
   const notice = rows.filter({ hasText: '需要核对的旧提醒' })
   await notice.getByRole('button', { name: '查看告警' }).click({ timeout: 5000 })
-  await expect(page).toHaveURL(/\/insights\?alert=313$/)
+  await expect(page).toHaveURL(url => url.searchParams.get('alert') === '313'
+    && url.searchParams.get('assignee') === 'manager-tester'
+    && url.searchParams.get('unresolved') === 'true')
   const alertRows = page.getByTestId('alert-rows')
   await expect(alertRows).toContainText('这条旧提醒的最新记录')
   await expect(alertRows).not.toContainText(recent.message)
@@ -52,6 +54,9 @@ test('从告警通知打开准确的当前记录，并安全处理权限变化',
   await expect(alertRows).toHaveCount(0)
   await page.getByRole('link', { name: '返回异常记录' }).click()
   await expect(alertRows).toContainText(recent.message)
+  await expect(page).toHaveURL(url => !url.searchParams.has('alert')
+    && url.searchParams.get('assignee') === 'manager-tester'
+    && url.searchParams.get('unresolved') === 'true')
 })
 
 test('通知可以组合筛选和翻页，批量清除只使用确认时的收件箱快照', async ({ page }) => {

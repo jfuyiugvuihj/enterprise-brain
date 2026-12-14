@@ -231,7 +231,7 @@ describe('R313 格一 乙 · 上传前问那一句：选择框在屏上，默认
     expect(uploadSelect).toBeTruthy()
     expect(uploadSelect.match(/<option value="[1-4]"/g)).toHaveLength(1)
     const text = stripTags(html)
-    expect(text).toContain('可选 密级 1 级')
+    expect(text).toContain('密级 1 级（默认）')
     expect(text).toMatch(/密级 1 级（默认）/)
   })
 
@@ -255,14 +255,14 @@ describe('R313 格一 乙 · 上传前问那一句：选择框在屏上，默认
     const state = mountPanel()
     await settle()
     expect(state.uploadClassification).toBe(DEFAULT_UPLOAD_CLASSIFICATION)
-    expect(await screen()).toContain('可选 密级 1 级')
+    expect(await screen()).toContain('密级 1 级（默认）')
   })
 
   it('🔴 这一屏不发部门：屏上没有部门控件，说明句只把部门归给服务端', async () => {
     const state = mountPanel()
     await settle()
     const text = await screen()
-    expect(text).toContain('部门由服务端按你的账号判定')
+    expect(text).toContain('默认限本部门和管理员查看。跨部门共享由管理员设置。')
     expect(state.chooseClassification).toBeTypeOf('function')
   })
 })

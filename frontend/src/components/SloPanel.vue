@@ -1,32 +1,3 @@
-<!--
-  R505 · 「三档目标账」屏壳：给 GET /api/v1/slo 第一枚消费者
-
-  欠的那一格不在后端：读腿早就在树（app/api/v1/observability.py 里那条 GET /slo），前端一个
-  消费者都没有（基点 85572c1 现取：rg -nF "/slo" frontend/src 除 </slot> 外 0 枚生产命中）。
-  这一枚壳接的就是它，零新增端点、零新增字段、零取数算术 —— 判码、归脸、句子全在 src/lib/slo.js。
-
-  🔴 这一屏的判据是 A：不许把「没量过」画成达成。三条落地写法，逐条有钉
-  （src/components/__tests__/r505-slo-screen.test.js）：
-    ① 每一档都把「欠样本 / 不可测」与缺少样本几枚印出来：p50/p95 在服务端答 null 的地方，屏上就是
-       「未记录」这一句人话。目标值只显示服务端登记的政策目标，实测百分位仍受样本闸控制，
-       所以这一屏没有任何一处把目标值冒充实测结果，也没有任何一处把 0 当读数。
-    ② blockers 逐条挂出来，code 用后端原名（lane_attribution_absent 那一族属乙半未清）：
-       合并成一句「还有障碍」就是把欠的账擦掉。
-    ③ 样本闸不是查询参数：这一屏连一个输入框都没有，屏上那枚下限是回包里的 sample_floor。
-
-  入口形状逐字照 /admin 与 /traces 的先例：primary:false 派生不出一级入口，administratorOnly:true
-  让它只长进管理员那一份入口清单 —— 加这一屏不改壳层一个字。为什么不挂一级：这一屏过的审计权限
-  只登记在管理员与审计人员名下，给员工摆一枚按下去只会说「不向你开放」的按钮就是假控件。
-  🔴 而「侧栏按客户端角色派生」这件事本身仍是假权限（缺口清单 §4.3 b 那笔没销的账）：这一屏只是
-  不谎称自己解决了它，读不读得到只在服务端那道闸上说，屏上那三张失败脸就是它的答案。
-
-  三张失败脸分开留名（判据 D）：403 不向你开放 / 503 存储不可用 / 500 读回失败，另加 401 与
-  「回包读不出形状」，各一张、各一句出处，谁都不塌成一句「加载失败」。
-
-  零新色值：本文件的样式块只有 grid / gap / margin / padding 这一族排版声明，一格颜色都不写，
-  色值与字体一律沿用 theme.css 既有类（样式块里连 var() 都没出现，就没有第二处色值真源）。
-  零枚裸 <button>、动作全部走 ui 原语。
--->
 <script>
 export default { name: 'SloPanel' }
 </script>
@@ -34,14 +5,19 @@ export default { name: 'SloPanel' }
 <script setup>
 import { computed, onMounted, onUnmounted, ref } from 'vue'
 import {
+  SLO_FACE_DENIED,
   SLO_FACE_LOADING,
   SLO_FACE_READY,
-  SLO_LOADING_TEXT,
+  SLO_FACE_STORAGE,
+  SLO_FACE_UNAUTHORIZED,
+  SLO_RETRYABLE_FACES,
+  SLO_STATUS_INSUFFICIENT,
+  SLO_STATUS_MEASURED,
+  SLO_STATUS_NOT_MEASURABLE,
   loadSlo,
   sloBlankView,
-  sloFaceView,
 } from '../lib/slo'
-import { UiButton, UiErrorState, UiLoadingState, UiTable } from './ui'
+import { UiButton, UiEmptyState, UiErrorState, UiLoadingState } from './ui'
 
 /** 取数闸门（沿用 R316 / R399 那一枚手法，不发明第二套）：每次读领一号，作废用旧号。 */
 let sloToken = 0
@@ -51,38 +27,64 @@ const busy = ref(false)
 
 const loading = computed(() => view.value.face === SLO_FACE_LOADING)
 const ready = computed(() => view.value.face === SLO_FACE_READY)
-const failure = computed(() => (!loading.value && !ready.value ? sloFaceView(view.value) : null))
-const head = computed(() => view.value.head || {})
+const failureMessages = {
+  [SLO_FACE_UNAUTHORIZED]: '登录后才能查看响应速度。',
+  [SLO_FACE_DENIED]: '你没有权限查看响应速度，请联系管理员。',
+  [SLO_FACE_STORAGE]: '暂时无法读取速度记录，请稍后再来。',
+}
 const tiers = computed(() => view.value.tiers || [])
-const units = computed(() => view.value.units || [])
-const pool = computed(() => view.value.pool || null)
+const chosenLane = ref('')
+const selectedTier = computed(() => tiers.value.find(tier => tier.id === chosenLane.value) || tiers.value[0])
+const laneNames = { qa: '知识问答', analysis: '数据分析', report: '生成报告' }
+const numberNames = {
+  first_text_p95_ms: '看到第一行答案',
+  progress_interval_p95_ms: '两次进度更新之间',
+  end_to_end_p95_ms: '等任务结束',
+}
+const durationNumber = new Intl.NumberFormat('zh-CN', { maximumFractionDigits: 3 })
 
-/** 数字那一表：列就是回包里的格，formatter 一律不吃算术（值在 lib 层已经折成文本）。 */
-const numberColumns = [
-  { key: 'label', label: '指标' },
-  { key: 'statusText', label: '当前状态' },
-  { key: 'samples', label: '已有样本' },
-  { key: 'requiredSamples', label: '所需样本' },
-  { key: 'shortfall', label: '缺少样本' },
-  { key: 'p50Text', label: '中位耗时（P50）' },
-  { key: 'p95Text', label: '95% 请求耗时（P95）' },
-  { key: 'targetText', label: '目标值' },
-]
+function laneName(tier) {
+  return Object.hasOwn(laneNames, tier.lane) ? laneNames[tier.lane] : '其他任务'
+}
 
-const stageColumns = [
-  { key: 'label', label: '哪一段' },
-  { key: 'statusText', label: '当前状态' },
-  { key: 'samples', label: '已有样本' },
-  { key: 'shortfall', label: '缺少样本' },
-  { key: 'p95Text', label: '95% 请求耗时（P95）' },
-]
+function numberName(slot, tier) {
+  if (slot.key === 'end_to_end_p95_ms') {
+    if (tier.lane === 'qa') return '等问答结束'
+    if (tier.lane === 'analysis') return '等分析结束'
+    if (tier.lane === 'report') return '等报告任务结束'
+  }
+  return numberNames[slot.key]
+}
 
-const unitColumns = [
-  { key: 'ownsTheName', label: '这个名字归谁' },
-  { key: 'decidedBy', label: '由谁决定' },
-  { key: 'membersText', label: '成员' },
-  { key: 'unitText', label: '这是不是「三档」的那个单位' },
-]
+function seconds(ms) {
+  return typeof ms === 'number' ? durationNumber.format(ms / 1000) + ' 秒' : '未记录'
+}
+
+function tierSummary(tier) {
+  const total = tier.numbers.find(number => number.key === 'end_to_end_p95_ms')
+  if (total?.status === SLO_STATUS_INSUFFICIENT) return { label: '记录太少', tone: 'notice' }
+  if (total?.status === SLO_STATUS_MEASURED && total.p95Value !== null && total.hasTarget) {
+    return total.p95Value <= total.targetValue
+      ? { label: '总耗时达标', tone: 'good' }
+      : { label: '总耗时超出目标', tone: 'risk' }
+  }
+  if (total?.status === SLO_STATUS_MEASURED) return { label: '已有实测', tone: 'neutral' }
+  return { label: '暂未能测量', tone: 'neutral' }
+}
+
+const tierChoices = computed(() => tiers.value.map(tier => ({ tier, name: laneName(tier), ...tierSummary(tier) })))
+const displayedNumbers = computed(() => {
+  const numbers = selectedTier.value?.numbers || []
+  return numbers.filter(slot => Object.hasOwn(numberNames, slot.key)).toSorted((left, right) =>
+    Number(left.key === 'end_to_end_p95_ms') - Number(right.key === 'end_to_end_p95_ms'))
+})
+
+function unavailableText(slot) {
+  if (slot.status === SLO_STATUS_INSUFFICIENT) {
+    return slot.shortfallCount > 0 ? '还差 ' + slot.shortfallCount + ' 条记录。' : '记录太少，暂时无法给出等待时间。'
+  }
+  return slot.status === SLO_STATUS_NOT_MEASURABLE ? '这一项还没有开始记录。' : '目前没有可显示的等待时间。'
+}
 
 async function loadIntoView() {
   const mine = ++sloToken
@@ -97,30 +99,17 @@ async function loadIntoView() {
 onMounted(loadIntoView)
 onUnmounted(() => { sloToken += 1 })
 
-/** 屏上一切数字都经由这两枚函数出口：读不到就是「未记录」，本文件一处都不写默认值。 */
-function textOrUnrecorded(value) {
-  const raw = typeof value === 'string' ? value.trim() : ''
-  return raw || '未记录'
-}
-
-function memberText(list) {
-  return Array.isArray(list) && list.length ? list.join('、') : '未记录'
-}
-
-function unitKindText(unit) {
-  if (unit.unitOfSlo === true) return '用于服务目标分类'
-  if (unit.unitOfSlo === false) return '用于其他配置分类'
-  return '未记录'
+function observedText(tier) {
+  return tier.observedCount === null ? '记录条数未知' : '已记录 ' + tier.observedCount + ' 次任务'
 }
 </script>
 
 <template>
-  <div class="panel-shell" data-testid="slo-panel" :data-face="view.face">
-    <header class="panel-head">
+  <div class="panel-shell admin-workspace" data-testid="slo-panel" :data-face="view.face">
+    <header class="diagnostic-intro speed-intro">
       <div>
-        <p class="demo-note">
-          用实际部署机器的测量结果评估服务表现。报告目标为 60–120 秒，完成后可在成果中心查看。
-        </p>
+        <h2>大家通常要等多久？</h2>
+        <p>按任务类型查看实际等待时间。记录太少时，这里会说明还差多少条。</p>
       </div>
       <UiButton
         label="重新读取"
@@ -132,151 +121,97 @@ function unitKindText(unit) {
       />
     </header>
 
-    <UiLoadingState v-if="loading" :label="SLO_LOADING_TEXT" :rows="3" data-testid="slo-loading" />
+    <UiLoadingState v-if="loading" label="正在读取等待时间" :rows="3" data-testid="slo-loading" />
 
     <UiErrorState
-      v-else-if="failure"
-      :title="failure.title"
-      :description="failure.description"
-      :code-label="failure.codeLabel"
-      :retryable="failure.retryable"
+      v-else-if="!ready"
+      :title="failureMessages[view.face] || '未能读取响应速度，请重试。'"
+      :retryable="SLO_RETRYABLE_FACES.includes(view.face)"
       :busy="busy"
       data-testid="slo-failure"
       @retry="loadIntoView"
     />
 
     <template v-else>
-      <!-- 顶栏那一行：样本闸、目标状态、百分位出处，三格都只可能来自回包。 -->
-      <section class="panel-card" data-testid="slo-head">
-        <div class="section-head">
-          <span class="eyebrow">统计说明</span>
-          <span class="demo-note" data-testid="slo-floor">
-            至少需要 {{ textOrUnrecorded(head.sampleFloor) }} 样本才能显示百分位；样本门槛由系统统一设置。
+      <div class="speed-picker" role="group" aria-label="选择任务类型">
+        <UiButton v-for="{ tier, name, label, tone } in tierChoices" :key="tier.id"
+          variant="secondary" class="speed-choice" :class="{ 'speed-choice--selected': selectedTier?.id === tier.id }"
+          :aria-pressed="selectedTier?.id === tier.id" :data-lane="tier.lane" data-testid="slo-tier"
+          @click="chosenLane = tier.id">
+          <span class="speed-choice__copy">
+            <span class="speed-choice__heading">
+              <strong>{{ name }}</strong>
+              <span class="speed-status" :data-tone="tone">{{ label }}</span>
+            </span>
+            <span data-testid="slo-observed">{{ observedText(tier) }}</span>
           </span>
+        </UiButton>
+      </div>
+      <UiEmptyState v-if="!selectedTier" title="还没有可查看的速度记录" description="稍后可重新读取。" />
+      <section v-for="tier in selectedTier ? [selectedTier] : []" :key="tier.id" class="panel-card speed-results">
+        <h3>{{ laneName(tier) }}的等待时间</h3>
+        <div class="speed-metrics" data-testid="slo-numbers">
+          <p v-if="!displayedNumbers.length" class="demo-note">这类任务暂时没有可显示的等待时间。</p>
+          <div v-for="slot in displayedNumbers" :key="slot.key" class="speed-metric">
+            <strong>{{ numberName(slot, tier) }}</strong>
+            <template v-if="slot.status === SLO_STATUS_MEASURED && (slot.p50Value !== null || slot.p95Value !== null)">
+              <p v-if="slot.p50Value !== null" class="speed-metric__value">
+                <strong>{{ seconds(slot.p50Value) }}</strong> <span>一半记录在这个时间内</span>
+              </p>
+              <p v-if="slot.p95Value !== null">约每 20 次中有 19 次在 {{ seconds(slot.p95Value) }}内</p>
+            </template>
+            <p v-else class="speed-metric__unavailable">{{ unavailableText(slot) }}</p>
+            <p class="speed-metric__target">{{ slot.hasTarget ? '目标在 ' + seconds(slot.targetValue) + '内完成' : '尚未设定目标' }}</p>
+          </div>
         </div>
-        <dl class="slo-facts">
-          <div><dt>数据格式</dt><dd data-testid="slo-schema">{{ textOrUnrecorded(head.schema) }}</dd></div>
-          <div><dt>目标状态</dt><dd data-testid="slo-target-status">{{ textOrUnrecorded(head.targetText) }}</dd></div>
-          <div><dt>统计方式</dt><dd data-testid="slo-percentile-source">{{ textOrUnrecorded(head.percentileSource) }}</dd></div>
-          <div><dt>当前账号</dt><dd data-testid="slo-requested-by">{{ textOrUnrecorded(head.requestedBy) }}</dd></div>
-        </dl>
-        <p class="demo-note" data-testid="slo-population-note">{{ textOrUnrecorded(head.populationNote) }}</p>
-      </section>
-
-      <!-- 三档：每一档一张卡，卡里两块（目标格 + 分段），欠账逐条挂在卡尾。 -->
-      <section
-        v-for="tier in tiers"
-        :key="tier.id"
-        class="panel-card"
-        data-testid="slo-tier"
-        :data-lane="tier.lane"
-      >
-        <div class="section-head">
-          <span class="eyebrow">{{ textOrUnrecorded(tier.label) }}（{{ textOrUnrecorded(tier.lane) }}）</span>
-          <span class="demo-note" data-testid="slo-observed">
-            已记录请求：{{ textOrUnrecorded(tier.observedRequests) }}
-          </span>
-        </div>
-        <p v-if="tier.note" class="demo-note">{{ tier.note }}</p>
-        <p class="demo-note">
-          使用页面：{{ textOrUnrecorded(tier.screenPath) }}；接口：{{ memberText(tier.endpoints) }}；配置来源：{{ textOrUnrecorded(tier.screenSource) }}。
-        </p>
-
-        <UiTable
-          :columns="numberColumns"
-          :rows="tier.numbers"
-          row-key="key"
-          aria-label="该类请求的目标与实测"
-          data-testid="slo-numbers"
-        />
-        <UiTable
-          :columns="stageColumns"
-          :rows="tier.stages"
-          row-key="key"
-          aria-label="该类请求的阶段耗时"
-          data-testid="slo-stage-numbers"
-        />
-
-        <!-- 欠样本 / 不可测的因由：逐格原话，服务端给到哪儿就说到哪儿。 -->
-        <ul class="slo-reasons" data-testid="slo-reasons">
-          <li v-for="slot in tier.numbers" :key="slot.key" data-testid="slo-reason">
-            <span>{{ textOrUnrecorded(slot.label) }}：{{ textOrUnrecorded(slot.statusText) }}</span>
-            <span class="demo-note">{{ textOrUnrecorded(slot.reason) }}</span>
-            <span class="demo-note">数据来源：{{ textOrUnrecorded(slot.sourceText) }}</span>
-          </li>
-        </ul>
-
-        <!-- 🔴 blockers 逐条挂出来，码名留后端原名（技术信息区），一枚都不合并。 -->
-        <div class="slo-blockers" data-testid="slo-blockers">
-          <p class="eyebrow">待完善项</p>
-          <p v-if="!tier.blockerList.length" class="demo-note">暂无待完善项。</p>
-          <ul v-else>
-            <li v-for="blocker in tier.blockerList" :key="blocker.id" data-testid="slo-blocker">
-              <span class="demo-note">技术信息 · 码名 <code>{{ blocker.codeName }}</code></span>
-              <p>{{ textOrUnrecorded(blocker.detail) }}</p>
-            </li>
-          </ul>
-        </div>
-      </section>
-
-      <!-- 未归因那一池：它不是任何一档，屏上也不许把它当一档。 -->
-      <section v-if="pool" class="panel-card" data-testid="slo-pool">
-        <div class="section-head">
-          <span class="eyebrow">未分类的历史请求</span>
-          <span class="demo-note">这些请求尚未标记类型，单独统计，不计入三类请求的结果。</span>
-        </div>
-        <p class="demo-note">{{ textOrUnrecorded(pool.what) }}</p>
-        <UiTable
-          :columns="numberColumns"
-          :rows="[{ ...pool.endToEnd, key: 'pool-end-to-end' }]"
-          row-key="key"
-          aria-label="历史请求的总耗时"
-          data-testid="slo-pool-numbers"
-        />
-        <ul>
-          <li v-for="blocker in pool.blockers" :key="blocker.id" data-testid="slo-pool-blocker">
-            <span class="demo-note">技术信息 · 码名 <code>{{ blocker.codeName }}</code></span>
-            <p>{{ textOrUnrecorded(blocker.detail) }}</p>
-          </li>
-        </ul>
-      </section>
-
-      <!-- 「三档」这个词在仓里撞在分类定义上：三枚都列出来，不挑一枚当真理。 -->
-      <section v-if="units.length" class="panel-card" data-testid="slo-units">
-        <div class="section-head">
-          <span class="eyebrow">请求类型与模型配置</span>
-          <span class="demo-note">请求类型、模型配置和性能档位使用不同的分类，具体定义如下。</span>
-        </div>
-        <UiTable
-          :columns="unitColumns"
-          :rows="units.map(unit => ({ ...unit, membersText: memberText(unit.members), unitText: unitKindText(unit) }))"
-          row-key="id"
-          aria-label="分类定义"
-          data-testid="slo-unit-table"
-        />
-        <ul>
-          <li v-for="unit in units.filter(item => item.bridge.length || item.bridgeNote)" :key="'bridge-' + unit.id">
-            <span class="demo-note">请求与模型的对应关系：{{ memberText(unit.bridge) }}</span>
-            <p v-if="unit.bridgeNote" class="demo-note">{{ unit.bridgeNote }}</p>
-          </li>
-        </ul>
+        <RouterLink :to="{ name: 'traces' }" class="speed-link">查看每次任务的用时 →</RouterLink>
+        <details class="slo-detail" data-testid="slo-explanation">
+          <summary>时间怎么算？</summary>
+          <p v-if="tier.lane === 'qa'">等到第一行答案，是指从发送问题到屏幕上出现第一行文字。</p>
+          <p>总耗时从发起任务算到任务结束，包含成功、失败和取消的任务。</p>
+          <p>记录太少时，先显示还差多少条，等记录够了再显示实际等待时间。</p>
+        </details>
       </section>
     </template>
   </div>
 </template>
 
 <style scoped>
-.slo-facts {
-  display: grid;
-  gap: 6px;
-  margin: 0;
+.speed-intro { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px; }
+.speed-picker, .speed-metrics { display: grid; gap: 14px; }
+.speed-picker { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+.speed-metrics { grid-template-columns: repeat(auto-fit, minmax(min(100%, 230px), 1fr)); margin-block: 16px; }
+.speed-choice.ui-button { height: auto; min-height: 104px; padding: 14px 16px; justify-content: stretch; border-color: var(--border-1); }
+.speed-choice :deep(.ui-button__label) { display: block; width: 100%; min-width: 0; text-align: left; }
+.speed-choice--selected.ui-button { color: var(--text-1); background: var(--surface-3); border-color: var(--accent); }
+.speed-choice__copy { display: grid; gap: 12px; color: var(--text-2); white-space: normal; }
+.speed-choice__heading { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 8px; }
+.speed-choice__heading strong { color: var(--text-1); font-size: 17px; }
+.speed-status { color: var(--text-2); border-radius: 6px; padding: 4px 8px; font-size: 12px; background: var(--surface-2); }
+.speed-status[data-tone="good"] { color: var(--success); }
+.speed-status[data-tone="risk"] { color: var(--danger); }
+.speed-status[data-tone="notice"] { color: var(--warning); }
+.speed-results h3 { margin-block: 0 6px; }
+.speed-metric { min-width: 0; display: grid; align-content: start; gap: 10px; padding: 16px; background: var(--surface-3); border-radius: 10px; }
+.speed-metric p { margin: 0; }
+.speed-metric__value strong { font-size: 28px; }
+.speed-metric__value span, .speed-metric__target, .speed-metric__unavailable { color: var(--text-2); }
+.speed-link { display: inline-block; padding-block: 10px; color: var(--accent); font-weight: 650; }
+.speed-results .slo-detail { border-top: 1px solid var(--border-1); margin-top: 8px; }
+@media (max-width: 650px) {
+  .speed-picker { grid-template-columns: minmax(0, 1fr); gap: 8px; }
+  .speed-choice.ui-button { min-height: 52px; padding: 10px 12px; }
+  .speed-choice__copy { gap: 4px; }
+  .speed-intro > .ui-button { min-height: 44px; }
 }
 
-.slo-reasons,
-.slo-blockers ul {
-  display: grid;
-  gap: 8px;
-  margin: 12px 0 0;
-  padding-left: 20px;
+.slo-detail > summary {
+  cursor: pointer;
+  padding-block: var(--s-2);
+}
+
+.slo-detail > p {
+  margin: 0 0 8px;
+  color: var(--text-2);
 }
 </style>

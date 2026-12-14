@@ -1,16 +1,14 @@
 # 使用帮助
 
-想做什么？从下面选一项开始。每篇指南都写明了操作入口、完成后的结果，以及遇到问题时该去哪里查。
+第一次使用？先看[登录与权限](getting-started.md)和[认识工作台](workspace.md)。电脑上用左侧目录查找，手机点「浏览目录」。
 
-## 常用任务
+## 今天要做什么
 
-- [第一次登录](getting-started.md)：登录、退出，了解自己能看哪些资料。
-- [查制度或比较文件](analysis/documents.md)：选择文档，在回答中打开引用原文。
-- [分析经营表](analysis/datasets.md)：上传表格，检查字段，再提问或生成图表。
-- [处理异常提醒](tasks/alerts.md)：查看触发依据，继续分析，记录处理结果。
-- [处理待确认操作](tasks/approvals.md)：看清操作影响，批准或驳回，再查看执行结果。
-- [找回报告](delivery/artifacts.md)：预览、下载，并核对文件内容。
+- **查制度、找原文**　从[知识文档](analysis/documents.md)选文件，到[智能助手](analysis/assistant.md)提问。想追查哪些报告引用了它，可看[资料关系](administration/graph.md)。
+- **分析经营表**　[选表、核对日期和单位](analysis/datasets.md)，再提问或生成图表。以前生成的文件到[成果中心](delivery/artifacts.md)找。
+- **办报销**　[先查标准，再提交申请](tasks/approvals.md)。提交后仍从「费用申请」查看进度。
+- **处理待办**　[确认自己的任务或审批费用](tasks/approvals.md)。如果只想清理提醒，请看[查看和清理通知](tasks/notifications.md)。
+- **跟进异常**　部门负责人和管理员可[核对数据、指派负责人、记录处理结果](tasks/alerts.md)。
+- **查记录、管账号**　审计人员和管理员可[查操作记录](administration/diagnostics.md)。管理员还能[开通账号和设置权限](administration/accounts.md)。
 
-需要按页面查找时，电脑端使用左侧目录；手机端点“浏览目录”。遇到错误可先看 [常见问题](troubleshooting.md)。
-
-不同账号看到的资料和操作入口会有所不同。看不到需要的文件时，从 [我的账号](administration/profile.md) 核对角色与部门，再请企业管理员检查授权。
+找不到入口时，先到[我的账号](administration/profile.md)核对角色和部门。操作中遇到问题，请看[常见问题](troubleshooting.md)。

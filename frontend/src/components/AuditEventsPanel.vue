@@ -1,79 +1,95 @@
-<!--
-  R505 · 「审计事件」屏壳：给 GET /api/v1/audit/events 第一枚消费者
-
-  欠的那一格不在后端：读腿早就在树（app/api/v1/observability.py 里那条 GET /audit/events），
-  前端一个消费者都没有（基点 85572c1 现取：rg -nF "/audit/events" frontend/src 除 </slot> 外 0 枚）。
-  这一枚壳接的就是它，零新增端点、零新增字段、零计数算术 —— 判码、归脸、句子全在 src/lib/auditEvents.js。
-
-  🔴 这一屏的判据是 C：不许把截断藏起来。回包把「这一页到底是全部还是头一段」拆成六格交出来，
-  屏上逐格印：filters（服务端真正用上的那几枚，空的条件它不留）、event_count（这一页几枚）、
-  events_total（按同一条件共几枚）、recorded_total（近期窗口几枚）、truncated（还有没有没列出来的）、
-  limits（默认与上限与这次实际用的）。order=newest_first 那一句也原话印出来 ——
-  「先看最近这些」是服务端交代的事实，不该由界面猜，也不该在页面上悄悄翻成「这就是全部」。
-
-  另两格要紧的：
-   ① 空清单有两句不同的话：条件筛掉了 vs 这台服务一条都没记过。两句话两枚脸，谁都不许冒充谁。
-   ② 界面上自己造的「空条件」不发出去：后端会把空串剔掉，屏侧要是塞一枚 username=''，
-      回执的 filters 就会读起来像「操作员确实按这一格筛过一次」——那是界面撒的谎。
-
-  入口形状逐字照 /admin 与 /traces 的先例：primary:false + administratorOnly:true，加这一屏不改壳层
-  一个字。为什么不挂一级：这一屏过的审计权限只登记在管理员与审计人员名下，给员工摆一枚按下去只会
-  说「不向你开放」的按钮就是假控件。🔴 而「侧栏按客户端角色派生入口」这件事本身仍是假权限
-  （缺口清单 §4.3 b 那笔没销的账）：这一屏只是不谎称自己解决了它，读不读得到只在服务端那道闸上说。
-
-  三张失败脸分开留名（判据 D）：403 / 503 / 500 各一张，另加 401 与「回包读不出形状」。
-  零新色值（排版只用 theme.css 既有类）、零枚裸 <button>、动作全部走 ui 原语。
-  🔴 这一屏只有读：后端那条出口自己写着「这一条路由永远不会写一枚 allowed 事件」，
-  所以这里没有一枚写腿按钮，也没有一处「补记一条」。
--->
 <script>
 export default { name: 'AuditEventsPanel' }
 </script>
 
 <script setup>
-import { computed, onMounted, onUnmounted, reactive, ref } from 'vue'
+import { computed, nextTick, onMounted, onUnmounted, reactive, ref } from 'vue'
 import {
+  AUDIT_ACTION_NAMES,
+  AUDIT_FACE_DENIED,
   AUDIT_FACE_EMPTY_FILTERED,
   AUDIT_FACE_EMPTY_RECORDED,
   AUDIT_FACE_LOADING,
   AUDIT_FACE_READY,
-  AUDIT_LOADING_TEXT,
-  auditFaceView,
+  AUDIT_FACE_STORAGE,
+  AUDIT_FACE_UNAUTHORIZED,
+  AUDIT_ORDER_NEWEST_FIRST,
+  AUDIT_RESULT_NAMES,
+  AUDIT_RETRYABLE_FACES,
+  auditActionName,
+  auditActorName,
   auditBlankView,
-  auditFiltersNote,
+  auditResourceLabel,
+  auditResultName,
   loadAuditEvents,
 } from '../lib/auditEvents'
-import { UiButton, UiEmptyState, UiErrorState, UiField, UiLoadingState, UiTable } from './ui'
+import { diagnosticTime } from '../lib/diagnostic-time'
+import AuditEventList from './AuditEventList.vue'
+import UiSearchSuggestions from './ui/UiSearchSuggestions.vue'
+import { sortSuggestions } from '../composables/useSearchSuggestions'
+import { UiButton, UiEmptyState, UiErrorState, UiField, UiLoadingState, UiSelect } from './ui'
 
-/** 取数闸门（与 R316 / R399 / R494 同一手法）：每次读领一号，作废用旧号。 */
 let auditToken = 0
-
 const view = ref(auditBlankView())
 const busy = ref(false)
-/** 查询只提交非空筛选条件。 */
 const form = reactive({ username: '', action: '', outcome: '', resource: '', from: '', to: '', limit: '' })
-
+const range = ref('recent')
+const ranges = [
+  { id: 'recent', label: '最近记录', hours: 0 },
+  { id: 'day', label: '近 24 小时', hours: 24 },
+  { id: 'week', label: '近 7 天', hours: 168 },
+]
 const loading = computed(() => view.value.face === AUDIT_FACE_LOADING)
 const ready = computed(() => view.value.face === AUDIT_FACE_READY)
+const filtered = computed(() => view.value.face === AUDIT_FACE_EMPTY_FILTERED)
 const isEmpty = computed(() => [AUDIT_FACE_EMPTY_FILTERED, AUDIT_FACE_EMPTY_RECORDED].includes(view.value.face))
-const failure = computed(() => {
-  if (loading.value || ready.value || isEmpty.value) return null
-  return auditFaceView(view.value)
-})
+const failureMessages = {
+  [AUDIT_FACE_UNAUTHORIZED]: '请重新登录后查看操作记录。',
+  [AUDIT_FACE_DENIED]: '你没有权限查看操作记录，请联系管理员。',
+  [AUDIT_FACE_STORAGE]: '暂时无法读取操作记录，请稍后再来。',
+}
 const rows = computed(() => (ready.value ? view.value.rows || [] : []))
+const pageSize = 20
+const currentPage = ref(1)
+const resultsHeading = ref(null)
+const pageCount = computed(() => Math.max(1, Math.ceil(rows.value.length / pageSize)))
+const pageRows = computed(() => rows.value.slice((currentPage.value - 1) * pageSize, currentPage.value * pageSize))
+const displayAccount = ref('')
+const displayResource = ref('')
+function choicesFor(field, text, label) {
+  const term = text.trim().toLowerCase()
+  if (!term) return []
+  const result = new Map()
+  for (const row of rows.value) {
+    const value = row[field]
+    const name = field === 'resource' ? auditResourceLabel(value) : auditActorName(value, row.role)
+    if (!value || !name || result.has(value) || ![value, name].some(key => key.toLowerCase().includes(term))) continue
+    result.set(value, { label: name, value, category: label, detail: diagnosticTime(row.timestamp) })
+  }
+  return sortSuggestions([...result.values()], term)
+}
+const accountItems = computed(() => choicesFor('username', displayAccount.value, '账号'))
+const resourceItems = computed(() => choicesFor('resource', displayResource.value, '对象'))
+const lookupHint = '本页记录中没有匹配建议，可输入完整名称或编号再查找。'
 const counts = computed(() => view.value.counts || {})
-const limits = computed(() => view.value.limits || {})
-const filters = computed(() => counts.value.filters || [])
-const filtersNote = computed(() => auditFiltersNote(counts.value.filters))
-
-const eventColumns = [
-  { key: 'stampText', label: '什么时候' },
-  { key: 'username', label: '谁' },
-  { key: 'action', label: '做了什么（后端原名）' },
-  { key: 'outcomeText', label: '结果' },
-  { key: 'resource', label: '对哪一格' },
-  { key: 'reason', label: '为这枚结果给的理由' },
-  { key: 'requestId', label: '哪一笔请求' },
+const filterNames = {
+  username: '操作账号', action: '操作类型', outcome: '处理结果', resource: '操作对象',
+  from: '开始时间', to: '结束时间',
+}
+const filterFormatters = {
+  username: auditActorName, action: auditActionName, outcome: auditResultName, from: diagnosticTime, to: diagnosticTime,
+  resource: value => auditResourceLabel(value) || '系统操作',
+}
+const filters = computed(() => (counts.value.filters || [])
+  .filter(pair => Object.hasOwn(filterNames, pair.key))
+  .map(({ key, value }) => ({ key, label: filterNames[key], name: filterFormatters[key]?.(value) || value })))
+const resultOptions = [
+  { value: '', label: '所有结果' },
+  ...Object.entries(AUDIT_RESULT_NAMES).map(([value, label]) => ({ value, label })),
+]
+const actionOptions = [
+  { value: '', label: '所有操作' },
+  ...Object.entries(AUDIT_ACTION_NAMES).map(([value, label]) => ({ value, label })),
 ]
 
 async function loadIntoView() {
@@ -83,18 +99,33 @@ async function loadIntoView() {
   const next = await loadAuditEvents({ ...form })
   if (mine !== auditToken) return
   view.value = next
+  currentPage.value = 1
   busy.value = false
 }
 
-/** 「清空条件」是一次真的重读，不是把上一次的回执留在屏上：留着就会读成「筛完还是这些」。 */
-function clearFilters() {
-  form.username = ''
-  form.action = ''
-  form.outcome = ''
-  form.resource = ''
-  form.from = ''
+async function changePage(page) {
+  currentPage.value = page
+  await nextTick()
+  resultsHeading.value?.focus()
+}
+
+function useRange(option) {
+  range.value = option.id
+  if (option.hours) {
+    const start = new Date(Date.now() - option.hours * 3_600_000)
+    const local = new Date(start.getTime() - start.getTimezoneOffset() * 60_000)
+    form.from = local.toISOString().slice(0, 16)
+  } else {
+    form.from = ''
+  }
   form.to = ''
-  form.limit = ''
+  loadIntoView()
+}
+
+function clearFilters() {
+  displayAccount.value = displayResource.value = ''
+  Object.assign(form, { username: '', action: '', outcome: '', resource: '', from: '', to: '', limit: '' })
+  range.value = 'recent'
   loadIntoView()
 }
 
@@ -108,143 +139,126 @@ function textOrUnrecorded(value) {
 </script>
 
 <template>
-  <div class="panel-shell" data-testid="audit-panel" :data-face="view.face">
-    <header class="panel-head">
-      <UiButton
-        label="刷新"
-        variant="secondary"
-        size="sm"
-        :disabled="busy"
-        data-testid="reload-audit"
-        @click="loadIntoView"
-      />
+  <div class="panel-shell admin-workspace" data-testid="audit-panel" :data-face="view.face">
+    <header class="diagnostic-intro">
+      <div>
+        <h2>谁在什么时候做了什么？</h2>
+        <p>查谁下载了文件、谁处理了审批，或者哪次操作被拦下。</p>
+      </div>
     </header>
 
-    <section class="panel-card" data-testid="audit-filters-form">
-      <div class="section-head">
-        <span class="eyebrow">筛选记录</span>
-        <span class="demo-note">资源按完整名称或标识匹配。时间使用浏览器时区。</span>
+    <section class="panel-card" data-testid="audit-filters-form" aria-labelledby="audit-filter-title">
+      <h3 id="audit-filter-title" class="diagnostic-visually-hidden">查找操作记录</h3>
+      <div class="audit-ranges" role="group" aria-label="快速选择时间范围">
+        <UiButton v-for="option in ranges" :key="option.id" :label="option.label" size="sm"
+          :variant="range === option.id ? 'secondary' : 'ghost'" :aria-pressed="range === option.id"
+          :disabled="busy" @click="useRange(option)" />
       </div>
-      <div class="audit-filter-grid">
-        <UiField v-model="form.username" label="用户名" placeholder="留空则不限" />
-        <UiField v-model="form.action" label="操作类型（系统标识）" placeholder="留空则不限" />
-        <UiField v-model="form.outcome" label="处理结果（系统标识）" placeholder="留空则不限" />
-        <UiField v-model="form.resource" label="资源" placeholder="留空则不限" />
-        <UiField v-model="form.from" label="开始时间（含）" type="datetime-local" />
-        <UiField v-model="form.to" label="结束时间（不含）" type="datetime-local" />
-        <UiField v-model="form.limit" label="最多读几条" type="number" placeholder="留空就用服务端的默认" />
-      </div>
-      <div class="audit-filter-actions">
-        <UiButton label="查询" variant="primary" size="sm" :loading="busy" data-testid="audit-query" @click="loadIntoView" />
-        <UiButton label="重置筛选" variant="ghost" size="sm" :disabled="busy" data-testid="audit-clear" @click="clearFilters" />
-      </div>
+      <form @submit.prevent="loadIntoView">
+        <div class="audit-filter-grid">
+          <div class="audit-search">操作账号
+            <UiSearchSuggestions v-model="displayAccount" label="操作账号" placeholder="输入账号查看建议"
+              :items="accountItems" :empty-hint="lookupHint" :disabled="busy"
+              @update:model-value="form.username = $event" @submit="loadIntoView"
+              @select="displayAccount = $event.label; form.username = $event.value" />
+          </div>
+          <UiSelect v-model="form.action" :options="actionOptions" label="操作类型" />
+          <UiSelect v-model="form.outcome" :options="resultOptions" label="处理结果" />
+          <UiButton type="submit" label="查找操作" variant="primary" :loading="busy" data-testid="audit-query" />
+        </div>
+        <details class="audit-detail audit-more">
+          <summary>更多条件</summary>
+          <div class="audit-advanced-grid">
+            <UiField v-model="form.from" label="开始时间" type="datetime-local" @update:model-value="range = ''" />
+            <UiField v-model="form.to" label="结束时间" type="datetime-local" @update:model-value="range = ''" />
+            <div class="audit-search">操作对象
+              <UiSearchSuggestions v-model="displayResource" label="操作对象" placeholder="输入名称或编号"
+                :items="resourceItems" :empty-hint="lookupHint" :disabled="busy"
+                @update:model-value="form.resource = $event" @submit="loadIntoView"
+                @select="displayResource = $event.label; form.resource = $event.value" />
+            </div>
+            <UiField v-model="form.limit" label="最多显示多少条" type="number" placeholder="使用默认条数" />
+          </div>
+          <p class="demo-note">按本机时间查询，包含开始时间，不包含结束时间。</p>
+        </details>
+        <div class="audit-filter-actions">
+          <UiButton label="重置筛选" variant="ghost" size="sm" :disabled="busy" data-testid="audit-clear" @click="clearFilters" />
+        </div>
+      </form>
     </section>
 
-    <UiLoadingState v-if="loading" :label="AUDIT_LOADING_TEXT" :rows="3" data-testid="audit-loading" />
-
-    <UiErrorState
-      v-else-if="failure"
-      :title="failure.title"
-      :description="failure.description"
-      :code-label="failure.codeLabel"
-      :retryable="failure.retryable"
-      :busy="busy"
-      data-testid="audit-failure"
-      @retry="loadIntoView"
-    />
-
-    <!--
-      空清单也要把六枚计数摆在屏上（判据 C）：「这一页零条」与「近期窗口零条」是两句话，
-      而它们只有在那三枚计数并排时才分得清 —— 摘掉计数只留一句空态，就是把这件事藏起来。
-    -->
-    <template v-else>
-      <!-- 🔴 判据 C 那一格：这一页是全部还是头一段，六枚读数逐格说，一枚都不合并。 -->
-      <section class="panel-card" data-testid="audit-counts">
-        <div class="section-head">
-          <span class="eyebrow">记录统计</span>
-          <span class="demo-note" data-testid="audit-order">{{ textOrUnrecorded(counts.orderText) }}</span>
-        </div>
-        <dl class="audit-facts">
-          <div><dt>当前页记录数</dt><dd data-testid="audit-event-count">{{ textOrUnrecorded(counts.eventCount) }}</dd></div>
-          <div><dt>窗口内匹配数</dt><dd data-testid="audit-events-total">{{ textOrUnrecorded(counts.eventsTotal) }}</dd></div>
-          <div><dt>近期窗口记录数</dt><dd data-testid="audit-recorded-total">{{ textOrUnrecorded(counts.recordedTotal) }}</dd></div>
-          <div><dt>窗口内是否还有更多记录</dt><dd data-testid="audit-truncated">{{ textOrUnrecorded(counts.truncatedText) }}</dd></div>
-          <div><dt>实际显示上限</dt><dd>{{ textOrUnrecorded(limits.appliedLimit) }}</dd></div>
-          <div><dt>请求的显示上限</dt><dd data-testid="audit-requested-limit">{{ textOrUnrecorded(limits.requestedLimit) }}</dd></div>
-          <div><dt>是否达到上限</dt><dd data-testid="audit-clamped">{{ textOrUnrecorded(limits.clampedText) }}</dd></div>
-          <div><dt>默认与最多</dt><dd>{{ textOrUnrecorded(limits.defaultLimit) }} / {{ textOrUnrecorded(limits.maxLimit) }}</dd></div>
-        </dl>
-        <p class="demo-note" data-testid="audit-window">{{ counts.windowText }}</p>
-        <p class="demo-note">
-          事件读自{{ textOrUnrecorded(counts.source) }}；查看账号：{{ textOrUnrecorded(counts.requestedBy) }}。
+    <UiLoadingState v-if="loading" label="正在查找操作记录" :rows="3" data-testid="audit-loading" />
+    <UiErrorState v-else-if="!ready && !isEmpty" :title="failureMessages[view.face] || '未能读取操作记录，请重试。'"
+      :retryable="AUDIT_RETRYABLE_FACES.includes(view.face)" :busy="busy"
+      data-testid="audit-failure" @retry="loadIntoView" />
+    <section v-else class="panel-card audit-results" data-testid="audit-events-card" :data-face="view.face">
+      <div class="section-head audit-results__heading">
+        <h3 ref="resultsHeading" tabindex="-1">找到 <span data-testid="audit-events-total">{{ textOrUnrecorded(counts.eventsTotal) }}</span> 操作</h3>
+        <span class="demo-note audit-results__clock">时间按本机显示</span>
+        <UiButton label="刷新记录" variant="ghost" size="sm" :disabled="busy"
+          data-testid="reload-audit" @click="loadIntoView" />
+      </div>
+      <section class="audit-counts" data-testid="audit-counts" aria-live="polite">
+        <p v-if="counts.truncated" class="demo-note" data-testid="audit-truncated">
+          当前显示 <strong data-testid="audit-event-count">{{ textOrUnrecorded(counts.eventCount) }}</strong>。
+          可以缩小时间范围或增加显示条数。
         </p>
-        <!-- 服务端 echo 回来的那一格才是「这次真用上的条件」，界面上的表单不算。 -->
-        <p class="demo-note" data-testid="audit-filters-note">{{ filtersNote }}</p>
-        <ul class="audit-filter-pairs">
-          <li v-for="pair in filters" :key="pair.key" data-testid="audit-filter-pair">
-            {{ pair.key }} = {{ textOrUnrecorded(pair.value) }}
-          </li>
+      </section>
+      <UiEmptyState v-if="isEmpty && view.beforeWindow" :title="view.title" :description="view.description" data-testid="audit-empty" />
+      <UiEmptyState v-else-if="isEmpty" :title="filtered ? '没有找到符合条件的操作' : '近期暂无操作记录'"
+        :description="filtered ? '可以调整筛选条件再查一次。' : '有新操作时，记录会出现在这里。'" data-testid="audit-empty" />
+      <AuditEventList v-if="ready" :rows="pageRows" />
+      <nav v-if="ready && pageCount > 1" class="audit-results__pages" aria-label="操作记录分页">
+        <UiButton label="上一页" variant="secondary" size="sm" :disabled="currentPage === 1" @click="changePage(currentPage - 1)" />
+        <span>第 {{ currentPage }} 页，共 {{ pageCount }} 页</span>
+        <UiButton label="下一页" variant="secondary" size="sm" :disabled="currentPage === pageCount" @click="changePage(currentPage + 1)" />
+      </nav>
+      <details class="audit-detail">
+        <summary>查询范围</summary>
+        <p class="demo-note" data-testid="audit-window">
+          本页可查询近期收录的 <strong data-testid="audit-recorded-total">{{ textOrUnrecorded(counts.recordedTotal) }}</strong> 操作。
+          {{ counts.windowText }}
+        </p>
+        <p v-if="!counts.truncated" class="demo-note">
+          本次显示 <strong data-testid="audit-event-count">{{ textOrUnrecorded(counts.eventCount) }}</strong>。
+        </p>
+        <p class="demo-note" data-testid="audit-order">{{ counts.order === AUDIT_ORDER_NEWEST_FIRST ? '最新记录排在最前面。' : '未提供排序信息。' }}</p>
+        <p class="demo-note" data-testid="audit-filters-note">{{ filters.length ? '本次使用的筛选条件' : '本次未使用筛选条件。' }}</p>
+        <ul v-if="filters.length" class="audit-filter-pairs">
+          <li v-for="pair in filters" :key="pair.key" data-testid="audit-filter-pair">{{ pair.label }} · {{ textOrUnrecorded(pair.name) }}</li>
         </ul>
-      </section>
-
-      <section class="panel-card" data-testid="audit-events-card" :data-face="view.face">
-        <UiEmptyState
-          v-if="isEmpty"
-          :title="view.title"
-          :description="view.description"
-          data-testid="audit-empty"
-        />
-        <div v-else class="section-head">
-          <span class="eyebrow">最近这些事件</span>
-          <span class="demo-note">
-            结果与原因保留系统记录的原始信息，便于核查。
-          </span>
-        </div>
-        <UiTable
-          v-if="ready"
-          :columns="eventColumns"
-          :rows="rows"
-          row-key="id"
-          aria-label="审计事件"
-          data-testid="audit-events-table"
-        />
-      </section>
-    </template>
+      </details>
+    </section>
   </div>
 </template>
 
 <style scoped>
-.panel-shell {
-  grid-template-columns: minmax(0, 1fr);
-}
-
-.audit-filter-grid {
+.panel-shell { grid-template-columns: minmax(0, 1fr); }
+.audit-search { display: grid; gap: 5px; min-width: 0; color: var(--ink-soft); font-size: 14px; }
+.audit-filter-grid, .audit-advanced-grid {
   display: grid;
   gap: 12px;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
+  grid-template-columns: repeat(3, minmax(0, 1fr)) auto;
+  align-items: start;
 }
-
-.audit-filter-actions {
-  display: flex;
-  gap: 12px;
-  margin-top: 12px;
-}
-
-.audit-facts {
-  display: grid;
-  gap: 6px;
-  margin: 0;
-}
-
-.audit-filter-pairs {
-  display: grid;
-  gap: 4px;
-  margin: 8px 0 0;
-  padding-left: 20px;
+.audit-filter-grid > .ui-button { height: 44px; margin-top: 24px; white-space: nowrap; }
+.audit-advanced-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); padding-top: 10px; }
+.audit-ranges, .audit-filter-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+.audit-ranges { margin: 0 0 16px; }
+.audit-filter-actions { margin-top: 12px; }
+.audit-detail > summary { margin-block: var(--s-3); cursor: pointer; color: var(--accent); }
+.audit-more { margin-block: 14px 0; }
+.audit-results__heading h3 { margin: 0; }
+.audit-results__clock { margin-inline-start: auto; }
+.audit-results { min-width: 0; }
+.audit-results__pages { display: flex; flex-wrap: wrap; align-items: center; justify-content: center; gap: .75rem; }
+.audit-counts { margin-bottom: var(--s-3); color: var(--text-2); }
+.audit-filter-pairs { display: grid; gap: 4px; margin: 8px 0 0; padding-left: 20px; overflow-wrap: anywhere; }
+@media (max-width: 1024px) {
+  .audit-filter-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }
 @media (max-width: 600px) {
-  .audit-filter-grid {
-    grid-template-columns: minmax(0, 1fr);
-  }
+  .audit-filter-grid, .audit-advanced-grid { grid-template-columns: minmax(0, 1fr); }
+  .audit-ranges .ui-button, .audit-filter-actions .ui-button { min-height: 44px; }
 }
 </style>

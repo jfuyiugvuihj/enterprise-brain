@@ -18,11 +18,13 @@ ID 的拼法（<source_type>:<source_record_id>）刻意由源那一侧的键派
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+from datetime import datetime, timedelta, timezone
 from typing import Any
 
 #: 本期允许的三枚源，一条都不许多。第四枚源就意味着第四本账，而跟进单点名禁止平行实现。
 SOURCE_APPROVAL = 'approval'
 APPROVAL_SOURCE_PREFIX = 'checkpoint:'
+EXPENSE_SOURCE_PREFIX = 'expense:'
 SOURCE_ALERT = 'alert'
 SOURCE_DOCUMENT = 'document'
 NOTIFICATION_SOURCES: tuple[str, ...] = (SOURCE_APPROVAL, SOURCE_ALERT, SOURCE_DOCUMENT)
@@ -53,6 +55,17 @@ ID_SEPARATOR = ':'
 #: 与 0006 上 length(filename) <= 512 那一族同源的长度护栏：ID 里最长的载荷就是文件名，
 #: 上界写在这里，SQL 那一侧再硬一次，两侧都不靠调用方自觉。
 MAX_NOTIFICATION_ID_CHARS = 640
+_LEGACY_TIMEZONE = timezone(timedelta(hours=8))
+
+
+def notification_order(item: Notification) -> tuple[float, str]:
+    try:
+        created = datetime.fromisoformat(item.created_at)
+    except (TypeError, ValueError):
+        return float('-inf'), item.id
+    if created.tzinfo is None:
+        created = created.replace(tzinfo=_LEGACY_TIMEZONE)
+    return created.timestamp(), item.id
 
 
 class NotificationIdError(ValueError):

@@ -358,7 +358,9 @@ describe('R168 判据③ · 行只可能来自响应（反证甲的靶子）', (
     const assigns = code.match(/rows\.value = [^\n]*/g) || []
     expect(assigns).toEqual([
       'rows.value = []',
+      'rows.value = []',
       'rows.value = append ? rows.value.concat(mapped) : mapped',
+      'rows.value = []',
       'rows.value = []',
     ])
     // mapped 也只有一条来源：items.map(mapPendingRow)。这里不承认任何第二份行来源。

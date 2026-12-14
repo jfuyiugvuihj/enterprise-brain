@@ -5,6 +5,7 @@ from datetime import date
 import re
 
 from app.agents.policy_deadlines import exact_date_bounds, policy_occurrence_bounds, policy_occurrence_windows
+from app.agents.table_audits import table_audit_intent
 
 
 DATE_RANGE = r'\d{4}[-/]\d{1,2}[-/]\d{1,2}\s*(?:至|到|~|～)\s*\d{4}[-/]\d{1,2}[-/]\d{1,2}'
@@ -16,18 +17,23 @@ _BARE_PAYMENT_STATUS = r'状态(?:为|是|仅包含|包含)(?:已批准|已支�
 REPORT_TITLE = re.compile(r'标题\s*(?:为|是|[:：])?\s*[「《“"]([^」》”"\r\n]{1,80})[」》”"]')
 
 
-def quoted_receipt_deadline(question: str, filename: str, documents: list[dict]) -> str:
-    """Quote an unambiguous receipt deadline from the requested document."""
+def receipt_deadline_unit(question: str, filename: str) -> str:
+    question = question.removeprefix(f"仅依据以下文件《{filename}》回答：\n")
     intent = question.replace(f"《{filename}》", "").strip()
     match = re.fullmatch(
         r"(?:(?:只|仅)?(?:根据|依据|按|参照)\s*(?:回答)?\s*[：:]\s*)?"
         r"费用发生后\s*(?:几|多少)\s*个?\s*(工作日|自然日|天)\s*(?:内|以内)"
-        r"\s*(?:提交|提供)原始凭证[？?。]?",
+        r"\s*(?:提交|提供)原始凭证[？?。]?(?:\s*请引用原文[。.]?)?",
         intent,
     )
-    if not match:
+    return match[1] if match else ""
+
+
+def receipt_deadline_clause(question: str, filename: str, documents: list[dict]) -> str:
+    deadline_unit = receipt_deadline_unit(question, filename)
+    if not deadline_unit:
         return ""
-    unit = re.escape(match[1])
+    unit = re.escape(deadline_unit)
     pattern = rf"费用发生后\s*[0-9一二三四五六七八九十百两]+\s*个?\s*{unit}\s*(?:内|以内)\s*(?:提交|提供)原始凭证"
     clauses = {
         clause.strip()
@@ -36,9 +42,13 @@ def quoted_receipt_deadline(question: str, filename: str, documents: list[dict])
         for clause in re.findall(r"[^。！？；\n]+[。！？；]?", str(document.get("excerpt") or ""))
         if re.search(pattern, clause)
     }
-    if len(clauses) != 1:
-        return ""
-    return f"依据《{filename}》的原文：\n\n> {next(iter(clauses))}"
+    return next(iter(clauses)) if len(clauses) == 1 else ""
+
+
+def quoted_receipt_deadline(question: str, filename: str, documents: list[dict]) -> str:
+    """Quote an unambiguous receipt deadline from the requested document."""
+    clause = receipt_deadline_clause(question, filename, documents)
+    return f"依据《{filename}》的原文：\n\n> {clause}" if clause else ""
 
 
 # A bare 别 needs a clause boundary or a preceding request word. An explicit
@@ -116,15 +126,34 @@ def group_label_order(question: str) -> tuple[str, tuple[str, bool] | None]:
     return question, None
 
 
+_WHOLE_ROW_DEDUP = re.compile(
+    r'(?:^|[，,；;。\n])\s*(?:请\s*)?(?:先\s*)?(?:仅\s*)?(?:将|把|对|按)?\s*'
+    r'(?:整行|(?:内容|所有列|全部字段|整行)?完全相同的?(?:行|记录|数据行))\s*(?:进行)?去重'
+    r'(?=\s*(?:后(?!前)|再|[，,；;。\n]|$))'
+)
+
+
+def whole_row_dedup_requested(question: str) -> bool:
+    """Only an unambiguous instruction to remove identical rows, never a key-based filter."""
+    return bool(_WHOLE_ROW_DEDUP.search(question) and question.count('去重') == 1
+                and not re.search(r'是否|不要|无需|不应|不做|不得|避免|请勿|去重前|前后对比', question))
+
+
 def requires_query_calculation(question: str) -> bool:
     intent, _ = output_constraints(question)
     intent, _ = group_label_order(intent)
+    if table_audit_intent(intent):
+        return False
+    if whole_row_dedup_requested(intent):
+        intent = _WHOLE_ROW_DEDUP.sub('', intent)
     return bool(re.search(r'同比|环比|预算|预测|SQL|相关性|中位|标准差|方差|分位|去重|唯一|排序|降序|升序|排名|排行|前\s*[\d一二三四五六七八九十]+', intent, re.I))
 
 
 def table_summary_intent(question: str, *, contextual: bool = False) -> bool:
     intent, _ = output_constraints(question)
-    return bool((contextual or re.search(r'按.+?(?:汇总|合计|统计)|合计|总计|统计|多少|平均|均值|记录数|总数|报告|简报', intent))
+    by_group = re.search(r'按[^，,。；;\n]{1,18}?(?:(?:分别计算|分组计算)[^。；;\n]+?占比|(?:对比|比较)[^。；;\n]+)', intent)
+    return bool((contextual or by_group or table_audit_intent(intent)
+                 or re.search(r'按.+?(?:汇总|合计|统计)|合计|总计|统计|多少|平均|均值|记录数|总数|报告|简报', intent))
                 and not requires_query_calculation(intent))
 
 
@@ -230,6 +259,18 @@ def scoped_question_items(question: str) -> list[tuple[str, str, str]]:
     return result
 
 
+def refreshable_scoped_answer(question: str, filename: str, *, with_data: bool) -> bool:
+    if not with_data:
+        return bool(receipt_deadline_unit(question, filename))
+    raw = question.removeprefix(f"仅依据以下文件《{filename}》回答：\n")
+    items = scoped_question_items(raw)
+    kinds = {kind for _, _, kind in items}
+    intent, _ = output_constraints(raw)
+    return bool({"data", "doc"} <= kinds and "unknown" not in kinds and not TARGETED_EDIT.search(raw)
+                and not re.search(r"生成|导出|下载|绘制|画(?:图|柱|折线)|PDF", intent, re.I)
+                and all(receipt_deadline_unit(item, filename) for _, item, kind in items if kind == "doc"))
+
+
 def mixed_deadline_periods(question: str, items: list[tuple[str, str, str]]) -> list[str]:
     if not re.search(r'提交(?:期限|时限)|按(?:时|期)提交', question):
         return []
@@ -277,15 +318,16 @@ def independent_period_questions(question: str) -> list[tuple[str, str]]:
         clauses = parts[:-1]
         if not all(re.search(r'合计|总额|总计|记录数|平均|均值|中位数|标准差|方差|分位|排名|预算', item) for item in clauses):
             return []
-        prefix = re.split(r'\d{4}[-/]\d{1,2}', clauses[0], maxsplit=1)[0]
+        prefix = re.split(r'\d{4}(?:[-/]|\s*年\s*)\d{1,2}', clauses[0], maxsplit=1)[0]
         if re.search(r'仅|只|排除|不含|不统计', output_constraints(prefix)[0]):
             return []  # A shared filter needs clarification, not first-question-only scope.
         question = ''.join(label + item for label, item in zip('①②③④⑤⑥⑦⑧⑨⑩', clauses))
         markers = list(re.finditer(r'[①②③④⑤⑥⑦⑧⑨⑩]', question))
-    date = r"\d{4}[-/]\d{1,2}[-/]\d{1,2}"
+    date = r"(?:\d{4}[-/]\d{1,2}[-/]\d{1,2}|\d{4}\s*年\s*\d{1,2}\s*月\s*\d{1,2}\s*日)"
+    month = r"(?<!\d)\d{4}(?:[-/]\d{1,2}(?![\d/-])|\s*年\s*\d{1,2}\s*月(?!\s*\d{1,2}\s*日))"
     range_pattern = rf"{date}\s*(?:至|到|~|～)\s*{date}"
     prefix = question[:markers[0].start()]
-    if re.search(date + r"|(?<!\d)\d{4}[-/]\d{1,2}(?![\d/-])", prefix):
+    if re.search(date + "|" + month, prefix):
         return []
     scopes: list[str] = []
     items: list[tuple[str, str]] = []
@@ -294,7 +336,7 @@ def independent_period_questions(question: str) -> list[tuple[str, str]]:
         item = _without_output_tail(question[marker.end():end]).strip(" ：:；;。\n")
         ranges = re.findall(range_pattern, item)
         without_ranges = re.sub(range_pattern, "", item)
-        months = re.findall(r"(?<!\d)\d{4}[-/]\d{1,2}(?![\d/-])", without_ranges)
+        months = re.findall(month, without_ranges)
         if len(ranges) + len(months) != 1 or not re.search(r"合计|总额|总计|记录数|平均|均值|多少|中位数|标准差|方差|分位|排名|预算", item):
             return []
         scopes.append((ranges or months)[0])

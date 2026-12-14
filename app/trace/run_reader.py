@@ -102,8 +102,10 @@ class TraceDatabase:
 
     # ------------------------------------------------------------------ primitives
 
-    def _rows(self, sql: str, params: tuple[Any, ...], table: str) -> list[dict[str, Any]]:
-        columns = declared_columns(table)
+    def _rows(
+        self, sql: str, params: tuple[Any, ...], table: str, *, columns: tuple[str, ...] | None = None
+    ) -> list[dict[str, Any]]:
+        columns = columns or declared_columns(table)
         connection = None
         try:
             connection = self.connection_factory()
@@ -157,6 +159,40 @@ class TraceDatabase:
             _select("trace_events", "trace_id = %s"), (trace_id,), "trace_events"
         )
         return [self._as_event(row) for row in rows]
+
+    def recent_requests(self, limit: int) -> list[dict[str, Any]]:
+        """Read bounded request metadata without returning questions or replaying every trace."""
+        return self._rows(
+            """
+            WITH recent AS (
+                SELECT trace_id, owner_id, created_at, payload->>'lane' AS lane
+                FROM trace_events
+                WHERE event_type = 'request.started'
+                ORDER BY created_at DESC, trace_id DESC
+                LIMIT %s
+            )
+            SELECT r.trace_id, u.username, r.created_at,
+                   CASE WHEN r.lane IN ('qa', 'chat', 'analysis', 'report') THEN r.lane END,
+                   CASE WHEN t.status = 'rejected' THEN 'rejected'
+                        WHEN t.event_type = 'request.failed' THEN 'failed'
+                        WHEN t.event_type = 'request.completed' THEN 'completed'
+                        WHEN t.event_type = 'request.cancelled' THEN 'cancelled'
+                        ELSE 'pending' END,
+                   CASE WHEN t.created_at >= r.created_at
+                        THEN ROUND(EXTRACT(EPOCH FROM t.created_at - r.created_at) * 1000)::bigint END
+            FROM recent r
+            LEFT JOIN users u ON u.username = r.owner_id
+            LEFT JOIN LATERAL (
+                SELECT event_type, status, created_at FROM trace_events
+                WHERE trace_id = r.trace_id
+                  AND event_type IN ('request.completed', 'request.failed', 'request.cancelled')
+                ORDER BY sequence DESC LIMIT 1
+            ) t ON true
+            ORDER BY r.created_at DESC, r.trace_id DESC
+            """,
+            (limit,), "trace_events",
+            columns=("trace_id", "initiator", "started_at", "lane", "outcome", "end_to_end_ms"),
+        )
 
     def fetch_table(self, table: str, where: str, value: str) -> list[dict[str, Any]]:
         return self._rows(_select(table, where), (value,), table)

@@ -2109,14 +2109,15 @@ def load_memory(state) -> dict:
         }
     q = _last_user(state)
     long_mem = recall(_scoped_memory_user_id(state), q, k=3) if q else []
-    profile = get_profile(
-        user_id,
-        fallback={
-            "department": _authoritative_department(state),
-            "role": state.get("role") or "",
-        },
-    )
-    profile_context = compose_profile_context(profile)
+    # The profile endpoints persist usernames. Numeric principal IDs are for
+    # memory isolation and may also be another person's literal login name.
+    principal = state.get("principal")
+    username = principal.get("username") if isinstance(principal, dict) else getattr(principal, "username", None)
+    username = str(username or "").strip()
+    identity = {"department": _authoritative_department(state), "role": state.get("role") or ""}
+    profile = get_profile(username, fallback=identity) if username else identity
+    # Never include self-edited free text in the routing prompt.
+    profile_context = compose_profile_context(identity)
     logger.info(f"[LoadMemory] user={user_id} 召回 {len(long_mem)} 条")
     return {"memory": {"long": long_mem, "work": [], "profile": profile, "profile_context": profile_context}}
 
@@ -3166,6 +3167,11 @@ def synthesize(state, config=None) -> dict:
                 if type(m).__name__ == "AIMessage" and getattr(m, "content", "") and not getattr(m, "tool_calls", None):
                     final = m.content
                     break
+
+        from app.semantics.result_cache import shared_example
+
+        if shared_example(state.get("data_context") or {}):
+            return {"final_answer": final}
 
         # R206（A④ 判据④那枚真退化）：被引证片段里的那句口径原话必须逐字进正文。
         # 它排在记忆沉淀**之前**：值得沉淀的是交回客户的那一份文字，不是补写前的半成品。

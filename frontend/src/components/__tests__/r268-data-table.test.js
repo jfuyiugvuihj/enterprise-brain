@@ -185,22 +185,22 @@ afterEach(() => {
 })
 
 describe('甲 · 看得见：选择框、那句回话、每一轮画回的那张表', () => {
-  it('这一屏画得出「本轮数据表」那一格，默认说的是不指定', async () => {
+  it('这一屏画得出「使用的经营数据」那一格，默认说的是不指定', async () => {
     const html = await renderToString(h({ render: () => h(ChatPanel) }))
     expect(html).toContain('data-testid="chat-data-table-picker"')
-    expect(html).toContain('本轮数据表')
+    expect(html).toContain('使用的经营数据')
     expect(html).toContain('data-testid="chat-data-table-select"')
     const face = /data-testid="chat-data-table-face"[^>]*>([^<]*)</.exec(html)
     expect(face, '这一格必须自己说清下一轮发出去带什么').toBeTruthy()
-    expect(face[1]).toContain('这一轮不指定数据表')
-    expect(face[1]).toContain('界面挂载时不发请求')
+    expect(face[1]).toContain('未选择数据文件')
+    expect(face[1]).toContain('点击选择框可查看可用文件')
   })
 
   it('选中的那张表就在句子上屏：界面不隔着三层去猜', async () => {
     activeDataFilename.value = 'sales.xlsx'
     const html = await renderToString(h({ render: () => h(ChatPanel) }))
     const face = /data-testid="chat-data-table-face"[^>]*>([^<]*)</.exec(html)
-    expect(face[1]).toContain('这一轮将把〈sales.xlsx〉发给后端')
+    expect(face[1]).toContain('本次选择的文件：sales.xlsx')
     expect(html).toMatch(/<option value="sales\.xlsx"/)
     // 选中态由 DOM 读 select 的 value（SSR 不替它写 selected），所以另取一道证：那一张确实在候选里
     expect(/value="sales\.xlsx"/.test(html)).toBe(true)
@@ -217,7 +217,7 @@ describe('甲 · 看得见：选择框、那句回话、每一轮画回的那张
     ]
     const html = await renderToString(h({ render: () => h(ChatPanel) }))
     const readouts = [...html.matchAll(/data-testid="data-table-readout"[^>]*>([^<]*)</g)].map(match => match[1])
-    expect(readouts).toEqual(['本轮发问带的表：sales.xlsx', '本轮没指定数据表'])
+    expect(readouts).toEqual(['已选择数据表：sales.xlsx', '本轮未指定数据表'])
   })
 
   it('措辞的边界：界面只说自己发出去的那一份，不冒充后端的用表读数', () => {
@@ -263,7 +263,7 @@ describe('乙 · 改得动：就地改完，下一轮真发出去的就是它（
     await mounted.state.send()
     await settled()
     expect(bodyOf(0).data_filename).toBe('')
-    expect(mounted.state.dataTableOf(messages.value[1])).toBe('本轮没指定数据表')
+    expect(mounted.state.dataTableOf(messages.value[1])).toBe('本轮未指定数据表')
   })
 
   it('改完随这一条会话落盘：切走再切回来还是这一张，不是一句空话', async () => {
@@ -319,7 +319,7 @@ describe('丙 · 清单是 lazy 的，读不到也看得见已选的那一张', 
     expect(dataFileCalls(get)).toBe(1)
     await mounted.state.loadDataFiles({ force: true })
     expect(dataFileCalls(get)).toBe(2)
-    expect(mounted.state.dataTableFaceText()).toContain('清单已读到 2 张')
+    expect(mounted.state.dataTableFaceText()).toContain('共有 2 份可选文件')
   })
 
   it('清单没读到：说的是这一格的事实，而已选那张表仍在候选里', async () => {
@@ -331,9 +331,9 @@ describe('丙 · 清单是 lazy 的，读不到也看得见已选的那一张', 
     await mounted.state.loadDataFiles()
     expect(mounted.state.dataFilesState).toBe('failed')
     const face = mounted.state.dataTableFaceText()
-    expect(face).toContain('这一轮将把〈sales.xlsx〉发给后端')
-    expect(face).toContain('清单没读到')
-    expect(face).toContain('服务需要的数据表还没有就绪')
+    expect(face).toContain('本次选择的文件：sales.xlsx')
+    expect(face).toContain('文件列表加载失败')
+    expect(face).toContain('暂时无法读取或保存内容')
     expect(mounted.state.dataTableChoices()).toContain('sales.xlsx')
   })
 
@@ -342,14 +342,14 @@ describe('丙 · 清单是 lazy 的，读不到也看得见已选的那一张', 
     await mountPanel(get)
     await mounted.state.loadDataFiles()
     const face = mounted.state.dataTableFaceText()
-    expect(face).toContain('清单已读到 0 张')
-    expect(face).not.toContain('没读到')
+    expect(face).toContain('共有 0 份可选文件')
+    expect(face).not.toContain('文件列表加载失败')
   })
 
   it('清单那一格上屏：重读按钮真点得动，不是 disabled 占位', async () => {
     const html = await renderToString(h({ render: () => h(ChatPanel) }))
     expect(html).toContain('data-testid="chat-data-table-reload"')
-    expect(html).toContain('重读清单')
+    expect(html).toContain('刷新文件列表')
     expect(panel).toMatch(/@click="loadDataFiles\(\{ force: true \}\)"/)
     expect(panel).toMatch(/@focus="loadDataFiles\(\)"/)
   })

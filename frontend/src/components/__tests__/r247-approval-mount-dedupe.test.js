@@ -1,23 +1,4 @@
-/**
- * R247 · 审批预审这一屏的两件事：重复挂载不许重打知识库 / 失败那张脸必须诚实
- *
- * 判据原文（§98.2）：ApprovalPanel 的 onMounted(submitCheck) 每次挂载都真发一发预审，
- * 而那一发在背后是 resolve_standard_from_knowledge_base 的一次知识库检索 —— 员工在面板间
- * 来回切（Vue 反复 unmount/mount）时，切一次就打一次。靶是【重复挂载】与【失败那张脸】，
- * 不是「要不要自动查」：字面量 onMounted(submitCheck) 必须原样留着（panel-states.test.js:221
- * 那枚现状钉锁的就是「挂载会发请求」这件事本身），本件一个字都没动它。
- *
- * 环境同 r237-r40-standard-auto.test.js：node + createRenderer 内存虚拟节点
- * （本仓没有 jsdom / @vue/test-utils，也不许 npm i）。与 r247 唯一的手法差是：
- * 这里要在【同一枚 app】里把面板拆掉再装回去 —— 一次页面会话里的两次挂载，
- * 显式生命周期跑两次 onMounted，那一发预审到底发没发，取证在【请求桩的调用次数】上。
- *
- * 三枚反证钉各自咬什么（摘掉守卫必红，逐枚写在名字里）：
- *   甲 复用被摘掉 ⇒ 第二次挂载又打知识库 ⇒ precheckCalls 从 1 变 2 就红；
- *   乙 force 那一腿被摘掉（按钮回到 submitCheck / 缓存不认 force）⇒ 点「重新自查」不再重发
- *      或取数时间不刷新 ⇒ 调用次数或 09:06 那一句就红；
- *   丙 后端 503 被画回「等待分析」（或画成通用失败那张脸）⇒ 那四个字重新上屏就红。
- */
+// 验证挂载不触发自查，用户确认后才按本次输入检索，失败时明确告知能否重试。
 import { readFileSync } from 'node:fs'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createRenderer, getCurrentInstance, h, nextTick, reactive, ref } from 'vue'
@@ -159,7 +140,7 @@ async function settle() {
   await nextTick()
 }
 
-/** 挂一次 /approval 那一屏：onMounted 自己发的那一发预审走的就是产品代码。 */
+/** 挂载表单，随后由测试按需提交。 */
 async function open(reply) {
   installStorage()
   http.get.mockResolvedValue(PENDING_EMPTY)
@@ -231,125 +212,122 @@ afterEach(() => {
   vi.useRealTimers()
 })
 
-// ==================== 判据①：重复挂载复用上次读数 ====================
+async function check(amount = 450, expense = '住宿费') {
+  state().form.amount = amount
+  state().form.expense_type = expense
+  await settle()
+  await state().submitCheck()
+  await settle()
+}
 
-describe('R247① · 切走再切回不许重打知识库（靶是重复挂载，不是要不要自动查）', () => {
-  it('反证钉甲：同一枚 app 里拆掉再装回 ⇒ 预审只真发一次；复用一摘掉就红', async () => {
+describe('费用自查由本人发起', () => {
+  it('初次访问、重复进入和不完整提交都不请求自查', async () => {
     await open(precheckReply())
-    expect(precheckCalls()).toHaveLength(1)
+    expect(precheckCalls()).toHaveLength(0)
+    expect(state().form.amount).toBe('')
+    expect(state().form.expense_type).toBe('')
     await remount()
-    expect(precheckCalls(), '第二次挂载又去打了知识库：来回切一次就打一次检索').toHaveLength(1)
-    const html = await faceHtml()
-    expect(html).toContain('上次自查留下的读数')
-    expect(html).toContain('切回这一屏没有重新问知识库')
-    expect(html).toContain('取于 09:00')
-    // 复用的是同一枚读数：屏上那个标准仍然逐字来自第一发的响应
-    const cell = byTestId(html, 'approval-standard')
-    expect(cell).toHaveLength(1)
-    expect(cell[0].text).toBe('标准：450.00')
+    await check(0)
+    await check(100, '  ')
+    expect(precheckCalls()).toHaveLength(0)
+    expect(await faceHtml()).not.toContain('演示数据')
   })
 
-  it('反证钉乙：显式「重新自查」必须真重发并刷新取数时间；force 那一腿摘掉就红', async () => {
+  it('手动重复查询会刷新自查时间，只留存本人主动提交的结果', async () => {
     await open(precheckReply())
-    await remount()
-    expect(precheckCalls()).toHaveLength(1)
-    // 本仓没有 jsdom，点不了真鼠标：接线钉在源码上（这一枚按钮绑的就是 submitCheck(true)），
-    // 行为钉在同一句表达式上。把模板改回 @click="submitCheck" 或把 force 判据摘掉都会红。
-    expect(read()).toMatch(/data-testid="run-approval"[^\n]*@click="submitCheck\(true\)"/)
+    await check()
+    expect(byTestId(await faceHtml(), 'approval-standard')[0].text).toBe('标准：450.00')
+    expect(await faceHtml()).toContain('自查时间 09:00')
     vi.setSystemTime(new Date(2026, 8, 25, 9, 6, 0))
-    await state().submitCheck(true)
-    await settle()
-    expect(precheckCalls(), '点了「重新自查」却没重发：缓存把显式动作也吞了').toHaveLength(2)
-    const html = await faceHtml()
-    expect(html).toContain('取于 09:06')
-    expect(html).toContain('刚查出来的读数')
-    expect(precheckCalls()[1][1]).toMatchObject({ amount: 680, standard_source: 'auto_from_knowledge_base' })
+    await check()
+    expect(precheckCalls()).toHaveLength(2)
+    expect(await faceHtml()).toContain('自查时间 09:06')
+    expect(precheckCalls()[1][1]).toMatchObject({ amount: 450, retain_result: true, standard_source: 'auto_from_knowledge_base' })
   })
 
-  it('复用只认同一组参数：改了金额那一发是新问题，不许端上次的读数', async () => {
+  it('改动金额后移除旧结论，重新自查使用最新金额', async () => {
     await open(precheckReply())
-    const st = state()
-    st.form.amount = 1234
-    await st.submitCheck()
+    await check()
+    state().form.amount = 1234
     await settle()
+    expect(byTestId(await faceHtml(), 'approval-standard')).toHaveLength(0)
+    await state().submitCheck()
     expect(precheckCalls()).toHaveLength(2)
     expect(precheckCalls()[1][1].amount).toBe(1234)
   })
 
-  it('失败不进缓存：两次挂载都取不到 ⇒ 仍然真发两次（没有读数可复用）', async () => {
+  it('失败后再次进入不会自动重试', async () => {
     await open(Promise.reject(httpError(503, 'retrieval_unavailable')))
-    expect(precheckCalls()).toHaveLength(1)
+    await check()
     await remount()
+    expect(precheckCalls()).toHaveLength(1)
+    await check()
     expect(precheckCalls()).toHaveLength(2)
   })
 })
 
-// ==================== 判据②：失败那张脸必须诚实（四张脸分开） ====================
-
-// R277 记账：这一屏今天有【第五张脸】——「部门那一格填的不是你的部门」（后端
-// department_override_denied 经 R270 字典出口不再顶「没有权限」）。它由 r277-approval-selfcheck-truth
-// 与 r237 丁2 钉着，本件的这四张脸一字未动：判据②要防的「失败冒充空态」与那张新脸是两件事。
-describe('R247② · 成功 / 降级 / 错误 / 无权限四张脸两两不同，且都不说「等待分析」', () => {
+describe('费用自查的成功、制度不可用、网络出错和权限不足状态', () => {
   it('反证钉丙：桩一发 503（知识库取不到标准）⇒ 「等待分析」四个字不许再上屏', async () => {
     const err = httpError(503, 'retrieval_unavailable')
     // 先自证这枚桩打的就是后端那一发的形状，否则下面那张脸是白测的
     expect(errorCodeOf(err), '这枚桩没落进 canonical 码：降级那张脸根本不会被触发').toBe('retrieval_unavailable')
     await open(Promise.reject(err))
+    await check()
     const html = await faceHtml()
     expect(html).not.toContain('等待分析')
     expect(html).toContain('data-testid="ui-error-state"')
-    expect(html).toContain('知识库取不到报销标准')
-    expect(html).toContain('说不出超没超标')
-    expect(html).toContain('是此刻取不到')
+    expect(html).toContain('未能读取报销标准')
+    expect(html).toContain('暂时无法判断是否超标')
+    expect(html).toContain('请稍后重试')
     // 降级仍然给重试：知识库恢复了这一点就变得了（与无权限那张脸相反）
-    expect(html).toContain('重新预审')
+    expect(html).toContain('重新自查')
   })
 
-  it('真失败是另一张脸：网络断了说「预审没有跑完」，不与降级共用一句话', async () => {
+  it('真失败是另一张脸：网络断了说「未能完成自查」，不与降级共用一句话', async () => {
     await open(Promise.reject(networkError()))
+    await check()
     const html = await faceHtml()
     expect(html).not.toContain('等待分析')
     expect(html).toContain('data-testid="ui-error-state"')
-    expect(html).toContain('预审没有跑完')
-    expect(html).not.toContain('知识库取不到报销标准')
-    expect(html).toContain('重新预审')
+    expect(html).toContain('未能完成自查')
+    expect(html).not.toContain('未能读取报销标准')
+    expect(html).toContain('重新自查')
   })
 
-  it('无权限是第三张脸：说没权限，且不给「重新预审」那颗按钮', async () => {
+  it('无权限是第三张脸：说没权限，且不给「重新自查」那颗按钮', async () => {
     await open(Promise.reject(httpError(403, 'permission_denied')))
+    await check()
     const html = await faceHtml()
     expect(html).not.toContain('等待分析')
-    expect(html).toContain('没有权限做审批预审')
-    expect(html).not.toContain('重新预审')
-    expect(html).not.toContain('知识库取不到报销标准')
+    expect(html).toContain('当前账号无权进行费用自查')
+    expect(html).not.toContain('重新自查')
+    expect(html).not.toContain('未能读取报销标准')
   })
 
-  it('成功那张脸自己说清数是从哪儿来的，缓存命中时不装作刚查的', async () => {
+  it('成功显示制度来源，退出后再次挂载不冒用先前输入与结果', async () => {
     await open(precheckReply())
+    await check()
     const first = await faceHtml()
-    expect(first).toContain('刚查出来的读数')
-    expect(first).toContain('服务端从知识库检索')
-    expect(first).not.toContain('上次自查留下的读数')
+    expect(first).toContain('自查时间 09:00')
+    expect(first).toContain('标准来自知识库')
     await remount()
     const second = await faceHtml()
-    expect(second).toContain('上次自查留下的读数')
-    expect(second).not.toContain('刚查出来的读数')
+    expect(second).not.toContain('自查时间')
+    expect(byTestId(second, 'approval-standard')).toHaveLength(0)
+    expect(precheckCalls()).toHaveLength(1)
   })
 
-  it('第四张脸仍是首屏那张空：SSR 首屏留着「等待分析」，失败时它一定不在', async () => {
+  it('初次进入提示操作步骤', async () => {
     const html = await renderToString(h(ApprovalPanel))
-    expect(stripTagsOnly(html)).toContain('等待分析')
+    expect(stripTagsOnly(html)).toContain('填写金额和费用类型后')
     expect(html).toContain('data-testid="ui-empty-state"')
   })
 })
 
-// ==================== 判据④的两条硬约束（本件自己咬） ====================
-
-describe('R247④ · 字面量与硬约束：现状钉不动、色值不新增、运行时零外网', () => {
-  it('现状钉原样：onMounted(submitCheck) 还在，且这一屏仍只发一发请求', () => {
-    expect(read()).toContain('onMounted(submitCheck)')
+describe('自查请求与资源', () => {
+  it('自查只请求一次，记录和部门详情均使用读取接口', () => {
     const code = codeOnly(read())
-    expect(code.match(/(api|http|axios)\.(get|post|put|patch|delete)\(/g)).toHaveLength(1)
+    expect(code.match(/(api|http|axios)\.(post|put|patch|delete)\(/g)).toHaveLength(1)
     expect(code).toContain("api.post('/approval/precheck'")
   })
 

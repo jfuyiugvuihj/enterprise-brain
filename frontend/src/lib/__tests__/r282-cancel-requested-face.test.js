@@ -228,7 +228,7 @@ describe('甲 · 判据①② cancel_requested 单独一张脸：两头都不许
   it('甲2 词面只说「已登记 / 落定之前」，两句假话一个字都不许出现', () => {
     const face = queueFace(cancelRead())
     expect(face.headline).toContain('取消已登记')
-    expect(face.detail).toContain('落定之前')
+    expect(face.detail).toContain('继续更新进度')
     expect(voice(face), '员工自己按了中断，界面反过来说系统坏了就是本单病灶')
       .not.toMatch(/失败|没有产出答案|出错了|异常|报错/)
     expect(voice(face), '回执还没落，界面不许替后端宣布结果').not.toMatch(/已取消|已经取消|取消成功/)
@@ -365,7 +365,7 @@ describe('丙 · 判据③ 措辞的唯一出处在 lib，面板一份都不许�
     expect(panel, '契约口径：落定之前表继续开着').toMatch(/落定之前那一格（cancel_requested）/)
     const face = queueFace(cancelRead())
     expect(face.headline, '「已登记」这三枚字必须上屏').toContain('已登记')
-    expect(face.detail, '「落定之前」这一句必须上屏').toContain('落定之前')
+    expect(face.detail, '尚未停止，需让用户知道进度将继续更新').toContain('继续更新进度')
   })
 })
 

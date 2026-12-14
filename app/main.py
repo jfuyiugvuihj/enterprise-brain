@@ -13,6 +13,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import Response
 from fastapi.staticfiles import StaticFiles
 
+from app.api.v1 import expense_workflows, project_graph
 from app.api.v1 import artifacts, calculations, chat, data, auth, alerts, dashboard, feedback, intelligence, open_platform, observability, notifications
 
 
@@ -84,6 +85,8 @@ app.include_router(artifacts.router, prefix="/api/v1", dependencies=[])
 app.include_router(calculations.router, prefix="/api/v1")
 app.include_router(alerts.router, prefix="/api/v1")  # 阶段 4 告警
 app.include_router(intelligence.router, prefix="/api/v1")
+app.include_router(expense_workflows.router, prefix="/api/v1")
+app.include_router(project_graph.router, prefix="/api/v1")
 app.include_router(dashboard.router, prefix="/api/v1")  # R14-A1 总览聚合（只读）
 app.include_router(open_platform.router, prefix="/api/v1")
 app.include_router(observability.router, prefix="/api/v1")
@@ -232,6 +235,8 @@ def _file_anonymous_denial(request: Request, credential: str) -> None:
             return
         summary = dict(line["summary"])
         summary["credential"] = credential
+        if not summary["paths_capped"]:
+            summary["request_method"] = request.method
         record_audit(
             None,
             _ANONYMOUS_PROBE_ACTION,

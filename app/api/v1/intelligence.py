@@ -5,12 +5,14 @@ the same default-deny policy used by the resource routes, and writes an audit re
 Nothing here infers an identity from a client-supplied field, and the approval
 pre-check reports the caller's own department rather than a claimed one.
 """
+import asyncio
+from contextlib import asynccontextmanager, suppress
 from datetime import date
 from decimal import Decimal
 import math
 from typing import Literal
 
-from fastapi import APIRouter, HTTPException, Request
+from fastapi import APIRouter, HTTPException, Query, Request, Response
 from fastapi.concurrency import run_in_threadpool
 from pydantic import BaseModel, Field
 
@@ -25,11 +27,12 @@ from app.approval.assistant import (
     resolve_standard_source,
     to_decimal,
 )
+from app.common import department_directory
 from app.common.audit import record_audit
 from app.common.monitoring import ProductionReadOnlyProtection
 from app.common.authorization import principal_from_request, verify_department_self_report
 from app.common.permissions import ACTION_ANALYZE, ACTION_APPROVE, ACTION_UPLOAD, ACTION_VIEW
-from app.common.policy import authorization_decision
+from app.common.policy import authorization_decision, is_administrator
 from app.common.logger import logger
 from app.dashboard.service import build_dashboard
 from app.insights.rules import detect_insights
@@ -42,8 +45,23 @@ from app.knowledge_graph.service import (
 from app.quality.provenance import build_answer_provenance
 from app.semantics.registry import match_metric_definition, metric_catalog
 
-router = APIRouter()
 _graph = KnowledgeGraph()
+
+
+@asynccontextmanager
+async def _document_extraction_lifespan(_app):
+    from app.knowledge_graph.document_extraction import recover_document_extractions
+
+    recovery = asyncio.create_task(recover_document_extractions(_graph))
+    try:
+        yield
+    finally:
+        recovery.cancel()
+        with suppress(asyncio.CancelledError):
+            await recovery
+
+
+router = APIRouter(lifespan=_document_extraction_lifespan)
 
 
 class DashboardRequest(BaseModel):
@@ -62,18 +80,21 @@ _EXPENSE_MATERIALS = ("receipt", "business_purpose", "approval")
 class ApprovalRequest(BaseModel):
     """One expense pre-check request.
 
-    ``department`` is optional and is not an input to the conclusion: the server answers
-    for the authenticated principal's own department and refuses a claim for another one.
+    Employees use their authenticated primary department. Administrators can specify a
+    current directory key. Older clients can continue using the legacy department field.
     ``standard_source`` says where the compared number comes from, and ``standard`` is
     only consulted in ``explicit`` mode.
     """
     amount: Decimal
     standard: Decimal | None = None
     department: str = ""
+    department_key: str | None = Field(default=None, max_length=100)
     expense_type: str
     evidence: list[str] = Field(default_factory=list)
     standard_source: str = STANDARD_SOURCE_EXPLICIT
     expense_date: date | None = None
+    lodging_city: str = Field(default="", max_length=40)
+    amount_per_person_night: bool = False
     materials: list[ExpenseMaterial] | None = None
     retain_result: bool = False
 
@@ -101,6 +122,8 @@ class RelationPublicationRequest(BaseModel):
     dataset: str = Field(min_length=1, max_length=250)
     period_type: Literal["day", "month", "quarter", "year", "event"] = "day"
     filters: dict[str, str | int | float | bool] = Field(default_factory=dict, max_length=12)
+    example_questions: list[str] = Field(default_factory=list, max_length=12)
+    sharing: Literal["personal", "authorized"] = "personal"
 
 
 class ProvenanceRequest(BaseModel):
@@ -155,14 +178,34 @@ async def insights_detect(data: InsightsRequest, request: Request):
     return {"insights": detect_insights(data.rows), "row_count": len(data.rows)}
 
 
+def _precheck_department(data: ApprovalRequest, principal) -> tuple[str, str]:
+    key = (data.department_key or "").strip()
+    if key and is_administrator(principal):
+        try:
+            entries = department_directory.list_departments()
+        except department_directory.DirectoryUnavailable as exc:
+            raise HTTPException(status_code=503, detail="部门目录暂时不可用。") from exc
+        for entry in entries:
+            if entry["key"] == key:
+                return key, entry["name"]
+        raise HTTPException(status_code=400, detail={
+            "code": "validation_error", "message": "所选部门已不在目录中，请刷新后重新选择。",
+        })
+
+    scope = {"action": ACTION_VIEW, "resource_name": "approval_precheck"}
+    department = verify_department_self_report(principal, data.department, **scope)
+    if key:
+        verify_department_self_report(principal, key, **scope)
+    return department, department_directory.display_name_for(department)
+
+
 @router.post("/approval/precheck")
 async def approval_precheck(data: ApprovalRequest, request: Request):
     """Pre-check one expense against a standard the server can account for.
 
-    Two inputs are not taken on trust. The department is the caller's own: repeating it
-    is allowed, naming another one is refused with ``department_override_denied``, so a
-    conclusion cannot be filed against a scope the caller has no standing for. The
-    standard either arrives as ``explicit`` -- the caller's own number, the historical
+    Employees can repeat their department or let the server use the authenticated
+    primary department. Administrators can select a department from the directory.
+    The standard either arrives as ``explicit`` -- the caller's own number, the historical
     behaviour -- or is retrieved and read out of the policy text this principal may see,
     in which case the request's number is not a fallback and an index that cannot be
     asked answers 503 rather than continuing with a guess.
@@ -172,9 +215,7 @@ async def approval_precheck(data: ApprovalRequest, request: Request):
     # decide for itself is only what silence means, and it means the settled R40 default --
     # a client written before ``standard_source`` existed sends a number and expects it used.
     requested_source = resolve_standard_source(data.standard_source, silent_default=STANDARD_SOURCE_EXPLICIT)
-    department = verify_department_self_report(
-        principal, data.department, action=ACTION_VIEW, resource_name="approval_precheck"
-    )
+    department, department_name = await run_in_threadpool(_precheck_department, data, principal)
 
     standard = data.standard
     evidence = data.evidence
@@ -190,6 +231,8 @@ async def approval_precheck(data: ApprovalRequest, request: Request):
             date_options = {"expense_date": data.expense_date} if data.expense_date is not None else {}
             if data.retain_result:
                 date_options["include_details"] = True
+            if data.lodging_city or data.amount_per_person_night:
+                date_options.update(lodging_city=data.lodging_city, amount_per_person_night=data.amount_per_person_night)
             resolved = await run_in_threadpool(
                 resolve_standard_from_knowledge_base, data.expense_type, principal, **date_options
             )
@@ -220,11 +263,18 @@ async def approval_precheck(data: ApprovalRequest, request: Request):
             status_code=400, detail={"code": "validation_error", "message": str(exc)}
         ) from exc
     payload = precheck_payload(result, requested_by=str(principal.user_id))
+    if department_name != department:
+        payload["department_name"] = department_name
     payload["standard_source"] = requested_source
     # Provenance this server verified, never the caller's own text: the list stays empty
     # in explicit mode because no retrieved passage stood behind that number.
     payload["standard_evidence"] = standard_evidence
     payload["matched_expense_type"] = match_expense_type(data.expense_type)
+    for key in ("lodging_city", "amount_per_person_night", "lodging_notice"):
+        if key in resolved:
+            payload[key] = resolved[key]
+    if resolved.get("lodging_notice"):
+        payload["recommendation"] = resolved["lodging_notice"]
     if data.expense_date is not None:
         payload["expense_date"] = data.expense_date.isoformat()
         payload["policy_date_status"] = policy_date_status
@@ -238,7 +288,9 @@ async def approval_precheck(data: ApprovalRequest, request: Request):
         payload["policy_deadline"] = resolved.get("policy_deadline")
         try:
             snapshot = {**payload, "evidence": payload["standard_evidence"]}
-            receipt = await run_in_threadpool(save_receipt, principal.user_id, department, snapshot)
+            # History is indexed by the caller's assignment. The selected reporting
+            # department and its display name are recorded in the receipt payload.
+            receipt = await run_in_threadpool(save_receipt, principal.user_id, principal.department or "", snapshot)
             payload.update(receipt, history_status="saved")
         except PrecheckHistoryUnavailable:
             payload["history_status"] = "unavailable"
@@ -285,6 +337,7 @@ def expense_precheck_receipt(receipt_id: str, request: Request):
             raise
         withheld = True
     if withheld:
+        result.pop("lodging_notice", None)
         result = {**result, "standard": None, "excess_amount": None, "excess_ratio": None,
                   "standard_evidence": [], "evidence": [], "policy_documents": [], "policy_deadline": None,
                   "status": "当前无法核对原制度", "risk_level": "unknown",
@@ -372,6 +425,20 @@ async def list_relations(
     return {"relations": _graph.browse(source_entity, relation, document=document, principal=principal)}
 
 
+@router.get("/knowledge-graph/document-extraction")
+def document_extraction_status(
+    request: Request, response: Response, document: str, version: int | None = Query(default=None, ge=1),
+):
+    from app.knowledge_graph.document_extraction import status_for_document
+
+    principal = _authorized(request, ACTION_VIEW, "document_extraction")
+    status = status_for_document(document, version, principal, graph=_graph)
+    if status is None:
+        raise HTTPException(status_code=404, detail="resource_not_found", headers={"Cache-Control": "no-store"})
+    response.headers["Cache-Control"] = "no-store"
+    return status
+
+
 @router.get("/knowledge-graph/relations/{relation_id}/verification")
 def get_relation_for_verification(relation_id: str, request: Request):
     principal = _authorized(request, ACTION_APPROVE, relation_id)
@@ -394,7 +461,8 @@ def verify_relation(relation_id: str, data: RelationVerificationRequest, request
         if existing is not None and existing.promoted_definition_id:
             raise HTTPException(status_code=409, detail="relation_definition_already_published")
         source = {}
-        if existing is not None and existing.owner_id != principal.user_id and data.outcome == "verified":
+        if (existing is not None and existing.source_document_version is None
+                and existing.owner_id != principal.user_id and data.outcome == "verified"):
             from app.documents.catalog import latest_document_version
             from app.api.v1.chat import _document_version_for_read
 
@@ -465,7 +533,7 @@ def publish_relation_definition(relation_id: str, data: RelationPublicationReque
             principal, dataset.resource_scope, action=ACTION_ANALYZE, require_resource_scope=True,
         ).allowed:
             raise LookupError("dataset_not_found")
-        fields = data.model_dump(exclude={"dataset"})
+        fields = data.model_dump(exclude={"dataset", "sharing"})
         for key in ("metric_id", "metric_name", "definition_version", "formula", "unit"):
             fields[key] = fields[key].strip()
         if not all(fields[key] for key in ("metric_id", "definition_version", "formula", "unit")) or any(
@@ -477,10 +545,12 @@ def publish_relation_definition(relation_id: str, data: RelationPublicationReque
         published = publish_reviewed_definition(
             _graph, relation_id, principal=principal, fields=fields,
             source_version=(record.verified_document, record.verified_document_version, record.verified_section),
+            shared=data.sharing == "authorized",
         )
     except (LookupError, PermissionError, ValueError, ProductionReadOnlyProtection, psycopg.Error) as exc:
         _definition_error(exc, principal, relation_id)
-    record_audit(principal, ACTION_APPROVE, "allowed", relation_id, "relation_definition_published")
+    reason = "shared_metric_published" if data.sharing == "authorized" else "relation_definition_published"
+    record_audit(principal, ACTION_APPROVE, "allowed", relation_id, reason)
     return published.to_dict()
 
 
@@ -523,7 +593,7 @@ async def provenance_summary(data: ProvenanceRequest, request: Request):
 @router.post("/semantics/match")
 async def semantics_match(data: SemanticRequest, request: Request):
     principal = _authorized(request, ACTION_VIEW, "semantics")
-    match = match_metric_definition(data.question, owner_id=str(principal.user_id))
+    match = match_metric_definition(data.question, owner_id=str(principal.user_id), principal=principal)
     if match is None:
         return {"context": None, "definition_source": None, "provenance": None}
     provenance = match["definition"]["provenance"]
@@ -548,4 +618,4 @@ async def semantics_metrics(request: Request):
     rest, so the flag can be cleared without pretending it was never set.
     """
     principal = _authorized(request, ACTION_VIEW, "semantics")
-    return metric_catalog(owner_id=str(principal.user_id))
+    return metric_catalog(owner_id=str(principal.user_id), principal=principal)

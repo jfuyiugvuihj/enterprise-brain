@@ -72,7 +72,7 @@ describe('R494 乙 · 它今天的状态：可深链，不占一级入口', () =
   // 换的是名单本身，不是强度 —— 仍然定长 toEqual、仍然「多一枚少一枚都红」，
   // 而这一条要钉的事一字未动：profile 不在那一截里，它自己也不是管理员独占屏。
   it('它也不是管理员独占屏：administratorNavigation 那一截里始终没有 profile 这一枚', () => {
-    expect(administratorNavigation.map(item => item.id)).toEqual(['graph', 'admin', 'traces', 'slo', 'evaluations', 'audit-events'])
+    expect(administratorNavigation.map(item => item.id)).toEqual(['admin', 'expense-approval-settings', 'traces', 'slo', 'evaluations', 'audit-events'])
     expect(profileRoute.meta.administratorOnly).toBeUndefined()
   })
 
@@ -82,7 +82,7 @@ describe('R494 乙 · 它今天的状态：可深链，不占一级入口', () =
   })
 
   it('切走就卸载：这一屏每次进来都重新读一发，不吃 keep-alive（画像不该是上一次会话的快照）', () => {
-    expect(cachedScreens).toEqual(['ChatPanel'])
+    expect(cachedScreens).toEqual(['ChatPanel', 'ExpenseRequestPage'])
     expect(profileRoute.meta.keepAlive).toBeUndefined()
   })
 })
@@ -102,11 +102,11 @@ describe('R494 丙 · 屏清单与屏名都只有一处', () => {
     expect(declarers.map(entry => entry.name)).toEqual(['index.js'])
   })
 
-  it('壳层一个字节都没为这一屏动过：App.vue 里连 profile 这个词都不该出现', () => {
+  it('桌面账号和手机个人资料都进入同一个账号页面，侧栏沿用角色菜单', () => {
     const app = read('../../App.vue')
-    expect(app).not.toMatch(/profile/i)
-    // 侧栏仍然是那一枚派生循环，没有为新增屏手写第二份清单
-    expect(app).toContain('v-for="item in navigationForRole(userRole)"')
+    expect(app).toContain(`:to="{ name: 'profile' }"`)
+    expect(app).toContain(`@click="openScreen('profile')"`)
+    expect(app).toContain(':items="navigationForRole(userRole)"')
   })
 
   it('这一屏的取数与判脸只在 lib/profile.js 一处：面板壳自己不碰 axios，也不写第二张档位表', () => {

@@ -9,6 +9,7 @@ from app.common.reliable_queue import QueueConnectionError, QueueSaturatedError,
 from app.db.connection import connect_with_policy
 from app.quality.evaluation_runs import (
     FIXTURE, QUEUE_KIND, SUITE_ID, EvaluationRejected, collect_question, conditions, evaluate_results, load_fixture_rows,
+    suite_version,
 )
 
 
@@ -44,7 +45,15 @@ def _public(row, *, detail=False):
     data.pop("queue_request_id", None)
     data["processed"] = len(rows)
     data["failed_count"] = sum("error" in item for item in rows.values())
-    data["total"] = len(load_fixture_rows(FIXTURE))
+    fixture_rows = load_fixture_rows(FIXTURE)
+    data["total"] = len(fixture_rows)
+    report = data.get("report")
+    if (detail and report and data["conditions"].get("suite_version") == suite_version()
+            and any("expected_answer" not in item for item in report.get("questions", []))):
+        expected = {str(item["id"]): item.get("answer") for item in fixture_rows}
+        data["report"] = {**report, "questions": [
+            {"expected_answer": expected.get(item["id"]), **item} for item in report["questions"]
+        ]}
     if not detail:
         report = data.pop("report")
         if report is not None:

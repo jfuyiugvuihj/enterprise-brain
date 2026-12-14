@@ -5,6 +5,59 @@ from app.tools.excel import filter_explicit_categories
 from app.agents.task_review import independent_period_questions
 
 
+def test_grouped_sales_summary_calculates_shares_from_the_filtered_total():
+    from app.agents.task_review import table_summary_intent
+    from app.agents.tools import _report_data_facts, _verified_data_answer
+
+    question = '按产品分别计算销售额、销售额占比，并列出总销售额和总销售数量。'
+    frame = pd.DataFrame({'产品': ['晨风', '星河', '晨风'], '销售额': [120, 180, 100], '销售数量': [9, 3, 8]})
+    assert table_summary_intent(question)
+    output = _verified_data_answer([_report_data_facts('周销售.csv', frame, question)], question=question)
+    assert '销售额合计：400.00' in output and '销售数量合计：20.00' in output
+    assert '| 晨风 | 220.00 | 55% |' in output and '| 星河 | 180.00 | 45% |' in output
+    frame['日期'] = pd.to_datetime(['2026-11-16', '2026-11-17', '2026-11-22'])
+    compare = '2026-11-16 至 2026-11-22 按产品比较销售额，两者相差多少元？'
+    facts = _report_data_facts('周销售.csv', frame, compare)
+    assert not facts.get('named_rows')
+    assert '晨风与星河的销售额相差 40.00' in _verified_data_answer([facts], question=compare)
+    single = '按产品比较销售额，是否有足够的类别可比较？'
+    assert table_summary_intent(single)
+    facts = _report_data_facts('周销售.csv', frame[frame['产品'] == '晨风'], single)
+    assert '仅一个可见分组，无法进行分组比较' in _verified_data_answer([facts], question=single)
+    frame.loc[1, '销售额'] = -180
+    unsafe = _verified_data_answer([_report_data_facts('周销售.csv', frame, question)], question=question)
+    assert '销售额暂无法计算占比' in unsafe
+
+
+@pytest.mark.parametrize("question, columns, cues", [
+    ("按周一至周日汇总销售额，说明相邻两周变化最大的是哪段。",
+     {"日期": ["2026-11-16", "2026-11-23", "2026-11-30"], "销售额": [400, 300, 1000]},
+     ("400.00", "300.00", "1000.00", "变化 +700.00")),
+    ("逐个项目比较支出与预算，列出超支或结余，并列出合计。",
+     {"项目": ["培训", "运输"], "实际支出": [1250, 540], "预算": [1000, 600]},
+     ("超支 250.00", "结余 60.00", "25.00%", "| 合计 | 1600.00 | 1790.00 |")),
+    ("按项目核对支出与预算，缺少预算不要推测。",
+     {"项目": ["培训", "运输"], "实际支出": [640, 180]},
+     ("820.00", "原表没有预算列")),
+    ("逐笔检查领用量和单次限额的差异，列编号和超出数量。",
+     {"单号": ["D02", "D03"], "领用数量": [10, 36], "单次限额": [10, 10]},
+     ("D02", "达到限额", "D03", "超出 26.00", "原表没有提供原因")),
+    ("逐行检查原表的缺项、零金额和完全重复的行。",
+     {"单号": ["E02", "E03", "E04", "E04", "E05"], "金额": [0, None, 35, 35, 50],
+      "项目": ["运费", "配件", "配件", "配件", ""]},
+     ("| E02 | 金额为零", "| E03 | 缺少 金额", "| E04 | 与前面一行完全相同", "| E05 | 缺少 项目")),
+])
+def test_template_audits_report_values_and_source_from_the_authorized_frame(question, columns, cues):
+    from app.agents.task_review import table_summary_intent
+    from app.agents.tools import _report_data_facts, _verified_data_answer
+
+    frame = pd.DataFrame(columns)
+    assert table_summary_intent(question)
+    result = _verified_data_answer([_report_data_facts("演练表.csv", frame, question)], question=question)
+    assert all(cue in result for cue in cues), result
+    assert "来源：演练表.csv" in result
+
+
 def test_joint_question_keeps_one_department_and_date_range():
     frame = pd.DataFrame(
         {
@@ -144,6 +197,19 @@ def test_numbered_independent_periods_keep_each_question():
     assert "2026-01 报销" in items[0][1]
     assert "2026-03 报销" in items[1][1]
     assert "2026-01-01 至 2026-06-30" in items[2][1]
+
+
+def test_same_chinese_month_different_product_scopes_stay_separate():
+    prompt = ("①2026年11月商品编码为 CC-301 的净销售额（元）合计是多少？"
+              "②2026年11月商品编码为 CC-306 的净销售额（元）合计是多少？"
+              "不要生成图表，请分别生成两份PDF报告。")
+    items = independent_period_questions(prompt)
+    assert len(items) == 2 and "PDF" not in items[1][1]
+    frame = pd.DataFrame({"发生日期": ["2026-11-30", "2026-11-30", "2026-12-01"],
+                          "商品编码": ["CC-301", "CC-306", "CC-301"], "净销售额（元）": [300, 600, 900]})
+    assert [filter_explicit_categories(frame, item)["净销售额（元）"].sum() for _, item in items] == [300, 600]
+    with pytest.raises(ValueError, match="CC-3010"):
+        filter_explicit_categories(frame, items[0][1].replace("CC-301", "CC-3010"))
 
 
 def test_arabic_numbered_questions_keep_shared_department_scope():

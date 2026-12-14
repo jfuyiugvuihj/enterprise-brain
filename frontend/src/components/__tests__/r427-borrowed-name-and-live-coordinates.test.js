@@ -74,7 +74,7 @@ const BORROWED = '知识库'
 
 /** 改口之后那六句的字面：逐枚从源里当场抠出来，本件不抄第二份。 */
 const NEW_COPY = {
-  'GraphPanel.vue:123': /description="(这里只展示[^"]*)"/.exec(GRAPH)[1],
+  'GraphPanel.vue:123': /description="(这一格[^"]*)"/.exec(GRAPH)[1],
   'ApprovalPanel.vue:96': /return '([^']*说不出超没超标[^']*)'/.exec(APPROVAL)[1],
   'ApprovalPanel.vue:197': /<p>(这是一台报销政策自查工具[^<]*)<\/p>/.exec(APPROVAL)[1],
   'ApprovalPanel.vue:240': /(这一格没有「标准」输入框[^<]*)/.exec(APPROVAL)[1].trim(),
@@ -216,8 +216,12 @@ const copyOf = text => text.split('\n')
   .join('\n')
   .replace(/<!--[\s\S]*?-->/g, '')
 
-/** 四处未改的同族文案：每一句都被一枚不在本单写域里的在册钉逐字钉着。 */
+/** 五处改不了的同族病灶：每一句都被一枚不在本单写域里的在册钉逐字钉着。 */
 const BLOCKED = [
+  ['../GraphPanel.vue', '知识库里还没有已登记的关系', [
+    ['./panel-states.test.js', "expect(html).toContain('知识库里还没有已登记的关系')"],
+    ['./v7-fake-data.test.js', "expect(html).toContain('知识库里还没有已登记的关系')"],
+  ]],
   ['../ApprovalPanel.vue', '知识库取不到报销标准', [
     ['./r247-approval-mount-dedupe.test.js', "expect(html).toContain('知识库取不到报销标准')"],
     ['./r277-approval-selfcheck-truth.test.js', "expect(html).toContain('知识库取不到报销标准')"],
@@ -239,12 +243,12 @@ const dirtyLines = [GRAPH, APPROVAL, PROVENANCE, PREVIEW]
   .flatMap(text => copyOf(text).split('\n'))
   .filter(line => line.includes(BORROWED))
 
-describe('R427丁 · 阻塞账：四处文案今天改不了，是被钉住的，不是漏做', () => {
-  it('射程内四枚文件的文案里，那枚借来的招牌现扫现取 = 4 枚：多一枚是回退，少一枚是这本账该重开', () => {
+describe('R427丁 · 阻塞账：五处病灶今天改不了，是被钉住的，不是漏做', () => {
+  it('射程内四枚文件的文案里，那枚借来的招牌现扫现取 = 5 枚：多一枚是回退，少一枚是这本账该重开', () => {
     const occurrences = dirtyLines.reduce((sum, line) => sum + (line.match(new RegExp(BORROWED, 'g')) || []).length, 0)
-    expect(occurrences, '文案里那枚屏名现取 ' + occurrences + ' 枚，账上是 4 枚').toBe(4)
-    expect(dirtyLines, '那四枚屏名不落在四行上：账形变了').toHaveLength(4)
-    expect(BLOCKED, '阻塞账的枚数与本件自述不等').toHaveLength(4)
+    expect(occurrences, '文案里那枚屏名现取 ' + occurrences + ' 枚，账上是 5 枚').toBe(5)
+    expect(dirtyLines, '那五枚屏名不落在五行上：账形变了').toHaveLength(5)
+    expect(BLOCKED, '阻塞账的枚数与本件自述不等').toHaveLength(5)
   })
 
   it('逐枚点名：病灶句仍在产品里，挡路的那枚钉原文也仍在它的件里', () => {

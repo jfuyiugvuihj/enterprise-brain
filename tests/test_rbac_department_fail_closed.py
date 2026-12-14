@@ -415,11 +415,11 @@ class TestTheRulingIsRecordedInTheSource:
         source = inspect.getsource(rbac.filter_dataframe_rows)
 
         lines = [line.strip() for line in source.splitlines()]
-        hits = [index for index, line in enumerate(lines) if 'values.isin(("", dept))' in line]
+        hits = [index for index, line in enumerate(lines) if 'values.isin(assigned_departments | {""})' in line]
 
         assert len(hits) == 1, "旧口径只许留在灰度回退那一支"
         assert lines[hits[0] - 2] == "if scope == ROW_DEPARTMENT_SCOPE_LEGACY:"
-        assert "elif not dept:" in lines[hits[0] :], "账号无部门那一支必须在回退支之后"
+        assert "elif not assigned_departments:" in lines[hits[0] :], "账号无部门那一支必须在回退支之后"
         assert 'scoped = scoped.iloc[0:0]' in source, "账号无部门那一支得真的把行清空"
 
 

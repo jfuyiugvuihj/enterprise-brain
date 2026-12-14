@@ -21,6 +21,7 @@ vi.mock('../../lib/http', async (importOriginal) => {
 
 import { http } from '../../lib/http'
 import DashboardPanel from '../DashboardPanel.vue'
+import { provideWorkspaceAccess } from '../../composables/useWorkspaceAccess'
 import { DOCUMENTS_DENIED_TITLE, DOCUMENTS_FAILED_TITLE, SUMMARY_PATH } from '../../lib/dashboard'
 
 const source = name => readFileSync(new URL(name, import.meta.url), 'utf8').replace(/\r?\n/g, '\n')
@@ -65,7 +66,7 @@ function stubRoutes({ summary = SUMMARY, catalog = { status: 200, data: { docume
   })
 }
 
-async function loadedPanel(options) {
+async function loadedPanel(options, role = 'manager') {
   stubRoutes(options)
   let bindings = null
   const Host = {
@@ -75,7 +76,10 @@ async function loadedPanel(options) {
       return () => null
     },
   }
-  await renderToString(h(Host))
+  await renderToString(h({ setup() {
+    provideWorkspaceAccess({ value: role })
+    return () => h(Host)
+  } }))
   await bindings.loadDashboard()
   await bindings.lookupMetric()
   return { bindings, html: await renderToString(h({ ...DashboardPanel, setup: () => bindings })) }
@@ -92,8 +96,7 @@ describe('R274③ · catalog 500：只有「最新文档」换脸', () => {
   it('整屏不进错误态，四张数字卡与另外三格的既有脸一张不少', async () => {
     const { bindings, html } = await loadedPanel({ catalog: { status: 500, detail: 'internal_error' } })
     expect(bindings.error.value).toBe('')
-    // 整屏错误脸与内容分支是 v-if / v-else 两路：诚实牌只在「没进错误态」那一支渲染。
-    expect(html).toContain('data-testid="dashboard-demo-flag"')
+    expect(html).toContain('data-testid="dashboard-kpis"')
     for (const id of ['documents', 'datasets', 'pendingApprovals', 'alerts']) {
       expect(html).toContain('data-testid="dashboard-kpi-' + id + '"')
     }
@@ -102,9 +105,9 @@ describe('R274③ · catalog 500：只有「最新文档」换脸', () => {
     expect(html).toContain('data-testid="ui-error-state"')
     expect(html).not.toContain(EMPTY_DOCS_COPY)
     // 其余三格各自的旧脸不许被顶替：趋势空态、异常空态、口径空态
-    expect(html).toContain('不画线')
+    expect(html).toContain('data-testid="dashboard-trend-empty"')
     expect(html).toContain('当前没有异常线索')
-    expect(html).toContain('查询指标口径后显示证据')
+    expect(html).toContain('查计算规则')
     expect(html).not.toContain('异常与风险没加载出来')
     expect(html).not.toContain(DOCUMENTS_DENIED_TITLE)
   })
@@ -127,6 +130,15 @@ describe('R274③ · catalog 500：只有「最新文档」换脸', () => {
     // 不发 ≠ 沉默：这一格说「不向你开放」，而不是「当前没有异常线索」。
     expect(bindings.alertFailure.value.face).toBe('denied')
     expect(bindings.documentsFailure.value.denied).toBe(false)
+  })
+
+  it('员工的文档加载出错，仍可使用工作台，也不展示或读取异常', async () => {
+    const { html } = await loadedPanel({ catalog: { status: 500, detail: 'internal_error' }, alerts: 'absent' }, 'staff')
+    expect([...requestedUrls()].sort()).toEqual(['/documents/catalog', SUMMARY_PATH].sort())
+    expect(html).toContain(DOCUMENTS_FAILED_TITLE)
+    expect(html).toContain('data-testid="dashboard-kpi-documents"')
+    expect(html).not.toContain('data-testid="dashboard-risk-card"')
+    expect(html).not.toContain('data-testid="dashboard-kpi-alerts"')
   })
 })
 
@@ -169,7 +181,7 @@ describe('R274③ · 源码形状：失败就地归脸，不冒泡', () => {
   it('loadDocumentRows 自己 catch，并把 catalog 的取数从 loadOverviewCards 里搬走', () => {
     const s = panelSource()
     expect(s).toMatch(/async function loadDocumentRows\(\) \{[\s\S]*?api\.get\('\/documents\/catalog'\)[\s\S]*?\} catch \(err\) \{[\s\S]*?documentsFailure\.value = documentsFailureView\(err\)/)
-    expect(s).toMatch(/async function loadOverviewCards\(\) \{\s*\n\s*await loadDocumentRows\(\)/)
+    expect(s).toMatch(/async function loadOverviewCards\(\) \{\s*await Promise\.all\(\[loadDocumentRows\(\), access\.value\.canManageAlerts && loadRiskRows\(\)\]\)/)
     expect(s).toMatch(/v-else-if="documentsFailure"/)
     expect(s).toMatch(/v-else-if="!documentsFailure && !documentsLoading"/)
     // 权限判定仍然只有两处：这一格的脸归在 lib，面板里不许再长第三处。

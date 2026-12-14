@@ -25,7 +25,10 @@ export default { name: 'ArtifactsPanel' }
 
 <script setup>
 // 只 import 默认导出：这一枚组件的公开面（列表、分页、删除、打开、四张脸）一格都不由壳重新组装。
+import { useRoute } from 'vue-router'
 import ArtifactList from './ArtifactList.vue'
+
+const route = useRoute()
 </script>
 
 <template>
@@ -36,6 +39,6 @@ import ArtifactList from './ArtifactList.vue'
       </div>
     </header>
 
-    <ArtifactList />
+    <ArtifactList :key="route?.query.artifact || ''" />
   </div>
 </template>

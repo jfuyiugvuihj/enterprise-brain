@@ -72,20 +72,20 @@ describe('R316④ · 入口该由谁派生', () => {
   // administratorOnly 声明；R505 判据 A/B/C 再交出三枚（目标账 / 评测报告 / 审计事件），形状一字未改。
   // 断言强度未降：名单仍是定长 toEqual（顺序 = 路由表顺序），
   // 多一枚、少一枚、把别人的入口混进来都当场红，没换成包含式。
-  it('管理员独占屏的入口清单就这六枚，字段齐，可及名称取的是同一格 meta.title', () => {
+  it('管理员有六个管理入口，入口名称与对应页面一致', () => {
     expect(administratorNavigation).toHaveLength(6)
-    expect(administratorNavigation.map(item => item.id)).toEqual(['graph', 'admin', 'traces', 'slo', 'evaluations', 'audit-events'])
-    const item = administratorNavigation[1]
+    expect(administratorNavigation.map(item => item.id)).toEqual(['admin', 'expense-approval-settings', 'traces', 'slo', 'evaluations', 'audit-events'])
+    const item = administratorNavigation[0]
     expect(item).toEqual({ id: 'admin', label: '账号与角色', icon: adminRoute.meta.icon })
     expect(item.label, '入口没有可及名称').toBeTruthy()
     expect(item.icon).toMatch(/^M/)
     const traceRoute = routes.find(route => route.name === 'traces')
-    expect(administratorNavigation[2]).toEqual({ id: 'traces', label: traceRoute.meta.title, icon: traceRoute.meta.icon })
+    expect(administratorNavigation.find(item => item.id === 'traces')).toEqual({ id: 'traces', label: '任务排查', icon: traceRoute.meta.icon })
   })
 
-  it('角色不对就一枚都不派生：员工、负责人和未识别角色拿到同一份 navigation', () => {
+  it('非管理员看不到管理入口，经理可以查看异常', () => {
     for (const role of ['staff', 'manager', '', undefined, null, 'Admin', 'ADMIN']) {
-      expect(navigationForRole(role), `角色 ${String(role)} 拿到了不该看见的入口`).toEqual(navigation)
+      expect(navigationForRole(role), `角色 ${String(role)} 拿到了不该看见的入口`).toEqual(role === 'manager' ? navigation : navigation.filter(item => item.id !== 'insights'))
       const ids = navigationForRole(role).map(item => item.id)
       expect(ids).not.toContain('admin')
       // R399：第二枚管理员屏走的是同一张嘴，员工侧同样派生不出来（不是「画出来再藏起来」）。
@@ -97,10 +97,10 @@ describe('R316④ · 入口该由谁派生', () => {
     }
   })
 
-  it('系统管理员那一档只多这六枚：加入口，一级屏那六枚一枚未减', () => {
+  it('系统管理员保留业务入口并看到六个管理入口', () => {
     // R399 与 R505 往同一份清单里加入口：写法不变，仍是定长 toEqual 与「navigation 那一截原样在前」。
     const forAdmin = navigationForRole(ADMINISTRATOR_ROLE)
-    expect(forAdmin.map(item => item.id)).toEqual([...screenIds, 'graph', 'admin', 'traces', 'slo', 'evaluations', 'audit-events'])
+    expect(forAdmin.map(item => item.id)).toEqual([...screenIds, 'admin', 'expense-approval-settings', 'traces', 'slo', 'evaluations', 'audit-events'])
     expect(forAdmin.slice(0, navigation.length)).toEqual(navigation)
     expect(forAdmin).toHaveLength(navigation.length + 6)
   })
@@ -118,12 +118,10 @@ describe('R316④ · 入口该由谁派生', () => {
 })
 
 describe('R316④ · 接线缺口与后门', () => {
-  it('壳层把按角色派生的唯一一份入口交给 WorkspaceNavigation', () => {
+  it('壳层把按当前角色派生的入口交给唯一的侧栏组件', () => {
     expect(app).toMatch(/import \{[^}]*\bnavigationForRole\b[^}]*\} from '\.\/router'/)
-    const menus = app.match(/<WorkspaceNavigation\b[^>]*>/g) || []
-    expect(menus).toHaveLength(1)
-    expect(menus[0]).toContain(':items="navigationForRole(userRole)"')
-    expect(app).not.toMatch(/const navigation\s*=\s*\[/)
+    expect(app.match(/<WorkspaceNavigation\b[^>]*:items="navigationForRole\(userRole\)"/g)).toHaveLength(1)
+    expect(app.match(/<WorkspaceNavigation\b/g)).toHaveLength(1)
     expect(app).toMatch(/const userRole = shallowRef\('staff'\)/)
     expect(app).not.toContain('nav-admin')
   })

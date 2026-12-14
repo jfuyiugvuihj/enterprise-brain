@@ -27,6 +27,13 @@ def _base_session(value: Any) -> str:
     return str(value or "").split(":", 1)[0]
 
 
+def artifact_matches_run(artifact, record: dict) -> bool:
+    session_id = _base_session(record["parameters"].get("session_id"))
+    return bool(artifact.owner_id == record["owner_id"] and record["request_id"]
+                and artifact.request_id == record["request_id"] and session_id
+                and _base_session(artifact.session_id) == session_id)
+
+
 def _record(row: Any) -> dict[str, Any] | None:
     if row is None:
         return None
@@ -124,6 +131,13 @@ class CalculationStorage:
                         "authorization_department_ids": sorted(principal.department_ids)}
             if any(key in parameters and parameters[key] != value for key, value in snapshot.items()):
                 return False
+        binding = parameters.get("metric_binding") or {}
+        if binding.get("sharing") == "authorized":
+            from app.semantics.sharing import document_evidence_allowed
+
+            reference = (binding.get("provenance") or {}).get("verified_document", "")
+            if not document_evidence_allowed(principal, reference):
+                return False
         scope = parameters.get("scope", {})
         department_ids = scope.get("department_ids", [])
         # Older runs saved an empty scope when the owner had only a primary
@@ -149,6 +163,16 @@ class CalculationStorage:
                     or not all(isinstance(value, str) and value for value in version_ids)
                     or version_ids[0] != record["dataset_version_id"] or version_ids[0] == version_ids[1]):
                 return False
+        from app.storage.department_mapping import observation_allowed, rejected_older_output
+
+        revision = parameters.get('department_mapping_revision')
+        if not is_administrator(principal) and revision is not None and not observation_allowed(version_ids[0], revision):
+            return False
+        if not is_administrator(principal) and any(
+            rejected_older_output(version_id, record.get('started_at') or record.get('created_at'))
+            for version_id in version_ids
+        ):
+            return False
         return all(authorization_decision(
             principal, dataset_registry.scope_for_version(version_id),
             action=ACTION_VIEW, require_resource_scope=True,
@@ -158,15 +182,12 @@ class CalculationStorage:
         from app.storage.artifacts import artifact_sources_allowed
         candidates = (artifact_registry.list_active(owner_id=record["owner_id"])
                       if candidates is None else candidates)
-        session_id = _base_session(record["parameters"].get("session_id"))
         artifacts = []
         for artifact in candidates:
             ids = artifact.metadata.get("calculation_run_ids", [])
             if not isinstance(ids, list) or record["calculation_run_id"] not in ids:
                 continue
-            if (artifact.owner_id != record["owner_id"] or not record["request_id"]
-                    or artifact.request_id != record["request_id"] or not session_id
-                    or _base_session(artifact.session_id) != session_id):
+            if not artifact_matches_run(artifact, record):
                 continue
             if authorization_decision(principal, artifact.resource_scope, action=ACTION_VIEW,
                                       require_resource_scope=True).allowed and artifact_sources_allowed(artifact, principal):
@@ -176,6 +197,19 @@ class CalculationStorage:
 
     def list_for(self, principal: Principal, *, request_id: str | None = None,
                  trace_id: str | None = None, limit: int = 50) -> list[dict]:
+        from itertools import islice
+
+        limit = max(1, min(int(limit), 100))
+        candidates = artifact_registry.list_active()
+        return [
+            self.with_artifacts(row, principal, candidates=candidates)
+            for row in islice(self.iter_for(principal, request_id=request_id, trace_id=trace_id), limit)
+        ]
+
+    def iter_for(self, principal: Principal, *, request_id: str | None = None,
+                 trace_id: str | None = None, provenance_ids: set[str] | None = None,
+                 provenance_dataset_version: str = ""):
+        """Read visible calculations, optionally scoped to the graph's known inputs and outputs."""
         where, params = [], []
         if not is_administrator(principal):
             where.append("owner_id=%s")
@@ -186,11 +220,19 @@ class CalculationStorage:
         if trace_id:
             where.append("parameters->>'trace_id'=%s")
             params.append(trace_id)
+        if provenance_ids is not None:
+            linked = ["metric_definition_id IS NOT NULL"]
+            if provenance_ids:
+                linked.append("calculation_run_id=ANY(%s::text[])")
+                params.append(sorted(provenance_ids))
+            if provenance_dataset_version:
+                linked.extend(("dataset_version_id=%s",
+                               "(parameters->>'operation'='gross_margin' AND parameters->'source_version_ids' ? %s)"))
+                params.extend((provenance_dataset_version, provenance_dataset_version))
+            where.extend(("status='completed'", "(" + " OR ".join(linked) + ")"))
         condition = " WHERE " + " AND ".join(where) if where else ""
-        limit = max(1, min(int(limit), 100))
-        visible, offset = [], 0
-        candidates = artifact_registry.list_active()
-        while len(visible) < limit:
+        offset = 0
+        while True:
             rows = self._query(
                 f"SELECT {_SELECT} FROM calculation_runs{condition} "
                 "ORDER BY created_at DESC,calculation_run_id DESC LIMIT 100 OFFSET %s",
@@ -198,13 +240,10 @@ class CalculationStorage:
             )
             for row in rows:
                 if self.can_view(row, principal):
-                    visible.append(self.with_artifacts(row, principal, candidates=candidates))
-                    if len(visible) == limit:
-                        break
+                    yield row
             if len(rows) < 100:
                 break
             offset += 100
-        return visible
 
     def ids_for_turn(self, owner_id: str, session_id: str | None, request_id: str | None) -> list[str]:
         return [row["calculation_run_id"] for row in self._completed_for_turn(owner_id, session_id, request_id)]
@@ -218,6 +257,13 @@ class CalculationStorage:
             "AND split_part(COALESCE(parameters->>'session_id',''),':',1)=%s AND status='completed' "
             "ORDER BY created_at,calculation_run_id", (owner_id, request_id, session_id),
         )
+
+    def turn_visible_datasets(self, principal: Principal, session_id: str, request_id: str) -> set[str]:
+        if getattr(self.persistence, "connection_factory", None) is None:
+            return set()
+        return {str(row['parameters']['filename'])
+                for row in self._completed_for_turn(principal.user_id, session_id, request_id)
+                if row['parameters'].get('filename') and self.can_view(row, principal)}
 
     def turn_access_denied(self, principal: Principal, session_id: str, request_id: str) -> bool:
         if getattr(self.persistence, "connection_factory", None) is None:

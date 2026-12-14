@@ -22,6 +22,7 @@
 import { errorDetail, http, PERMISSION_DENIED } from './http'
 import { errorCodeLabel, errorCodeOf } from './errcodes'
 import { failureRetryable, formatStamp, readFailureView, SHAPE_FAILURE_DESCRIPTION } from './alerts'
+import { expenseTime } from './expense-workflow'
 
 /** 三条路由：一条读，两条写（app/api/v1/notifications.py:187 / :212 / :218）。 */
 export const INBOX_PATH = '/notifications'
@@ -88,6 +89,8 @@ export function mapRow(row) {
   const state = text(source.state)
   const { filename, version: rawVersion } = source.reference || {}
   const version = typeof rawVersion === 'string' && /^[1-9]\d*$/.test(rawVersion) ? Number(rawVersion) : rawVersion
+  const expenseRequestId = source.source_type === 'approval' && /^[a-zA-Z0-9_-]{1,128}$/.test(source.reference?.expense_request_id || '')
+    ? text(source.reference.expense_request_id) : ''
   return {
     id: text(source.id),
     sourceType: text(source.source_type),
@@ -96,11 +99,12 @@ export function mapRow(row) {
       approvalId: text(source.reference.approval_id),
       sessionId: text(source.reference.session_id),
     } : {}),
+    ...(expenseRequestId ? { expenseRequestId } : {}),
     ...(source.source_type === 'document' && typeof filename === 'string' && filename.trim()
       && Number.isSafeInteger(version) && version > 0 ? { documentReference: { filename, version } } : {}),
     title: text(source.title) || '（这一枚没给标题）',
     detail: text(source.detail),
-    createdAt: formatStamp(source.created_at),
+    createdAt: expenseRequestId ? expenseTime(source.created_at) : formatStamp(source.created_at),
     state,
     read: state === 'read',
   }

@@ -357,16 +357,20 @@ def test_the_anonymous_line_reads_back_through_the_operations_audit_api(
     app, accounts, journal
 ):
     """判据③：从运维读口（``GET /api/v1/audit/events``）读得回来，才算进了同一本账。"""
-    _call(app, "/api/v1/users")
-    row = _lines()[0]
+    path = "/api/v1/admin/departments"
+    for method in ("GET", "POST"):
+        status, _, _ = _call(app, path, method=method)
+        assert status == 401
+    rows = _lines()
 
     status, wire, body = _call(app, "/api/v1/audit/events", headers=_bearer("root"))
 
     assert status == 200, body
     payload = json.loads(body)
     assert payload["source"] == "app.common.audit.get_audit_events", payload["source"]
-    ids = [str(event.get("event_id")) for event in payload["events"]]
-    assert str(row["event_id"]) in ids, f"另有一本账的嫌疑：读口里查不到这笔 {ids[:5]}"
+    methods = {event["event_id"]: event["after_summary"]["request_method"]
+               for event in payload["events"] if event["resource"] == path}
+    assert methods == {rows[0]["event_id"]: "GET", rows[1]["event_id"]: "POST"}
 
 
 def test_falsification_the_anonymous_line_only_comes_from_that_one_pathway(

@@ -1,16 +1,20 @@
 <script setup>
-import { computed, nextTick, onMounted, onUnmounted, shallowRef, watch } from 'vue'
+import { computed, nextTick, provide, onMounted, onUnmounted, shallowRef, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
+import { ClipboardCheck, Folder, Layers, MessageCircle, MessagesSquare } from 'lucide-vue-next'
 import { DEFAULT_SCREEN, FEED_SCREEN, cachedScreens, navigationForRole, screenRouteIds } from './router'
 import { focusScreenMain, navItems, nextNavItem } from './router/nav-focus'
 import { resetSessions } from './lib/sessions'
+import { clearPendingExpenseFields } from './lib/expense-workflow'
 import { resetReportActivity } from './lib/reportActivity'
 import { UiButton, UiLoadingState } from './components/ui'
+import { FOCUSABLE_SELECTOR, nextFocusableIndex } from './components/ui/focus-trap'
 import NotificationBell from './components/NotificationBell.vue'
 import InstallShortcut from './components/InstallShortcut.vue'
 import PasswordChangePanel from './components/PasswordChangePanel.vue'
 import BrandMark from './components/BrandMark.vue'
-import WorkspaceGuide from './components/WorkspaceGuide.vue'
+import { canVisit } from './router'
+import { provideWorkspaceAccess } from './composables/useWorkspaceAccess'
 import WorkspaceNavigation from './components/WorkspaceNavigation.vue'
 import ReportActivityBanner from './components/hitl/ReportActivityBanner.vue'
 import loginIllustration from './assets/login-knowledge.png'
@@ -24,6 +28,7 @@ import {
   saveSession,
   startExpiryWatch,
   subscribeAuth,
+  TOKEN_KEY,
   USER_KEY,
 } from './lib/http'
 
@@ -34,18 +39,44 @@ const workspaceEl = shallowRef(null)
 const notificationBell = shallowRef(null)
 const mobileMenuOpen = shallowRef(false)
 const mobileProfileOpen = shallowRef(false)
+const mobileMenuTrigger = shallowRef(null)
+const mobileProfileTrigger = shallowRef(null)
+let helpChannel
+function openWorkspaceHelp(event) {
+  mobileProfileOpen.value = false
+  if (event.ctrlKey || event.shiftKey || event.metaKey || event.altKey || !window.BroadcastChannel) return
+  event.preventDefault()
+  if (!helpChannel) {
+    const id = Array.from(window.crypto.getRandomValues(new Uint32Array(4))).join('-')
+    helpChannel = new BroadcastChannel('workspace-help-' + id)
+    helpChannel.onmessage = ({ data }) => {
+      if (data === 'return') helpChannel.postMessage('available')
+    }
+  }
+  window.open('/help?source=' + helpChannel.name, '_blank', 'noopener')
+}
 const isLoggedIn = shallowRef(false)
 const checkingSession = shallowRef(hasSession())
 const username = shallowRef('')
 const userRole = shallowRef('staff')
+const access = provideWorkspaceAccess(userRole)
+const expenseCheckDraft = shallowRef(null)
+provide('expenseCheckDraft', expenseCheckDraft)
+watch(username, () => { expenseCheckDraft.value = null }, { flush: 'sync' })
+const pageAllowed = computed(() => canVisit(route.meta, userRole.value))
 const loginUser = shallowRef('')
 const loginPass = shallowRef('')
 const loginError = shallowRef('')
+const loginNotice = shallowRef('')
+let tabToken = getToken()
+let loginAttempt = 0
 const passwordChangeRequired = shallowRef(false)
 const rememberMe = shallowRef(false)
 const showPassword = shallowRef(false)
 const showForgotDialog = shallowRef(false)
 const forgotUsername = shallowRef('')
+const forgotDialog = shallowRef(null)
+let forgotTrigger = null
 
 const REMEMBER_KEY = 'eb_remember_username'
 
@@ -128,17 +159,23 @@ const logoutLabel = computed(() => (username.value
  * 跨屏跳转的唯一出口：目标是路由名（屏 id），不再是 tab 字符串。
  * 认不出的屏什么都不做 —— 面板可以随便加按钮，但按不动一张没有的地址。
  */
+let lastChatQuery = {}
+let askNavigation = 0
+watch(() => route.fullPath, () => {
+  if (route.name === 'chat') lastChatQuery = { ...route.query }
+}, { immediate: true, flush: 'sync' })
+
 function openScreen(screen) {
   const name = String(screen || '')
   mobileMenuOpen.value = false
   mobileProfileOpen.value = false
   if (!screenRouteIds.includes(name) || route.name === name) return undefined
-  return router.push({ name })
+  return router.push(name === 'chat' ? { name, query: lastChatQuery } : { name })
 }
 
-function openMobileMessages() {
+function openMobileMessages(event) {
   mobileMenuOpen.value = false
-  notificationBell.value?.openPanel()
+  notificationBell.value?.openPanel(event.currentTarget)
 }
 
 async function handleAsk(query) {
@@ -146,8 +183,13 @@ async function handleAsk(query) {
   // 所以先等这一屏挂上，再把问题交给它。nextTick 的回调形状留着不要改写成 await：
   // tests/test_data_file_catalog.py::test_chat_request_forwards_selected_data_filename
   // 是按源码文本钉这条「切屏之后才派发」的顺序的，后端侧那份账不在本单写域里。
+  const navigation = ++askNavigation
   await openScreen('chat')
-  nextTick(() => window.dispatchEvent(new CustomEvent('chat-ask', { detail: query })))
+  nextTick(() => {
+    if (navigation === askNavigation && route.name === 'chat') {
+      window.dispatchEvent(new CustomEvent('chat-ask', { detail: query }))
+    }
+  })
 }
 
 function accountReadCanRetry(error) {
@@ -197,6 +239,14 @@ async function checkAuth() {
 }
 
 async function enterWorkspace() {
+  const previous = resumeAfterLogin
+  resumeAfterLogin = null
+  if (previous?.username === username.value) {
+    const target = router.resolve(previous.path)
+    const allowed = canVisit(target.meta, userRole.value)
+    if (allowed) await router.replace(target.fullPath)
+    else showToast('当前账号已无法打开刚才的页面。', 'warn')
+  }
   isLoggedIn.value = true
   stopExpiryWatch?.()
   stopExpiryWatch = startExpiryWatch()
@@ -225,6 +275,7 @@ function showToast(message, tone = 'error', holdMs = 6000) {
 // 各一句：真失效说失效，来路不明说来路不明；两句话面不同，都不含英文稳定码。
 const AUTH_EXPIRED_MESSAGE = '登录状态已失效，请重新登录。'
 const AUTH_EVENT_UNKNOWN_MESSAGE = '收到无法识别的账号状态事件，为安全起见已退出，请重新登录。'
+let resumeAfterLogin = null
 
 /** 只有「去掉首尾空白仍非空的字符串」算一句话：undefined / null / 数字 / 纯空白一律不算。 */
 function readableMessage(message) {
@@ -245,6 +296,11 @@ function onAuthEvent(event) {
   const message = event.type === 'unauthorized'
     ? (readableMessage(event.message) || AUTH_EXPIRED_MESSAGE)
     : AUTH_EVENT_UNKNOWN_MESSAGE
+  if (event.type === 'unauthorized' && isLoggedIn.value && username.value) {
+    resumeAfterLogin = { username: username.value, path: route.fullPath }
+  } else if (event.type !== 'unauthorized') {
+    resumeAfterLogin = null
+  }
   clearSession()
   goToLogin()
   loginError.value = message
@@ -261,19 +317,26 @@ function persistRememberedUsername() {
 }
 
 async function doLogin() {
+  const attempt = ++loginAttempt
   loginError.value = ''
+  loginNotice.value = ''
   persistRememberedUsername()
   try {
     const res = await http.post('/login', {
       username: loginUser.value.trim(),
       password: loginPass.value,
     })
+    if (attempt !== loginAttempt) return
     const data = res.data || {}
     if (!data.token) {
       loginError.value = '登录响应缺少令牌，请重试或联系管理员。'
       return
     }
+    if (getToken() && localStorage.getItem(USER_KEY) !== (data.username || loginUser.value.trim())) {
+      resetSessions()
+    }
     saveSession(data)
+    tabToken = getToken()
     username.value = data.username || loginUser.value.trim()
     userRole.value = data.role || 'staff'
     loginPass.value = ''
@@ -281,17 +344,34 @@ async function doLogin() {
     if (passwordChangeRequired.value) isLoggedIn.value = true
     else enterWorkspace()
   } catch (err) {
+    if (attempt !== loginAttempt) return
     loginError.value = errorDetail(err, '登录服务暂时不可用')
   }
 }
 
-function openForgotPassword() {
+function openForgotPassword(event) {
+  forgotTrigger = event?.currentTarget
   forgotUsername.value = loginUser.value.trim()
   showForgotDialog.value = true
+  nextTick(() => {
+    if (showForgotDialog.value && !forgotDialog.value?.open) forgotDialog.value?.showModal()
+  })
+}
+
+function cycleForgotFocus(event) {
+  if (event.isComposing) return
+  const nodes = Array.from(forgotDialog.value.querySelectorAll(FOCUSABLE_SELECTOR))
+  const next = nextFocusableIndex(nodes.indexOf(document.activeElement), nodes.length, event.shiftKey)
+  if (next < 0) return
+  event.preventDefault()
+  nodes[next].focus()
 }
 
 function closeForgotPassword() {
+  forgotDialog.value?.close()
   showForgotDialog.value = false
+  forgotTrigger?.focus()
+  forgotTrigger = null
 }
 
 /**
@@ -310,13 +390,18 @@ function closeForgotPassword() {
  *   它读的是 GET /sessions（服务端按归属过滤），并的是内存 store，本机一行都没有也建得出整张表
  *   （判据钉在 r278-logout-locality 的乙组，与 r268-session-pull 丙组那条同向）。
  */
-function goToLogin() {
+function goToLogin({ memoryOnly = false } = {}) {
+  loginAttempt += 1
+  tabToken = ''
+  lastChatQuery = {}
+  askNavigation += 1
   accountReadSequence += 1
   checkingSession.value = false
-  resetSessions()
+  clearPendingExpenseFields(username.value)
+  resetSessions({ memoryOnly })
   resetReportActivity()
   // 兜底：任何一枚 eb_* 都不许留给下一位使用者，只有「记住我」的账号名例外。
-  try {
+  if (!memoryOnly) try {
     const keys = []
     for (let index = 0; index < localStorage.length; index += 1) {
       const key = localStorage.key(index)
@@ -332,18 +417,39 @@ function goToLogin() {
   passwordChangeRequired.value = false
   username.value = ''
   userRole.value = 'staff'
+  mobileMenuOpen.value = false
+  mobileProfileOpen.value = false
   loginPass.value = ''
-  if (route.name !== DEFAULT_SCREEN) router.replace({ name: DEFAULT_SCREEN })
+  showPassword.value = false
+  loginNotice.value = ''
+  if (route.name !== DEFAULT_SCREEN || Object.keys(route.query || {}).length || route.hash) {
+    router.replace({ name: DEFAULT_SCREEN })
+  }
+}
+
+function checkOtherTab(event) {
+  if (event.type === 'storage' && event.key !== TOKEN_KEY && event.key !== null) return
+  if (!tabToken || tabToken === getToken()) return
+  resumeAfterLogin = null
+  loginUser.value = ''
+  clearTimeout(toastTimer)
+  toast.value = null
+  goToLogin({ memoryOnly: true })
+  loginError.value = ''
+  loginNotice.value = getToken()
+    ? '其他页面已切换账号。请刷新页面使用当前账号，或重新登录。'
+    : '其他页面已退出登录，请重新登录。'
 }
 
 function doLogout() {
+  resumeAfterLogin = null
   clearSession()
   goToLogin()
 }
 
 function passwordChanged() {
   doLogout()
-  loginError.value = '密码已更新，请使用新密码重新登录。'
+  loginNotice.value = '密码已更新，请使用新密码重新登录。'
 }
 
 /**
@@ -357,8 +463,21 @@ function onNavKeydown(event) {
   target.focus()
 }
 
+function closeMobileMenu(event) {
+  if (event.key !== 'Escape' || event.defaultPrevented || event.isComposing) return
+  const trigger = mobileMenuOpen.value ? mobileMenuTrigger.value
+    : mobileProfileOpen.value ? mobileProfileTrigger.value : null
+  if (!trigger) return
+  event.preventDefault()
+  mobileMenuOpen.value = false
+  mobileProfileOpen.value = false
+  nextTick(() => trigger.focus())
+}
+
 // 切屏后把焦点交给新屏主区，否则焦点还留在侧栏，键盘与读屏用户不知道屏幕已经换了。
 watch(() => route.name, async () => {
+  mobileMenuOpen.value = false
+  mobileProfileOpen.value = false
   await nextTick()
   focusScreenMain(workspaceEl.value)
 })
@@ -371,14 +490,25 @@ function updateKeyboardOcclusion() {
 }
 
 onMounted(() => {
-  unsubscribeAuth = subscribeAuth(onAuthEvent)
+  unsubscribeAuth = subscribeAuth(onAuthEvent, () => tabToken)
+  window.addEventListener('storage', checkOtherTab)
+  window.addEventListener('keydown', closeMobileMenu)
+  window.addEventListener('pageshow', checkOtherTab)
+  window.addEventListener('focus', checkOtherTab)
+  document.addEventListener('visibilitychange', checkOtherTab)
   window.visualViewport?.addEventListener('resize', updateKeyboardOcclusion)
   updateKeyboardOcclusion()
   checkAuth()
 })
 
 onUnmounted(() => {
+  helpChannel?.close()
   unsubscribeAuth?.()
+  window.removeEventListener('storage', checkOtherTab)
+  window.removeEventListener('keydown', closeMobileMenu)
+  window.removeEventListener('pageshow', checkOtherTab)
+  window.removeEventListener('focus', checkOtherTab)
+  document.removeEventListener('visibilitychange', checkOtherTab)
   window.visualViewport?.removeEventListener('resize', updateKeyboardOcclusion)
   stopExpiryWatch?.()
   clearTimeout(toastTimer)
@@ -428,6 +558,8 @@ onUnmounted(() => {
             </svg>
             <span>{{ loginError }}</span>
           </div>
+          <p v-else-if="loginNotice" class="login-alert login-notice" role="status"
+             data-testid="login-notice">{{ loginNotice }}</p>
 
           <form data-testid="login-form" autocomplete="on" @submit.prevent="doLogin">
             <label class="login-field">
@@ -506,8 +638,9 @@ onUnmounted(() => {
         <span class="login-foot__signature">企业智脑 · 企业内部工作空间</span>
       </footer>
 
-      <div v-if="showForgotDialog" class="login-dialog-backdrop" data-testid="login-forgot-dialog">
-        <section class="login-dialog" role="dialog" aria-modal="true" aria-labelledby="forgot-title">
+      <dialog v-if="showForgotDialog" ref="forgotDialog" class="login-dialog" data-testid="login-forgot-dialog"
+        aria-labelledby="forgot-title" aria-describedby="forgot-note"
+        @cancel.prevent="closeForgotPassword" @keydown.tab="cycleForgotFocus">
           <UiButton
             class="login-dialog__close"
             variant="ghost"
@@ -523,15 +656,14 @@ onUnmounted(() => {
             <span>账号</span>
             <input v-model="forgotUsername" autocomplete="username" placeholder="请输入需要找回的账号" />
           </label>
-          <p class="login-dialog__note">请联系管理员在用户管理中重置该账号密码，重置后即可返回此页面登录。</p>
+          <p id="forgot-note" class="login-dialog__note">请联系管理员在用户管理中重置该账号密码，重置后即可返回此页面登录。</p>
           <UiButton
             class="login-dialog__action"
             variant="primary"
             type="button"
             @click="closeForgotPassword"
           >返回登录</UiButton>
-        </section>
-      </div>
+      </dialog>
     </main>
     <div v-else class="workbench-shell reference-workbench" data-testid="workbench"
       :data-keyboard-occlusion="keyboardOccludesViewport ? 'active' : undefined">
@@ -550,9 +682,9 @@ onUnmounted(() => {
             <strong>企业智脑</strong>
             <small>企业内部工作空间</small>
           </span>
-          <button class="mobile-menu-toggle" type="button" data-testid="mobile-menu-toggle"
+          <button ref="mobileMenuTrigger" class="mobile-menu-toggle" type="button" data-testid="mobile-menu-toggle"
                   :aria-expanded="mobileMenuOpen" aria-controls="workspace-navigation"
-                  @click="mobileMenuOpen = !mobileMenuOpen">更多</button>
+                  @click="mobileProfileOpen = false; mobileMenuOpen = !mobileMenuOpen">{{ mobileMenuOpen ? '收起' : '更多' }}</button>
         </div>
         <nav ref="navEl" id="workspace-navigation" class="nav-list" :class="{ 'mobile-open': mobileMenuOpen }"
              data-testid="navigation" @keydown="onNavKeydown">
@@ -565,7 +697,7 @@ onUnmounted(() => {
         <header class="workspace-head" data-testid="topbar">
           <h1>{{ activeMeta.title }}</h1>
           <div class="workspace-tools">
-            <a class="workspace-help-link" href="/help">使用帮助</a>
+            <a class="workspace-help-link" href="/help" target="_blank" rel="noopener" title="在新窗口打开使用帮助" @click="openWorkspaceHelp">使用帮助</a>
             <!-- R278 · G16①②：这里原先摆着两枚按了没反应的按钮（搜索、通知），一并摘掉。
                  为什么不接半截、今天为什么没有一枚诚实的条数可摆，账记在上面 script 里那段；
                  判据钉在 src 下的顶栏用例 r278-topbar 里。 -->
@@ -588,12 +720,12 @@ onUnmounted(() => {
               :title="logoutLabel"
               @click="doLogout"
             >退出</UiButton>
-            <button class="mobile-profile-trigger" type="button" data-testid="mobile-profile-trigger"
+            <button ref="mobileProfileTrigger" class="mobile-profile-trigger" type="button" data-testid="mobile-profile-trigger"
                     :aria-expanded="mobileProfileOpen" aria-controls="mobile-profile-menu"
-                    @click="mobileProfileOpen = !mobileProfileOpen">我的</button>
+                    @click="mobileMenuOpen = false; mobileProfileOpen = !mobileProfileOpen">我的</button>
             <div v-if="mobileProfileOpen" id="mobile-profile-menu" class="mobile-profile-menu" data-testid="mobile-profile-menu">
               <button type="button" @click="openScreen('profile')">个人资料</button>
-              <a href="/help">使用帮助</a>
+              <a href="/help" target="_blank" rel="noopener" @click="openWorkspaceHelp">使用帮助</a>
               <button type="button" @click="doLogout">退出登录</button>
               <InstallShortcut />
             </div>
@@ -616,21 +748,25 @@ onUnmounted(() => {
 
         <section class="panel-slot" data-testid="panel-slot">
           <ReportActivityBanner />
-          <WorkspaceGuide v-if="route.name === 'overview'" />
+          <section v-if="!pageAllowed" class="page-unavailable" data-testid="page-unavailable">
+            <h2>当前账号不能查看「{{ activeMeta.title }}」</h2>
+            <p>如果需要使用这项功能，请联系管理员核对账号权限。</p>
+            <UiButton variant="primary" label="返回工作台" @click="openScreen(DEFAULT_SCREEN)" />
+          </section>
           <RouterView v-slot="{ Component }">
-            <!-- 对话面板切走不卸载：进行中的回答流、输入草稿与滚动位置都得留着（改造前靠 v-show）。
-                 其余六屏照旧每次进来重挂载重取数据，与改造前的 v-if 语义一致。 -->
+            <!-- 问答和费用申请各自保留草稿。按页面区分缓存，避免 v-if 为两屏生成同一个键。 -->
             <KeepAlive :include="cachedScreens">
-              <component :is="Component" v-bind="screenProps" @goto="openScreen" @ask="handleAsk" />
+              <component v-if="pageAllowed" :is="Component" :key="route.name" v-bind="screenProps" @goto="openScreen" @ask="handleAsk" />
             </KeepAlive>
           </RouterView>
         </section>
       </main>
       <nav class="mobile-bottom-nav" aria-label="手机主导航" data-testid="mobile-bottom-nav">
-        <button type="button" data-testid="mobile-nav-chat" :aria-current="route.name === 'chat' ? 'page' : undefined" @click="openScreen('chat')">问答</button>
-        <button type="button" data-testid="mobile-nav-feed" :aria-current="route.name === 'feed' ? 'page' : undefined" @click="openScreen('feed')">资料</button>
-        <button type="button" data-testid="mobile-nav-artifacts" :aria-current="route.name === 'artifacts' ? 'page' : undefined" @click="openScreen('artifacts')">成果</button>
-        <button type="button" data-testid="mobile-nav-messages" aria-controls="notification-panel" @click="openMobileMessages">消息</button>
+        <UiButton variant="ghost" size="sm" v-if="access.role === 'auditor'" type="button" data-testid="mobile-nav-audit-events" :aria-current="route.name === 'audit-events' ? 'page' : undefined" @click="openScreen('audit-events')"><ClipboardCheck :size="20" aria-hidden="true" />审计</UiButton>
+        <UiButton variant="ghost" size="sm" v-else type="button" data-testid="mobile-nav-chat" :aria-current="route.name === 'chat' ? 'page' : undefined" @click="openScreen('chat')"><MessageCircle :size="20" aria-hidden="true" />问答</UiButton>
+        <UiButton variant="ghost" size="sm" type="button" data-testid="mobile-nav-feed" :aria-current="route.name === 'feed' ? 'page' : undefined" @click="openScreen('feed')"><Folder :size="20" aria-hidden="true" />资料</UiButton>
+        <UiButton variant="ghost" size="sm" type="button" data-testid="mobile-nav-artifacts" :aria-current="route.name === 'artifacts' ? 'page' : undefined" @click="openScreen('artifacts')"><Layers :size="20" aria-hidden="true" />成果</UiButton>
+        <UiButton variant="ghost" size="sm" type="button" data-testid="mobile-nav-messages" aria-controls="notification-panel" @click="openMobileMessages"><MessagesSquare :size="20" aria-hidden="true" />消息</UiButton>
       </nav>
     </div>
 
@@ -795,6 +931,24 @@ onUnmounted(() => {
    --accent-press（比原来的 --accent-hover 深一档）。 */
 .login-submit:active {
   background: var(--accent-hover);
+}
+
+.login-alert.login-notice {
+  color: var(--success);
+  border-color: color-mix(in srgb, var(--success) 40%, transparent);
+  background: color-mix(in srgb, var(--success) 8%, transparent);
+}
+
+dialog.login-dialog {
+  width: min(420px, calc(100% - 40px));
+  max-height: calc(100dvh - 40px);
+  margin: auto;
+  overscroll-behavior: contain;
+}
+
+dialog.login-dialog::backdrop {
+  background: var(--overlay-scrim);
+  backdrop-filter: blur(3px);
 }
 
 /* 弹窗右上角的 ×：28×28 的方块，改前是 display: block 加 UA 内距 —— 盒子大小不变，

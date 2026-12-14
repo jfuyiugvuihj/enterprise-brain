@@ -37,6 +37,7 @@ def _get_user_context(user: dict | None = None) -> dict:
         "username": principal.username,
         "role": principal.role,
         "department": principal.department,
+        "department_ids": principal.department_ids,
         "permissions": sorted(principal.permissions),
         "clearance": principal.clearance,
     }
@@ -106,6 +107,7 @@ def _tool_context(config) -> dict | None:
             "username": principal.username,
             "role": principal.role,
             "department": principal.department,
+            "department_ids": principal.department_ids,
             "permissions": sorted(principal.permissions),
             "clearance": principal.clearance,
         }
@@ -301,7 +303,7 @@ def _tool_turn(config) -> tuple:
     return (session or None, request or None)
 
 
-def _register_artifact(path: str, artifact_type: str, config):
+def _register_artifact(path: str, artifact_type: str, config, *, verified_source=None):
     """Register a generated file and record it as evidence for this execution."""
     principal = _artifact_principal(config)
     if principal is None:
@@ -335,12 +337,17 @@ def _register_artifact(path: str, artifact_type: str, config):
             if artifact is None:
                 task = (((config or {}).get("configurable") or {}).get("task_context")
                         or ((config or {}).get('configurable') or {}).get('data_context') or {})
-                from app.storage.datasets import dataset_registry
-                source = _calculation_dataset(config, task["filename"]) if task.get('filename') else None
-                calculation_ids = calculation_storage.ids_for_turn(
-                    owner_id=principal.user_id, session_id=turn_session, request_id=turn_request
-                )
-                if report_part:
+                source = verified_source or (_calculation_dataset(config, task["filename"]) if task.get('filename') else None)
+                report_inputs = ((config or {}).get("configurable") or {}).get("report_inputs")
+                if report_inputs is not None:
+                    calculation_ids = report_inputs["calculation_run_ids"]
+                    source_version_id = next(iter(report_inputs["source_version_ids"]), None)
+                else:
+                    calculation_ids = calculation_storage.ids_for_turn(
+                        owner_id=principal.user_id, session_id=turn_session, request_id=turn_request
+                    )
+                    source_version_id = source.version_id if source else None
+                if report_part and report_inputs is None:
                     question = ((config or {}).get('configurable') or {}).get('data_question')
                     calculation_ids = [row['calculation_run_id'] for row in calculation_storage.list_for(principal, request_id=turn_request)
                         if row['calculation_run_id'] in calculation_ids and row['parameters'].get('query') == question]
@@ -361,8 +368,10 @@ def _register_artifact(path: str, artifact_type: str, config):
                     source_artifact_ids=parents,
                     source_alert_id=(((config or {}).get('configurable') or {}).get('data_context') or {}).get('alert_id'),
                     **({'report_part_key': report_part} if report_part else {}),
+                    source_version_ids=report_inputs["source_version_ids"] if report_inputs is not None else None,
                     source_documents=task.get('policy_sources') or ((config or {}).get('configurable') or {}).get('report_source_documents') or [],
-                    **({"source_version_id": task.get("version_id"), "classification": source.classification} if source else {}),
+                    source_version_id=source_version_id,
+                    **({"classification": source.classification} if source else {}),
                 )
                 from app.common.audit import record_audit
                 record_audit(principal, ACTION_EXPORT if artifact_type == "report" else ACTION_ANALYZE,
@@ -530,7 +539,8 @@ def _authorized_dataset_files(
     return permitted, None
 
 
-def _record_dataset_evidence(config, filename: str, df, *, query_input: bool = False) -> None:
+def _record_dataset_evidence(config, filename: str, df, *, query_input: bool = False,
+                             calculation_run_id: str | None = None) -> None:
     """Attach the real dataset identity behind an analysis result."""
     from app.storage import datasets as dataset_storage
 
@@ -539,10 +549,15 @@ def _record_dataset_evidence(config, filename: str, df, *, query_input: bool = F
     if bag is None:
         return
     question = str(((config or {}).get("configurable") or {}).get("data_question") or "")
-    bag.setdefault("report_facts", []).append(_report_data_facts(
+    fact = _report_data_facts(
         filename, df, question, version_id=getattr(record, "version_id", ""),
         sha256=getattr(record, "content_sha256", ""), query_input=query_input,
-    ))
+    )
+    if ((config or {}).get("configurable", {}).get("data_context") or {}).get("refresh_metric_result"):
+        fact["refreshed"] = True
+    if calculation_run_id:
+        fact["calculation_run_id"] = calculation_run_id
+    bag.setdefault("report_facts", []).append(fact)
     record_dataset(
         bag,
         filename=filename,
@@ -558,7 +573,7 @@ class _CalculationPersistenceError(RuntimeError):
     pass
 
 
-def _start_calculation(config, filename: str, query: str, *, operation: str):
+def _start_calculation(config, filename: str, query: str, *, operation: str, mapping=None, reused_at: int | None = None):
     from app.storage.datasets import dataset_registry
     from app.storage.calculations import calculation_storage
 
@@ -567,10 +582,18 @@ def _start_calculation(config, filename: str, query: str, *, operation: str):
     session, request = _tool_turn(config)
     if dataset is None or not dataset.version_id:
         raise _CalculationPersistenceError("数据版本未登记，无法保存可回查的计算记录。")
+    if mapping and mapping.get('dataset_version_id') != dataset.version_id:
+        raise _CalculationPersistenceError('数据版本在计算前已变化，请重新选择。')
     from app.semantics.execution import binding_from_config, validate_binding
+    from app.storage.artifacts import owner_department_scope
+
     binding = binding_from_config(config)
     if binding:
-        validate_binding(binding, principal.user_id, dataset)
+        validate_binding(binding, principal.user_id, dataset, principal=principal)
+    if reused_at is not None:
+        context = config["configurable"]["data_context"]
+        if dataset.version_id != context["version_id"] or dataset.content_sha256 != context["sha256"]:
+            raise ValueError("数据版本已更新，请重新发起分析。")
     try:
         return calculation_storage.start_run(
             owner_id=principal.user_id,
@@ -580,16 +603,19 @@ def _start_calculation(config, filename: str, query: str, *, operation: str):
             metric_definition_id=binding['definition_id'] if binding else None,
             parameters={
                 **({'metric_binding': binding} if binding else {}),
+                **({"result_reused": True, "result_generated_at": reused_at} if reused_at is not None else {}),
+                **({"result_refreshed": True} if (config["configurable"].get("data_context") or {}).get("refresh_metric_result") else {}),
                 "session_id": session,
                 "trace_id": span_identity(config).get("trace_id"),
                 "filename": filename,
                 "query": query,
                 "operation": operation,
+                **({'department_mapping_revision': mapping['revision']} if mapping else {}),
                 "role": principal.role,
                 "department": principal.department,
                 "clearance": principal.clearance,
                 "authorization_department_ids": sorted(principal.department_ids),
-                "scope": {"department_ids": list(dataset.department_ids),
+                "scope": {"department_ids": owner_department_scope(principal) if mapping else list(dataset.department_ids),
                           "classification": dataset.classification, "visibility": "private"},
             },
         )["calculation_run_id"]
@@ -600,7 +626,14 @@ def _start_calculation(config, filename: str, query: str, *, operation: str):
 def _finish_calculation(calculation_id, result):
     from app.storage.calculations import calculation_storage
 
+    from app.storage.department_mapping import observation_allowed
+
     try:
+        running = calculation_storage.get(calculation_id)
+        if running and not observation_allowed(running['dataset_version_id'],
+                                               running['parameters'].get('department_mapping_revision')):
+            calculation_storage.fail_run(calculation_id, 'department_mapping_changed')
+            raise _CalculationPersistenceError('部门映射在计算期间更新，请重新运行。')
         calculation_storage.complete_run(calculation_id, result)
     except Exception as exc:
         raise _CalculationPersistenceError("计算结果未能保存，本轮没有可回查的计算结果，请稍后重试。") from exc
@@ -893,6 +926,11 @@ def _answer_query(
                 'labels': [label for label, _ in groups], 'omitted_groups': omitted,
                 'values': [value for _, value in groups], 'unit': result['binding']['unit']})
         return [metric_answer(result)]
+    from app.agents.table_audits import table_audit_answer, table_audit_intent
+
+    audit = table_audit_intent(query)
+    if audit:
+        return [table_audit_answer(audit, df, _table_currency(df))]
     requested = _require_requested_metric(df, query)
     num_cols = [column for column in num_cols if not requested or column in requested]
     from app.tools.excel import merged_value_ranges, require_unmerged_values
@@ -1685,6 +1723,19 @@ def search_docs(query: str, config: RunnableConfig) -> str:
                 # R112：这条腿的结果直接拼进 prompt，所以最终 top-k 先按 room 裁一刀。
                 retrieval_kwargs["context_pack"] = True
             docs, rewrites = pipeline.search_for_principal(query, principal, **retrieval_kwargs)
+            if not selected_names:
+                from app.knowledge_graph.project_retrieval import supplement_for_principal
+                try:
+                    docs = supplement_for_principal(pipeline, principal, query, original_question, docs)
+                except Exception as graph_error:
+                    logger.warning("[Tool] scoped graph supplement unavailable: %s", type(graph_error).__name__)
+                # Filter before packing and recording evidence. Unrelated rows must
+                # never enter either the model's context or the source list.
+                from app.approval.assistant import expense_standard_passages, requested_expense_standard
+                if not conf.get("data_filename") and not task and not requested_document_names(original_question):
+                    category = requested_expense_standard(original_question)
+                    if category:
+                        docs = expense_standard_passages(original_question, category, docs, principal)
         except Exception as exc:
             # 上游异常能塞任意 code：先过枚举，落到枚举内才开始说话（R65 判据②）。
             code = _public_error_code(getattr(exc, "code", ""), "retrieval_unavailable")
@@ -1905,6 +1956,7 @@ def _analyze_data(query: str, config: RunnableConfig) -> str:
     from app.common.rbac import filter_dataframe_rows_with_scope
     from app.tools.excel import load_excel, profile_dataframe, select_text_columns
     from app.tools.excel import filter_explicit_categories
+    from app.semantics.result_cache import read_result, result_generation, result_key, store_result
     context = _tool_context(config)
     if context is None:
         record_tool_status(
@@ -1924,21 +1976,68 @@ def _analyze_data(query: str, config: RunnableConfig) -> str:
     parts = []
     scope_codes: list[str] = []
     produced = 0
-    #: (文件名, 该文件过滤后的帧, 它进 prompt 的第一段下标)：装箱证明送出去了才记证据袋
-    pending_datasets: "list[tuple[str, object, int]]" = []
+    pending_datasets: list[tuple[str, object, int, str | None]] = []
     for fname, file_path in files:
         calculation_id = None
         try:
             question = str(conf.get("data_question") or "")
-            calculation_id = _start_calculation(config, fname, question or query, operation="analyze_data")
-            df = load_excel(file_path, query=question) if question else load_excel(file_path)
+            from app.storage import department_mapping
+
+            mapping = department_mapping.mapping_for_path(file_path, enforce_dataset_grant=True)
+            cache_key = cache_scope = cached = None
+            data_context = conf.get("data_context") or {}
+            refresh = bool(data_context.get("refresh_metric_result"))
+            # An independent row-mapping revision can change the visible rows without changing file bytes.
+            if (mapping is None and conf.get("worker") in ("data", "export")
+                    and data_context.get("metric_from_example") and data_context.get("filename") == fname):
+                cache_scope = result_key(data_context, question or query, _tool_principal(config))
+                if not refresh:
+                    cache_key = result_generation(cache_scope)
+                    cached = read_result(cache_key, data_context.get("metric_binding"))
+            calculation_id = _start_calculation(config, fname, question or query, operation="analyze_data",
+                                                mapping=mapping, reused_at=cached["created_at"] if cached else None)
+            if refresh:
+                cache_key = result_generation(cache_scope, refresh=True)
+                if cache_scope and not cache_key:
+                    _fail_calculation(calculation_id, "storage_unavailable")
+                    return _denial_text(config, tool="analyze_data", code="storage_unavailable",
+                                        head="暂时无法刷新共享结果，请稍后重试。")
+            if cached:
+                access_error = _require_current_principal(config, tool="analyze_data", calculation_id=calculation_id)
+                if access_error:
+                    return access_error
+                dataset = _calculation_dataset(config, fname)
+                if (dataset is None or dataset.version_id != data_context["version_id"]
+                        or dataset.content_sha256 != data_context["sha256"]):
+                    raise ValueError("数据版本已更新，请重新发起分析。")
+                result = cached["result"]
+                scope = result["analysis_scope"]
+                fact = {"filename": fname, "version_id": data_context["version_id"], "sheet": scope["sheet"],
+                        "period": scope["period"], "filter": scope["filter"], "metric_result": result["metric_result"],
+                        "sha256": dataset.content_sha256, "cached_at": cached["created_at"],
+                        "question": question, "calculation_run_id": calculation_id}
+                answer = _verified_data_answer([fact])
+                _finish_calculation(calculation_id, result)
+                bag = bag_from_config(config)
+                if bag is not None:
+                    bag.setdefault("report_facts", []).append(fact)
+                    record_dataset(bag, filename=fname,
+                                   dataset_id=dataset.dataset_id,
+                                   version_id=data_context["version_id"], rows=result["rows"], columns=result["columns"])
+                return answer
+            if mapping:
+                df = department_mapping.load_rows(file_path, mapping=mapping, query=question)
+            else:
+                df = load_excel(file_path, query=question) if question else load_excel(file_path)
             access_error = _require_current_principal(
                 config, tool="analyze_data", calculation_id=calculation_id
             )
             if access_error:
                 return access_error
             category_frame = df
-            df, scope_info = filter_dataframe_rows_with_scope(df, role=role, department=dept)
+            df, scope_info = filter_dataframe_rows_with_scope(df, role=role, department=dept, dept_mapping=mapping, department_ids=context.get('department_ids', ()))
+            if mapping is not None:
+                category_frame = df
             if df.empty:
                 _fail_calculation(calculation_id, _row_scope_code(scope_info))
                 # 码与文案同判据源：一个给机器，一个给人看，同一条 reason_code。
@@ -1960,7 +2059,7 @@ def _analyze_data(query: str, config: RunnableConfig) -> str:
                 _fail_calculation(calculation_id, "validation_error")
                 return _denial_text(config, tool="analyze_data", code="validation_error",
                                     head=f"筛选条件无法执行：{exc}")
-            pending_datasets.append((fname, df, len(parts)))
+            pending_datasets.append((fname, df, len(parts), calculation_id))
             if df.attrs.get("filter_note"):
                 parts.append(f"📁 {fname}: {df.attrs['filter_note']}")
             if df.empty and not df.attrs.get('metric_result'):
@@ -1996,21 +2095,24 @@ def _analyze_data(query: str, config: RunnableConfig) -> str:
                 )
                 if access_error:
                     return access_error
-                _finish_calculation(calculation_id, {
+                result = {
                     "rows": int(len(df)), "columns": list(map(str, df.columns)),
                     "analysis_scope": _calculation_scope(df, question or query),
                     "filter_note": df.attrs.get("filter_note", ""), "sheet_name": df.attrs.get("sheet_name", ""),
                     "numeric_statistics": [c for c in profile["columns"] if c["name"] in profile["numeric_columns"]],
                     "chart_series": series, "answer": ai_parts,
                     **({'metric_result': df.attrs['metric_result']} if df.attrs.get('metric_result') else {}),
-                })
+                }
+                _finish_calculation(calculation_id, result)
+                store_result(cache_key, result)
                 parts.extend(ai_parts)
                 #: 10-07 现读（走查环 7）：图腿自己调用 analyze_data 时，数在这条边界上就算完了，
                 #: 可模型连发 21 发 generate_chart 只带标签不带数值，最后把本地模型的历史挤空、
                 #: 服务端 500，一轮白等 114 s、屏上零张图。数既然已经在手，就不该再押在模型的抄写上。
                 for item in series:
-                    from app.insights.alert_evidence import metric_unit
-                    item.setdefault("unit", metric_unit(item.get("column") or ""))
+                    item.setdefault("unit", _amount_unit(item.get("column") or "", _table_currency(df)))
+                    if result["analysis_scope"]["period_kind"] == "requested":
+                        item["business_period"] = result["analysis_scope"]["period"].partition("（")[0]
                 record_chart_series(bag_from_config(config), series)
             except RequestCancelled:
                 raise
@@ -2086,9 +2188,9 @@ def _analyze_data(query: str, config: RunnableConfig) -> str:
     # 那一段，前缀长度当场认错文件，所以改按 ``source_indexes`` 判"它的第一段真被送出去了"。
     # 前缀填装那一支里两种读法逐字等价（名次就是下标）。
     _kept_indexes = set(fitted.source_indexes)
-    for _ds_fname, _ds_df, _ds_index in pending_datasets:
+    for _ds_fname, _ds_df, _ds_index, run_id in pending_datasets:
         if _ds_index in _kept_indexes:
-            _record_dataset_evidence(config, _ds_fname, _ds_df)
+            _record_dataset_evidence(config, _ds_fname, _ds_df, calculation_run_id=run_id)
         else:
             logger.info(
                 "[PromptPack] leg=data dataset=%s recorded=false（装箱未送出，证据袋不记）", _ds_fname
@@ -2215,15 +2317,23 @@ def _query_data(query: str, config: RunnableConfig, *, expression: str | None = 
         calculation_id = None
         try:
             question = str(conf.get("data_question") or "")
-            calculation_id = _start_calculation(config, fname, question or query, operation="query_data")
-            df = load_excel(file_path, query=question) if question else load_excel(file_path)
+            from app.storage import department_mapping
+
+            mapping = department_mapping.mapping_for_path(file_path, enforce_dataset_grant=True)
+            calculation_id = _start_calculation(config, fname, question or query, operation="query_data", mapping=mapping)
+            if mapping:
+                df = department_mapping.load_rows(file_path, mapping=mapping, query=question)
+            else:
+                df = load_excel(file_path, query=question) if question else load_excel(file_path)
             access_error = _require_current_principal(
                 config, tool="query_data", calculation_id=calculation_id
             )
             if access_error:
                 return access_error
             category_frame = df
-            df, scope_info = filter_dataframe_rows_with_scope(df, role=role, department=dept)
+            df, scope_info = filter_dataframe_rows_with_scope(df, role=role, department=dept, dept_mapping=mapping, department_ids=context.get('department_ids', ()))
+            if mapping is not None:
+                category_frame = df
             if df.empty:
                 _fail_calculation(calculation_id, _row_scope_code(scope_info))
                 reason = _row_scope_reason(scope_info)
@@ -2667,6 +2777,69 @@ def _chart_face_labels(title: str, row: dict) -> tuple[str, str, str]:
     return head, dimension, axis_column
 
 
+def _shared_render_source(config, bag, principal, *, include_report_charts=False):
+    from app.common.policy import authorization_decision
+
+    conf = (config or {}).get("configurable") or {}
+    data_context = conf.get("data_context") or {}
+    task = conf.get("task_context") or data_context
+    filename = conf.get("data_filename")
+    selection = conf.get("document_selection") or {}
+    chart_ids = conf.get("report_source_artifact_ids") or []
+    if (not filename or conf.get("document_filenames") or conf.get("report_source_documents")
+            or (chart_ids and not include_report_charts) or conf.get("report_part_key") or task.get("alert_id")
+            or selection.get("requested_documents") or task.get("requested_documents")
+            or task.get("mixed_report_sources") or task.get("policy_sources") or data_context.get("report_source_documents")
+            or (bag or {}).get("documents")):
+        return None
+    evidence = {(row.get("source_name"), row.get("source_id"), row.get("version_id"))
+                for row in (bag or {}).get("datasets", []) if row.get("permission_checked")}
+    source = _calculation_dataset(config, filename)
+    if source is None or evidence != {(filename, source.dataset_id, source.version_id)}:
+        return None
+    from app.storage.department_mapping import mapping_for_path
+
+    if mapping_for_path(source.storage_path, version_id=source.version_id) is not None:
+        return None
+    if not authorization_decision(principal, source.resource_scope, action=ACTION_ANALYZE, require_resource_scope=True).allowed:
+        return None
+    if chart_ids:
+        from app.storage.artifacts import artifact_registry, artifact_sources_allowed
+
+        for chart_id in chart_ids:
+            chart = artifact_registry.get_active(chart_id)
+            if (chart is None or chart.artifact_type != "chart" or chart.owner_id != principal.user_id
+                    or chart.source_version_id != source.version_id or chart.metadata.get("source_documents")
+                    or chart.metadata.get("source_alert_id") is not None or chart.metadata.get("source_artifact_ids")
+                    or not artifact_sources_allowed(chart, principal)):
+                return None
+    return source
+
+
+def _reserve_shared_render(kind, source, principal, spec, config):
+    from app.semantics.render_cache import render_key, reserve_render
+
+    if source is None:
+        return None, None
+    key = render_key(kind, source, principal, spec)
+    conf = (config or {}).get("configurable") or {}
+    regenerate = bool((conf.get("data_context") or {}).get("regenerate"))
+    return reserve_render(key, kind, source.version_id, regenerate=regenerate)
+
+
+def _shared_render_urls(path, kind, config, source, slot, reused):
+    from app.semantics.render_cache import remember_render
+
+    if not slot:
+        return _artifact_urls(path, kind, config)
+    artifact = _register_artifact(path, kind, config, verified_source=source)
+    if artifact is None:
+        return None
+    if not reused:
+        remember_render(slot, artifact)
+    return artifact.content_url, artifact.download_url
+
+
 def _generate_chart(
     chart_type: str,
     config: RunnableConfig,
@@ -2760,12 +2933,15 @@ def _generate_chart(
         series_row = _best_series_row(bag_from_config(config), labels, title)
     title, xlabel, ylabel = _chart_face_labels(title, series_row)
     omission = _chart_omission_note(series_row)
+    # Only the selected calculation series can supply a verified business period.
+    period = requested.get("business_period")
+    chart_title = f"{title}\n统计期间 {period}" if period else title
     chart_funcs = {
-        "bar": lambda: bar_chart(labels or [], values or [], title=f'{title}\n{omission}' if omission else title,
+        "bar": lambda: bar_chart(labels or [], values or [], title=f'{chart_title}\n{omission}' if omission else chart_title,
                                  xlabel=xlabel, ylabel=ylabel),
-        "line": lambda: line_chart(labels or [], datasets or {"数据": values or []}, title=title,
+        "line": lambda: line_chart(labels or [], datasets or {"数据": values or []}, title=chart_title,
                                    xlabel=xlabel, ylabel=ylabel),
-        "pie": lambda: pie_chart(labels or [], values or [], title=title),
+        "pie": lambda: pie_chart(labels or [], values or [], title=chart_title),
         "radar": lambda: radar_chart(categories or labels or [], datasets or {"数据": values or []}, title=title),
         "gantt": lambda: gantt_chart(tasks or [], title=title),
         "mindmap": lambda: _mindmap(root or title, branches or {}, title=title),
@@ -2789,10 +2965,17 @@ def _generate_chart(
                 code="department_scope_required",
                 head=_CHART_NO_DEPARTMENT_HEAD,
             )
-        path = chart_funcs[chart_type]()
+        source = (_shared_render_source(config, bag, principal)
+                  if requested and chart_type in ("bar", "line", "pie") else None)
+        slot, reused = _reserve_shared_render("chart", source, principal, {
+            "type": chart_type, "title": chart_title, "xlabel": xlabel, "ylabel": ylabel, "omission": omission,
+            "labels": labels, "values": values, "datasets": datasets if chart_type == "line" else None,
+            "dimension": requested.get("dimension"), "column": requested.get("column"),
+        }, config)
+        path = reused or chart_funcs[chart_type]()
 
         try:
-            urls = _artifact_urls(path, "chart", config)
+            urls = _shared_render_urls(path, "chart", config, source, slot, reused)
         except ArtifactOwnerScopeMissing as exc:
             #: 拒收真落在写盘之后（同一刻改的部门、另一枚根因）：孤儿字节当场收回。
             logger.warning(f"[Tool] chart registration refused: {type(exc).__name__}: {exc}")
@@ -2929,10 +3112,11 @@ def _count_only_question(question: str) -> bool:
 
 
 def _requested_report_columns(df, question: str, *, query_input: bool = False) -> list:
+    from app.agents.table_audits import table_audit_intent
     from app.insights.alert_evidence import additive_metric
     from app.tools.excel import merged_value_ranges, require_unmerged_values, require_unmerged_values_named_in
 
-    if df.attrs.get('metric_result'):
+    if df.attrs.get('metric_result') or (not query_input and table_audit_intent(question)):
         return []
     numeric = [column for column in df.select_dtypes(include=['number']).columns if additive_metric(column)]
     merged = {column for span in merged_value_ranges(df) for column in span["columns"]}
@@ -2950,28 +3134,58 @@ def _requested_report_columns(df, question: str, *, query_input: bool = False) -
     return columns
 
 
+def _table_currency(df) -> str:
+    """A single explicit denomination in all visible rows, with no conversion or guessing."""
+    if df.empty or '币种' not in df.columns or df['币种'].isna().any():
+        return ''
+    units = df['币种'].astype(str).str.strip().unique()
+    return units[0] if len(units) == 1 and units[0] in {'人民币元', '元', '美元', '欧元', '港元', '日元'} else ''
+
+
+def _amount_unit(column, currency: str) -> str:
+    from app.insights.alert_evidence import metric_unit
+    unit = metric_unit(column)
+    if currency and unit == '单位未标注' and re.fullmatch(
+            r'(?:净|总|实际|预算|含税|不含税|实收|应收|实付|应付)?(?:金额|销售额|收入|支出|成本|费用|利润)', str(column)):
+        return currency
+    return unit
+
+
 def _report_data_facts(filename: str, df, question: str, *, version_id: str = "", sha256: str = "",
                        query_input: bool = False) -> dict:
     """Compute report claims directly from the authorized, filtered frame."""
     import pandas as pd
-    from app.insights.alert_evidence import additive_metric, metric_unit
+    from app.agents.table_audits import table_audit_answer, table_audit_intent
+    from app.insights.alert_evidence import additive_metric
     from app.tools.excel import calendar_columns, calendar_dates
     chosen = _requested_report_columns(df, question, query_input=query_input)
-    dimension = _named_dimension_column(question, [str(c) for c in df.columns])
+    requested_dimension = _named_dimension_column(question, [str(c) for c in df.columns])
+    dimension = requested_dimension
     if not dimension:
         # A general report can use a real time column without asking the model
         # to invent a grouping. Keep explicit dimensions from the question first.
         dimension = next((str(c) for c in df.columns if "月份" in str(c) or "日期" in str(c)), None)
+    def display(column, value):
+        if pd.isna(value):
+            return "未标注"
+        if (str(column).endswith('日期') and isinstance(value, pd.Timestamp)
+                and value.tzinfo is None and value == value.normalize()):
+            return value.date().isoformat()
+        return str(value)
+
     facts = {"filename": filename, "version_id": version_id, "sha256": sha256, 'question': question.strip(),
         "rows": len(df), "sheet": df.attrs.get("sheet_name", ""),
         "filter": df.attrs.get("filter_note", ""), "period": "未提供日期字段", "observed_period": "未提供日期字段", "metrics": [],
+        "requested_dimension": requested_dimension,
         'non_additive_columns': [str(c) for c in df.select_dtypes(include=['number']).columns if not additive_metric(c)],
         "record_columns": [str(c) for c in df.columns[:8]],
-        "records": [[str(value) if pd.notna(value) else "未标注" for value in row]
+        "records": [[display(column, value) for column, value in zip(df.columns, row)]
                     for row in df.iloc[:100, :8].itertuples(index=False, name=None)]}
     # A request for one named row is a lookup, not an instruction to sum the
     # entire table. Resolve it from the same authorized frame used above.
-    if (re.search(r"(?:多少|是什么|等于多少|为多少)", question)
+    audit = table_audit_intent(question) if not query_input and not df.attrs.get('metric_result') else ""
+    if (not audit and not (requested_dimension and re.search(r"对比|比较|相差|分别计算", question))
+            and re.search(r"(?:多少|是什么|等于多少|为多少)", question)
             and not re.search(r"(?:合计|总计|汇总|统计|平均|均值|总数)", question)):
         from app.tools.excel import select_text_columns
         requested = [str(column) for column in df.select_dtypes(include=['number']).columns
@@ -3004,9 +3218,13 @@ def _report_data_facts(filename: str, df, question: str, *, version_id: str = ""
     if df.attrs.get('metric_result'):
         facts['metric_result'] = df.attrs['metric_result']
         return facts
+    currency = _table_currency(df)
+    if audit:
+        facts["audit_answer"] = table_audit_answer(audit, df, currency)
+        return facts
     for column in chosen:
         values = df[column].dropna()
-        metric = {"column": str(column), "unit": metric_unit(column),
+        metric = {"column": str(column), "unit": _amount_unit(column, currency),
             "sum": float(values.sum()) if not values.empty else None,
             "mean": float(values.mean()) if not values.empty else None,
             "non_null": len(values), "missing": len(df) - len(values), "negative": bool((values < 0).any()),
@@ -3017,7 +3235,7 @@ def _report_data_facts(filename: str, df, question: str, *, version_id: str = ""
             totals = totals.sort_index() if dimension in dates else totals.sort_values(ascending=False)
             for key, values in [('groups', totals), ('group_means', grouped.mean())]:
                 metric[key] = [
-                    (str(label) if pd.notna(label) else '未标注', float(value) if pd.notna(value) else None)
+                    (display(dimension, label), float(value) if pd.notna(value) else None)
                     for label, value in values.items()
                 ]
             metric["time_dimension"] = dimension in dates
@@ -3029,6 +3247,11 @@ def _format_metric_value(value, *, missing="缺数据") -> str:
     return f"{value:,.2f}" if value is not None else missing
 
 
+def _dataset_version_caption(identifier: str) -> str:
+    match = re.search(r"(?:^|:)v([1-9]\d*)$", identifier or "", re.I)
+    return f"第 {match[1]} 版" if match else "未标注版本"
+
+
 def _verified_data_answer(facts: list[dict], *, question: str = "", include_groups: bool = True,
                           describe_group_comparison: bool = True) -> str:
     """Present calculated table facts without model-written units or artifact claims."""
@@ -3037,13 +3260,23 @@ def _verified_data_answer(facts: list[dict], *, question: str = "", include_grou
     _, order = group_label_order(question)
     parts = []
     for source in facts:
-        scope = f"期间：{source['period']}\n\n筛选：{source['filter'] or '未指定分类筛选'}"
+        filter_text = (source['filter'] or '未指定分类筛选').removeprefix('实际筛选：')
+        scope = f"期间：{source['period']}\n\n筛选：{filter_text}"
         provenance = (f"来源：{source['filename']}；工作表：{source['sheet'] or '单表'}；"
-                      f"版本：{source['version_id'] or '未登记'}。")
+                      f"{_dataset_version_caption(source['version_id'])}。")
+        if source.get("audit_answer"):
+            parts.extend((source["audit_answer"], scope, provenance))
+            continue
         if source.get('metric_result'):
             from app.semantics.execution import metric_answer
             headline, _, details = metric_answer(source['metric_result'], include_groups=include_groups).partition('\n\n')
             parts.extend((headline, scope, details, provenance))
+            if source.get("cached_at"):
+                from datetime import datetime
+                generated = datetime.fromtimestamp(source["cached_at"]).astimezone().strftime("%Y-%m-%d %H:%M %z")
+                parts.append(f"已复用同一口径、资料版本及可见范围的计算结果（生成于 {generated}）。")
+            elif source.get("refreshed"):
+                parts.append("已重新读取数据并计算。")
             continue
         if source.get("named_rows"):
             for hit in source["named_rows"]:
@@ -3081,15 +3314,40 @@ def _verified_data_answer(facts: list[dict], *, question: str = "", include_grou
                 mean = f"{metric['mean']:,.2f}（{metric['unit']}）" if metric['mean'] is not None else '没有可计算的非空记录'
                 parts.append(f"**{metric['column']}平均值：{mean}**；同一范围合计：{sum_text}。")
             else:
-                parts.append(f"**{metric['column']}合计：{sum_text}**；"
+                limitation = (f"只计已填写的数值，另有 {metric['missing']} 条缺失；"
+                              if metric['missing'] and metric['sum'] is not None else '')
+                parts.append(f"**{metric['column']}合计：{sum_text}**；{limitation}"
                     + (f"非空记录均值：{metric['mean']:,.2f}。" if metric["mean"] is not None else "没有可计算的非空记录。"))
             if metric["groups"] and include_groups:
                 mean_groups = bool(re.search(r'平均|均值',question) and not re.search(r'合计|总计|总额|求和|汇总',question))
                 groups = metric.get('group_means',[]) if mean_groups else metric['groups']
                 if order is not None and order[0] == metric["dimension"]:
                     groups = sorted(groups, key=lambda group: group[0], reverse=order[1])
-                details.append(f"| {metric['dimension']} | {_column_with_unit(metric['column'], metric['unit'])}{'平均值' if mean_groups else '合计'} |\n| --- | ---: |\n"
-                    + "\n".join(f"| {label} | {_format_metric_value(value)} |" for label, value in groups))
+                wants_share = re.search(rf"{re.escape(metric['column'])}(?:的)?占比", question)
+                show_share = (wants_share and not mean_groups and metric["sum"] and metric["sum"] > 0
+                              and not metric.get("negative") and not metric["missing"])
+                header = f"| {metric['dimension']} | {_column_with_unit(metric['column'], metric['unit'])}{'平均值' if mean_groups else '合计'} |"
+                rule = "| --- | ---: |"
+                rows = []
+                if show_share:
+                    header += " 占比 |"
+                    rule += " ---: |"
+                for label, value in groups:
+                    row = f"| {label} | {_format_metric_value(value)} |"
+                    if show_share:
+                        share = f"{100 * value / metric['sum']:.2f}".rstrip("0").rstrip(".")
+                        row += f" {share}% |"
+                    rows.append(row)
+                details.append("\n".join([header, rule, *rows]))
+                if wants_share and not show_share:
+                    limitations.append(f"{metric['column']}暂无法计算占比，请核对金额是否完整、均为非负数，且合计大于零。")
+                if metric["dimension"] == source.get("requested_dimension") and re.search(r"相差|差多少|差额", question):
+                    if len(groups) == 2 and not metric["missing"] and all(value is not None for _, value in groups):
+                        (first, first_value), (second, second_value) = groups
+                        difference = abs(first_value - second_value)
+                        details.append(f"{first}与{second}的{metric['column']}相差 {difference:,.2f}（{metric['unit']}）。")
+                    elif len(groups) > 2:
+                        limitations.append(f"{metric['column']}有 {len(groups)} 个分组，请指定要比较的两组。")
                 if len(metric["groups"]) == 1 and describe_group_comparison:
                     limitations.append("仅一个可见分组，无法进行分组比较。")
             if metric["missing"]:
@@ -3185,6 +3443,8 @@ def _analysis_body_sections(body: str) -> list[dict]:
 def _report_sections(facts: list[dict], analysis: str, original_body: str) -> list[dict]:
     """The answer the user saw comes first; verified fact tables remain underneath."""
     if len(facts) == 1 and facts[0].get('metric_result'):
+        from app.semantics.execution import readable_metric_summary
+
         result = facts[0]['metric_result']
         missing_value = '无法计算比率' if result['operation'] == 'RATIO' else '无非空数据'
         summary = {'type': 'summary', 'period': facts[0]['period'], 'cards': [
@@ -3193,12 +3453,16 @@ def _report_sections(facts: list[dict], analysis: str, original_body: str) -> li
              'hint': result['binding']['unit']},
             {'label': '筛选后的记录', 'value': str(result['rows']), 'hint': '已应用权限、期间和口径筛选'},
             {'label': '缺失输入', 'value': str(result['missing']), 'hint': '空值未按零值填充'}]}
-        return [summary, *_analysis_body_sections(original_body or _verified_data_answer(facts))]
+        return [summary, *_analysis_body_sections(readable_metric_summary(
+            original_body or _verified_data_answer(facts),
+        ))]
     if original_body:
         summary = [{'type': 'summary', 'period': facts[0]['period'], 'cards': []}] if facts else []
         return summary + _analysis_body_sections(original_body)
     if any(source.get('metric_result') for source in facts):
-        return _analysis_body_sections(_verified_data_answer(facts))
+        from app.semantics.execution import readable_metric_summary
+
+        return _analysis_body_sections(readable_metric_summary(_verified_data_answer(facts)))
     sections = _verified_report_sections(facts, analysis)
     if facts:
         return sections
@@ -3418,11 +3682,11 @@ def _analyze_report_inputs(question: str, config, bag: dict) -> tuple[str, str]:
         for key, rows in item_bag.items():
             if isinstance(rows, list):
                 bag.setdefault(key, []).extend(rows)
-    sources = {(row['filename'], row['version_id'], row.get('sha256') or '')
+    sources = {(row['filename'], row['version_id'])
                for row in bag['report_facts']}
     answers.insert(0, '### 编制依据\n\n' + '\n\n'.join(
-        f'来源：{name}；版本：{version}。\nSHA-256：{digest or "未记录"}'
-        for name, version, digest in sorted(sources)))
+        f'来源：{name}；{_dataset_version_caption(version)}。'
+        for name, version in sorted(sources)))
     body = '\n\n'.join(answers)
     return body, body
 
@@ -3563,13 +3827,11 @@ def _verified_report_sections(facts: list[dict], analysis: str) -> list[dict]:
                 "未核验其他经营指标、上期、预算和业务量，不能判断增长、超支或原因。"
                 + ("未标注单位不能视为人民币。" if missing_unit else "")},
             {"type": "heading", "content": "编制口径与数据来源", "level": 3},
-            {"type": "text", "font_size": 10, "line_height": 5.3, "content": f"数据来源：{source['filename']}；版本：{source['version_id'] or '未登记'}\n"
+            {"type": "text", "font_size": 10, "line_height": 5.3, "content": f"数据来源：{source['filename']}；{_dataset_version_caption(source['version_id'])}\n"
                 f"工作表：{source['sheet'] or '单表'}；当前授权范围内筛选后 {source['rows']} 行。\n"
                 f"日期范围：{source['period']}\n"
                 "合计按筛选后非空数值求和，均值按非空记录计算；占比为分组指标除以当前筛选合计。"},
         ])
-        if source.get("sha256"):
-            sections.append({"type": "text", "font_size": 10, "line_height": 5.3, "content": f"来源文件 SHA-256：{source['sha256']}"})
         if source.get("records"):
             if len(source['records']) > 8:
                 sections.append({'type': 'page_break'})
@@ -3615,6 +3877,22 @@ def _policy_review_sections(review: str, filename: str) -> list[dict]:
         "content": _SYNTHETIC_REPORT_NOTICE
         if "合成验收" in filename else "本简报用于辅助核查；真实材料与业务决定仍需责任人核实。"})
     return sections
+
+
+def _verified_report_inputs(bag, principal):
+    from app.storage.calculations import calculation_storage
+
+    replayed = bag.get("verified_queries", [])
+    replayed_questions = {row["parameters"].get("query", "").strip() for row in replayed}
+    run_ids = [row["calculation_run_id"] for row in replayed]
+    run_ids.extend(fact["calculation_run_id"] for fact in bag.get("report_facts", [])
+                   if fact.get("calculation_run_id") and fact.get("question", "").strip() not in replayed_questions)
+    rows = [calculation_storage.get(run_id) for run_id in dict.fromkeys(run_ids)]
+    rows = [row for row in rows if row and row["status"] == "completed" and calculation_storage.can_view(row, principal)]
+    return {
+        "calculation_run_ids": [row["calculation_run_id"] for row in rows],
+        "source_version_ids": list(dict.fromkeys(row["dataset_version_id"] for row in rows)),
+    }
 
 
 def _export_report(report_title: str, sections_json: str,
@@ -3700,13 +3978,11 @@ def _export_report(report_title: str, sections_json: str,
             if conf.get('report_part_key') and facts and not requires_query_calculation(question):
                 original_body = f'### 本题 · {question}\n\n' + _verified_data_answer(facts, question=question,
                     include_groups=bool(re.search(r'按|分组|构成',question)))
-                original_body += '\n\n' + '\n\n'.join(f'来源文件SHA-256：{digest}' for digest in dict.fromkeys(source.get('sha256') or '未记录' for source in facts))
             if not original_body and requires_query_calculation(question):
                 original_body = _verified_report_query(question, verified_config, facts)
                 if not original_body:
                     return _denial_text(config, tool='export_report', code='validation_error',
                         head='本轮没有可核对的查询计算结果，未用全表汇总替代。请先完成查询，再从该结果生成报告。')
-                original_body += '\n\n' + '\n\n'.join(f'来源文件SHA-256：{digest}' for digest in dict.fromkeys(source.get('sha256') or '未记录' for source in facts))
             sections = _report_sections(facts, analysis, original_body)
             if combined_body or conf.get('report_part_key'):
                 summary = {'type': 'summary', 'period': '各项期间分别列示，见分题结果' if combined_body else facts[0]['period'], 'cards': []}
@@ -3789,7 +4065,7 @@ def _export_report(report_title: str, sections_json: str,
         if charts:
             caption = f"{report_title}；来源：{filename or '本轮分析'}"
             if filename and facts:
-                caption = "当前授权与筛选范围内的分组构成；单位以坐标轴标注为准；来源与版本详见编制口径。"
+                caption = "按本次筛选条件分组统计。单位见坐标轴，来源和版本见报告正文。"
                 if any(source.get('metric_result') for source in facts):
                     caption = ('按选定指标口径计算的分组结果；单位见坐标轴，来源与版本见正文。'
                         + ('各组均值用于比较，不能相加作为总额或构成占比。'
@@ -3816,10 +4092,21 @@ def _export_report(report_title: str, sections_json: str,
             charts = []
         asked = [item.strip() for item in re.split(r"[,;，；\n]", str(include_charts or "")) if item.strip()]
         logger.info("[R726ExportCharts] leg=export round_charts=%d asked=%d", len(charts), len(asked))
-        path = generate_pdf_report(title=report_title, sections=sections, chart_paths=charts)
+        if filename:
+            config = {**config, "configurable": {**config["configurable"],
+                      "report_inputs": _verified_report_inputs(verified_bag, principal)}}
+        source = (_shared_render_source(config, verified_bag, principal, include_report_charts=True)
+                  if filename and len(facts) == 1 and not original_body else None)
+        from app.semantics.render_cache import pdf_render_spec
+
+        spec = pdf_render_spec(report_title, sections, charts) if source else None
+        slot, reused = _reserve_shared_render(
+            "report", source, principal, spec, config,
+        )
+        path = reused or generate_pdf_report(title=report_title, sections=sections, chart_paths=charts)
 
         try:
-            urls = _artifact_urls(path, "report", config)
+            urls = _shared_render_urls(path, "report", config, source, slot, reused)
         except ArtifactOwnerScopeMissing as exc:
             logger.warning(f"[Tool] report registration refused: {type(exc).__name__}: {exc}")
             _discard_unregistrable_report(path)

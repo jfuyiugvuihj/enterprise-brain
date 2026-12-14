@@ -75,8 +75,8 @@ function opened(event) {
 
 <template>
   <details class="panel-card" data-testid="retrieval-config" @toggle="opened">
-    <summary>检索运行配置</summary>
-    <p>HNSW 候选宽度对新开始的检索即时生效。部署环境的其他设置由部署配置控制。</p>
+    <summary>资料搜索范围</summary>
+    <p>设置系统每次搜索时先比较多少条相关资料。保存后，新搜索会使用修改后的范围。</p>
     <UiLoadingState v-if="reading" label="正在读取当前配置" />
     <UiErrorState v-if="error" title="检索配置" :description="error" :retryable="!config" @retry="readConfig" />
     <p v-if="receipt" role="status">{{ receipt }}</p>
@@ -85,7 +85,7 @@ function opened(event) {
         当前 {{ config.active.value }} · {{ sourceLabel[config.active.source] }} · 修订 {{ config.active.revision }}
       </p>
       <form class="config-actions" @submit.prevent="save('publish')">
-        <UiField v-model="draft" type="number" label="候选宽度" :min="config.min" :max="config.max" required />
+        <UiField v-model="draft" type="number" label="先比较多少条资料" :min="config.min" :max="config.max" required />
         <span v-if="validDraft">{{ config.active.value }} → {{ draft }}</span>
         <UiButton type="submit" label="发布修改" :loading="writing" :disabled="!validDraft" />
       </form>

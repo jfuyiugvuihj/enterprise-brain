@@ -1,21 +1,22 @@
-<script>
-// R247 判据①：员工在面板间来回切时 Vue 会反复 unmount/mount，而每一发预审在背后都是
-// 一次真知识库检索（app/approval/assistant.py 的 resolve_standard_from_knowledge_base），
-// 知识库不在线时那一发直接回 503。所以这里放一枚模块级的一次性缓存：同一组自查参数在
-// 同一枚 app（= 一次页面会话）里只真发一次，后来的挂载直接复用那一次的读数。
-// 键挂 app 而不是纯全局：刷新页面是一枚新 app，本来就该重取新鲜数 —— 把上一次会话的
-// 读数端给员工才是假话。参数改了是另一组问题，照实重取；失败的读数不进缓存，没有可复用的数。
-const precheckMemo = new WeakMap()
-</script>
-
 <script setup>
-import { computed, getCurrentInstance, onMounted, ref, watch } from 'vue'
+import { useWorkspaceAccess } from '../composables/useWorkspaceAccess'
+const access = useWorkspaceAccess()
+import { computed, inject, nextTick, onMounted, ref, watch } from 'vue'
+import { useRouter } from 'vue-router'
+const router = useRouter()
+const returnPage = computed(() => {
+  const origin = router?.currentRoute?.value?.query?.from
+  if (origin === 'expense') return { name: 'expense-approval', label: '返回费用申请' }
+  if (origin === 'chat') return { name: 'chat', label: '返回问答' }
+  return { name: 'overview', label: '返回工作台' }
+})
 import { api } from '../lib/api'
-import { DEPARTMENT_KEY, errorDetail, isPermissionDenied } from '../lib/http'
+import { errorDetail, isPermissionDenied } from '../lib/http'
 import { errorCodeOf, isRetryable, normalizeError } from '../lib/errcodes'
-import { demoForm } from '../devFixtures/approval-demo'
-import { UiButton, UiEmptyState, UiErrorState } from './ui'
+import { UiButton, UiEmptyState, UiErrorState, UiSelect } from './ui'
 import HitlPendingPanel from './hitl/HitlPendingPanel.vue'
+import ExpenseReviewTasks from './expense/ExpenseReviewTasks.vue'
+import ExpenseTypeField from './expense/ExpenseTypeField.vue'
 
 const props = defineProps({ mode: { type: String, default: 'all' } })
 const showPending = computed(() => props.mode !== 'selfcheck')
@@ -38,29 +39,75 @@ const KB_UNAVAILABLE_CODE = 'retrieval_unavailable'
 // 请求，不是一格可计算的范围，也不是一句「你没权限」。
 const DEPARTMENT_OVERRIDE_CODE = 'department_override_denied'
 
-// 表单会改写这些值，所以拷一份，避免面板把模块常量改掉。
-// evidence 不再种子假文件名：auto 口径下服务端用检索出处整条覆盖它，填了也上不了屏。
-//
-// 🔴 缺口 G09 的根就在这枚播种上：上一版常量里连部门一起填好，而且填的是【别人的】部门
-// （演示值写死一枚），于是一个不属于它的账号一进这一屏就换来一次 403，界面再把那枚 403 画成
-// 「没有权限做审批预审」。部门现在只可能是两样东西：登录响应里那枚本人部门（lib/http.js 存成
-// DEPARTMENT_KEY），或者空着 —— 后端 verify_department_self_report 放行这两条，空着由服务端
-// 按 principal 定，界面从此不替员工挑部门。
-function ownDepartment() {
+const isAdministrator = access.value.admin
+const departmentName = ref('')
+const departmentAvailable = ref(false)
+const departments = ref(null)
+const directoryUnavailable = ref(false)
+const selectedDepartment = ref('')
+const departmentOptions = computed(() => [
+  { value: '', label: '本人部门' },
+  ...(departments.value || []).map(({ key, name }) => ({ value: key, label: name })),
+])
+
+async function readOwnDepartment() {
   try {
-    return localStorage.getItem(DEPARTMENT_KEY) || ''
+    const { data } = await api.get('/profile')
+    const profile = data?.profile
+    if (typeof profile?.department !== 'string') return
+    departmentAvailable.value = true
+    departmentName.value = profile.department_name || profile.department
   } catch (_) {
-    // 读不到存储不等于「这个账号没有部门」：SSR 首屏与隐私模式都会走到这里。留空是后端
-    // 明确放行的一条路，所以宁可空着让服务端补，也不拿一枚猜来的部门去撞那道闸。
-    return ''
+    // The initial check can continue using the caller's current server-side identity.
   }
 }
+
+async function readDepartmentOptions() {
+  try {
+    const { data } = await api.get('/admin/departments')
+    if (!Array.isArray(data?.departments)) throw new Error()
+    departments.value = data.departments
+    directoryUnavailable.value = false
+  } catch (_) {
+    departments.value = null
+    selectedDepartment.value = ''
+    directoryUnavailable.value = true
+  }
+}
+
+async function enterSelfcheck() {
+  if (isAdministrator) void readDepartmentOptions()
+  await readOwnDepartment()
+}
+
 const expenseMaterials = {
   receipt: '原始凭证',
   business_purpose: '业务用途说明',
   approval: '批准材料',
 }
-const form = ref({ ...demoForm, department: ownDepartment(), expense_date: '', materials: [] })
+const pendingCheck = inject('expenseCheckDraft', null)
+const initialCheck = props.mode === 'selfcheck' && returnPage.value.name === 'expense-approval' ? pendingCheck?.value : null
+if (pendingCheck) pendingCheck.value = null
+const form = ref({ amount: '', expense_type: '', expense_date: '', materials: [], ...initialCheck })
+const lodgingCity = ref('')
+const perNight = ref(false)
+const lodging = computed(() => /住宿|酒店|宾馆/.test(form.value.expense_type))
+const cityFromType = computed(() => {
+  const city = form.value.expense_type.trim().match(/^(.+?)(?:的)?(?:住宿费?|酒店费?|宾馆费?)$/)?.[1]
+  return !city || /^(出差|差旅|酒店|因公出差|宾馆)$/.test(city) ? '' : city
+})
+const lodgingHint = computed(() => {
+  if (!lodging.value) return ''
+  if (!lodgingCity.value.trim()) return '请填住宿城市，以便查找当地标准。'
+  if (!form.value.expense_date) return '请选择发生日期，以便核对当时的标准。'
+  if (!perNight.value) return '请确认金额是一个人住一晚的费用。'
+  return ''
+})
+watch(() => form.value.expense_type, () => {
+  lodgingCity.value = cityFromType.value
+  perNight.value = false
+}, { immediate: true })
+watch(() => form.value.amount, () => { perNight.value = false })
 const result = ref(null)
 const previousChecks = ref([])
 const historyError = ref('')
@@ -102,8 +149,6 @@ async function showPrecheck(id) {
 }
 const loading = ref(false)
 const error = ref('')
-// 面板 onMounted 自己发那一发预审（R247 之后是「一次页面会话里最多真发一次」，见上面那枚缓存）。
-// failed 把「跑失败了」与「还没跑」分开（R1c 同一判据）：失败不许画成空态那张脸。
 const failed = ref(false)
 const denied = ref(false)
 // R277 判据②之二：这颗「重新预审」的有无改吃字典那枚 retryable，不再跟 !denied 走。
@@ -115,9 +160,7 @@ const failureRetryable = ref(true)
 const departmentRefused = ref(false)
 // R247 判据②：降级（知识库此刻取不到标准）与错误（这一发压根没跑完）是两张脸，不共用一句话。
 const degraded = ref(false)
-// R247 判据①：这一屏的读数取于何时、是不是复用来的 —— 两格都要上屏，不许含糊。
 const readingAt = ref('')
-const reusedReading = ref(false)
 
 // 下面四枚都是【读响应】的派生值：界面无从知道标准是多少，所以只能说服务端回了什么。
 // 服务端没回口径时不替它编出处 —— 那一格宁可说一句没回话，也不画一张像结论的脸。
@@ -127,8 +170,8 @@ const standardFromServer = computed(
 const standardGiven = computed(() => standardFromServer.value && result.value.standard != null)
 const standardEvidence = computed(() => (standardFromServer.value && result.value.standard_evidence) || [])
 const standardLabel = computed(() => {
-  if (!standardFromServer.value) return '服务端没回取用口径'
-  return standardGiven.value ? result.value.standard : '服务端未给出'
+  if (!standardFromServer.value) return '未确认制度来源'
+  return standardGiven.value ? result.value.standard : '暂无适用标准'
 })
 const dateStatusText = computed(() => ({
   matched: '已按费用发生日期核对制度适用范围。',
@@ -138,14 +181,14 @@ const dateStatusText = computed(() => ({
 
 // 失败那一张脸的说法：部门被拒 / 无权限 / 降级 / 真失败各说各的，全部是人话，不带码名。
 const failureTitle = computed(() => {
-  if (departmentRefused.value) return '部门那一格填的不是你的部门'
-  if (denied.value) return '没有权限做审批预审'
-  if (degraded.value) return '知识库取不到报销标准'
-  return '预审没有跑完'
+  if (departmentRefused.value) return '只能查询本人所属部门的费用标准'
+  if (denied.value) return '当前账号无权进行费用自查'
+  if (degraded.value) return '未能读取报销标准'
+  return '未能完成自查'
 })
 const failureCopy = computed(() => {
   if (degraded.value) {
-    return '这一屏没有拿到比的那个数，所以说不出超没超标。它不是「没有超标」，也不是「还在跑」，是此刻取不到；取到那个数之后再点「重新预审」，那一发才是新读数。'
+    return '暂时无法判断是否超标。请稍后重试，或联系管理员核对公司制度。'
   }
   return error.value
 })
@@ -156,52 +199,27 @@ const clockOf = stamp => {
   const date = new Date(stamp)
   return pad2(date.getHours()) + ':' + pad2(date.getMinutes())
 }
-const readingLine = computed(() => {
-  if (!readingAt.value) return ''
-  if (reusedReading.value) {
-    return '这是上次自查留下的读数，取于 ' + readingAt.value + ' —— 切回这一屏没有重新问知识库。要新鲜的数就点「重新自查」。'
-  }
-  return '这是刚查出来的读数，取于 ' + readingAt.value + '。'
-})
-
-// 缓存归这一枚 app：一次页面会话一份，挂在这枚实例所属的 app 对象上。
-const ownerApp = getCurrentInstance()?.appContext.app
-function memoBucket() {
-  if (!ownerApp) return null
-  let bucket = precheckMemo.get(ownerApp)
-  if (!bucket) {
-    bucket = new Map()
-    precheckMemo.set(ownerApp, bucket)
-  }
-  return bucket
-}
-
-function applyReusedReading(hit) {
-  result.value = hit.result
-  error.value = ''
+const readingLine = computed(() => readingAt.value ? '自查时间 ' + readingAt.value : '')
+const canCheck = computed(() => Number.isFinite(form.value.amount) && form.value.amount > 0
+  && Boolean(form.value.expense_type.trim()) && !lodgingHint.value && !historyBusy.value && !loading.value)
+watch([form, selectedDepartment, lodgingCity, perNight], () => {
+  result.value = null
   failed.value = false
-  denied.value = false
-  failureRetryable.value = true
-  departmentRefused.value = false
-  degraded.value = false
-  loading.value = false
-  readingAt.value = clockOf(hit.fetchedAt)
-  reusedReading.value = true
-}
+  showingHistory.value = false
+  readingAt.value = ''
+}, { deep: true })
 
-async function submitCheck(force = false) {
-  const payload = { ...form.value, expense_date: form.value.expense_date || null,
+const checkResult = ref(null)
+async function submitCheck() {
+  if (!canCheck.value) return
+  const departmentKey = isAdministrator ? selectedDepartment.value : ''
+  const payload = { ...form.value, expense_type: lodging.value ? '住宿费' : form.value.expense_type.trim(), department: '',
+    ...(lodging.value ? { lodging_city: lodgingCity.value.trim(), amount_per_person_night: perNight.value } : {}),
+    ...(departmentKey ? { department_key: departmentKey } : {}),
+    expense_date: form.value.expense_date || null,
     materials: [...form.value.materials].sort(), standard_source: STANDARD_SOURCE_AUTO }
   showingHistory.value = false
-  const signature = JSON.stringify(payload)
-  if (force !== true) {
-    const hit = memoBucket()?.get(signature)
-    if (hit) {
-      // 复用上次读数，不再打知识库：上屏的是「上次结果 + 取其时间」，不是新鲜结论。
-      applyReusedReading(hit)
-      return
-    }
-  }
+  result.value = null
   loading.value = true
   error.value = ''
   failed.value = false
@@ -210,18 +228,17 @@ async function submitCheck(force = false) {
   departmentRefused.value = false
   degraded.value = false
   readingAt.value = ''
-  reusedReading.value = false
   try {
-    const response = await api.post('/approval/precheck', force === true ? { ...payload, retain_result: true } : payload)
+    const response = await api.post('/approval/precheck', { ...payload, retain_result: true })
     result.value = response.data
     if (response.data?.receipt_id) {
       previousChecks.value = [{
         receipt_id: response.data.receipt_id, expense_type: response.data.expense_type,
+        lodging_city: response.data.lodging_city, expense_date: response.data.expense_date,
         amount: response.data.amount, currency: response.data.currency, created_at: response.data.created_at,
       }, ...previousChecks.value]
     }
     const fetchedAt = Date.now()
-    if (force !== true) memoBucket()?.set(signature, { result: response.data, fetchedAt })
     readingAt.value = clockOf(fetchedAt)
   } catch (err) {
     // 判据⑤：句子一律出自字典，这一屏不再自己编一句「当前账号没有做预审的权限」——
@@ -240,19 +257,24 @@ async function submitCheck(force = false) {
     // rawMessage。原先这两行的三元是给那个洞打的现场补丁，今天补丁与 errorDetail 逐字同一
     // （等值性由 lib/__tests__/r281-dictionary-voice.test.js:155 钉着），留着就是给同一句话开第二条出口。
     // departmentRefused 本身照留：frontend/src/lib/__tests__/r281-dictionary-voice.test.js:174 它驱动失败卡那张脸（frontend/src/lib/__tests__/r281-dictionary-voice.test.js:89 的标题），管的是脸不是句子。
-    error.value = errorDetail(err, '审批预审失败')
+    error.value = errorDetail(err, '未能完成费用自查')
   } finally {
     loading.value = false
+    await nextTick()
+    if (typeof window !== 'undefined' && window.matchMedia?.('(max-width: 760px)').matches) {
+      checkResult.value?.focus({ preventScroll: true })
+      checkResult.value?.scrollIntoView({ block: 'start' })
+    }
   }
 }
 
-onMounted(() => { if (showSelfcheck.value) submitCheck() })
-watch(() => props.mode, mode => { if (mode === 'selfcheck') submitCheck() })
+onMounted(() => { if (showSelfcheck.value) void enterSelfcheck() })
+watch(showSelfcheck, enabled => { if (enabled) void enterSelfcheck() })
 </script>
 
 <template>
-  <div class="panel-shell" data-testid="approval-panel" :data-demo="showSelfcheck ? 'fixtures' : undefined">
-    <header class="panel-head">
+  <div class="panel-shell" data-testid="approval-panel">
+    <header class="panel-head" hidden>
       <div>
         <h3>{{ showPending ? '待办事项' : '费用制度自查' }}</h3>
       </div>
@@ -260,37 +282,54 @@ watch(() => props.mode, mode => { if (mode === 'selfcheck') submitCheck() })
 
     <!-- 这句话已经过时：R13 那半条端点早就落了地，R168 把「等你拍板」那一问从对话流里抽出来，
          接的就是 GET /hitl/pending + POST /approve 两条真端点 —— 也就是下面这一整块。 -->
-    <HitlPendingPanel v-if="showPending" />
+    <ExpenseReviewTasks v-if="showPending">
+      <HitlPendingPanel />
+    </ExpenseReviewTasks>
 
     <template v-if="showSelfcheck">
 
-    <!-- 这一行以下才是一台拿演示初始值预演的计算器：上方那一块待办不是它的一部分。 -->
-    <aside class="demo-flag-row" data-testid="approval-demo-flag">
-      <span class="demo-flag">演示数据</span>
-      <span class="demo-note">请把示例金额、费用类型改为实际值，并核对部门。</span>
-    </aside>
-
-    <!-- F4（checklist L111）当年裁定：这一屏只做「自查」，工单模型 C-1 没建，所以这里既没有
-         待办列表，也不许出现批准与驳回按钮——放了就是假审批。人工确认只有一个入口，在对话页的 HITL 卡片上。
-         R168 更正它的前提：C-1 说的「工单模型」根本没打算建，因为这件事后端已经用另一条路交付了 ——
-         挂起账本（GET /hitl/pending）与唯一的 resolver（POST /approve）。于是上方那一块确实带着
-         批准与驳回按钮：它们按的是对话页那张卡片同一个端点、同一个判定，不是这里另造的第二套结论。
-         下面「自查参数 / 自查结论」那一块仍然不办理审批，F4 那半条裁定照旧有效。 -->
     <aside class="scope-note" data-testid="approval-scope-note">
-      <strong>自查范围</strong>
-      <p>按知识库标准检查费用是否超标。结果仅供参考，单据状态不变。请在「待办事项」处理需要确认的操作。正式审批请走企业流程。</p>
+      <UiButton v-if="router" variant="ghost" size="sm" :label="returnPage.label"
+        @click="router.push({ name: returnPage.name })" />
+      <p>按公司制度核对费用和材料。自查仅供参考，不会提交申请或改变审批进度。</p>
+      <p v-if="initialCheck && Object.values(initialCheck).some(Boolean)">已带入申请草稿，修改自查信息不会更改申请。</p>
     </aside>
 
     <div class="panel-grid">
       <section class="panel-card">
-        <div class="section-head"><h4>自查参数</h4></div>
+        <div class="section-head"><h4>费用信息</h4></div>
         <div class="form-grid">
-          <label><span>金额</span><input v-model.number="form.amount" type="number" /></label>
-          <label><span>部门</span><input v-model="form.department" /></label>
-          <label><span>费用类型</span><input v-model="form.expense_type" /></label>
-          <label><span>费用发生日期</span><input v-model="form.expense_date" type="date" /></label>
+          <label><span>金额（元）</span><input v-model.number="form.amount" type="number" inputmode="decimal" min="0.01" step="0.01" placeholder="填写实际金额" :disabled="loading || historyBusy" required /></label>
+          <UiSelect
+            v-if="isAdministrator && departments"
+            v-model="selectedDepartment" searchable
+            label="部门"
+            :options="departmentOptions"
+            :disabled="loading || historyBusy"
+            data-testid="selfcheck-department-select"
+          />
+          <div v-else>
+            <span>部门</span>
+            <p data-testid="selfcheck-department">{{ departmentAvailable ? (departmentName || '未分配部门') : '按本人所属部门自查' }}</p>
+            <p v-if="isAdministrator && directoryUnavailable">部门目录暂时不可用，可继续按本人部门自查。</p>
+          </div>
+          <ExpenseTypeField v-model="form.expense_type" :disabled="loading || historyBusy" input-testid="selfcheck-expense-type" />
+          <label><span>费用发生日期</span><input v-model="form.expense_date" type="date" :disabled="loading || historyBusy" /></label>
         </div>
-        <fieldset class="material-checklist">
+        <section v-if="lodging" class="lodging-info">
+          <label>住宿城市
+            <input v-model="lodgingCity" data-testid="selfcheck-lodging-city" maxlength="40" placeholder="填写实际住宿城市"
+              :disabled="loading || historyBusy" required />
+          </label>
+          <label class="night-confirm">
+            <input type="checkbox" v-model="perNight" data-testid="selfcheck-lodging-nightly"
+              :disabled="loading || historyBusy || !form.amount" />
+            <span>我确认{{ form.amount ? ' ' + form.amount + ' 元' : '填写的金额' }}是每人每晚的费用</span>
+          </label>
+          <p>多人或多晚住宿，请按实际房费分别核对。</p>
+          <p v-if="lodgingHint" role="status">{{ lodgingHint }}</p>
+        </section>
+        <fieldset class="material-checklist" :disabled="loading || historyBusy">
           <legend>已备齐的通用材料</legend>
           <p>具体材料要求请查看适用制度。</p>
           <label v-for="(label, key) in expenseMaterials" :key="key">
@@ -302,42 +341,44 @@ watch(() => props.mode, mode => { if (mode === 'selfcheck') submitCheck() })
           报销标准与依据由系统从知识库查询，无法在此手动修改。
         </p>
         <div class="actions">
-          <UiButton class="primary-btn" variant="primary" :loading="loading" :label="loading ? '正在自查' : '重新自查'" data-testid="run-approval" @click="submitCheck(true)" />
+          <UiButton class="primary-btn" variant="primary" :loading="loading" :disabled="!canCheck" :label="loading ? '正在自查' : result ? '重新自查' : '开始自查'" data-testid="run-approval" @click="submitCheck" />
         </div>
       </section>
 
-      <section class="panel-card">
+      <section ref="checkResult" class="panel-card" tabindex="-1" aria-label="自查结论">
         <div class="section-head"><h4>自查结论</h4></div>
-        <!-- R277 判据②之二已结清（总控落笔，同批改口 panel-states.test.js 钉的表达式）：这颗
-             「重新预审」的有无改吃字典那枚 retryable，不再跟 !denied 走。面板底部那颗「重新自查」
-             是员工自己发起的动作，与字典无关，一直可用。 -->
         <UiErrorState
           v-if="failed"
           :title="failureTitle"
           :description="failureCopy"
           :retryable="failureRetryable"
-          retry-text="重新预审"
+          retry-text="重新自查"
           :busy="loading"
           dense
           @retry="submitCheck"
         />
-        <UiEmptyState v-else-if="!result" title="等待分析" dense />
+        <p v-else-if="loading" role="status">正在核对费用标准…</p>
+        <UiEmptyState v-else-if="!result" :title="lodgingHint || '填写费用信息后，点击「开始自查」'" dense />
         <div v-else class="result-card">
           <div class="result-top">
             <strong>{{ result.status }}</strong>
             <span class="badge">{{ showingHistory ? '历史自查' : '自查结果' }}</span>
           </div>
+          <p v-if="result.lodging_notice" class="lodging-notice" role="status">{{ result.lodging_notice }}</p>
           <p v-if="readingLine" class="reading-age" data-testid="approval-reading-age">{{ readingLine }}</p>
           <div class="result-grid">
+            <span v-if="result.lodging_city">住宿城市 {{ result.lodging_city }}</span>
+            <span v-if="result.amount_per_person_night">按每人每晚核对</span>
+            <span v-if="result.department_name || result.department">部门 {{ result.department_name || result.department }}</span>
             <span>金额：{{ result.amount }}</span>
             <span data-testid="approval-standard">标准：{{ standardLabel }}</span>
-            <span data-testid="approval-excess">超出：{{ result.excess_amount == null ? '算不出' : result.excess_amount }}</span>
-            <span data-testid="approval-ratio">超比：{{ result.excess_ratio == null ? '算不出' : (Number(result.excess_ratio) * 100).toFixed(1) + '%' }}</span>
+            <span v-if="!result.lodging_notice" data-testid="approval-excess">超出：{{ result.excess_amount == null ? '无法判断' : result.excess_amount }}</span>
+            <span v-if="!result.lodging_notice" data-testid="approval-ratio">超出比例：{{ result.excess_ratio == null ? '无法判断' : (Math.max(0, Number(result.excess_ratio)) * 100).toFixed(1) + '%' }}</span>
           </div>
-          <p class="source-line" data-testid="approval-standard-source" :data-standard-source="result.standard_source || ''">
+          <p v-if="!result.lodging_notice" class="source-line" data-testid="approval-standard-source" :data-standard-source="result.standard_source || ''">
             {{ standardGiven ? '标准来自知识库。' : '未从知识库取得可用标准，不能判断是否超标。' }}
           </p>
-          <div v-if="standardEvidence.length" class="chips" data-testid="approval-standard-evidence">
+          <div v-if="standardEvidence.length && !result.policy_documents?.length" class="chips" data-testid="approval-standard-evidence">
             <span v-for="item in standardEvidence" :key="item" class="chip">{{ item }}</span>
           </div>
           <p data-testid="approval-policy-date">
@@ -350,7 +391,7 @@ watch(() => props.mode, mode => { if (mode === 'selfcheck') submitCheck() })
           </p>
           <ul v-if="result.policy_documents?.length" data-testid="precheck-policy-versions">
             <li v-for="source in result.policy_documents" :key="source.filename + ':' + source.version">
-              <a :href="'/docs?document=' + encodeURIComponent(source.filename) + '&version=' + source.version">
+              <a target="_blank" rel="noopener noreferrer" :href="'/docs?document=' + encodeURIComponent(source.filename) + '&version=' + source.version">
                 {{ source.filename }} · 版本 {{ source.version }}
               </a>
             </li>
@@ -358,7 +399,7 @@ watch(() => props.mode, mode => { if (mode === 'selfcheck') submitCheck() })
           <p v-if="result.policy_deadline" class="policy-deadline" data-testid="precheck-deadline">{{ result.policy_deadline.replace(/^>\s*/gm, '') }}</p>
           <p v-if="result.history_status === 'saved'" role="status">已保存到历史自查。</p>
           <p v-if="result.history_status === 'unavailable'" role="status">本次结果未能保存到历史。</p>
-          <p class="recommendation">{{ result.recommendation }}</p>
+          <p v-if="!result.lodging_notice" class="recommendation">{{ result.recommendation }}</p>
         </div>
         <details class="precheck-history" data-testid="precheck-history" @toggle="readPrechecks">
           <summary>历史自查</summary>
@@ -369,7 +410,7 @@ watch(() => props.mode, mode => { if (mode === 'selfcheck') submitCheck() })
             <li v-for="row in previousChecks" :key="row.receipt_id">
               <UiButton
                 variant="ghost" :disabled="historyBusy"
-                :label="row.expense_type + ' · ' + row.amount + ' ' + row.currency + ' · ' + (row.created_at || '').slice(0, 10)"
+                :label="(row.lodging_city ? row.lodging_city + '住宿费' : row.expense_type) + ' · ' + row.amount + ' ' + row.currency + ' · ' + (row.expense_date || row.created_at || '').slice(0, 10)"
                 @click="showPrecheck(row.receipt_id)"
               />
             </li>
@@ -382,6 +423,13 @@ watch(() => props.mode, mode => { if (mode === 'selfcheck') submitCheck() })
 </template>
 
 <style scoped>
+.lodging-info { display: grid; gap: 10px; padding: 14px; margin-top: 12px; border-radius: 12px; background: var(--surface-3); }
+.lodging-info input:not([type]) { display: block; box-sizing: border-box; width: 100%; min-width: 0; margin-top: 5px; padding: 10px 12px; font-size: 16px; border: 1px solid var(--line); border-radius: 9px; background: var(--surface-1); color: var(--ink); }
+.lodging-info p { margin: 0; color: var(--ink-soft); font-size: 14px; }
+.lodging-info [role="status"] { color: var(--accent); }
+.lodging-info .night-confirm { display: flex; align-items: center; gap: 8px; font-size: 15px; }
+.lodging-info .night-confirm input { flex: none; margin: 0; width: 19px; height: 19px; accent-color: var(--accent); }
+.panel-head[hidden] { display: none; }
 
 .policy-deadline {
   white-space: pre-line;
@@ -391,6 +439,10 @@ watch(() => props.mode, mode => { if (mode === 'selfcheck') submitCheck() })
   margin-block: var(--s-3);
 }
 
+.scope-note { justify-items: start; }
+.scope-note .ui-button { color: var(--accent); padding-inline: 0 8px; }
+.form-grid input { box-sizing: border-box; width: 100%; min-width: 0; padding: 10px 12px; border: 1px solid var(--border-2); border-radius: 9px; color: var(--text-1); background: var(--surface-1); font-size: 16px; }
+.form-grid label { min-width: 0; font-size: 14px; }
 .scope-note {
   display: grid;
   gap: var(--s-1);
@@ -437,7 +489,9 @@ label {
 .material-checklist {
   margin: var(--s-3) 0 0;
   min-inline-size: 0;
-  padding: var(--s-2);
+  padding: 12px 16px;
+  border-radius: 10px;
+  border: 1px solid var(--border-1);
 }
 
 .material-checklist p {
@@ -498,8 +552,14 @@ label {
 
 .result-card {
   display: grid;
-  gap: 14px;
+  gap: 12px;
   padding: 14px;
+}
+.result-card > p, .result-card > ul { margin: 0; font-size: 14px; line-height: 1.65; }
+.result-card > ul { padding-left: 20px; overflow-wrap: anywhere; }
+.result-card .lodging-notice { background: var(--surface-3); padding: 12px; border-radius: 10px; }
+.result-card [data-testid="approval-standard"], .result-card [data-testid="approval-excess"] {
+  color: var(--ink); font-size: 16px; font-weight: 650;
 }
 
 .result-top {
@@ -510,7 +570,8 @@ label {
 
 .result-grid {
   color: var(--ink-soft);
-  font-size: 12px;
+  font-size: 14px;
+  gap: 8px;
 }
 
 .recommendation {
@@ -530,6 +591,7 @@ label {
 }
 
 @media (max-width: 760px) {
+  .actions > .ui-button { width: 100%; min-height: 44px; }
   .panel-grid,
   .form-grid,
   .result-grid {

@@ -120,14 +120,15 @@ describe('R46c 甲 · 出处那一行真的长出了这半张动作', () => {
     expect(await card.text()).toContain('展开这处详情')
   })
 
-  it('展开之后看得见名次与出处号：那一枚 view 说的就是"这一条被真看过"', async () => {
+  it('展开之后可核对摘录与来源范围，不显示内部编号和评分', async () => {
     http.post.mockResolvedValue(receipt(EVENT_VIEW))
     const card = await visibleCard()
     await card.expand(0)
     const html = await card.html()
     expect(detailTags(html)[0]).toMatch(/\bopen\b/)
-    expect(rowsOf(html)[0]).toContain('本轮第 1 名')
-    expect(rowsOf(html)[0]).toContain('出处 doc-travel')
+    expect(rowsOf(html)[0]).toContain(HIT)
+    expect(rowsOf(html)[0]).toContain('销售部')
+    expect(rowsOf(html)[0]).not.toMatch(/doc-travel|重排分|本轮第 1 名/)
   })
 })
 

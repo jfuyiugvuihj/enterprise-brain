@@ -55,7 +55,10 @@ def build_document_preview(
             from app.rag.row_scope import spreadsheet_excerpt
             from app.rag.spreadsheets import load_spreadsheet
 
-            excerpt = spreadsheet_excerpt(load_spreadsheet(path, display_name=display_name), principal, location)
+            from app.storage.department_mapping import mapping_for_path
+
+            excerpt = spreadsheet_excerpt(load_spreadsheet(path, display_name=display_name), principal, location,
+                                          mapping=mapping_for_path(path))
             if excerpt:
                 text, verified = excerpt
                 return {"filename": display_name, "kind": "text", "locator": verified,
@@ -63,20 +66,23 @@ def build_document_preview(
         from app.common.rbac import filter_dataframe_rows_with_scope
         from app.tools.excel import load_excel, merged_value_ranges, merged_values_for_preview, merged_worksheet_frame
         from app.api.v1.data import _row_scope_status
+        from app.storage import department_mapping
 
+        mapping = department_mapping.mapping_for_path(path)
         if extension == '.xlsx':
             from openpyxl import load_workbook
 
             with pd.ExcelFile(load_workbook(path, data_only=True), engine='openpyxl') as workbook:
-                frames = [(name, workbook.parse(name), merged_worksheet_frame(workbook.book[name]))
+                options = {'keep_default_na': False, 'dtype': {mapping['column']: object}} if mapping else {}
+                frames = [(name, workbook.parse(name, **options), merged_worksheet_frame(workbook.book[name]))
                           for name in workbook.sheet_names]
         else:
-            frames = [(display_name, load_excel(str(path)), None)]
+            frames = [(display_name, department_mapping.load_rows(path, mapping=mapping), None)]
         pieces = []
         counts = {'rows_in': 0, 'rows_visible': 0, 'reason_code': ''}
         for name, frame, merged in frames:
             visible, info = filter_dataframe_rows_with_scope(frame,
-                role=principal.role, department=principal.department or '')
+                role=principal.role, department=principal.department or '', dept_mapping=mapping, department_ids=principal.department_ids)
             counts['rows_in'] += len(frame)
             counts['rows_visible'] += len(visible)
             if info.get('reason_code'):
@@ -84,7 +90,7 @@ def build_document_preview(
             notes = []
             if merged is not None:
                 spans = merged_value_ranges(merged.loc[merged.index.intersection(visible.index)])
-                if len(visible) == len(frame):
+                if len(visible) == len(frame) and mapping is None:
                     visible = merged.loc[visible.index]
                 visible, notes = merged_values_for_preview(visible, spans, rows_limited=len(visible) < len(frame))
             pieces.append('\n'.join(['工作表：' + name, visible.to_csv(index=False), *notes]))

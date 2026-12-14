@@ -86,7 +86,7 @@ export const ERROR_CODES = {
   // 账号被停用：既不是 permission_denied（不是权限不够，重新登录也没用），也不该退化成兜底句。
   account_unavailable: { message: '这个账号已被停用，请联系管理员恢复后再使用。', retryable: false },
   resource_not_found: { message: '要找的内容不存在或已被移除。', retryable: false },
-  validation_error: { message: '提交的内容有不合规之处，请检查后重试。', retryable: false },
+  validation_error: { message: '这次操作未能完成。请根据页面提示核对填写内容或所选资料。', retryable: false },
   conflict: { message: '这条记录已被他人更新，请刷新后重试。', retryable: false },
   rate_limited: { message: '操作太频繁了，请稍等一会儿再试。', retryable: true },
   queue_unavailable: { message: '后台任务暂时排不上队，请稍后重试。', retryable: true },
@@ -134,7 +134,7 @@ export const ERROR_CODES = {
   // 就是在指一格不存在的东西 —— 那正是 R270 判据① G19 踩过的那条缝。
   // 全称律钉子：r368-retryable-source.test.js 拿 r208 那一族正则扫遍三张表 —— 凡字典判
   // retryable:false 的码，句子都不许再承诺「稍后重试」那一族字样（R208 对停表名单裁过的同一条律，只是不限那一族码）。
-  internal_error: { message: '系统内部出现异常，这一发请求没能完成；这一类故障要由服务端排查，请联系管理员。', retryable: false },
+  internal_error: { message: '系统内部出现异常，操作未完成。请联系管理员排查。', retryable: false },
 
   invalid_filename: { message: '文件名不合法，请重命名后再试。', retryable: false },
   unsupported_chart_type: { message: '这种图表类型暂不支持，请换一种图表。', retryable: false },
@@ -209,9 +209,9 @@ export const FRONTEND_ONLY_CODES = []
  */
 export const LEGACY_ALIASES = {
   invalid_notification_source: { code: 'validation_error', message: '此来源筛选项已失效，请重新选择通知来源。', retryable: false },
-  metric_definition_changed: { code: 'conflict', message: '指标口径已更新，请重新选择口径后保存告警规则。', retryable: false },
-  relation_definition_already_published: { code: 'conflict', message: '该关系已经发布口径。如需发布新版，请重新提交关系并复核。', retryable: false },
-  metric_definition_unavailable: { code: 'storage_unavailable', message: '指标口径暂时无法保存，请稍后重试。', retryable: true },
+  metric_definition_changed: { code: 'conflict', message: '计算规则已更新，请重新选择后保存告警规则。', retryable: false },
+  relation_definition_already_published: { code: 'conflict', message: '该关系已发布计算规则。如需发布新版，请重新提交关系并复核。', retryable: false },
+  metric_definition_unavailable: { code: 'storage_unavailable', message: '计算规则暂时无法保存，请稍后重试。', retryable: true },
   application_not_found: { code: 'resource_not_found', message: '找不到要撤销的应用。请刷新应用列表，再选择有效的应用。', retryable: false },
   invalid_date_range: { code: 'validation_error', message: '开始日期不能晚于结束日期。请调整日期范围后重新查询。', retryable: false },
   self_verification_refused: { code: 'permission_denied', message: '请由另一位有审批权限的同事复核这条关系。', retryable: false },
@@ -224,9 +224,9 @@ export const LEGACY_ALIASES = {
   download_unavailable: { code: 'storage_unavailable', message: '暂时无法下载文件，请返回成果列表再试一次。', retryable: true },
   invalid_classification: { code: 'validation_error', message: '请选择系统支持的资料密级。', retryable: false },
   invalid_role: { code: 'validation_error', message: '请选择系统支持的账号角色。', retryable: false },
-  metric_binding_changed: { code: 'conflict', message: '指标定义已更新，请重新选择口径。', retryable: false },
-  metric_binding_invalid: { code: 'validation_error', message: '此指标口径不能用于当前数据，请检查所选口径。', retryable: false },
-  metric_context_required: { code: 'validation_error', message: '请选择指标口径和对应的数据源。', retryable: false },
+  metric_binding_changed: { code: 'conflict', message: '计算规则已更新，请重新选择。', retryable: false },
+  metric_binding_invalid: { code: 'validation_error', message: '所选计算规则不适用于这份数据，请重新选择。', retryable: false },
+  metric_context_required: { code: 'validation_error', message: '请选择计算规则和对应的数据源。', retryable: false },
   owner_mismatch: { code: 'permission_denied', message: '当前账号无法覆盖这份资料，请联系资料负责人。', retryable: false },
   visibility_applied_search_refresh_failed: { code: 'storage_unavailable', message: '共享设置已保存，搜索索引暂未刷新。请联系管理员确认。', retryable: false },
   upload_too_large: { code: 'unsupported_file', message: '文件太大，上传没有成功，请压缩或拆分后再传。' },

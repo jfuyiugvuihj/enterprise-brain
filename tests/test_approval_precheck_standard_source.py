@@ -377,3 +377,47 @@ def test_dated_expense_precheck_keeps_amount_and_missing_materials_separate(monk
     assert result["standard"] == standard
     assert result["excess_amount"] == ("43.00" if standard else None)
     assert result["approved"] is False
+
+
+def test_admin_precheck_uses_directory_key_and_saves_receipt_in_personal_history(monkeypatch):
+    from app.approval import precheck_history
+    from app.common import department_directory
+
+    calls = []
+    monkeypatch.setattr(department_directory, "list_departments", lambda: [
+        {"key": "dept-finance", "name": "财务与预算部"},
+    ])
+    monkeypatch.setattr(precheck_history, "save_receipt", lambda owner, department, snapshot: (
+        calls.append((owner, department, snapshot)) or {"receipt_id": "check-receipt"}
+    ))
+    principal = _principal("admin", role="admin", department="总部")
+    result = _precheck(_body(department="", department_key="dept-finance", retain_result=True), principal)
+    assert (result["department"], result["department_name"]) == ("dept-finance", "财务与预算部")
+    owner, department, snapshot = calls[0]
+    assert (owner, department, result["receipt_id"]) == (principal.user_id, "总部", "check-receipt")
+    assert snapshot["department"] == "dept-finance"
+
+
+def test_admin_precheck_rejects_unknown_new_keys_and_accepts_legacy_departments(monkeypatch):
+    from app.common import department_directory
+
+    monkeypatch.setattr(department_directory, "list_departments", lambda: [])
+    monkeypatch.setattr(department_directory, "display_name_for", lambda key: key)
+    principal = _principal("admin", role="admin", department="总部")
+    with pytest.raises(HTTPException) as failure:
+        _precheck(_body(department="", department_key="outdated-key"), principal)
+    assert failure.value.status_code == 400
+    assert _precheck(_body(department="历史客户部门"), principal)["department"] == "历史客户部门"
+
+
+def test_employee_department_picker_cannot_change_department_scope(monkeypatch):
+    from app.common import department_directory
+
+    monkeypatch.setattr(department_directory, "display_name_for", lambda key: "研发与产品部")
+    principal = _principal("employee", department="dept-rd")
+    with pytest.raises(HTTPException) as failure:
+        _precheck(_body(department="", department_key="not-my-department"), principal)
+    assert failure.value.status_code == 403
+    assert failure.value.detail["code"] == DEPARTMENT_SELF_REPORT_DENIED
+    own = _precheck(_body(department=""), principal)
+    assert (own["department"], own["department_name"]) == ("dept-rd", "研发与产品部")

@@ -30,6 +30,8 @@ import { createMemoryHistory } from 'vue-router'
 import { renderToString } from '@vue/server-renderer'
 import AdminPanel from '../../components/AdminPanel.vue'
 import ApprovalPanel from '../../components/ApprovalPanel.vue'
+import ExpenseRequestPage from '../../components/expense/ExpenseRequestPage.vue'
+import ExpenseWorkflowConfig from '../../components/expense/ExpenseWorkflowConfig.vue'
 import ArtifactsPanel from '../../components/ArtifactsPanel.vue'
 import AuditEventsPanel from '../../components/AuditEventsPanel.vue'
 import ChatPanel from '../../components/ChatPanel.vue'
@@ -39,6 +41,7 @@ import DocPanel from '../../components/DocPanel.vue'
 import EvaluationsPanel from '../../components/EvaluationsPanel.vue'
 import FeedPanel from '../../components/FeedPanel.vue'
 import GraphPanel from '../../components/GraphPanel.vue'
+import ProjectGraphPanel from '../../components/project-graph/ProjectGraphPanel.vue'
 import InsightPanel from '../../components/InsightPanel.vue'
 import ProfilePanel from '../../components/ProfilePanel.vue'
 import SloPanel from '../../components/SloPanel.vue'
@@ -67,8 +70,10 @@ const SCREENS = [
   // R136：文档与数据并成一屏两标签，挂的是 FeedPanel（两块面板由 feed-tabs.js 那张表带来）
   ['/feed', 'feed', FeedPanel],
   ['/chat', 'chat', ChatPanel],
+  ['/project-graph', 'project-graph', ProjectGraphPanel],
   ['/insights', 'insights', InsightPanel],
   ['/approval', 'approval', ApprovalPanel],
+  ['/expense-approval', 'expense-approval', ExpenseRequestPage],
   // R315 判据①⑥ 追加一枚屏：/artifacts 深链直达要真渲染出那枚壳，同时它也是一级入口。
   // 下面两条定长名单（screenIds 与面板名）各多一项，写法仍是逐字 toEqual，多一枚少一枚都红。
   ['/artifacts', 'artifacts', ArtifactsPanel],
@@ -81,6 +86,7 @@ const SCREENS = [
   // R316 追加一枚屏（判据⑤：只准加不许减）——下面两条精确名单里那个数组各多一项，
   // 断言强度一分未降：仍然是逐字 toEqual 的定长名单，多一枚少一枚都红。
   ['/admin', 'admin', AdminPanel],
+  ['/admin/expense-approval', 'expense-approval-settings', ExpenseWorkflowConfig],
   // R399 判据①（甲案）再加一枚屏：与 /admin 同一条形状（是一屏、不是一级入口、只长进管理员那一份
   // 入口清单）。写法不变：仍然只往同一枚定长名单里加一项，多一枚少一枚都红。
   ['/traces', 'traces', TracePanel],
@@ -138,12 +144,12 @@ describe('R104 判据 1 · 一级屏一屏一路由，导航是它的派生视�
     // R136 判据② · 一级屏五枚：文档 + 数据 合成「喂料」，侧栏于是少一项，不是多一项。
     // R315 判据④ 换号理由：「交成果」进一级入口，名单加一项就是六枚；断言强度未降——
     // 仍然逐字相等，多一枚、少一枚、换顺序三种走法都当场红，没有改成 toContain / >=。
-    expect(screenIds).toEqual(['overview', 'feed', 'chat', 'insights', 'approval', 'artifacts'])
+    expect(screenIds).toEqual(['overview', 'feed', 'chat', 'project-graph', 'insights', 'approval', 'expense-approval', 'artifacts'])
     // 屏的全集比一级多图谱、「账号与角色」、「运行留痕」与 R505 那三枚管理屏（R316 / R399 / R505：
     // 管理员屏都不派生一级入口）；屏之外的入口（老屏名）不许被当成屏。原断言 = ['graph', ...LEGACY]，
     // 新断言只是往同一枚定长名单里加项，toEqual 的逐字相等与「不许多一枚」都还在。
     expect(screenRouteIds.filter(id => !screenIds.includes(id))).toEqual(
-      ['profile', 'graph', 'admin', 'traces', 'slo', 'evaluations', 'audit-events', ...LEGACY_FEED_NAMES],
+      ['profile', 'graph', 'admin', 'expense-approval-settings', 'traces', 'slo', 'evaluations', 'audit-events', ...LEGACY_FEED_NAMES],
     )
     expect(LEGACY_FEED_NAMES).toEqual(['docs', 'data'])
     // 一屏一条路由：地址、组件、标题都不许多也不许少
@@ -164,7 +170,7 @@ describe('R104 判据 1 · 一级屏一屏一路由，导航是它的派生视�
   it('R316 的「账号与角色」仍不派生一级入口；第六枚是 R315 的「交成果」', () => {
     // 这条原钉「screenIds 一枚未增」（五枚）。R315 补进第六枚是判据④ 要求的加，不是放宽：
     // 名单换成六枚后仍逐字相等，admin 那四条断言一字未动 —— 它依旧 primary:false、依旧不在导航里。
-    expect(screenIds).toEqual(['overview', 'feed', 'chat', 'insights', 'approval', 'artifacts'])
+    expect(screenIds).toEqual(['overview', 'feed', 'chat', 'project-graph', 'insights', 'approval', 'expense-approval', 'artifacts'])
     expect(navigation.map(item => item.id)).not.toContain('admin')
     expect(screenRouteIds).toContain('admin')
     const admin = screenRoutes.find(route => route.name === 'admin')
@@ -241,8 +247,9 @@ describe('R104 判据 3 · 深链直达解析并渲染同一屏', () => {
     expect(router.currentRoute.value.name).toBe('graph')
     expect(navigation.map(item => item.id)).not.toContain('graph')
     const listed = workspaceNav.match(/nav-\$\{item\.id\}/g) || []
-    // 业务模块与管理员系统模块各一枚派生循环，两处都从 props.items 来。
-    expect(listed.length, '侧栏还是按自己的清单渲染，没用派生出来的导航').toBe(2)
+    expect(listed).toHaveLength(1)
+    expect(workspaceNav).toContain('v-for="item in group.items"')
+    expect(workspaceNav).toContain('props.items')
   })
 })
 
@@ -273,10 +280,10 @@ describe('R104 判据 2 · 面板 @goto 目标可达，且 App.vue 不留第二�
     expect(app).toMatch(/@goto="openScreen"/)
     expect(app).toMatch(/@ask="handleAsk"/)
     expect(app).toMatch(/function openScreen\(screen\)/)
-    expect(app).toMatch(/router\.push\(\{ name \}\)/)
+    expect(app).toContain("router.push(name === 'chat' ? { name, query: lastChatQuery } : { name })")
     // 数据面板的「就这个问题去对话」仍然要落到对话屏，并且等面板挂上才发事件。
     // nextTick 用回调形式：后端 tests/test_data_file_catalog.py 按源码文本钉这条顺序。
-    expect(app).toMatch(/await openScreen\('chat'\)\s*\n\s*nextTick\(\(\) => window\.dispatchEvent\(new CustomEvent\('chat-ask'/)
+    expect(app).toMatch(/await openScreen\('chat'\)\s*nextTick\(\(\) => \{\s*if \(navigation === askNavigation && route\.name === 'chat'\) \{\s*window\.dispatchEvent\(new CustomEvent\('chat-ask', \{ detail: query \}\)\)/)
   })
 
   it('没有任何第二套真源：activeTab / workspaceMap / 手写导航数组都不在 App.vue 里', () => {
@@ -305,10 +312,10 @@ describe('R104 判据 2 · 面板 @goto 目标可达，且 App.vue 不留第二�
 })
 
 describe('R104 判据 3 · 切屏不丢会话，也不改别人家的重挂载语义', () => {
-  it('只有对话屏切走不卸载，keep-alive 名单对得上组件自己的名字', () => {
+  it('对话及申请草稿切走不卸载，keep-alive 名单对得上组件自己的名字', () => {
     const alive = routes.filter(route => route.meta?.screen && route.meta.keepAlive)
-    expect(alive.map(route => String(route.name))).toEqual(['chat'])
-    expect(cachedScreens).toEqual(['ChatPanel'])
+    expect(alive.map(route => String(route.name))).toEqual(['chat', 'expense-approval'])
+    expect(cachedScreens).toEqual(['ChatPanel', 'ExpenseRequestPage'])
     // keep-alive 的 include 匹配的是组件名；<script setup> 的名字由文件名推断成 __name，
     // 名单必须真能从 ChatPanel 身上取到，否则 :include 静默失效、会话照丢。
     expect(ChatPanel.name || ChatPanel.__name).toBe('ChatPanel')
@@ -321,8 +328,8 @@ describe('R104 判据 3 · 切屏不丢会话，也不改别人家的重挂载�
     // R315 加 ArtifactsPanel、R399 加 TracePanel —— 同样只往同一枚定长名单里加一项，没换成包含式：
     // 壳改名、多一枚、少一枚，这条都会红（顺序 = 路由表顺序）。
     // R505 再往这枚定长名单里加三项（顺序 = 路由表顺序），仍然逐字相等，没降成包含式。
-    expect(names).toEqual(['DashboardPanel', 'FeedPanel', 'ChatPanel', 'InsightPanel', 'ApprovalPanel', 'ArtifactsPanel', 'ProfilePanel', 'GraphPanel', 'AdminPanel', 'TracePanel', 'SloPanel', 'EvaluationsPanel', 'AuditEventsPanel'])
-    expect(names.filter(name => cachedScreens.includes(name))).toEqual(['ChatPanel'])
+    expect(names).toEqual(['DashboardPanel', 'FeedPanel', 'ChatPanel', 'ProjectGraphPanel', 'InsightPanel', 'ApprovalPanel', 'ExpenseRequestPage', 'ArtifactsPanel', 'ProfilePanel', 'GraphPanel', 'AdminPanel', 'ExpenseWorkflowConfig', 'TracePanel', 'SloPanel', 'EvaluationsPanel', 'AuditEventsPanel'])
+    expect(names.filter(name => cachedScreens.includes(name))).toEqual(['ChatPanel', 'ExpenseRequestPage'])
   })
 })
 
@@ -377,5 +384,21 @@ describe('R104 判据 3 · 焦点与键盘可达（复用 ui 那两份，不造�
     expect(app).toMatch(/event\.preventDefault\(\)/)
     // 登录后地址没变、触发不了上面那个 watch，所以焦点由 enterWorkspace 自己收尾
     expect(app).toMatch(/async function enterWorkspace\(\)[\s\S]*?focusScreenMain\(workspaceEl\.value\)/)
+  })
+})
+
+
+describe('独立费用审批入口', () => {
+  it('侧栏入口直达费用审批，制度自查继续打开自查页', async () => {
+    expect(navigation.find(item => item.id === 'expense-approval')?.label).toBe('费用申请')
+    const router = await routerAt('/expense-approval')
+    expect(router.currentRoute.value.name).toBe('expense-approval')
+    await router.push('/tools/expense-selfcheck')
+    expect(router.currentRoute.value.name).toBe('expense-selfcheck')
+  })
+
+  it('旧费用审批链接跳转到独立页面', async () => {
+    const router = await routerAt('/tools/expense-selfcheck#expense-workflow-title')
+    expect(router.currentRoute.value.fullPath).toBe('/expense-approval')
   })
 })

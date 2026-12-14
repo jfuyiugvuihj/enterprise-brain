@@ -1,9 +1,13 @@
 """Day 19: 登录 + 用户管理 API"""
-from fastapi import APIRouter, HTTPException, Request
+from fastapi import APIRouter, HTTPException, Request, Response
+from fastapi.concurrency import run_in_threadpool
+from psycopg import Error as DatabaseError
+from psycopg.errors import UndefinedColumn, UndefinedTable
 from pydantic import BaseModel, Field
 from typing import Literal
 from app.common import audit as audit_log
-from app.common import auth
+from app.common import auth, department_directory, department_memberships, job_roles
+from app.common.no_store import NO_STORE_HEADERS
 from app.common.authorization import DEPARTMENT_SELF_REPORT_DENIED, authorize_request, principal_from_request
 from app.common.permissions import ACTION_MANAGE_USERS, CREATABLE_ROLES
 from app.common.rbac import clearance_for
@@ -66,6 +70,203 @@ def rollback_retrieval_config(payload: RetrievalConfigRollback, request: Request
     return _change_retrieval_config(request, **payload.model_dump())
 
 
+class DepartmentCreate(BaseModel):
+    name: str = Field(min_length=1, max_length=100)
+
+
+class DepartmentRename(DepartmentCreate):
+    key: str = Field(min_length=1)
+    expected_name: str = Field(min_length=1)
+
+
+@router.get("/admin/departments")
+def get_departments(request: Request):
+    authorize_request(request, ACTION_MANAGE_USERS, resource_name="departments")
+    try:
+        return {"departments": department_directory.list_departments()}
+    except department_directory.DirectoryUnavailable as exc:
+        raise HTTPException(status_code=503, detail="部门目录暂时不可用。") from exc
+
+
+def _save_department(request: Request, name: str, *, key=None, expected_name=None):
+    authorize_request(request, ACTION_MANAGE_USERS, resource_name="departments")
+    try:
+        entry = department_directory.save_department(name, key=key, expected_name=expected_name)
+    except department_directory.DepartmentConflict as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    except department_directory.DepartmentMissing as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except department_directory.DirectoryUnavailable as exc:
+        raise HTTPException(status_code=503, detail="部门目录暂时不可用。") from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    if entry["name"] != expected_name:
+        audit_log.record_audit(
+            principal_from_request(request),
+            ACTION_MANAGE_USERS,
+            "allowed",
+            f"departments:{entry['key']}",
+            "department_renamed" if key else "department_created",
+            before_summary={"name": expected_name} if key else None,
+            after_summary={"name": entry["name"]},
+        )
+    return entry
+
+
+@router.post("/admin/departments", status_code=201)
+def create_department(data: DepartmentCreate, request: Request):
+    return _save_department(request, data.name)
+
+
+@router.put("/admin/departments")
+def rename_department(data: DepartmentRename, request: Request):
+    return _save_department(request, data.name, key=data.key, expected_name=data.expected_name)
+
+
+class DepartmentParentChange(BaseModel):
+    key: str = Field(min_length=1)
+    parent_key: str | None = Field(min_length=1)
+    expected_parent_key: str | None = Field(min_length=1)
+
+
+@router.put('/admin/departments/parent')
+def change_department_parent(data: DepartmentParentChange, request: Request):
+    authorize_request(request, ACTION_MANAGE_USERS, resource_name='departments')
+    principal = principal_from_request(request)
+    try:
+        entry, previous = department_directory.set_parent(data.key, data.parent_key,
+            expected_parent_key=data.expected_parent_key, actor=principal)
+    except department_directory.DirectoryActorChanged as exc:
+        raise HTTPException(status_code=403, detail='管理员权限已变化，请重新登录。') from exc
+    except department_directory.DepartmentMissing as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except department_directory.DepartmentConflict as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    except department_directory.DirectoryUnavailable as exc:
+        raise HTTPException(status_code=503, detail='部门目录暂时不可用。') from exc
+    if entry['parent_key'] != previous:
+        audit_log.record_audit(principal, ACTION_MANAGE_USERS, 'allowed', f'departments:{data.key}',
+                               'department_parent_changed', before_summary={'parent_key': previous},
+                               after_summary={'parent_key': entry['parent_key']})
+    return entry
+
+
+class JobRoleCreate(BaseModel):
+    name: str = Field(min_length=1, max_length=100)
+    role: str = Field(min_length=1, max_length=32)
+
+
+class JobRoleRename(BaseModel):
+    id: str = Field(min_length=1, max_length=100)
+    name: str = Field(min_length=1, max_length=100)
+    expected_name: str = Field(min_length=1, max_length=100)
+
+
+class JobRoleAssign(BaseModel):
+    username: str = Field(min_length=1)
+    job_role_id: str = Field(min_length=1, max_length=100)
+    expected_auth_version: int = Field(ge=0, strict=True)
+
+
+def _job_role_error(exc):
+    if isinstance(exc, job_roles.ActorChanged):
+        return HTTPException(status_code=403, detail='管理员权限已变化，请重新登录。')
+    if isinstance(exc, auth.UserStoreUnavailable):
+        return HTTPException(status_code=503, detail='岗位目录暂时不可用。')
+    if isinstance(exc, job_roles.Missing):
+        return HTTPException(status_code=404, detail=str(exc))
+    if isinstance(exc, (job_roles.Conflict, auth.LastAdministratorError)):
+        return HTTPException(status_code=409, detail=str(exc))
+    return HTTPException(status_code=422, detail=str(exc))
+
+
+@router.get('/admin/job-roles')
+def list_job_roles(request: Request, response: Response):
+    authorize_request(request, ACTION_MANAGE_USERS, resource_name='job_roles')
+    response.headers.update(NO_STORE_HEADERS)
+    try:
+        return job_roles.directory()
+    except auth.UserStoreUnavailable as exc:
+        raise _job_role_error(exc) from exc
+
+
+@router.post('/admin/job-roles', status_code=201)
+def create_job_role(data: JobRoleCreate, request: Request):
+    authorize_request(request, ACTION_MANAGE_USERS, resource_name='job_roles')
+    actor = principal_from_request(request)
+    try:
+        entry = job_roles.create(data.name, data.role, actor)
+    except (job_roles.ActorChanged, auth.UserStoreUnavailable, ValueError) as exc:
+        raise _job_role_error(exc) from exc
+    audit_log.record_audit(actor, ACTION_MANAGE_USERS, 'allowed', f"job_roles:{entry['id']}",
+                           'job_role_created', after_summary={'name': entry['name'], 'role': entry['role']})
+    return entry
+
+
+@router.put('/admin/job-roles')
+def rename_job_role(data: JobRoleRename, request: Request):
+    authorize_request(request, ACTION_MANAGE_USERS, resource_name='job_roles')
+    actor = principal_from_request(request)
+    try:
+        entry = job_roles.rename(data.id, data.name, data.expected_name, actor)
+    except (job_roles.ActorChanged, auth.UserStoreUnavailable, ValueError) as exc:
+        raise _job_role_error(exc) from exc
+    if entry['name'] != data.expected_name:
+        audit_log.record_audit(actor, ACTION_MANAGE_USERS, 'allowed', f"job_roles:{entry['id']}",
+                               'job_role_renamed', before_summary={'name': data.expected_name},
+                               after_summary={'name': entry['name']})
+    return entry
+
+
+@router.put('/users/job-role')
+def assign_user_job_role(data: JobRoleAssign, request: Request):
+    authorize_request(request, ACTION_MANAGE_USERS, resource_name='users')
+    actor = principal_from_request(request)
+    try:
+        result, before = job_roles.assign(data.username, data.job_role_id, data.expected_auth_version, actor)
+    except (job_roles.ActorChanged, auth.UserStoreUnavailable, ValueError) as exc:
+        raise _job_role_error(exc) from exc
+    if result['changed']:
+        audit_log.record_audit(actor, ACTION_MANAGE_USERS, 'allowed', f'users:{data.username}',
+                               'user_job_role_assigned', before_summary=before,
+                               after_summary={'job_role_id': result['job_role_id'], 'role': result['role']})
+    return result
+
+
+class DepartmentMembershipChange(BaseModel):
+    username: str = Field(min_length=1)
+    department_ids: list[str] = Field(max_length=100)
+    expected_auth_version: int = Field(ge=0, strict=True)
+
+
+@router.get('/admin/department-memberships')
+def list_department_memberships(request: Request, response: Response):
+    authorize_request(request, ACTION_MANAGE_USERS, resource_name='department_memberships')
+    response.headers.update(NO_STORE_HEADERS)
+    try:
+        return {'assignments': department_memberships.roster()}
+    except auth.UserStoreUnavailable as exc:
+        raise HTTPException(status_code=503, detail='账号部门归属暂时无法读取。') from exc
+
+
+@router.put('/users/department-memberships')
+def update_department_memberships(data: DepartmentMembershipChange, request: Request):
+    authorize_request(request, ACTION_MANAGE_USERS, resource_name='department_memberships')
+    principal = principal_from_request(request)
+    try:
+        result, before = department_memberships.assign(data.username, data.department_ids,
+                                                        data.expected_auth_version, principal)
+    except department_directory.DirectoryUnavailable as exc:
+        raise HTTPException(status_code=503, detail='部门目录暂时不可用。') from exc
+    except (job_roles.ActorChanged, auth.UserStoreUnavailable, ValueError) as exc:
+        raise _job_role_error(exc) from exc
+    if before != result['department_ids']:
+        audit_log.record_audit(principal, ACTION_MANAGE_USERS, 'allowed', f'users:{data.username}',
+                               'user_department_memberships_changed', before_summary={'department_ids': before},
+                               after_summary={'department_ids': result['department_ids']})
+    return result
+
+
 class LoginRequest(BaseModel):
     username: str
     password: str
@@ -76,6 +277,7 @@ class CreateUserRequest(BaseModel):
     password: str
     role: str = "staff"
     department: str = ""
+    job_role_id: str | None = Field(default=None, min_length=1, max_length=100)
 
 
 class ChangePasswordRequest(BaseModel):
@@ -141,7 +343,11 @@ async def health_details():
 @router.post("/login")
 def login(data: LoginRequest):
     """登录，返回 JWT"""
-    u = auth.authenticate_user(data.username, data.password)
+    try:
+        u = auth.authenticate_user(data.username, data.password)
+    except (DatabaseError, auth.UserStoreUnavailable) as exc:
+        detail = "storage_schema_missing" if isinstance(exc, (UndefinedColumn, UndefinedTable)) else "account_lookup_unavailable"
+        raise HTTPException(status_code=503, detail=detail) from exc
     if not u:
         raise HTTPException(status_code=401, detail="用户名或密码错误")
     if u.get('status', 'active') != 'active':
@@ -228,14 +434,18 @@ async def list_users(request: Request):
 def create_user(data: CreateUserRequest, request: Request):
     """创建新用户"""
     authorize_request(request, ACTION_MANAGE_USERS, resource_name="users")
-    ok, msg = auth.create_user(
-        data.username,
-        data.password,
-        role=data.role,
-        department=data.department or None,
-    )
+    options = {'role': data.role, 'department': data.department or None}
+    if data.job_role_id:
+        options.update(job_role_id=data.job_role_id, actor=principal_from_request(request))
+    try:
+        ok, msg = auth.create_user(data.username, data.password, **options)
+    except (job_roles.Missing, job_roles.ActorChanged, auth.UserStoreUnavailable, ValueError) as exc:
+        raise _job_role_error(exc) from exc
     if not ok:
         raise HTTPException(status_code=400, detail=msg)
+    if data.job_role_id:
+        audit_log.record_audit(options['actor'], ACTION_MANAGE_USERS, 'allowed', f'users:{data.username}',
+                               'user_created_with_job_role', after_summary={'job_role_id': data.job_role_id})
     return {"status": "ok", "message": msg}
 
 
@@ -415,15 +625,15 @@ async def sso_login(request: Request):
     )
     if not ok:
         raise HTTPException(status_code=500, detail=msg)
-    token = auth.create_token(identity["username"])
-    user = auth.get_user(identity['username']) or {}
-    if user.get('status', 'active') != 'active':
+    user = auth.get_user(identity['username'])
+    if not user or user.get('status') != 'active':
         raise HTTPException(status_code=403, detail='account_unavailable')
+    token = auth.create_token(identity['username'], user=user)
     return {
         "token": token,
         "username": identity["username"],
-        "role": identity["role"],
-        "department": identity["department"],
+        "role": user['role'],
+        "department": user['department'] or '',
         "display_name": identity["display_name"],
         "must_change_password": bool(user.get('must_change_password')),
         "expires_in": auth._EXPIRE_HOURS * 3600,
@@ -454,9 +664,20 @@ async def get_my_profile(request: Request):
     username = getattr(request.state, "username", "")
     base = auth.get_user(username) or {"username": username}
     profile = get_profile(username, fallback=base)
+    department = profile.get("department")
+    if department:
+        label = await run_in_threadpool(department_directory.display_name_for, department)
+        if label != department:
+            profile["department_name"] = label
     role = str(base.get("role") or "").strip()
     if role:
         profile["clearance"] = clearance_for(role)
+    if extra_departments := base.get('department_ids'):
+        labels = await run_in_threadpool(department_directory.display_names_for, extra_departments)
+        profile['additional_departments'] = labels
+    job_role_name = await run_in_threadpool(job_roles.name_for, username)
+    if job_role_name:
+        profile['job_role_name'] = job_role_name
     return {"profile": profile}
 
 

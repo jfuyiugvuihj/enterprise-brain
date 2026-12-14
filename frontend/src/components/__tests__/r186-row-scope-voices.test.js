@@ -286,8 +286,9 @@ describe('R186 判据 1④ · 列表那一屏：有 N 个存在但你看不见�
     const { html, text, bindings } = await renderPanel({ list: restrictedList, preview: visiblePreview })
     expect(bindings.restrictedNotice.value.count).toBe(3)
     expect(html).toContain('data-testid="data-files-restricted"')
-    expect(text).toContain('还有 3 个数据文件没有列在这里')
-    expect(text).toContain(RESTRICTED_MESSAGE)
+    expect(text).toContain('仅列出你有权查看的数据文件')
+    expect(text).not.toContain('还有 3 个数据文件没有列在这里')
+    expect(text).not.toContain(RESTRICTED_MESSAGE)
     // 后端没给名字，界面也不许自己补：这一屏只可能出现看得起的那一枚。
     for (const hidden of ['薪酬汇总.csv', '工资明细.csv', '人事表.xlsx']) {
       expect(text, '看不见的那 N 个被点名了：' + hidden).not.toContain(hidden)
@@ -307,7 +308,8 @@ describe('R186 判据 1④ · 列表那一屏：有 N 个存在但你看不见�
     }
     const { html, text } = await renderPanel({ list: onlyHidden, preview: visiblePreview })
     expect(html).toContain('data-testid="data-files-restricted"')
-    expect(text).toContain('有 2 个数据文件存在')
+    expect(text).toContain('联系管理员核对部门和查看权限')
+    expect(text).not.toContain('有 2 个数据文件存在')
     expect(text, '同一屏既说「暂无数据文件」又说有 2 个看不见 = 一句话自相矛盾').not.toContain('暂无数据文件')
   })
 
@@ -321,8 +323,8 @@ describe('R186 判据 1④ · 列表那一屏：有 N 个存在但你看不见�
   it('restricted 没给 message 键：兜底句照样说得出「存在」，仍不点名', async () => {
     const noMessage = { ...oneFileList, restricted: { count: 1, reason_codes: ['clearance_insufficient'] } }
     const { text } = await renderPanel({ list: noMessage, preview: visiblePreview })
-    expect(text).toContain('有数据文件存在，但不在当前账号的可见范围内')
-    expect(text).toContain('还有 1 个数据文件没有列在这里')
+    expect(text).toContain('仅列出你有权查看的数据文件')
+    expect(text).not.toContain('还有 1 个数据文件没有列在这里')
   })
 
   it('后端不挂键 = 这里一个字都不说（不许把「没说过」读成「有 N 个」）', async () => {

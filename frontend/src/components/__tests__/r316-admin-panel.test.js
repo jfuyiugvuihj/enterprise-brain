@@ -125,9 +125,9 @@ describe('R316⑦ · 加载这一张脸先画上，进屏就只发那一枚 GET'
     expect(http.get).not.toHaveBeenCalled()
   })
 
-  it('onMounted 接的就是 loadRoster：SSR 不触发挂载钩子，所以这一条只能钉接线本身', () => {
-    expect(source()).toMatch(/onMounted\(loadRoster\)/)
-    expect(source()).toMatch(/onUnmounted\(invalidateRoster\)/)
+  it('打开页面读取账号名册，离开页面后丢弃迟到的回包', () => {
+    expect(source()).toMatch(/onMounted\(\(\) => \{\s*loadRoster\(\)/)
+    expect(source()).toMatch(/onUnmounted\(\(\) => \{\s*invalidateRoster\(\)/)
   })
 
   it('挂载钩子跑起来后只发一枚 GET /users，一个写动词都没有', async () => {
@@ -150,15 +150,16 @@ describe('R316① · 屏上那一列一列，逐格来自后端真给的键', ()
     expect(headers).toEqual(USER_COLUMNS.map(column => column.label))
   })
 
-  it('一行回包画五格：编号、账号、角色人话、部门、创建时间各就各位', async () => {
-    const { html } = await faceOfRun(() => ok([row()]))
+  it('一行显示账号资料和启用状态，账号名是管理入口', async () => {
+    const { html } = await faceOfRun(() => ok([row({ status: 'active' })]))
     expect(html).toContain('data-testid="admin-users-rows"')
-    expect(cellTexts(html)).toEqual(['7', 'baiye', '系统管理员', 'finance', '2026-09-01 10:00'])
+    expect(html).toContain('aria-label="管理 baiye"')
+    expect(cellTexts(html)).toEqual(['7', 'baiye', '系统管理员', 'finance', '2026-09-01 10:00', '启用'])
   })
 
   it('内存表那一腿 created_at 是空串：屏上说的是「未记录」，不是 0、也不是今天', async () => {
     const { html } = await faceOfRun(() => ok([row({ created_at: '', department: '' })]))
-    expect(cellTexts(html)).toEqual(['7', 'baiye', '系统管理员', '未登记归属部门', '未记录'])
+    expect(cellTexts(html)).toEqual(['7', 'baiye', '系统管理员', '未登记归属部门', '未记录', '未记录'])
   })
 
   it('①拿假数据冒充后端没给的列：那一格一帧都上不了屏（mapUserRow 白名单被摘掉就红）', async () => {

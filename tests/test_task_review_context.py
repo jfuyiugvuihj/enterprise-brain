@@ -66,6 +66,27 @@ def test_multiquestion_embedded_chart_report_does_not_dispatch_an_unscoped_chart
     assert [step.node for step in route_main(state) if hasattr(step, 'node')] == ['chart']
 
 
+@pytest.mark.parametrize("question", [
+    "2026年10月按类型统计金额合计，生成一份含图PDF报告",
+    "请统计2026年10月按类型的金额合计，生成一份含图PDF报告",
+])
+def test_single_table_pdf_embeds_its_chart_without_dispatching_a_separate_job(question):
+    from langchain_core.messages import AIMessage
+    from app.agents.orchestrator import _initial_execution_state, route_main
+
+    def next_workers(text):
+        state = _initial_execution_state(text, thread_id="pdf", user={"data_filename": "费用.csv"},
+                                         request_id="pdf", trace_id="pdf", task_id="pdf")
+        state["worker_results"] = {"data": "已核实金额合计"}
+        state["messages"].append(AIMessage(content="", tool_calls=[
+            {"name": "dispatch", "id": "pdf", "args": {"workers": ["chart", "export"]}},
+        ]))
+        return [step.node for step in route_main(state) if hasattr(step, "node")]
+
+    assert next_workers(question) == ["export"]
+    assert next_workers(question + "；另外单独生成柱状图") == ["chart"]
+
+
 def test_policy_review_uses_each_questions_period_instead_of_the_combined_span():
     from app.agents.task_review import policy_question_reviews
     docs = [dict(source_name=f'{month}月制度.txt', version_id=str(month), index_version_id=f'idx{month}',
@@ -861,6 +882,7 @@ def test_mixed_expenses_cite_applicable_selected_policy_versions(monkeypatch, tm
 
     state = _initial_execution_state(MIXED_EXPENSE_QUESTION, thread_id='mixed-policies',
         user={'data_filename': '费用.csv'}, request_id='', trace_id='', task_id='')
+    state['data_context'] = {'filename': '费用.csv', 'analysis_question': MIXED_EXPENSE_QUESTION}
     state['document_selection'] = {'requested_documents': [{'filename': filename, 'version_id': '6'}]}
     principal = Principal.from_user({'id': 'policy-reader', 'username': 'policy-reader',
         'role': 'manager', 'department': 'finance'})
@@ -872,6 +894,9 @@ def test_mixed_expenses_cite_applicable_selected_policy_versions(monkeypatch, tm
     evidence = result['agent_results']['doc']['evidence']
     assert {row['document_version_id'] for row in evidence} == {'1', '2'}
     assert len({row['source_id'] for row in evidence}) == 2
+    assert result['data_context']['mixed_report_sources'] == [
+        {'source_name': filename, 'version_id': str(version)} for version in (1, 2)]
+    assert 'mixed_report_sources' not in state['data_context']
 
     state['document_selection']['requested_documents'][0]['version_id'] = '3'
     answer = _make_worker_wrapper(None, 'doc')(state, {'configurable': {'principal': principal}})['worker_results']['doc']

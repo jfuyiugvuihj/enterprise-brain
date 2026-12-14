@@ -224,6 +224,43 @@ def extract_standard(excerpts: list[str]) -> Decimal | None:
     return next(iter(candidates)) if len(candidates) == 1 else None
 
 
+def _city_name(value: str) -> str:
+    return value.strip().removesuffix("市")
+
+
+def _lodging_limits(text: str) -> list[tuple[set[str], set[Decimal], bool]]:
+    """Keep the city and the amount together, including elided subjects after a comma."""
+    limits = []
+    for sentence in re.split(r"[。！？\n]", text):
+        lodging = False
+        for clause in re.split(r"[，,；;]", sentence):
+            clause = re.sub(r"\s+", "", clause)
+            if re.search(r"交通|车费|伙食|餐费|餐补|补助", clause):
+                lodging = False
+                continue
+            direct = re.search(r"住宿|酒店|宾馆", clause)
+            if direct:
+                lodging = True
+            if not lodging or not (direct or re.search(r"每晚|元/晚", clause)):
+                continue
+            amounts = _standard_amounts(clause)
+            if not amounts:
+                continue
+            # Only bind whole place names. Never match a suffix of another city or
+            # transfer a clause to a city whose name is absent from that clause.
+            prefix = re.split(r"住宿|酒店|宾馆|每人|每晚", clause, maxsplit=1)[0]
+            prefix = re.sub(r"^(?:出差前往|出差至|出差到|在|赴)", "", prefix).removesuffix("的")
+            if not prefix or prefix in {"员工", "出差", "员工出差", "因公出差", "差旅", "报销", "出差人员"}:
+                cities = set()
+            else:
+                cities = {_city_name(item) for item in re.split(r"、|和|及|与|或", prefix) if item}
+            nightly = bool(re.search(r"每晚|每夜|元[/／](?:人[/／])?[晚夜]", clause))
+            if re.search(r"每(?:次|月|年|周|天|日|趟|间)|元[/／](?:月|次|间)|合计|总额|累计", clause):
+                nightly = False
+            limits.append((cities, amounts, nightly))
+    return limits
+
+
 _STANDARD_QUERY_SUFFIX = "标准 上限 限额"
 
 
@@ -239,6 +276,39 @@ def match_expense_type(text: str) -> str:
         (name for name, keywords in _EXPENSE_TYPES.items() if any(keyword in value for keyword in keywords)),
         "",
     )
+
+
+def requested_expense_standard(question: str) -> str:
+    """Only narrow a single-category policy lookup, never a mixed or actuals question."""
+    if (not re.search(r"上限|标准|限额|最高|每晚|每次能报|能报多少", question)
+            or re.search(r"台账|明细|凭证|票据|发票|汇总|合计|实际|超标|超额|对照|核查|对比|比较|差异|审批|提交|报表|预算", question)):
+        return ""
+    matches = [name for name, aliases in _EXPENSE_TYPES.items()
+               if name != "差旅费" and any(word in question for word in aliases)]
+    return matches[0] if len(matches) == 1 else ""
+
+
+def expense_standard_passages(question: str, category: str, hits: list[dict], principal) -> list[dict]:
+    """Keep the actual clauses, including multiple city tiers, rather than a selected amount."""
+    from app.agents.policy_deadlines import policy_occurrence_bounds, policy_occurrence_windows
+
+    terms = _EXPENSE_TYPES[category]
+    bounds = policy_occurrence_bounds(question)
+    rows = _precheck_policy_versions(hits, principal, expand_history=bool(bounds), lodging=category == "住宿费")
+    selected = []
+    for row in rows:
+        text = str(row.get("content") or "")
+        if not _standard_amounts(text, terms):
+            continue
+        if bounds and not any(first <= bounds[0] and last >= bounds[1]
+                              for first, last in policy_occurrence_windows(text)):
+            continue
+        selected.append(row)
+    # Overlapping editions of the same file cannot establish one applicable version.
+    versions = {}
+    for row in selected:
+        versions.setdefault(row.get("source"), set()).add(row.get("document_version_id"))
+    return [] if any(len(ids) > 1 for ids in versions.values()) else selected
 
 
 def retrieve_expense_hits(query: str, principal, top_k: int) -> list[dict]:
@@ -266,6 +336,8 @@ def resolve_standard_from_knowledge_base(
     top_k: int = 3,
     expense_date: date | None = None,
     include_details: bool = False,
+    lodging_city: str = "",
+    amount_per_person_night: bool = False,
 ) -> dict:
     """Read the binding standard out of the knowledge base instead of out of the request.
 
@@ -278,6 +350,17 @@ def resolve_standard_from_knowledge_base(
     expense = str(expense_type or "").strip()
     if not expense:
         return {"standard": None, "evidence": [], "matched_expense_type": ""}
+    lodging = bool(re.fullmatch(r"(?:[\u4e00-\u9fff]{2,16}的?)?(?:住宿费?|酒店(?:住宿)?费?|宾馆费?)", expense))
+    city = _city_name(lodging_city)
+    if lodging:
+        inferred = re.fullmatch(r"(.+?)(?:的)?(?:住宿费?|酒店费?|宾馆费?)", expense)
+        prefix = _city_name(inferred[1]) if inferred else ""
+        if prefix and prefix not in {"出差", "差旅", "酒店", "因公出差", "宾馆"}:
+            if city and city != prefix:
+                return {"standard": None, "evidence": [], "matched_expense_type": "住宿费",
+                        "lodging_notice": "费用类型和住宿城市不一致，请核对后重新自查。"}
+            city = prefix
+        expense = "住宿费"
     terms = next(
         (aliases for category, aliases in _EXPENSE_TYPES.items() if expense in (category, *aliases)),
         (expense.casefold(),),
@@ -287,7 +370,8 @@ def resolve_standard_from_knowledge_base(
     hits = reader(query, principal, top_k=top_k if expense_date is None else max(top_k, 12)) or []
     rows = [hit if isinstance(hit, dict) else {"content": str(hit)} for hit in hits]
     if include_details:
-        rows = _precheck_policy_versions(rows, principal, expand_history=expense_date is not None)
+        rows = _precheck_policy_versions(rows, principal, expand_history=expense_date is not None,
+                                         lodging=lodging)
     date_status = None
     if expense_date is not None:
         from app.agents.policy_deadlines import policy_occurrence_windows
@@ -312,10 +396,13 @@ def resolve_standard_from_knowledge_base(
     evidence: list[str] = []
     references: list[dict] = []
     all_versioned = True
+    limits = []
     for row in rows:
         amounts = _standard_amounts(str(row.get("content") or ""), terms)
         if not amounts:
             continue
+        if lodging:
+            limits.extend(_lodging_limits(str(row.get("content") or "")))
         candidates.update(amounts)
         source = str(row.get("source") or "unknown")
         chunk = str(row.get("chunk_index", "")).strip()
@@ -331,6 +418,29 @@ def resolve_standard_from_knowledge_base(
                 all_versioned = False
 
     details = {}
+    if lodging and any(cities for cities, _, _ in limits):
+        candidates = set()
+        if not city:
+            details["lodging_notice"] = "制度按城市分档，请补充住宿城市。"
+        elif not amount_per_person_night:
+            details["lodging_notice"] = "请确认填写的是每人每晚的金额。"
+        elif not expense_date:
+            details["lodging_notice"] = "请补充费用发生日期，再核对适用版本。"
+        elif any(city in cities and not nightly for cities, _, nightly in limits):
+            details["lodging_notice"] = "这座城市的制度未明确每人每晚限额，不能直接按单晚比较，请核对原文。"
+        else:
+            candidates = {amount for cities, amounts, _ in limits if city in cities for amount in amounts}
+            if not candidates:
+                details["lodging_notice"] = "没有找到这座城市的明确标准，请核对城市名称与制度适用范围。"
+            elif len(candidates) > 1 or any(not cities for cities, _, _ in limits):
+                candidates = set()
+                details["lodging_notice"] = "有多项可能适用的住宿标准，请打开制度核对具体条件。"
+    elif lodging and amount_per_person_night and any(not nightly for _, _, nightly in limits):
+        candidates = set()
+        details["lodging_notice"] = "制度未明确每人每晚限额，请核对原文。"
+    if lodging and city:
+        details["lodging_city"] = city
+        details["amount_per_person_night"] = amount_per_person_night
     if include_details:
         from app.agents.policy_deadlines import expense_deadline_answer
 
@@ -352,10 +462,11 @@ def resolve_standard_from_knowledge_base(
     }
 
 
-def _precheck_policy_versions(rows, principal, *, expand_history):
+def _precheck_policy_versions(rows, principal, *, expand_history, lodging=False):
     from pathlib import Path
 
-    from app.documents.catalog import list_document_versions
+    from app.common.policy import authorization_decision
+    from app.documents.catalog import current_documents, list_document_versions
     from app.rag.filters import resolve_document_retrieval_scope
     from app.rag.indexing import default_metadata_path, read_index_metadata
     from app.rag.loader import load_document
@@ -369,15 +480,35 @@ def _precheck_policy_versions(rows, principal, *, expand_history):
     names = list(dict.fromkeys(row.get("source") for row in rows if row.get("source")))
     historical = []
     expanded = set()
+
+    def readable(version):
+        return scope.allows(version) and authorization_decision(
+            principal, {**version, "resource_type": "document"}, require_resource_scope=True,
+        ).allowed
+
     if expand_history:
         root = Path(os.getenv("DOCUMENTS_DIR", "./documents")).resolve()
-        for name in names[:3]:
+        if lodging:
+            # A present-day vector hit can rank below unrelated recent rules or
+            # never mention a receipt date covered only by an earlier edition.
+            # Use the same authorized current titles and then check each edition.
+            for current in current_documents():
+                name = current.get("filename") or ""
+                if (name not in names and re.search("住宿|酒店|宾馆|出差|差旅", name)
+                        and re.search("制度|办法|标准|细则|规定|政策", name)
+                        and current.get("index_status") == "indexed" and readable(current)):
+                    names.append(name)
+        for name in names:
             suffix = Path(name).suffix.lower()
             if suffix not in {".txt", ".md"}:
                 continue
-            for version in list_document_versions(name, limit=20):
+            versions = list_document_versions(name, limit=20)
+            if versions and not readable(versions[0]):
+                expanded.add(name)
+                continue
+            for version in versions:
                 path = Path(version.get("storage_path") or "").resolve()
-                if (not scope.allows(version) or version.get("parse_status") != "ready"
+                if (not readable(version) or version.get("parse_status") != "ready"
                         or path.suffix.lower() != suffix or not path.is_relative_to(root)):
                     continue
                 try:
@@ -386,7 +517,11 @@ def _precheck_policy_versions(rows, principal, *, expand_history):
                     content = load_document(str(path))
                 except (OSError, ValueError):
                     continue
-                historical.append({"source": name, "document_version_id": str(version["version"]), "content": content})
+                historical.append({
+                    "source": name, "document_version_id": str(version["version"]), "content": content,
+                    "locator": {"line": 1, "line_end": len(content.splitlines())},
+                    **{key: version[key] for key in ("department", "classification", "visibility") if key in version},
+                })
                 expanded.add(name)
     for row in rows:
         name = row.get("source")

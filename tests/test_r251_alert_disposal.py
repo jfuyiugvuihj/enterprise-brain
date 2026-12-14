@@ -520,6 +520,25 @@ def test_assign_moves_the_holder_and_leaves_the_state_alone(ledger):
     assert _listed(ledger.client, TARGET_MANAGER)[OWN_ALERT] == body, "接手人读到的必须是派给他那一版"
 
 
+def test_suggestions_only_include_people_already_visible_for_the_specific_alert(ledger):
+    path = f"/api/v1/alerts/{OWN_ALERT}?include_assignees=true"
+    own = _headers(OWN_MANAGER)
+    assert ledger.client.get(path, headers=own).json()["assignees"] == [OWN_MANAGER]
+    assert ledger.client.get(path, headers=_headers(FX_MANAGER)).status_code == 404
+    assert ledger.client.get(path, headers=_headers(STAFF)).status_code == 403
+    assert ledger.client.post(
+        f"/api/v1/alerts/{OWN_ALERT}/assign", headers=own, json={"assignee": TARGET_MANAGER},
+    ).status_code == 200
+    assert ledger.client.get(path, headers=own).json()["assignees"] == [OWN_MANAGER, TARGET_MANAGER]
+    ledger.accounts[TARGET_MANAGER]["department"] = DEPT_FX
+    assert ledger.client.get(path, headers=own).json()["assignees"] == [OWN_MANAGER]
+    ledger.accounts[TARGET_MANAGER].update(department=DEPT_OWN, status="disabled")
+    assert ledger.client.get(path, headers=own).json()["assignees"] == [OWN_MANAGER]
+    assert _post(ledger.client, OWN_MANAGER, OWN_ALERT, "close").status_code == 200
+    assert ledger.client.get(path, headers=own).json()["assignees"] == []
+    assert "assignees" not in ledger.client.get(f"/api/v1/alerts/{OWN_ALERT}", headers=own).json()
+
+
 def test_an_assignee_can_still_ack_and_close_the_alert_assigned_to_him(ledger):
     """闭环真合得上：派给谁之后，那一格对他仍然是合法的起点，他能自己确认再关掉。"""
     ledger.client.post(

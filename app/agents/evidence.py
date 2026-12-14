@@ -27,6 +27,19 @@ from app.agents.contracts import (
 BAG_KEY = "evidence_bag"
 _EXCERPT_LIMIT = 400
 
+
+def search_plan_only(answer: str) -> bool:
+    """A promise to retry a lookup, optionally followed by bare search terms, is not a result."""
+    body = str(answer or "").strip()
+    if not body or len(body) > 200 or re.search(r"结论[：:]|依据[：:]|[0-9]\s*(元|%|万|亿)", body):
+        return False
+    return bool(re.fullmatch(
+        r"(?:(?:搜索|查询|检索)[^。\n]{0,65}(?:问题|错误|失败|异常)[^。\n]{0,40}。[ \n]*)?"
+        r"(?:我将|我会|我再|让我|接下来我将|接下来我会)[^。\n]{0,45}"
+        r"(?:搜索|检索|查询|查找|重试)(?:一下|资料|文档|知识库)?[。！!：:]?"
+        r"(?:\s*\n\s*[^，。！？\n]{1,50})?", body,
+    ))
+
 _RETRIABLE_CODES = {"model_unavailable", "retrieval_unavailable", "task_timeout", "rate_limited", "queue_unavailable"}
 
 
@@ -104,6 +117,8 @@ def record_document_hits(bag: dict[str, Any] | None, *, query: str, hits: list[d
                     "classification": hit.get("classification"),
                     "department": hit.get("department"),
                     "visibility": hit.get("visibility") or "private",
+                    **({'department_mapping_revision': hit['department_mapping_revision']}
+                       if hit.get('department_mapping_revision') else {}),
                     "content_sha256": hashlib.sha256(str(hit.get("content") or "").encode("utf-8")).hexdigest(),
                 },
             }

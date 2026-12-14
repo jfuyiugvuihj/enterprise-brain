@@ -1,0 +1,55 @@
+.accounts-workspace__header-actions { display: flex; flex-wrap: wrap; gap: .5rem; align-items: center; }
+.accounts-workspace__body { display: grid; gap: 1rem; align-items: start; }
+.accounts-workspace__roster, .accounts-workspace__actions { min-width: 0; }
+.accounts-workspace__roster-head {
+  display: flex;
+  align-items: end;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: .8rem;
+}
+.accounts-workspace__roster-head h2, .accounts-workspace__actions h2, .accounts-workspace__organization h2 {
+  margin: 0;
+  color: var(--text-1);
+  font-size: 1rem;
+}
+.accounts-workspace__roster-head p, .accounts-workspace__organization p, .accounts-workspace__hint {
+  margin: .3rem 0 0;
+  color: var(--text-2);
+  font-size: .83rem;
+}
+.accounts-workspace__roster-head .ui-field { width: min(100%, 16rem); }
+.accounts-workspace__actions { display: grid; gap: .8rem; }
+.accounts-workspace__user.ui-button {
+  max-width: 100%;
+  color: var(--accent);
+  padding-inline: .35rem;
+  font-weight: 650;
+}
+.accounts-workspace__user[aria-pressed='true'] {
+  background: var(--surface-3);
+}
+.accounts-workspace__target { display: flex; gap: .45rem; flex-wrap: wrap; align-items: center; }
+.accounts-workspace__target-status { flex-basis: 100%; margin: 0 0 .2rem; }
+.accounts-workspace__status {
+  display: inline-block;
+  border-radius: 999px;
+  padding: .16rem .55rem;
+  background: var(--surface-3);
+  color: var(--text-2);
+  white-space: nowrap;
+}
+.accounts-workspace__status[data-state='active'] {
+  background: color-mix(in srgb, var(--success) 10%, var(--surface-1));
+  color: var(--success);
+}
+.accounts-workspace__status[data-state='disabled'] {
+  background: color-mix(in srgb, var(--danger) 9%, var(--surface-1));
+  color: var(--danger);
+}
+.accounts-workspace__organization { display: grid; gap: .7rem; padding-top: .3rem; }
+.accounts-workspace__retrieval summary { width: fit-content; font-weight: 650; cursor: pointer; }
+.accounts-workspace__retrieval[open] summary { margin-bottom: .8rem; }
+@media (min-width: 1220px) {
+  .accounts-workspace__body--with-actions { grid-template-columns: minmax(0, 1fr) minmax(15rem, 24%); }
+}

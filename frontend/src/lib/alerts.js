@@ -20,6 +20,7 @@
  */
 import { dictionaryAdjudicatesRetry, errorCodeLabel, errorCodeOf, errorText, isRetryable } from './errcodes'
 import { errorDetail, http, PERMISSION_DENIED } from './http'
+import { datasetVersionLabel } from './analysis-reuse'
 
 /** 三条固定路径。列表与规则各自只有一条取数路径，不许在面板里再拼一遍。 */
 export const ALERTS_PATH = '/alerts'
@@ -49,6 +50,17 @@ export function operatorLabel(op) {
   const key = typeof op === 'string' ? op.trim() : ''
   const found = RULE_OPERATORS.find(item => item.value === key)
   return found ? found.label : '无法识别的比较方式'
+}
+
+// Only translate the generated comparison at the end. Keep custom titles intact.
+export function readableAlertMessage(message) {
+  return String(message || '').trim().replace(
+    /([^:：=\n]+?)\s*=\s*(-?[\d,.]+)\s*\((gt|gte|lt|lte)\s+(-?[\d,.]+)\)\s*$/,
+    (_, name, value, op, threshold) => {
+      const unit = name.match(/(分钟|小时|元|天|件|次|人|单|笔|台|条|%)[）)]?$/)?.[1] || ''
+      return name.trim() + '为 ' + value + unit + '，' + operatorLabel(op) + ' ' + threshold + unit
+    },
+  )
 }
 
 /** 新增规则的表单初值：四格全空。预填示例值会和真数据混在同一屏里（V7-1 的教训）。 */
@@ -132,18 +144,17 @@ export function faceOf({ loading = false, failed = false, code = '', rowCount = 
 export const PERMISSION_WHERE = '查看告警、管理规则、巡检和处置都需要告警管理权限。'
   + '请让企业管理员在账号权限里放开告警管理，再回到这一页重新加载；重新登录本身不会让这项权限出现。'
 
-export const ALERTS_EMPTY_TITLE = '当前没有触发中的告警'
-export const ALERTS_EMPTY_DESCRIPTION = '数据命中告警规则时会显示在这里。'
-  + '所以这里为空只说明目前没有命中记录，不等于业务一切正常，也不等于你的账号没有权限。'
+export const ALERTS_EMPTY_TITLE = '暂无异常提醒'
+export const ALERTS_EMPTY_DESCRIPTION = '数据符合提醒规则时，会在这里列出。'
 
 export const RULES_EMPTY_TITLE = '还没有配置任何告警规则'
 export const RULES_EMPTY_DESCRIPTION = '新增告警规则后，可用它巡检数据。'
 
-export const SHAPE_FAILURE_DESCRIPTION = '服务端回来的数据结构不对，这一屏没能加载。'
+export const SHAPE_FAILURE_DESCRIPTION = '收到的信息不完整，请重新加载。'
 
 /** 后端 GET /alerts 固定 LIMIT 100（app/api/v1/alerts.py）：取满就该说明「这里不是全部」。 */
 export const ALERTS_FEED_LIMIT = 100
-export const ALERTS_LIMIT_NOTE = '后端只回传最近 100 条告警，更早的记录不在这一屏。'
+export const ALERTS_LIMIT_NOTE = '仅显示最近 100 条提醒。'
 
 /**
  * 「重新加载」那颗按钮的唯一生产者（R368 判据①）。
@@ -380,16 +391,17 @@ function idText(value) {
  */
 export function mapAlertRow(row) {
   const source = row && typeof row === 'object' ? row : {}
-  const message = String(source.message || '').trim()
+  const message = readableAlertMessage(source.message)
   const status = alertStatusKey(source.status)
   const ledger = alertLedger(source)
+  const department = String(source.department || '').trim()
   return {
     id: idText(source.id),
     ruleId: idText(source.rule_id),
     message: message || '这条告警没有留下说明文字。',
-    analysis: String(source.ai_analysis || '').trim().replace(/。{2,}/g, '。'),
+    analysis: readableAlertMessage(source.ai_analysis).replace(/。{2,}/g, '。'),
     createdAt: formatStamp(source.created_at),
-    departmentText: String(source.department || '').trim() || UNATTRIBUTED_DEPARTMENT,
+    departmentText: /^dept[-_]/i.test(department) ? '按部门限制查看' : department || UNATTRIBUTED_DEPARTMENT,
     status,
     statusLabel: alertStatusLabel(source.status),
     statusKnown: status !== '',
@@ -431,8 +443,8 @@ export function mapRuleRow(row) {
 /** Version strategy labels preserve unknown backend values as unknown rather than guessing. */
 export function versionPolicyLabel(policy, versionId = '') {
   if (policy === 'fixed') {
-    const id = String(versionId || '').trim()
-    return id ? `固定版本 · ${id}` : '固定版本 · 未记录版本 ID'
+    const version = datasetVersionLabel(versionId)
+    return version ? `固定版本 · ${version}` : '固定版本 · 版次未记录'
   }
   if (policy === 'follow_latest') return '跟随最新版'
   if (policy === undefined || policy === null || policy === '') return '跟随最新版（已有规则）'
@@ -522,6 +534,13 @@ export async function fetchAlert(alertId, client = http) {
   const response = await client.get(ALERTS_PATH + '/' + encodeURIComponent(alertId))
   const row = response?.data?.alert
   return row && idText(row.id) === alertId ? row : null
+}
+
+export async function fetchAlertAssignees(alertId, client = http) {
+  const { data } = await client.get(ALERTS_PATH + '/' + encodeURIComponent(alertId), {
+    params: { include_assignees: true }, timeout: 8000,
+  })
+  return data?.alert && idText(data.alert.id) === alertId ? listRows(data, 'assignees') : null
 }
 
 export async function fetchRules(client = http) {

@@ -41,6 +41,7 @@ from app.documents.index_policy import INDEX_STATUS_INDEXED
 from app.notifications import states as state_store
 from app.notifications.contracts import (
     APPROVAL_SOURCE_PREFIX,
+    EXPENSE_SOURCE_PREFIX,
     NOTIFICATION_SOURCES,
     SOURCE_ALERT,
     SOURCE_APPROVAL,
@@ -50,14 +51,18 @@ from app.notifications.contracts import (
     STATE_UNKNOWN,
     STATE_UNREAD,
     Notification,
+    notification_order,
     parse_notification_id,
 )
 from app.notifications.sources import (
     STORAGE_UNAVAILABLE,
     SourceBundle,
     alert_candidates,
+    alert_notification,
     approval_candidates,
+    assigned_expenses,
     document_candidates,
+    expense_notice,
 )
 from app.storage import pending_approvals
 
@@ -102,7 +107,7 @@ async def collect(principal, request) -> list[SourceBundle]:
     """三枚源各读一次。任何一枚抛错都原样往上走，不在这里降级成空列表。"""
     return [
         await approval_candidates(principal),
-        await alert_candidates(request),
+        await alert_candidates(request, principal.username),
         await document_candidates(request),
     ]
 
@@ -135,7 +140,7 @@ async def build_inbox(
                 # 不是 read 也不是 dismissed，只能留在列表里等那本账回来。
                 continue
             merged.append((item, state))
-    merged.sort(key=lambda pair: (pair[0].created_at, pair[0].id), reverse=True)
+    merged.sort(key=lambda pair: notification_order(pair[0]), reverse=True)
 
     total = len(merged)
     # 未读只数**有依据说它是未读**的那几条：状态答不上来的条目一枚都不进这两枚计数（判据①），
@@ -195,6 +200,12 @@ async def can_address(principal, request, notification_id: str) -> bool:
     source_type, source_id = parse_notification_id(notification_id)
 
     if source_type == SOURCE_APPROVAL:
+        if source_id.startswith(EXPENSE_SOURCE_PREFIX):
+            request_id = source_id.removeprefix(EXPENSE_SOURCE_PREFIX).partition(':')[0]
+            if not request_id:
+                return False
+            rows = await assigned_expenses(principal, request_id)
+            return any(expense_notice(row).id == notification_id for row in rows)
         owner = str(getattr(principal, 'user_id', '-') or '-')
         approval_id = source_id.removeprefix(APPROVAL_SOURCE_PREFIX)
         if not approval_id or approval_id == source_id:
@@ -204,7 +215,7 @@ async def can_address(principal, request, notification_id: str) -> bool:
 
     if source_type == SOURCE_ALERT:
         try:
-            alert_id = int(source_id)
+            alert_id = int(source_id.partition('#a')[0])
         except (TypeError, ValueError):
             return False
         try:
@@ -223,10 +234,8 @@ async def can_address(principal, request, notification_id: str) -> bool:
                 # 别人的告警编号用的。理由码在审计里，不在响应里。
                 return False
             raise
-        row = dict(payload.get('alert') or {})
-        return str(row.get('status') or alerts_api.ALERT_STATUS_OPEN) not in (
-            alerts_api.ALERT_TERMINAL_STATUSES
-        )
+        notice = alert_notification(dict(payload.get('alert') or {}), principal.username)
+        return notice is not None and notice.id == notification_id
 
     if source_type == SOURCE_DOCUMENT:
         filename, marker, version = str(source_id).rpartition('#v')

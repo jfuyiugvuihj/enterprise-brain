@@ -224,13 +224,14 @@ it('筛选计数等到本次列表读取成功，实际无匹配时才显示零'
 // ==================== 甲 · 那句假话被换掉 ====================
 
 describe('R313 格二 甲 · 「有 N 份存在但你看不见」必须给正脸', () => {
-  it('库里被挡掉 2 份 ⇒ 屏上说「还有 2 份文档没有列在这里」，且不说空脸那一句', async () => {
+  it('权限限制与空目录分开，不暴露无权查看的数量', async () => {
     await openedWith({ documents: [], restricted: { count: 2, reason_codes: ['department_scope_denied'], message: BACKEND_MESSAGE } })
     const html = await faceRender('R313A1')
     const text = plainText(html)
     expect(blockByTestId(html, RESTRICTED_FACE)).toHaveLength(1)
-    expect(text).toContain('还有 2 份文档没有列在这里')
-    expect(text).toContain(BACKEND_MESSAGE)
+    expect(text).toContain('仅列出你有权查看的文档')
+    expect(text).not.toContain('还有 2 份文档没有列在这里')
+    expect(text).not.toContain(BACKEND_MESSAGE)
     expect(text).not.toContain(EMPTY_FACE)
   })
 
@@ -238,19 +239,20 @@ describe('R313 格二 甲 · 「有 N 份存在但你看不见」必须给正脸
     await openedWith({ documents: [{ ...ROW }], restricted: { count: 3, message: '有 3 份文档存在，但不在当前账号的可见范围内。' } })
     const text = await screen()
     expect(text).toContain('制度汇编.pdf')
-    expect(text).toContain('还有 3 份文档没有列在这里')
+    expect(text).toContain('仅列出你有权查看的文档')
+    expect(text).not.toContain('还有 3 份文档没有列在这里')
     expect(text).not.toContain(EMPTY_FACE)
   })
 
-  it('句子读的是 restricted.message 本身：后端改口，屏上跟着改（不是写死的样板文案）', async () => {
+  it('权限提示不直接显示可能包含文件信息的服务消息', async () => {
     const state = await openedWith({ documents: [], restricted: { count: 2, message: BACKEND_MESSAGE } })
-    expect(await screen()).toContain('请联系管理员核对你的部门归属')
+    expect(await screen()).toContain('联系管理员核对权限')
     server.body = { documents: [], restricted: { count: 2, message: '后端换了一句话：这两份在另一条链上。' } }
     await state.loadDocs()
     await settle()
     const text = await screen()
-    expect(text).toContain('后端换了一句话')
-    expect(text).not.toContain('请联系管理员核对你的部门归属')
+    expect(text).not.toContain('后端换了一句话')
+    expect(text).toContain('联系管理员核对权限')
   })
 
   it('🔴 一枚文件名都不点：投影里就算混进名字，也不许上屏', async () => {
@@ -276,7 +278,7 @@ describe('R313 格二 甲 · 「有 N 份存在但你看不见」必须给正脸
   it('这一格不给「重试」：重试不会把权限试出来（与 DataPanel 的 restricted 同一档）', async () => {
     await openedWith({ documents: [], restricted: { count: 2, message: BACKEND_MESSAGE } })
     const html = await faceRender('R313A5')
-    expect(blockByTestId(html, RESTRICTED_FACE)[0].text).toContain('还有 2 份')
+    expect(blockByTestId(html, RESTRICTED_FACE)[0].text).toContain('仅列出你有权查看的文档')
     expect(html).not.toContain('data-testid="ui-error-retry"')
   })
 })
@@ -284,11 +286,12 @@ describe('R313 格二 甲 · 「有 N 份存在但你看不见」必须给正脸
 // ==================== 乙 · 数与形状 ====================
 
 describe('R313 格二 乙 · 只认正整数，其余一律不编话', () => {
-  it('标题里的数与 data-restricted-count 是同一枚数（界面不数第二遍）', async () => {
+  it('正文和属性都不包含隐藏文件数', async () => {
     await openedWith({ documents: [{ ...ROW }], restricted: { count: 4, message: '有 4 份文档存在，但不在当前账号的可见范围内。' } })
     const block = blockByTestId(await faceRender('R313B1'), RESTRICTED_FACE)[0]
-    expect(block.attr('data-restricted-count')).toBe('4')
-    expect(block.text).toContain('还有 4 份文档没有列在这里')
+    expect(block.attr('data-restricted-count')).toBeFalsy()
+    expect(block.text).toContain('仅列出你有权查看的文档')
+    expect(block.text).not.toContain('4 份')
   })
 
   it('字符串与小数都收成正整数（"3"→3、2.7→2），后端给什么形状都不糊', async () => {
@@ -297,7 +300,8 @@ describe('R313 格二 乙 · 只认正整数，其余一律不编话', () => {
       catalogReads = 0
       mountPanel()
       await settle()
-      expect(await screen(), 'count=' + JSON.stringify(given)).toContain(shown)
+      expect(await screen(), 'count=' + JSON.stringify(given)).not.toContain(shown)
+      expect(await screen()).toContain('仅列出你有权查看的文档')
     }
   })
 
@@ -313,8 +317,8 @@ describe('R313 格二 乙 · 只认正整数，其余一律不编话', () => {
   it('只给 count 不给 message：兜底句仍说「不在可见范围内」，也不假称空', async () => {
     await openedWith({ documents: [], restricted: { count: 5 } })
     const text = await screen()
-    expect(text).toContain('还有 5 份文档没有列在这里')
-    expect(text).toContain('不在当前账号的可见范围内')
+    expect(text).not.toContain('还有 5 份文档没有列在这里')
+    expect(text).toContain('仅列出你有权查看的文档')
     expect(text).not.toContain(EMPTY_FACE)
     expect(text).not.toContain('undefined')
   })
@@ -325,26 +329,26 @@ describe('R313 格二 乙 · 只认正整数，其余一律不编话', () => {
 describe('R313 格二 丙 · 上一轮的话不属于这一轮', () => {
   it('重载后后端不再拒任何东西 ⇒ 那句 N 必须消失，不许留成陈话', async () => {
     const state = await openedWith({ documents: [], restricted: { count: 2, message: BACKEND_MESSAGE } })
-    expect(await screen()).toContain('还有 2 份')
+    expect(await screen()).toContain('仅列出你有权查看的文档')
     server.body = { documents: [{ ...ROW }] }
     await state.loadDocs()
     await settle()
     const text = await screen()
-    expect(text).not.toContain('还有 2 份')
+    expect(text).not.toContain('仅列出你有权查看的文档')
     expect(text).not.toContain('有 2 份文档存在')
   })
 
   it('断网（这一发失败）⇒ 不白屏、不给陈话，只说「文档列表没加载出来」', async () => {
     const spy = vi.spyOn(console, 'error').mockImplementation(() => {})
     const state = await openedWith({ documents: [], restricted: { count: 2, message: BACKEND_MESSAGE } })
-    expect(await screen()).toContain('还有 2 份')
+    expect(await screen()).toContain('仅列出你有权查看的文档')
     server = { body: {}, fail: true }
     await state.loadDocs()
     await settle()
     const text = await screen()
     expect(text).toContain('文档列表')
     expect(text).toContain('没加载出来')
-    expect(text, '请求失败却把上一轮的 N 留在屏上').not.toContain('还有 2 份')
+    expect(text, '请求失败却把上一轮的 N 留在屏上').not.toContain('仅列出你有权查看的文档')
     expect(text).not.toContain(EMPTY_FACE)
     spy.mockRestore()
   })

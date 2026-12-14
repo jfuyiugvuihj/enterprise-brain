@@ -265,26 +265,26 @@ describe('乙 · 面板接线：那枚按钮真办事，四种落不到各说各
     expect(api.paths.filter(path => path === '/sessions')).toHaveLength(1)
     expect(sessions.value.filter(item => item.fromServer).map(item => item.id)).toEqual(['srv-new', 'srv-old'])
     const face = mounted.state.serverPullFace(mounted.state.serverPull)
-    expect(face.text).toContain('读到 2 条')
-    expect(face.text).toContain('新并入 2 条')
+    expect(face.text).toContain('已同步 2 条对话')
+    expect(face.text).toContain('新增 2 条')
     expect(mounted.state.sessionBodyMissing('srv-new'), '正文要点开才取，界面要说得出这一格').toBe(true)
   })
 
-  it('后端回空名单：说的是「服务器上确实没有」，不是「没读到」', async () => {
+  it('后端回空名单：说的是「服务器上确实没有」，已完成同步', async () => {
     const api = backend({ list: [] })
     await mountPanel(api.get)
     await mounted.state.pullServerSessions()
     await settle()
     const text = mounted.state.serverPullFace(mounted.state.serverPull).text
-    expect(text).toContain('没有可取回的会话')
-    expect(text).toContain('不是「没读到」')
+    expect(text).toContain('服务器上没有历史对话')
+    expect(text).toContain('已完成同步')
   })
 
   it('连不上／没权限／形状不对：三格三句话两两不同，且列表一个字都不动', async () => {
     const cases = [
-      [axiosStatusError(503, { code: 'queue_unavailable', message: 'down' }), '这一次没读到'],
-      [axiosStatusError(403, 'permission_denied'), '没取回来'],
-      [null, '形状不是界面认的那一种'],
+      [axiosStatusError(503, { code: 'queue_unavailable', message: 'down' }), '暂时无法连接'],
+      [axiosStatusError(403, 'permission_denied'), '没有查看权限'],
+      [null, '收到的内容不完整'],
     ]
     const voices = []
     for (const [error, expectPhrase] of cases) {
@@ -369,7 +369,7 @@ describe('丙 · 接线形状与那一刀的关系（本单不改 App.vue）', (
   })
 
   it('面板侧不 import 服务端名单的第二套读法：名单与正文都只走 lib/sessions 那一份', () => {
-    expect(panel).toMatch(/import \{[\s\S]{0,400}?mergeServerSessions[\s\S]{0,200}?\} from '\.\.\/lib\/sessions'/)
+    expect(panel).toMatch(/import \{[^{}]*\bmergeServerSessions\b[^{}]*\} from '\.\.\/lib\/sessions'/)
     expect(panel).not.toMatch(/http\.get\('\/sessions'\)/)
     expect(panel.match(/mergeServerSessions/g)).toHaveLength(2)
   })

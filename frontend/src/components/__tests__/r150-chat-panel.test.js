@@ -41,6 +41,28 @@ async function renderWith(turns) {
   return renderToString(h({ render: () => h(ChatPanel) }))
 }
 
+it('历史筛选失败不显示回答已就绪或生成报告', async () => {
+  const html = await renderWith([
+    { role: 'user', content: '统计指定商品的销售额' },
+    assistantTurn({ content: '筛选条件无法执行：商品编码不存在。', sources: { rows: [], hitCount: 0, hiddenCount: 0 } }),
+  ])
+  expect(html).toContain('计算未完成')
+  expect(html).not.toContain('回答已就绪')
+  expect(html).not.toContain('context-generate-report')
+  expect(html).not.toContain('本轮没有检索到可用文档')
+})
+
+it('引用只保留一次，用户可查看原文但看不到内部编号', async () => {
+  const rows = [{ ...hitRow, department: 'dept-1726af' }]
+  const html = await renderWith([assistantTurn({
+    sources: { rows, hitCount: 1, hiddenCount: 0 },
+    headline: { rows, hitCount: 1, hiddenCount: 0, elapsedMs: 1550 },
+  })])
+  expect(html).toContain('data-testid="source-open"')
+  expect(html).not.toContain('data-testid="r48-headline-card"')
+  expect(html).not.toMatch(/dept-1726af|发卡读数|重排分|doc-travel/)
+})
+
 describe('G1 · 出处那张脸上屏（R41 判据③ 的销账实据）', () => {
   it('独立图表提供查看入口，不要求用户先上传制度文档', async () => {
     const html = await renderWith([assistantTurn({
@@ -51,7 +73,7 @@ describe('G1 · 出处那张脸上屏（R41 判据③ 的销账实据）', () =>
     expect(html).not.toContain('请先确认文档已上传并解析完成')
   })
 
-  it('一条命中：文件名是可点的按钮，卡片上带着版本/密级/部门/相关度', async () => {
+  it('一条命中：文件名是可点的按钮，卡片上保留版本、密级、部门，隐藏技术评分', async () => {
     const html = await renderWith([assistantTurn({ sources: { rows: [hitRow], hitCount: 1, hiddenCount: 0, scopeReasonCode: 'department_scope' } })])
     expect(html).toContain('data-testid="source-card"')
     expect(html).toContain('data-testid="source-open"')
@@ -60,7 +82,8 @@ describe('G1 · 出处那张脸上屏（R41 判据③ 的销账实据）', () =>
     expect(html).toContain('版本 7')
     expect(html).toContain('密级 2 级')
     expect(html).toContain('销售部')
-    expect(html).toContain('重排分')
+    expect(html).not.toContain('重排分')
+    expect(html).not.toContain('source-score')
     expect(html).toContain('第 5 段')
   })
 
@@ -155,7 +178,7 @@ describe('G3 · 排队那张脸上屏（位次只来自状态读数）', () => {
     expect(html).toContain('data-testid="queue-face"')
     expect(html).toContain('data-kind="queued"')
     expect(html).toContain("data-ahead=\"unknown\"")
-    expect(html).toContain('暂时读不到你前面有几个人')
+    expect(html).toContain('暂时看不到排队位置')
   })
 
   it('后端压根没排队这一轮：这一格不存在，不是画一句「未排队」', async () => {
@@ -175,12 +198,13 @@ describe('G4 · 未认领事件：unknownEvents 从此有读取方', () => {
   it('自陈会随会话落盘：刷新回来那一句还在（它不是控制台日志）', async () => {
     const html = await renderWith([assistantTurn({ unseenEvents: ['answer.revised'] })])
     expect(html).toContain('data-testid="face-unseen"')
-    expect(html).toContain('answer.revised')
+    expect(html).not.toContain('answer.revised')
+    expect(html).toContain('部分处理记录无法显示，仍可查看回答正文。')
     // 同一名只出现一次：读盘那份与本轮新到那份并集去重，不重复刷屏
     const dedup = await renderWith([
-      assistantTurn({ unseenEvents: ['answer.revised'] }),
+      assistantTurn({ unseenEvents: ['answer.revised', 'answer.revised'] }),
     ])
-    expect(dedup.match(/answer\.revised/g)).toHaveLength(1)
+    expect(dedup.match(/部分处理记录无法显示/g)).toHaveLength(1)
   })
 
   it('全仓不再存在「记进 unknownEvents 却没人读」的那条路', () => {
@@ -195,7 +219,8 @@ describe('G4 · 未认领事件：unknownEvents 从此有读取方', () => {
 
 describe('G5 · 三条腿的取数端点（源码级：SSR 不跑 onMounted，node 里没网络可打）', () => {
   it('看原文走 /documents/{f}/preview，弹窗组件只 import 不改一行', () => {
-    expect(panel).toContain('/documents/${encodeURIComponent(filename)}/preview')
+    expect(panel).toContain('const endpoint = `/documents/${encodeURIComponent(filename)}`')
+    expect(panel).toContain('http.get(`${endpoint}/preview`, { params: { ...version, ...location?.query } })')
     expect(panel).toContain("import DocumentPreviewModal from './DocumentPreviewModal.vue'")
     // R150 的写域不含这枚组件：本单对它零改动（改动了这条就会红，配合回执里的 git diff 自证）
     expect(panel).not.toMatch(/preview\.vue[\s\S]{0,40}defineProps/)
@@ -211,7 +236,7 @@ describe('G5 · 三条腿的取数端点（源码级：SSR 不跑 onMounted，no
     expect(panel).toContain("http.get('/queue/stats')")
     expect(panel).toMatch(/const QUEUE_POLL_MS = 3000/)
     expect(panel).toMatch(/setInterval\(tick, QUEUE_POLL_MS\)/)
-    expect(panel).toMatch(/onUnmounted\(\(\) => \{\s*stopQueueWatches\(\)/)
+    expect(panel).toMatch(/onUnmounted\(\(\) => \{\s*sessionNavigation \+= 1\s*stopQueueWatches\(\)/)
   })
 
   it('排队答完把 result 补回这条回答，且已有正文时不覆盖', () => {

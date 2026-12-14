@@ -67,19 +67,12 @@ export const PENDING_PAGE_SIZE = 50
 /** 批准与驳回共用同一个 resolver，只有 approved 分真假（契约 R11：被驳回的动作确实不执行）。 */
 export const APPROVE_PATH = '/approve'
 
-export const READ_FAILED_TITLE = '挂起待办没能读出来'
-
-/** 空态说的是「确实没有挂着的事」，而且要和「没权限」分得开：两句话不许互相顶替。 */
-export const EMPTY_TITLE = '现在没有等你拍板的事'
-export const EMPTY_DESCRIPTION = '需要确认的操作会显示在这里。'
-
-/** 三句失败话各说各的事：没权限 / 表没建 / 没登录。 */
-export const DENIED_TITLE = '这个账号没有读挂起账本的权限'
-/** 权限卡要指得出下一步才算活路（与 lib/alerts.js 的 PERMISSION_WHERE 同一条规矩）：读不到不等于没有。 */
-export const DENIED_WHERE = '这一屏读不到不一定是「没有」：挂起待办按归属过滤，也可能只是这项权限没放开。'
-  + '请让企业管理员核对账号权限后重新读取；重新登录本身不会让这项权限出现。'
-export const STORAGE_TITLE = '待办暂不可用'
-  + '请让管理员确认迁移是否执行 —— 这不是「没有待办」，也不是重试能解决的事。'
+export const READ_FAILED_TITLE = '暂时无法读取待办'
+export const EMPTY_TITLE = '暂无待确认操作'
+export const EMPTY_DESCRIPTION = '问答中需要你确认的操作会显示在这里。'
+export const DENIED_TITLE = '当前账号无权查看这些待办'
+export const DENIED_WHERE = '请联系管理员核对账号权限。'
+export const STORAGE_TITLE = '待办暂时不可用，请联系管理员'
 
 /** 账本一行 -> 视图模型。后端字段名只在这一个函数里出现，模板与判定全用驼峰的视图字段。 */
 export function mapPendingRow(row) {
@@ -128,10 +121,10 @@ export function failedTurnLabel(turn) {
  *   · 不许出现「已拒绝 / 已驳回」—— 员工点的是同意，那一轮是系统跑挂的；
  *   · 不许出现「已完成 / 已放行」—— 什么都没产出，报办完就是伪装。
  */
-export const FAILED_TURN_TITLE = '批过了，但那一轮失败了'
+export const FAILED_TURN_TITLE = '已确认，操作未完成'
 export const FAILED_TURN_LEAD = '你已经确认了下列操作，系统遇到故障，未能完整返回结果。'
   + '这些操作不算新的待办。请回到原对话查看提示，先在成果中心核对是否已经生成文件，再决定是否重试。'
-export const FAILED_TURN_MORE = '更早的失败那一轮仍在账本上，这一屏只列了最近这些。'
+export const FAILED_TURN_MORE = '这里只显示最近未完成的操作。'
 
 /**
  * 谁排在谁前面：loading > failure > empty/list。
@@ -213,7 +206,7 @@ export function decisionView({
   }
   if (ledgerStatus === 'processing') {
     return { kind, face: 'unknown', title: '确认已记录，执行结果待核实',
-      description: '服务端仍在处理，请刷新核对原确认事项。', codeLabel }
+      description: '正在处理，请刷新查看结果。', codeLabel }
   }
   if (ledgerStatus === 'failed' || (approved && ok && terminal === 'failed' && errorCode !== 'storage_unavailable')) {
     return { kind: 'approved', face: 'failed', title: '确认已记录，任务执行失败',
@@ -229,13 +222,13 @@ export function decisionView({
 
   if (!approved && terminal === 'failed') {
     return { kind, face: 'unknown', title: '回答收尾失败，拒绝结果待核实',
-      description: '后续回答失败不能证明拒绝未生效。请重新读取服务端决定后再操作。', codeLabel }
+      description: '暂时无法确认是否已驳回。请刷新核对后再操作。', codeLabel }
   }
   if (!approved && ledgerStatus !== null) {
     return { kind, face: 'unknown', title: '拒绝决定尚未确认',
       description: ledgerStatus === 'awaiting'
-        ? '服务端仍记录为待确认。请重新读取列表后再决定。'
-        : '服务端决定暂时无法确认，不能按已拒绝记账。请重新读取。', codeLabel }
+        ? '这项操作仍待确认，请刷新后再决定。'
+        : '暂时无法确认是否已驳回，请刷新后再操作。', codeLabel }
   }
 
   if (!ok) {
@@ -243,8 +236,7 @@ export function decisionView({
       kind,
       face: 'failed',
       title: verb + '没有送出去',
-      description: '服务端回的是 HTTP ' + (status || 0) + '：' + reason
-        + '。这一请求没有动那一步，列表里这一行仍在原地，不能按办完记账。',
+      description: reason + '请刷新待办，核对进度后再操作。',
       codeLabel,
     }
   }
@@ -256,9 +248,8 @@ export function decisionView({
     return {
       kind,
       face: 'unknown',
-      title: '这一轮回答断了，动作结果没读回来',
-      description: '中断会请求取消本轮后续处理，既不算驳回，也不能断定动作已停止；已经完成的动作不会撤销。'
-        + '请回那一轮对话确认；这一行不会自己消失，也不会被画成已批准。',
+      title: '回答已中断，执行结果待核实',
+      description: '已请求取消后续处理，已完成的操作不会撤销。请打开原对话核对结果。',
       codeLabel: '',
     }
   }
@@ -266,8 +257,8 @@ export function decisionView({
     return {
       kind,
       face: 'ok',
-      title: approved ? '已批准，这一步已放行；智能体又停下来问下一件事' : '已驳回，这一步不会执行；智能体又停下来问另一件事',
-      description: '新的那一笔就在下面，仍然等你拍板。',
+      title: approved ? '已批准，还有操作需要确认' : '已驳回，还有操作需要确认',
+      description: '请在全部待办中核对下一项操作。',
       codeLabel: '',
     }
   }
@@ -276,7 +267,7 @@ export function decisionView({
       kind,
       face: 'unknown',
       title: verb + '结果待核实',
-      description: '回答流结束前未收到最终结果，请刷新核查原确认事项。',
+      description: '暂未收到最终结果，请刷新核对。',
       codeLabel: '',
     }
   }
@@ -284,9 +275,7 @@ export function decisionView({
     kind,
     face: 'ok',
     title: approved ? '已批准，这一步已放行' : '已驳回，这一步不会执行',
-    description: (approved
-      ? '这一步已交回智能体继续跑，回那一轮对话看结果。'
-      : '被驳回的动作确实没有执行，这是后端契约保证的一条（R11）。') + '这一笔不再挂在待办里。',
+    description: approved ? '请打开原对话查看结果。' : '已从待办中移除。',
     codeLabel: '',
   }
 }
@@ -353,19 +342,13 @@ export function chatAnchor(row) {
  * 「屏上判着该给，点下去正文却没回来」——两种落不到不许并成一张脸。
  */
 export const REPLAY_READ_FAILED = {
-  [SESSION_READ.notFound]: '那一轮的会话后端说没有：这一条链接可能已经过期，也可能对方把它删了。',
-  [SESSION_READ.notYours]: '那一轮的会话不是当前这个账号能看的：换回发起这一问的那个账号再点一次。',
-  [SESSION_READ.unreachable]: '那一轮的正文没能读回来：后端这会儿读不到。这一笔仍然挂在上面，没被抹掉。',
-  [SESSION_READ.badBody]: '那一轮的正文没能读回来：后端回的形状系统不认识。这一笔仍然挂在上面，没被抹掉。',
+  [SESSION_READ.notFound]: '原对话已找不到，请检查链接是否过期。',
+  [SESSION_READ.notYours]: '当前账号无权打开原对话，请切换到发起操作的账号。',
+  [SESSION_READ.unreachable]: '暂时无法打开原对话，请稍后重试。待办仍然保留。',
+  [SESSION_READ.badBody]: '原对话内容不完整，暂时无法显示。待办仍然保留。',
 }
 
-/**
- * 后端那份名单没读到，这一屏只能暂时按本机判：换标准这件事必须自己说出口（判据②「别静默」）。
- * 它成为一枚常量而不是模板里的一段裸话，只为了一件事 —— 屏上这几张脸两两不同句这条规矩，
- * 用例能把这一句一起拉进来比，而不是比一份抄来的副本。
- */
-export const REPLAY_BASIS_LOCAL_NOTE = '后端那份会话名单这会儿没读到，上面几行「能不能回到那一轮」暂时只能按这台浏览器判：'
-  + '换台机器、换个浏览器打开同一串链接，这一格可能给出的不是同一个答案。'
+export const REPLAY_BASIS_LOCAL_NOTE = '暂时无法同步历史对话，只能回看此浏览器已保存的内容。'
 </script>
 
 <script setup>
@@ -391,6 +374,21 @@ import HitlPendingRow from './HitlPendingRow.vue'
 
 const router = useRouter()
 const focusedApproval = computed(() => router?.currentRoute?.value?.query?.approval || '')
+const focusedSession = computed(() => router?.currentRoute?.value?.query?.session || '')
+const noticeStatus = ref('')
+const noticeText = computed(() => ({
+  refused: '你已驳回这次操作。',
+  resumed: '你已确认这次操作，请到原对话查看结果。',
+  failed: '你已确认，但操作未完成。请先核对成果，再决定是否重试。',
+  abandoned: '这次操作已取消。',
+  stale: '这条通知已失效，请返回全部待办查看最新操作。',
+  expired: '这次确认已过期，请回到原对话重新发起。',
+  processing: '这次操作正在处理，请稍后刷新。',
+  awaiting: '这次确认仍在等待处理，请刷新后再试。',
+  absent: '未找到对应的操作，请返回全部待办。',
+  no_session: '这条通知缺少对应的对话，请返回全部待办。',
+  owner_mismatch: '当前账号无法查看这次操作。',
+})[noticeStatus.value] || '暂时无法确认结果，请稍后刷新。')
 
 const rows = ref([])
 // 初值就是「在读」：SSR 与首帧都不许先画一张空表骗人。
@@ -519,6 +517,7 @@ async function loadPending({ append = false } = {}) {
   if (append) loadingMore.value = true
   else {
     loading.value = true
+    noticeStatus.value = ''
     failure.value = null
     moreError.value = ''
     // 重读之前先撤下那一句：账本这会儿是什么样还不知道，屏上不许拿上一次的话冒充这一次。
@@ -530,15 +529,22 @@ async function loadPending({ append = false } = {}) {
   localIds.value = readLocalIds()
   const requestOffset = append ? offset.value : 0
   const approvalId = focusedApproval.value
-  const sessionId = router?.currentRoute?.value?.query?.session || ''
+  const sessionId = focusedSession.value
+  const obsolete = () => disposed || approvalId !== focusedApproval.value || sessionId !== focusedSession.value
   try {
+    if (approvalId && (!sessionId || typeof sessionId !== 'string' || typeof approvalId !== 'string')) {
+      rows.value = []
+      hasMore.value = false
+      noticeStatus.value = 'no_session'
+      return
+    }
     if (!append && decisionChecks.size) await refreshUnknownDecisions()
-    if (disposed || approvalId !== focusedApproval.value) return
+    if (obsolete()) return
     const response = await http.get(PENDING_PATH, { params: {
       limit: PENDING_PAGE_SIZE, offset: requestOffset,
       ...(approvalId ? { session_id: sessionId, approval_id: approvalId } : {}),
     } })
-    if (disposed || approvalId !== focusedApproval.value) return
+    if (obsolete()) return
     const items = listRows(response.data, 'items')
     if (!items) {
       // 形状不对＝坏了，不是空的：画失败脸，绝不落到「现在没有等你拍板的事」。
@@ -548,7 +554,13 @@ async function loadPending({ append = false } = {}) {
       failure.value = pendingShapeFailure()
       return
     }
-    const mapped = items.map(mapPendingRow)
+    const mapped = items.map(mapPendingRow).filter(row => !approvalId
+      || (row.approvalId === approvalId && row.sessionId === sessionId))
+    if (approvalId && !mapped.length) {
+      const status = await readDecision({ sessionId, approvalId })
+      if (obsolete()) return
+      noticeStatus.value = status
+    }
     const retainedOutcomes = { ...outcomes.value }
     for (const row of mapped) {
       const outcome = retainedOutcomes[row.approvalId]
@@ -557,11 +569,11 @@ async function loadPending({ append = false } = {}) {
     }
     outcomes.value = retainedOutcomes
     rows.value = append ? rows.value.concat(mapped) : mapped
-    hasMore.value = Boolean(response.data.has_more)
+    hasMore.value = !approvalId && Boolean(response.data.has_more)
     // 失败那一格不翻页：翻页游标说的是待办，而这一格说的是「最近这些轮失败了」。
     // append 那一枪带回来的是同一批，重复赋值只会让屏上的行数抖一下。
     if (!append) {
-      failedTurns.value = failedTurnsOf(response.data).map(mapPendingRow)
+      failedTurns.value = approvalId ? [] : failedTurnsOf(response.data).map(mapPendingRow)
       failedTurnsMore.value = Boolean(response.data.failed_turns_has_more)
     }
     // 游标推进按「这一页真正消费掉多少行账本」：后端取 limit+1 行、截到 limit 行再逐行复核，
@@ -569,7 +581,7 @@ async function loadPending({ append = false } = {}) {
     // 按 mapped 推进会把被复核掉的行再读一遍（同一笔待办在屏上出现两次）。
     offset.value = requestOffset + (hasMore.value ? Number(response.data.limit) || mapped.length : mapped.length)
   } catch (err) {
-    if (approvalId !== focusedApproval.value) return
+    if (obsolete()) return
     if (append) {
       moreError.value = errorDetail(err, '更早的挂起待办没能读出来')
     } else {
@@ -728,7 +740,11 @@ onMounted(() => {
   loadPending()
 })
 watch(() => router?.currentRoute?.value, route => {
-  if (route?.name === 'approval') loadPending()
+  if (route?.name === 'approval') {
+    latestDecision.value = null
+    rows.value = []
+    loadPending()
+  }
 })
 onUnmounted(() => { disposed = true })
 </script>
@@ -737,6 +753,8 @@ onUnmounted(() => { disposed = true })
   <section class="panel-card hitl-pending" data-testid="hitl-pending" :data-face="face">
     <div class="section-head">
       <h4>待确认操作</h4>
+      <UiButton v-if="focusedApproval" variant="ghost" size="sm" label="返回全部待办"
+        @click="router.push({ name: 'approval' })" />
       <UiButton
         v-if="face === 'list' || face === 'empty'"
         variant="ghost"
@@ -748,7 +766,7 @@ onUnmounted(() => { disposed = true })
     </div>
 
     <p class="hitl-lead">
-      可批准、驳回或打开原对话。业务审批请走企业流程。
+      请核对问答中的操作，再选择批准或驳回。
     </p>
 
     <!-- R174 判据②：那份名单没读到时，这一格换成了按本机判 —— 必须自己说出口，
@@ -778,7 +796,7 @@ onUnmounted(() => { disposed = true })
           :data-status="turn.status"
         >
           {{ failedLine(turn) }}
-          <span v-if="turn.createdAt">· 挂起于 {{ turn.createdAt }}</span>
+          <span v-if="turn.createdAt">· 发起于 {{ turn.createdAt }}</span>
         </li>
       </ul>
       <p v-if="failedTurnsMore" class="hitl-note" data-testid="hitl-failed-more">{{ failedCopy.more }}</p>
@@ -806,8 +824,8 @@ onUnmounted(() => { disposed = true })
     />
     <UiEmptyState
       v-else-if="face === 'empty'"
-      :title="emptyCopy.title"
-      :description="focusedApproval ? '这条通知对应的确认已处理、过期或不可用。' : emptyCopy.description"
+      :title="focusedApproval ? '这条通知的处理情况' : emptyCopy.title"
+      :description="focusedApproval ? noticeText : emptyCopy.description"
       dense
     />
     <div v-else class="hitl-rows" data-testid="hitl-rows">
