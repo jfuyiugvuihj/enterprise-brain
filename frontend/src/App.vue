@@ -316,14 +316,19 @@ function persistRememberedUsername() {
   }
 }
 
-async function doLogin() {
+async function doLogin(event) {
+  // Autofill can update the visible fields without firing Vue's input handlers.
+  const fields = new FormData(event.currentTarget)
+  loginUser.value = fields.get('username')
+  loginPass.value = fields.get('password')
+  const submittedUser = loginUser.value.trim()
   const attempt = ++loginAttempt
   loginError.value = ''
   loginNotice.value = ''
   persistRememberedUsername()
   try {
     const res = await http.post('/login', {
-      username: loginUser.value.trim(),
+      username: submittedUser,
       password: loginPass.value,
     })
     if (attempt !== loginAttempt) return
@@ -332,12 +337,12 @@ async function doLogin() {
       loginError.value = '登录响应缺少令牌，请重试或联系管理员。'
       return
     }
-    if (getToken() && localStorage.getItem(USER_KEY) !== (data.username || loginUser.value.trim())) {
+    if (getToken() && localStorage.getItem(USER_KEY) !== (data.username || submittedUser)) {
       resetSessions()
     }
     saveSession(data)
     tabToken = getToken()
-    username.value = data.username || loginUser.value.trim()
+    username.value = data.username || submittedUser
     userRole.value = data.role || 'staff'
     loginPass.value = ''
     passwordChangeRequired.value = data.must_change_password === true
@@ -568,7 +573,7 @@ onUnmounted(() => {
                 <span class="login-control__icon" aria-hidden="true">
                   <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M19 21v-2a4 4 0 0 0-4-4H9a4 4 0 0 0-4 4v2" /><circle cx="12" cy="7" r="4" /></svg>
                 </span>
-                <input v-model="loginUser" data-testid="login-username" type="text" placeholder="请输入用户名" autocomplete="username" required />
+                <input v-model="loginUser" name="username" data-testid="login-username" type="text" placeholder="请输入用户名" autocomplete="username" required />
               </span>
             </label>
 
@@ -578,7 +583,7 @@ onUnmounted(() => {
                 <span class="login-control__icon" aria-hidden="true">
                   <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><rect x="3.5" y="10.5" width="17" height="10.5" rx="2.5" /><path d="M7.5 10.5V7a4.5 4.5 0 0 1 9 0v3.5" /></svg>
                 </span>
-                <input v-model="loginPass" data-testid="login-password" :type="showPassword ? 'text' : 'password'" placeholder="请输入密码" autocomplete="current-password" required />
+                <input v-model="loginPass" name="password" data-testid="login-password" :type="showPassword ? 'text' : 'password'" placeholder="请输入密码" autocomplete="current-password" required />
                 <UiButton
                   class="login-control__ghost"
                   variant="ghost"
