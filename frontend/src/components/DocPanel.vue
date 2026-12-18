@@ -30,12 +30,12 @@ function statusWord(value) {
 
 /** 屏上那几个字只出自这张表；excluded 不在表里，它走 R49 那张「未索引」的脸。 */
 export const RETRIEVAL_FACE_LABEL = {
-  parsing: '解析中',
-  retrievable: '已可检索',
-  parsed: '已解析',
-  failed: '解析失败',
-  stalled: '还没等到结果',
-  unreadable: '读不到',
+  parsing: '正在读取',
+  retrievable: '可用于问答',
+  parsed: '已读取内容',
+  failed: '读取失败',
+  stalled: '仍在等待结果',
+  unreadable: '状态未知',
 }
 
 /**
@@ -186,9 +186,9 @@ export function sizeTruth(row) {
  * 这条口径承接上面判据 2 已成的结论，不是本单新立的。
  */
 export const VERSION_STAGE_LABEL = {
-  ready: '本版 解析完成',
-  parsing: '本版 解析中',
-  failed: '本版 解析失败',
+  ready: '内容已读取',
+  parsing: '正在读取本版内容',
+  failed: '本版内容读取失败',
 }
 
 export function stageTruth(row) {
@@ -343,13 +343,13 @@ const PDF_PREVIEW_QUALITY_LABEL = {
   readable: '已提取可读内容',
   partial: '部分内容已提取',
   unreadable: '未提取到可读内容',
-  failed: '解析失败',
+  failed: '读取失败',
 }
 
 export function pdfPreviewQualityLabel(quality) {
   return Object.hasOwn(PDF_PREVIEW_QUALITY_LABEL, quality?.status)
     ? PDF_PREVIEW_QUALITY_LABEL[quality.status]
-    : '本版未记录解析质量'
+    : '未记录这一版的读取情况'
 }
 </script>
 
@@ -363,9 +363,11 @@ import { usePageReturn } from '../composables/usePageReturn'
 import { useVisibleAccessReview } from '../composables/useVisibleAccessReview'
 import { documentQuestion } from '../lib/document-selection'
 import DocumentPreviewModal from './DocumentPreviewModal.vue'
+import { documentCsv } from '../lib/documentCsv'
 import PdfExtractionReadout from './PdfExtractionReadout.vue'
 import { UiButton, UiEmptyState, UiErrorState, UiLoadingState } from './ui'
 import VersionImpact from './VersionImpact.vue'
+import { CloudUpload, FileText, Files, FileSpreadsheet } from 'lucide-vue-next'
 // 删除确认沿用本仓已有那一套两步内联状态机（ArtifactList.vue 的 advanceDelete，
 // DataPanel.vue 与 ChatPanel.vue 都是这么引的），不再新建第三套词汇。
 import { advanceDelete, deleteButtonLabel, isPendingDelete } from './ArtifactList.vue'
@@ -478,7 +480,7 @@ function restrictedCount(value) {
 
 /** message 缺席时的兜底句：句式与后端那一句同构，只是没有数（有数的时候一律用后端原句）。 */
 const RESTRICTED_DOCS_FALLBACK =
-  '有文档存在，但不在当前账号的可见范围内，所以没有出现在上面的列表里；如需访问，请联系管理员核对你的部门归属与文档的部门、密级标注。'
+  '这里仅显示你有权查看的文档。如需查看其他资料，请联系管理员核对所属部门和查看权限。'
 
 /**
  * 那一格的正脸：说「有 N 份存在但你看不见」，一个文件名都不点。
@@ -497,6 +499,7 @@ const restrictedNotice = computed(() => {
 })
 const preview = reactive({
   open: false,
+  table: null,
   filename: '',
   version: null,
   kind: 'text',
@@ -611,7 +614,7 @@ const listClassification = ref('')
 const docScope = computed(() => filterFileClassification(docs.value, listClassification.value))
 const { results: filteredDocs, rows: pageDocs, page, pages, order, date: fileDate, reset, reveal } =
   useFileDirectory(docScope, searchQuery, listClassification, row =>
-    [row.owner_id && ownerTruth(row), row.version && '第 ' + row.version + ' 版', stageTruth(row), rowFaceText(row), isExcluded(row) && '暂不能用于问答'].filter(Boolean).join(' '))
+    [row.owner_id && ownerTruth(row), row.version && '第 ' + row.version + ' 版', rowFaceText(row) || stageTruth(row), isExcluded(row) && '暂不能用于问答'].filter(Boolean).join(' '))
 function resetDocumentFilters() {
   reset()
   documentResults.value?.focus({ preventScroll: true })
@@ -623,7 +626,7 @@ watch([page, order, searchQuery, listClassification], () => {
 const documentChoices = computed(() => listState.value === 'ready' && searchQuery.value.trim()
   ? sortSuggestions(filteredDocs.value.map(row => ({
     label: row.filename, category: '文档', row,
-    detail: [fileDate(row), row.version && '第 ' + row.version + ' 版', stageTruth(row), rowFaceText(row)].filter(Boolean).join(' · '),
+    detail: [fileDate(row), row.version && '第 ' + row.version + ' 版', rowFaceText(row) || stageTruth(row)].filter(Boolean).join(' · '),
   })), searchQuery.value) : [])
 
 function previewChoice({ row }) {
@@ -715,6 +718,8 @@ async function openDocument(filename, version = null, { pageNumber = null, secti
     })
     if (request !== previewRequest) return
     preview.kind = res.data.kind || 'text'
+    preview.table = documentCsv(filename, res.data)
+    if (preview.table) preview.kind = 'table'
     preview.pageNumber = pageNumber
     preview.textLocationNotice = section ? '依据位置：' + section : ''
     preview.text = res.data.text || ''
@@ -737,6 +742,7 @@ async function openDocument(filename, version = null, { pageNumber = null, secti
 function resetDocumentPreview() {
   previewRequest += 1
   preview.open = false
+  preview.table = null
   preview.text = ''
   preview.parseQuality = null
   preview.pageNumber = null
@@ -820,7 +826,7 @@ async function setDocumentVisibility(filename, visibility) {
     const detail = code === 'enterprise_shared_requires_level_1'
       ? '只有 1 级资料可以发布到企业内共享。'
       : code === 'document_not_indexed'
-        ? '这份文件还没有可检索的索引，暂时不能发布。'
+        ? '这份文件还不能用于问答，暂时无法发布。'
         : errorDetail(err, '共享范围没有更新')
     raiseNotice('共享范围没有更新', detail, false)
   } finally {
@@ -922,7 +928,7 @@ async function uploadSingleFile(file) {
         }
         if (!event.total || event.loaded >= event.total) {
           item.phase = 'processing'
-          item.msg = '正在解析并入库...'
+          item.msg = '正在读取并保存文件…'
         }
       }
     })
@@ -1229,17 +1235,6 @@ async function runUploadPollTick() {
   stopUploadPoll(expired)
 }
 
-function fileIcon(name) {
-  if (name.includes('案例')) return '📋'
-  if (name.includes('MYO') || name.includes('MYBI') || name.includes('MYOps')) return '🔧'
-  if (name.includes('制度') || name.includes('管理') || name.includes('规范')) return '📜'
-  if (name.includes('报告') || name.includes('分析') || name.includes('经营')) return '📊'
-  if (name.includes('会议') || name.includes('纪要')) return '📝'
-  if (name.includes('法律') || name.includes('合规') || name.includes('安全')) return '🔒'
-  if (name.includes('通知') || name.includes('放假') || name.includes('团建') || name.includes('年会')) return '📢'
-  if (name.includes('教程') || name.includes('培训') || name.includes('指南') || name.includes('入职')) return '📖'
-  return '📄'
-}
 
 function clearUploads() {
   uploads.value = uploads.value.filter(u => u.status === 'uploading')
@@ -1274,8 +1269,8 @@ onDeactivated(stopUploadPoll)
     <!-- 面板标题 -->
     <div class="panel-hd">
       <div class="panel-hd-left">
-        <span>📁</span>
-        <strong>资料中心</strong>
+        <Files :size="19" aria-hidden="true" />
+        <strong>文档列表</strong>
         <span class="badge" data-testid="document-list-count">{{ listState === 'ready' ? filteredDocs.length : '—' }}</span>
       </div>
 
@@ -1301,12 +1296,12 @@ onDeactivated(stopUploadPoll)
          @dragover.prevent="dragOver = true"
          @dragleave.prevent="dragOver = false"
          @drop.prevent="onDrop">
-      <label class="upload-label">
-        <span class="upload-icon">☁️</span>
-        <span v-if="pendingUpdate">请先确认或取消文件换版</span>
+      <label class="upload-label" :class="{ 'can-upload': !pendingUpdate && listState === 'ready' }">
+        <CloudUpload :size="21" aria-hidden="true" />
+        <span v-if="pendingUpdate">请先确认是否更新文件</span>
         <span v-else-if="listState !== 'ready'">{{ listState === 'failed' ? '请先重新加载文档列表' : '正在核对文档列表，稍后可上传…' }}</span>
         <span v-else>上传文档 <small>支持 PDF、DOCX、TXT、Markdown、Excel 和 CSV，可多选</small></span>
-        <input ref="uploadInput" :disabled="!!pendingUpdate || listState !== 'ready'" data-testid="document-upload-input" type="file" hidden multiple accept=".pdf,.docx,.txt,.md,.xlsx,.csv" @change="onFileInput" />
+        <input ref="uploadInput" :disabled="!!pendingUpdate || listState !== 'ready'" data-testid="document-upload-input" type="file" class="upload-file" multiple accept=".pdf,.docx,.txt,.md,.xlsx,.csv" @change="onFileInput" />
       </label>
     </div>
 
@@ -1314,7 +1309,7 @@ onDeactivated(stopUploadPoll)
          键盘 / 读屏 / 输入法行为不重新发明，也不新增色值）。默认档就是后端 Form(1) 的那一枚 1，
          不动它 = 今天的行为。🔴 这一屏只有密级、没有部门：部门由服务端按 principal 判（chat.py 写明理由）。 -->
     <div v-if="canUpload" class="classification-bar" data-testid="document-classification-picker">
-      <label class="classification-label" for="document-classification-select">上传文档密级</label>
+      <label class="classification-label" for="document-classification-select">保密级别</label>
       <select
         id="document-classification-select"
         class="classification-picker"
@@ -1411,7 +1406,7 @@ onDeactivated(stopUploadPoll)
 
     <div class="directory-tools">
       <div class="classification-bar">
-      <label for="document-list-classification">文档密级</label>
+      <label for="document-list-classification">保密级别</label>
       <select id="document-list-classification" v-model="listClassification" data-testid="document-list-classification" class="classification-picker">
         <option value="">全部密级</option>
         <option v-for="level in UPLOAD_CLASSIFICATION_LEVELS" :key="level" :value="String(level)">{{ classificationWords(level) }}</option>
@@ -1443,7 +1438,7 @@ onDeactivated(stopUploadPoll)
             <UiButton variant="ghost" v-for="name in rows" :key="name" class="remove-picked" type="button" @click="toggleSelect(name)">{{ name }} · 移出选择</UiButton>
           </RecordFinder>
         </details>
-        <span v-if="selectedNotReady" role="status">选中资料尚未全部可检索，请等待处理完成或移除未就绪文件。</span>
+        <span v-if="selectedNotReady" role="status">部分资料还不能用于问答，请稍等或取消选择这些文件。</span>
         <UiButton
           v-if="isAdmin"
           class="batch-del"
@@ -1503,7 +1498,7 @@ onDeactivated(stopUploadPoll)
           <!-- 选择框（管理员） -->
           <input type="checkbox" class="check-box" :aria-label="'选择文档 ' + row.filename" :checked="selectedFiles.has(row.filename)" @click.stop="toggleSelect(row.filename)" />
 
-          <span class="doc-icon">{{ fileIcon(row.filename) }}</span>
+          <component :is="/\.(csv|xlsx)$/i.test(row.filename) ? FileSpreadsheet : FileText" class="doc-icon" :size="18" aria-hidden="true" />
           <div class="doc-main">
             <div class="doc-line">
               <span class="doc-name" :title="row.filename">{{ row.filename }}</span>
@@ -1633,6 +1628,11 @@ onDeactivated(stopUploadPoll)
       :page-number="preview.pageNumber"
       :text-location-notice="preview.textLocationNotice"
       :kind="preview.kind"
+      :columns="preview.table?.columns"
+      :rows="preview.table?.rows"
+      :preserve-cell-text="!!preview.table"
+      :row-scope="preview.table?.scope"
+      :table-notice="preview.table ? preview.textLocationNotice : ''"
       :text="preview.text"
       :blob-url="preview.blobUrl"
       :loading="preview.loading || checkingAccess"
@@ -1695,7 +1695,8 @@ onDeactivated(stopUploadPoll)
   display: flex; align-items: center; justify-content: center; gap: 8px;
   padding: 10px; cursor: pointer; font-size: 12px; color: var(--legacy-ink-mid);
 }
-.upload-icon { font-size: 16px; }
+.upload-file { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+.upload-label:focus-within { outline: 2px solid var(--accent); border-radius: 8px; }
 
 /* ===== 上传队列 ===== */
 .upload-item {
@@ -1796,7 +1797,7 @@ onDeactivated(stopUploadPoll)
 .check-box { font-size: 14px; flex-shrink: 0; color: var(--legacy-ink-soft); }
 .doc-row.selected .check-box { color: var(--legacy-ep-primary); }
 
-.doc-icon { font-size: 13px; flex-shrink: 0; }
+.doc-icon, .panel-hd-left svg { flex: none; color: var(--accent); }
 .doc-name { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--legacy-ink-strong); }
 .doc-actions { display: flex; align-items: center; gap: 6px; flex-shrink: 0; }
 .doc-open-btn {
@@ -1897,6 +1898,14 @@ onDeactivated(stopUploadPoll)
 
 .upload-label {
   color: var(--ink-soft);
+  min-height: 48px;
+  cursor: default;
+}
+.upload-label.can-upload { color: var(--accent); cursor: pointer; font-size: 14px; font-weight: 600; }
+.upload-label.can-upload small { color: var(--text-2); font-weight: 400; }
+@media (max-width: 620px) {
+  .upload-label svg { flex: none; }
+  .app-root .doc-panel .upload-label small { display: block; margin: 3px 0 0; line-height: 1.5; }
 }
 
 .doc-row:hover,

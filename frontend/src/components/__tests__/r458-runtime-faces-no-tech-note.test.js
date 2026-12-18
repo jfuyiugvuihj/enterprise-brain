@@ -142,15 +142,17 @@ describe('R458 甲 · 三张脸上屏零技术注脚（判据④）', () => {
     }
   })
 
-  it('那三句话都是人话：每句都带「再看一次」或「没问到」这种员工读得懂的动词', async () => {
+  it('刷新后区分未变化、已变化和暂时无法刷新，失败时保留上次的提示', async () => {
     const same = visibleText(await probe({ press: true }))
     const changed = visibleText(await probe({ press: true, nextBody: degradedBody }))
-    const missing = visibleText(await probe({ press: true, unreachable: true }))
-    expect(same).toContain('再看一次')
-    expect(changed).toContain('再看一次')
-    expect(missing).toContain('没问到')
+    const previous = await probe({ press: true, unreachable: true })
+    const missing = visibleText(recheckRegion(previous))
+    expect(visibleText(previous)).toContain('部分资料可能搜不到')
+    expect(same).toContain('服务状态未变化')
+    expect(changed).toContain('最新服务状态')
+    expect(missing).toContain('暂时无法刷新')
     expect(missing).not.toContain('就绪')
-    expect(missing).not.toContain('降级')
+    expect(missing).not.toContain('受限')
   })
 })
 
@@ -178,7 +180,7 @@ describe('R458 乙 · 正向自证：这把尺认得出注脚（不是空转）'
   it('反向一格：真产物里那句话自己必须在屏上（否则甲组扫的是一段不存在的东西）', async () => {
     const html = await probe({ press: true, nextBody: degradedBody })
     expect(html).toContain('data-testid="runtime-recheck-face"')
-    expect(visibleText(recheckRegion(html))).toContain('降级')
+    expect(visibleText(recheckRegion(html))).toContain('受限')
     const before = await probe({ press: false })
     expect(before, '挂载期就把这行字画上了屏（应当是 v-if）').not.toContain('data-testid="runtime-recheck-face"')
   })

@@ -185,9 +185,9 @@ const ENDPOINTS = [
     verb: 'delete',
     path: '/users/',
     model: null,
-    ownCodes: [404],
+    ownCodes: [404, 409],
     gateCodes: [401, 403],
-    absentCodes: [400, 409, 503],
+    absentCodes: [400, 503],
     okShape: '{"status": "ok"}',
     rejectSentences: ['用户不存在'],
   },
@@ -238,7 +238,7 @@ function creatableRolesFrom(create) {
     }
     return literal[1].split(',')
   }
-  const byName = /if role not in ([A-Z][A-Z0-9_]*)(?::[^=]*)?:/.exec(create)
+  const byName = /if not job_role_id and role not in ([A-Z][A-Z0-9_]*):/.exec(create)
   if (!byName) throw new Error('app/common/auth.py 里推导不到那枚角色白名单：规则形状变了，本账必须重新取证。')
   const decl = new RegExp(byName[1] + '\\s*(?::[^=]*)?=\\s*frozenset\\(\\{([^}]*)\\}\\)').exec(PERMISSIONS)
   if (!decl) throw new Error(`auth.py 引用了 ${byName[1]}，但 app/common/permissions.py 里推导不到它的 frozenset 字面量：那本账必须重新取证。`)
@@ -252,7 +252,8 @@ function scrapedRules() {
   const create = storeFunctionBody('create_user')
   const change = storeFunctionBody('change_password')
   const minLength = /if len\(password\) < (\d+):/.exec(create)
-  const newMinLength = /if len\(new_password\) < (\d+):/.exec(change)
+  expect(change).toContain('_password_error(new_password)')
+  const newMinLength = /if len\(password\) < (\d+):/.exec(storeFunctionBody('_password_error'))
   const emptyGuard = /if not username or not password:/.test(create)
   if (!minLength || !newMinLength || !emptyGuard) {
     throw new Error('app/common/auth.py 的规则形状变了：本账必须重新取证，不许留旧数字继续绿。')
@@ -293,6 +294,7 @@ describe('R360甲 · 四枚出口逐枚接通，且后端一个字没动', () =>
 
     it(`${endpoint.outlet}：被拒时后端说的是那几句话，界面上不替它编原因`, () => {
       const body = outletBody(API, endpoint.decorator) + storeFunctionBody(endpoint.outlet === USER_WRITE_PASSWORD ? 'change_password' : endpoint.outlet === USER_WRITE_DEPARTMENT ? 'update_department' : endpoint.outlet === USER_WRITE_DELETE ? 'delete_user' : 'create_user')
+        + (endpoint.outlet === USER_WRITE_PASSWORD ? storeFunctionBody('_password_error') : '')
       for (const sentence of endpoint.rejectSentences) {
         expect(body, `后端源码里再没有「${sentence}」这一说了，取证表要重新取`).toContain(sentence)
       }
@@ -315,7 +317,7 @@ describe('R360甲 · 四枚出口逐枚接通，且后端一个字没动', () =>
   })
 
   it('重名不是 409：后端把它算在 400 那一档（表里 absentCodes 已经钉住这枚出口发不出 409）', () => {
-    expect(API).not.toMatch(/status_code=409/)
+    expect(outletBody(API, '@router.post("/users")')).not.toMatch(/status_code=409/)
     expect(storeFunctionBody('create_user')).toContain('psycopg.errors.UniqueViolation')
     expect(outletBody(API, '@router.post("/users")')).toContain('raise HTTPException(status_code=400, detail=msg)')
   })
@@ -324,11 +326,12 @@ describe('R360甲 · 四枚出口逐枚接通，且后端一个字没动', () =>
     for (const endpoint of ENDPOINTS) expect(outletBody(API, endpoint.decorator)).not.toContain('status_code=503')
   })
 
-  it('只报不改的两条服务端缺口，钉成账本而不是愿望：没有「停用」出口，也没有删自己/删最后一个 admin 的保护', () => {
-    expect(API).not.toMatch(/@router\.(put|patch|post)\("\/users\/(disable|activate|status)/)
+  it('停用和删除账号都保护最后一个管理员', () => {
+    expect(outletBody(API, "@router.put('/users/status')")).toContain('except auth.LastAdministratorError')
     const deleteBody = outletBody(API, '@router.delete("/users/{user_id}")')
-    expect(deleteBody).not.toContain('principal')
-    expect(storeFunctionBody('delete_user')).not.toMatch(/role|admin/)
+    expect(deleteBody).toContain('except auth.LastAdministratorError')
+    expect(deleteBody).toContain('status_code=409')
+    expect(storeFunctionBody('delete_user').match(/_guard_last_administrator\(/g)).toHaveLength(2)
   })
 })
 
@@ -422,12 +425,13 @@ describe('R360乙 · lib 这一层不产第二本名册', () => {
       expect(client.calls[0][1]).toBe(path)
       expect(Object.keys(client.calls[0][2])).toEqual(
         verb === 'post'
-          ? modelFields('CreateUserRequest')
+          ? modelFields('CreateUserRequest').filter(key => key !== USER_BODY_KEYS.jobRoleId)
           : path === USER_PASSWORD_PATH ? modelFields('ChangePasswordRequest') : modelFields('UpdateDepartmentRequest'),
       )
       expect(receipt.face).toBe(USERS_FACE_WRITE_OK)
       expect(receipt.kind).toBe(kind)
     }
+    expect(Object.keys(createBody({ ...form, jobRoleId: 'test-job' }))).toEqual(modelFields('CreateUserRequest'))
     const del = fakeClient()
     await submitDeleteUser({ id: '7', username: 'baiye' }, del)
     expect(del.calls).toEqual([['delete', '/users/7']])
@@ -523,8 +527,8 @@ describe('R360丙 · 失败脸逐枚分开、各有出处，且不挂重试', ()
     const codes = retriable[1].match(/"[a-z_]+"/g).map(item => item.replace(/"/g, ''))
     expect(codes).toEqual(['model_unavailable', 'retrieval_unavailable', 'task_timeout', 'rate_limited', 'queue_unavailable'])
     expect(codes).not.toContain('storage_unavailable')
-    // 理由③：retryable 决定界面挂不挂那颗按钮，所以必须说的是「去找人跑迁移」
-    expect(errorText('storage_unavailable')).toContain('迁移')
+    // 提醒用户先检查上次操作的结果，避免重复提交。
+    expect(errorText('storage_unavailable')).toContain('请先查看任务或成果状态')
   })
 
   it('写这一族没有任何一张脸挂重试：要再来一次走表单那一枚提交钮', () => {
@@ -590,7 +594,7 @@ describe('R360丙 · 那本规则账等于后端真规则（辛④的正面钉�
     const ownBody = storeFunctionBody('create_user')
     const afterSig = ownBody.slice(ownBody.indexOf(String.fromCharCode(10)) + 1)
     expect(afterSig).not.toMatch(/["'](staff|manager|admin|auditor)["']/)
-    expect(afterSig).toMatch(/if role not in CREATABLE_ROLES:/)
+    expect(afterSig).toMatch(/if not job_role_id and role not in CREATABLE_ROLES:/)
   })
 
   it('后端对账号名与部门没有任何字符集/长度规则：这两格必须记 null，界面也不许长出正则', () => {
@@ -651,18 +655,18 @@ describe('R360乙 · 写完重读之后那一次对表', () => {
   it('后端说 200、重新读回来的名册也支持它：对表只说一句「读过了」，不改任何一行', () => {
     const back = userWriteReadback(USER_WRITE_CREATE, 'newbie', roster(row('baiye'), row('newbie')))
     expect(back.consistent).toBe(true)
-    expect(back.note).toContain('重新读过')
+    expect(back.note).toContain('账号列表已更新')
     expect(Object.keys(back).sort()).toEqual(['consistent', 'note'])
   })
 
   it('后端说 200 而名册里没有那一枚：这一句必须同时摆在屏上，不许留下「看着像成功了」的残影', () => {
     const created = userWriteReadback(USER_WRITE_CREATE, 'newbie', roster(row('baiye')))
     expect(created.consistent).toBe(false)
-    expect(created.note).toContain('200')
+    expect(created.note).toContain('账号列表里还没有')
     expect(created.note).toContain('newbie')
     const deleted = userWriteReadback(USER_WRITE_DELETE, 'baiye', roster(row('baiye')))
     expect(deleted.consistent).toBe(false)
-    expect(deleted.note).toContain('baiye 还在')
+    expect(deleted.note).toContain('仍有 baiye')
     const gone = userWriteReadback(USER_WRITE_DELETE, 'baiye', roster())
     expect(gone.consistent).toBe(true)
   })
@@ -671,7 +675,7 @@ describe('R360乙 · 写完重读之后那一次对表', () => {
     const failed = usersErrorView({ response: { status: 503, data: { detail: 'storage_unavailable' } }, status: 503 })
     const back = userWriteReadback(USER_WRITE_PASSWORD, 'baiye', failed)
     expect(back.consistent).toBe(false)
-    expect(back.note).toContain('没读回来')
+    expect(back.note).toContain('未能刷新')
     expect(back.note).not.toContain(USERS_EMPTY_TITLE)
   })
 
@@ -680,7 +684,7 @@ describe('R360乙 · 写完重读之后那一次对表', () => {
     expect(ok.consistent).toBe(true)
     const drift = userWriteReadback(USER_WRITE_DEPARTMENT, 'baiye', roster(row('baiye', 'finance')), { department: 'ops' })
     expect(drift.consistent).toBe(false)
-    expect(drift.note).toContain('不是同一个值')
+    expect(drift.note).toContain('不一致')
     const missing = userWriteReadback(USER_WRITE_DEPARTMENT, 'gone', roster(row('baiye', 'finance')), { department: 'finance' })
     expect(missing.consistent).toBe(false)
   })

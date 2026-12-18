@@ -88,7 +88,7 @@ export function validateRuleForm(form) {
   const errors = {}
   if (!String(source.name || '').trim()) errors.name = '请填写规则名称'
   if (!source.metricDefinitionId && !String(source.metric || '').trim()) errors.metric = '请填写要盯的指标列名'
-  if (!Number.isFinite(thresholdValue(source.threshold))) errors.threshold = '阈值必须是一个数字'
+  if (!Number.isFinite(thresholdValue(source.threshold))) errors.threshold = '请输入触发提醒的数值'
   if (!RULE_OPERATORS.some(item => item.value === source.op)) errors.op = '请选择比较方式'
   if (source.versionPolicy !== undefined && !['fixed', 'follow_latest'].includes(source.versionPolicy)) {
     errors.versionPolicy = '请选择有效的数据版本策略'
@@ -447,7 +447,7 @@ export function mapRuleRow(row) {
     metricText: metric || '没有登记指标列',
     op: String(source.op || '').trim(),
     opLabel: operatorLabel(source.op),
-    thresholdText: Number.isFinite(threshold) ? String(threshold) : '没有登记阈值',
+    thresholdText: Number.isFinite(threshold) ? String(threshold) : '未设置提醒数值',
     enabled: source.enabled !== false,
     options: source.options || {},
     versionPolicyText: versionPolicyLabel(source.options?.version_policy, source.options?.version_id),
@@ -486,10 +486,10 @@ export function advanceRuleDelete(pendingId, targetId) {
  * 是两句话，混成「没有异常」就是造假。
  */
 export const SCAN_REASON_MESSAGES = {
-  tenant_data_dir_unavailable: '服务端还没有配置可用的租户数据目录，本轮巡检没有任何数据可读。',
-  no_data_files: '数据目录里没有可分析的数据文件，本轮巡检没有判定点。',
-  no_permitted_datasets: '你的账号可见范围内没有可分析的数据文件，本轮巡检没有判定点。',
-  all_data_files_unreadable: '本轮扫到的数据文件没有一个能读出来，所以本轮没有任何一条规则拿到数据（这不代表没有异常）。',
+  tenant_data_dir_unavailable: '无法访问公司的数据文件，请联系管理员检查存放位置。',
+  no_data_files: '请先在资料中心上传要检查的数据表。',
+  no_permitted_datasets: '没有可供你检查的数据表，请联系资料负责人确认查看权限。',
+  all_data_files_unreadable: '数据文件都没能打开，请检查文件能否正常预览。',
 }
 
 export function checkOutcomeView(data) {
@@ -519,29 +519,29 @@ export function checkOutcomeView(data) {
       kind: 'hit',
       count: triggered.length,
       title: '本轮巡检新触发 ' + triggered.length + ' 条告警',
-      detail: '已经写入告警表，下面列表里的就是它们。',
+      detail: '可在下方查看每条提醒的原因和明细。',
     }
   }
   if (reason) {
-    return { kind: 'no-target', count: 0, title: '本轮巡检没有判定点', detail: reason }
+    return { kind: 'no-target', count: 0, title: '本次巡检缺少可检查的数据', detail: reason }
   }
   if (scope.ongoing || scope.recovered) return { kind: 'observed', count: 0,
     title: `持续提醒 ${scope.ongoing || 0} 条，已恢复 ${scope.recovered || 0} 条`,
-    detail: '同一对象与窗口不会重复新增提醒；恢复不等于人工关闭。' }
+    detail: '同一时段的同一问题只提醒一次。恢复后仍需负责人核实并关闭。' }
   if (scope.results?.length === 0) return { kind:'unknown', title:'未完成判断', detail:'没有可用于判断的记录，请核对数据及权限。' }
   if (files.length > 0) {
     return {
       kind: 'clear',
       count: 0,
-      title: '本轮巡检没有命中任何规则',
+      title: '本次巡检没有发现符合提醒条件的记录',
       detail: '本轮按 ' + files.length + ' 个数据文件判定，没有任何一条规则被触发。',
     }
   }
   return {
     kind: 'unknown',
     count: 0,
-    title: '本轮巡检没有回传可读到的数据文件',
-    detail: '后端没有说明本轮的扫描范围，所以这里既不说「有异常」，也不说「一切正常」。',
+    title: '暂时无法确认巡检结果',
+    detail: '缺少本次检查的文件范围，请打开巡检记录核对。',
   }
 }
 
@@ -719,8 +719,8 @@ export function disposalFailureView(err, action) {
  */
 export const DISPOSED_BUT_UNREADABLE = {
   kind: 'degraded',
-  title: '这一件已经写下，但列表没能重读回来',
-  detail: '后端收下了处置，也交回了处置之后的那一行；紧接着重读列表失败，所以这一屏停在读失败的脸上。谁处理的、几点处理的，等列表读得回来时以服务端交回的为准，这里不替它填。',
+  title: '处理结果已保存，列表刷新失败',
+  detail: '请重新加载列表，核对处理人和时间。',
 }
 
 /**
@@ -734,16 +734,16 @@ export function disposalOutcomeView(action, row) {
   if (!line) {
     return {
       kind: 'degraded',
-      title: label + '这一件后端说做完了，但回执读不出来',
-      detail: '处置之后的那一行没有按册交回来，所以这里不写是谁、几点做的。列表已按服务端重读一次，读得回来就以读回来的为准。',
+      title: label + '结果待确认',
+      detail: '请在最新的提醒列表中核对处理结果，避免重复提交。',
     }
   }
   // 后端回的是成功，可重读回来这一格仍然空空如也：那就当作没写成，绝不替它补名字与时间。
   if (!line.recorded) {
     return {
       kind: 'degraded',
-      title: label + '没有被记上：这一格处理人与处理时间都还是空的',
-      detail: '这一发请求成功了，可重读回来的账上，' + line.label + '这一行既没有人也没有时间。这里不替它补，也不说已经记上；先确认服务端这一条到底写成什么样，再决定要不要点第二次。',
+      title: label + '结果待核对',
+      detail: line.label + '缺少处理人和时间，请先核对处理记录。',
     }
   }
   if (action === 'close') {
@@ -752,7 +752,7 @@ export function disposalOutcomeView(action, row) {
   const who = line.to ? line.who + ' 派给 ' + line.to : line.who
   return {
     kind: 'done',
-    title: label + '已经记到台账上',
-    detail: '这一行现在写的是：' + who + ' · ' + line.at + '。' + (ALERT_ACTION_NOTES[action] || ''),
+    title: label + '已完成',
+    detail: who + ' · ' + line.at + '。' + (ALERT_ACTION_NOTES[action] || ''),
   }
 }

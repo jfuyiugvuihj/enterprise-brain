@@ -106,7 +106,7 @@ describe('R316① · 列只认后端真发的那五枚键', () => {
   })
 
   it('屏上的列定义按 key 与账本一一对应：label 是界面词汇，key 才是契约', () => {
-    expect(USER_COLUMNS.map(column => column.key)).toEqual([...USER_BACKEND_COLUMNS, 'status'])
+    expect(USER_COLUMNS.map(column => column.key)).toEqual(USER_BACKEND_COLUMNS.filter(key => key !== 'must_change_password'))
     for (const column of USER_COLUMNS) {
       expect(column.label, `${column.key} 没有给人看的列名`).toBeTruthy()
       expect(typeof column.formatter, `${column.key} 缺人话化这一层`).toBe('function')
@@ -127,7 +127,8 @@ describe('R316① · 列只认后端真发的那五枚键', () => {
       id: 7, username: 'baiye', role: 'admin', department: 'finance', created_at: '2026-09-01T10:00:00+08:00',
       last_login: '2026-09-27', status: 'active', email: 'x@y.z',
     })
-    expect(Object.keys(row)).toEqual([...USER_BACKEND_COLUMNS, 'status'])
+    expect(Object.keys(row)).toEqual(USER_BACKEND_COLUMNS.filter(key => key !== 'must_change_password'))
+    expect(mapUserRow({ ...row, must_change_password: true }).must_change_password).toBe(true)
     expect(row).toEqual({ id: '7', username: 'baiye', role: 'admin', department: 'finance', created_at: '2026-09-01T10:00:00+08:00', status: 'active' })
     expect(mapUserRow({ username: 'unknown', status: 'paused' }).status).toBe('')
     expect(USER_STATUS_UNKNOWN).toBe('未记录')
@@ -277,7 +278,7 @@ describe('R316② · 五张脸两两不等，任何一张都不许塌成「没�
     for (const payload of [{}, { users: null }, { users: 'baiye' }, [row()], null, undefined]) {
       expect(parseUsersPayload(payload), `形状 ${JSON.stringify(payload)} 不该被读成回包`).toBe(null)
     }
-    expect(malformed.title).toBe('账号名册的回包读不出行')
+    expect(malformed.title).toBe('账号信息不完整')
     expect(malformed.retryable).toBe(true)
   })
 

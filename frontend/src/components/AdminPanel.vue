@@ -456,7 +456,7 @@ function submitStatus(status) {
 
 function submitDepartment() {
   if (!canSetDepartment.value) return
-  return runWrite(USER_WRITE_DEPARTMENT, departmentBody(form), () => submitDepartmentChange(form))
+  return runWrite(USER_WRITE_DEPARTMENT, departmentBody(form), () => submitDepartmentChange(form, undefined, departmentLabel))
 }
 
 function submitRole() {

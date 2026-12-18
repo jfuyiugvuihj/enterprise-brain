@@ -119,21 +119,22 @@ const toast = shallowRef(null)
 // 也没有轮询与任何 timer。三态各自画在哪一行、反证怎么算红，记在模板那一段注释与 r452 用例里。
 // 这枚 import 刻意落在 27 行之后：App.vue:27 是在册坐标（r420 L-6 现读对账钉着它），本单不许
 // 把它顶下去；<script setup> 的 import 由编译器提到模块顶层，位置不改变语义。
-import { fetchRuntimeHealth, modelState, modelStatusText, runtimeFaces } from './lib/health.js'
+import { fetchRuntimeHealth, healthForRole, modelState, modelStatusText, runtimeFaces } from './lib/health.js'
 import { userRoleLabel } from './lib/users'
 
 const BANNER_NO_READING = '暂未获取服务状态'
 const BANNER_NO_READING_NEXT = '若持续出现，请联系管理员。'
 
 const healthRead = shallowRef({ tried: false, health: null })
-const bannerKind = computed(() => (healthRead.value.tried ? modelState(healthRead.value.health) : 'waiting'))
+const bannerHealth = computed(() => healthForRole(healthRead.value.health, userRole.value))
+const bannerKind = computed(() => (healthRead.value.tried ? modelState(bannerHealth.value) : 'waiting'))
 const bannerShows = computed(() => bannerKind.value !== 'waiting' && bannerKind.value !== 'ready')
 const bannerUnknown = computed(() => bannerKind.value === 'unknown')
-const bannerFaces = computed(() => runtimeFaces(healthRead.value.health))
+const bannerFaces = computed(() => runtimeFaces(bannerHealth.value))
 const bannerTitle = computed(() => {
   if (bannerUnknown.value) return BANNER_NO_READING
   if (bannerKind.value === 'degraded' && bannerFaces.value.length === 1) return '部分服务受限'
-  return modelStatusText(healthRead.value.health)
+  return modelStatusText(bannerHealth.value)
 })
 
 /** 一发读取：取到取不到都算「试过了」；取不到由横幅上那第三张脸说话，既不借用正常也不借用降级。 */
@@ -1117,7 +1118,7 @@ dialog.login-dialog::backdrop {
 }
 
 .runtime-banner__face-text {
-  flex: 1;
+  flex: 1 1 16rem;
   min-width: 0;
   color: var(--muted);
 }

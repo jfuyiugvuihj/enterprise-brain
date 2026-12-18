@@ -1,4 +1,5 @@
 <script setup>
+import { CloudUpload, LoaderCircle } from 'lucide-vue-next'
 import { metricWording } from '../lib/metricWording'
 import { computed, onMounted, onUnmounted, ref, shallowRef, watch } from 'vue'
 import { projectGraphLocation } from '../lib/project-graph'
@@ -54,7 +55,7 @@ const NO_VISIBLE_ROWS = 'no_visible_rows'
  * 是后端对「部门维度真的藏了行」的认定（app/agents/tools.py:955-970 那一份唯一判据源）。
  */
 const ROW_SCOPE_DENIED_FALLBACK =
-  '这份数据文件里确实有数据行，只是不在当前账号的行级可见范围内，界面上一行都没有显示；如需查看，请联系管理员核对你的部门归属与文件的部门标注。'
+  '这些记录不在你的可见范围内。请联系管理员核对你和这些记录分别属于哪个部门。'
 /** 同上：restricted.message 按契约恒在（data.py:244-247），这一句只在缺席时兜底，且不点名文件。 */
 const RESTRICTED_FILES_FALLBACK =
   '有数据文件存在，但不在当前账号的可见范围内，所以没有出现在上面的列表里；如需访问，请联系管理员核对你的部门归属与文件的部门标注。'
@@ -440,7 +441,7 @@ const previewScope = computed(() => {
       rowsIn,
       rowsVisible,
       message: scope.reason_code === 'authorization_unavailable'
-        ? '当前账号没有部门归属，请联系管理员核对。'
+        ? '当前账号没有部门归属，请联系管理员设置所属部门。'
         : ROW_SCOPE_DENIED_FALLBACK,
     }
   }
@@ -449,7 +450,7 @@ const previewScope = computed(() => {
       face: 'no-visible',
       rowsIn,
       rowsVisible,
-      message: '当前没有可显示的数据行。',
+      message: '请核对所选文件，或联系文件负责人。',
     }
   }
   if (rowScopeNote.value) {
@@ -469,10 +470,10 @@ const previewScopeNotice = computed(() => {
   const scope = previewScope.value
   if (!scope) return null
   if (scope.face === 'denied') {
-    return { title: '这份数据文件有行，只是没有显示给你', description: scope.message }
+    return { title: '这张表有数据，但你暂时无法查看', description: scope.message }
   }
   if (scope.face === 'no-visible') {
-    return { title: '这份数据文件没有显示任何一行', description: scope.message }
+    return { title: '暂时没有可显示的记录', description: scope.message }
   }
   return null
 })
@@ -634,8 +635,10 @@ onUnmounted(() => {
     <!-- 上传区 -->
     <div v-if="canUpload" class="upload-section">
       <label class="upload-btn" :class="{ loading: uploading }">
-        {{ uploading ? '⏳ 解析中...' : '📊 上传数据' }}
-        <input data-testid="data-upload-input" type="file" hidden accept=".xlsx,.csv"
+        <LoaderCircle v-if="uploading" :size="18" aria-hidden="true" />
+        <CloudUpload v-else :size="18" aria-hidden="true" />
+        {{ uploading ? '正在处理表格…' : '上传数据' }}
+        <input data-testid="data-upload-input" type="file" class="upload-file" accept=".xlsx,.csv"
                @change="uploadExcel" :disabled="uploading" />
       </label>
       <p class="upload-hint">支持 .xlsx 和 .csv。旧版 .xls 请先另存为 .xlsx。</p>
@@ -643,7 +646,7 @@ onUnmounted(() => {
       <select id="data-upload-classification" v-model="uploadClassification" data-testid="data-upload-classification" :disabled="uploading">
         <option v-for="level in allowedUploadLevels" :key="level" :value="String(level)">密级 {{ level }} 级{{ level === 1 ? '（默认）' : '' }}</option>
       </select>
-      <p class="upload-hint">上传密级默认 1 级，仅用于下一次上传。</p>
+      <p class="upload-hint">所选密级只对本次上传有效，默认是 1 级。</p>
       <UiErrorState
         v-if="uploadError"
         :title="uncertainFile ? '上传结果待核对 · ' + uncertainFile : '数据上传失败'"
@@ -663,7 +666,7 @@ onUnmounted(() => {
         <span class="file-count" data-testid="data-file-count">{{ filesLoading || filesError ? '—' : `${fileResults.length} / ${dataFiles.length}` }}</span>
         <OrderReconciliation v-if="canUpload && dataFiles.length && !filesError" :files="dataFiles" @refresh="loadDataFiles(dataFile)" />
       </div>
-      <label for="data-list-classification">筛选已有数据密级</label>
+      <label for="data-list-classification">按密级筛选</label>
       <select id="data-list-classification" v-model="listClassification" data-testid="data-list-classification">
         <option value="">全部密级</option>
         <option v-for="level in FILE_CLASSIFICATION_LEVELS" :key="level" :value="String(level)">密级 {{ level }} 级</option>
@@ -679,7 +682,7 @@ onUnmounted(() => {
       <UiLoadingState v-if="filesLoading" label="正在读取数据文件..." dense />
       <UiErrorState
         v-else-if="filesError"
-        title="数据文件列表没读到"
+        title="暂时无法显示文件列表"
         :description="filesError"
         :retryable="!filesDenied"
         retry-text="重新加载"
@@ -721,8 +724,9 @@ onUnmounted(() => {
         </UiButton>
       </div>
 
-      <div v-if="canMapSelectedFile && selectionInResults" class="data-file-actions">
-        <UiButton label="设置部门映射" data-testid="open-department-mapping"
+      <div v-if="canMapSelectedFile && selectionInResults" class="data-file-actions department-settings">
+        <span>已选 {{ dataFile }}</span>
+        <UiButton label="设置数据所属部门" data-testid="open-department-mapping"
           @click="mappingFilename = dataFile" />
       </div>
 
@@ -736,7 +740,7 @@ onUnmounted(() => {
 
     <UiErrorState
       v-if="previewError && !previewOpen"
-      title="数据预览没打开"
+      title="无法打开表格预览"
       :description="previewError"
       :retryable="!previewDenied"
       retry-text="重试"
@@ -815,14 +819,14 @@ onUnmounted(() => {
             <span class="col-name">{{ col.name }}</span>
             <span class="col-type">{{ columnType(col.dtype) }}</span>
             <span v-if="col.missing_pct > 0" :class="['col-missing', missingClass(col.missing_pct)]">
-              {{ col.missing }} 缺失
+              {{ col.missing }} 处空白
             </span>
           </div>
           <div v-if="col.min !== undefined" class="col-stats">
-            最小 {{ col.min }} · 最大 {{ col.max }} · 均值 {{ col.mean }}
+            最小 {{ col.min }} · 最大 {{ col.max }} · 平均 {{ col.mean }}
           </div>
           <div v-else-if="col.unique_values !== undefined" class="col-stats">
-            {{ col.unique_values }} 个唯一值
+            {{ col.unique_values }} 种不同的内容
           </div>
         </div>
       </div>
@@ -832,7 +836,7 @@ onUnmounted(() => {
     <div v-if="canUpload && dataFile" class="data-next-step">
       <p>将 <strong>{{ dataFile }}</strong> 带入智能助手。</p>
       <p v-if="selectingFile || !previewVersionId" class="analysis-template-note" role="status">
-        {{ selectingFile ? '正在加载资料预览，请稍候。' : '请先成功加载资料预览，再开始分析。' }}
+        {{ selectingFile ? '正在加载资料预览，请稍候。' : '请先打开表格预览，再开始分析。' }}
       </p>
       <UiButton variant="primary" data-testid="data-prepare-analysis"
         :disabled="selectingFile || !previewVersionId"
@@ -844,7 +848,7 @@ onUnmounted(() => {
       <p class="analysis-template-note">选择模板后，可编辑问题再发送。</p>
       <UiSelect searchable label="计算规则（可选）" v-model="selectedMetricDefinitionId" data-testid="data-metric-select"
         :disabled="!previewVersionId || selectingFile || metricDefinitionsLoading || !applicableMetrics.length"
-        :options="[{ value: '', label: '自动选用适用的计算规则' }, { value: ORDINARY_ANALYSIS, label: '按问题直接计算' },
+        :options="[{ value: '', label: '自动选择计算规则' }, { value: ORDINARY_ANALYSIS, label: '按问题直接计算' },
           ...applicableMetrics.map(metric => ({ value: metric.provenance?.definition_id,
             label: metric.metric_name + ' · 版本 ' + (metric.definition_version || '未标版本') + (metric.sharing === 'authorized' ? ' · 共享' : '') }))]" />
       <p class="analysis-template-note">计算规则规定用哪些数据、按什么条件和公式计算。</p>
@@ -852,15 +856,15 @@ onUnmounted(() => {
         <strong>{{ selectedMetric.metric_name }}</strong>
         <span>{{ selectedMetric.definition }}</span>
         <span>公式：{{ metricWording(selectedMetric.formula) || '未登记' }} · 版本：{{ selectedMetric.definition_version || '未标版本' }} · 单位：{{ selectedMetric.unit || '未登记' }}</span>
-        <span>登记核对：{{ selectedMetric.provenance?.verified_document || '未登记文档' }} / {{ selectedMetric.provenance?.verified_section || '未登记章节' }}</span>
+        <span>核对依据：{{ selectedMetric.provenance?.verified_document || '未登记文档' }} / {{ selectedMetric.provenance?.verified_section || '未登记章节' }}</span>
         <RouterLink v-if="selectedMetric.provenance?.definition_id"
           :to="projectGraphLocation('metric', selectedMetric.provenance.definition_id, selectedMetric.definition_version, 'downstream', 'list')"
           class="metric-impact-link">看哪些报告和提醒在用</RouterLink>
       </div>
       <p v-else-if="metricDefinitionsLoading" class="analysis-template-note" role="status">正在读取计算规则…</p>
       <div v-else-if="metricDefinitionsError" class="metric-error" role="status">
-        <span>{{ metricDefinitionsError }}；普通分析仍可继续。</span>
-        <UiButton variant="ghost" size="sm" label="重试读取指标" data-testid="metric-retry" @click="loadMetricDefinitions" />
+        <span>{{ metricDefinitionsError }}；仍可直接提问。</span>
+        <UiButton variant="ghost" size="sm" label="重新加载计算规则" data-testid="metric-retry" @click="loadMetricDefinitions" />
       </div>
       <p v-else-if="previewVersionId && !applicableMetrics.length" class="analysis-template-note" data-testid="no-applicable-metrics">暂无适用的计算规则，可以按问题直接计算。</p>
       <p v-else-if="!previewVersionId" class="analysis-template-note">预览文件后可查看适用的计算规则。</p>
@@ -940,8 +944,15 @@ onUnmounted(() => {
   border-bottom: 1px solid color-mix(in srgb, var(--legacy-void) 5%, transparent);
 }
 
+.upload-file { position: absolute; width: 1px; height: 1px; clip-path: inset(50%); }
+.upload-btn:focus-within { outline: 2px solid var(--accent); outline-offset: 3px; }
 .upload-btn {
-  display: inline-block;
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  min-height: 44px;
   padding: 10px 22px;
   border-radius: 8px;
   cursor: pointer;
@@ -997,7 +1008,7 @@ onUnmounted(() => {
   display: flex;
   flex-direction: column;
   gap: 6px;
-  max-height: 210px;
+  max-height: clamp(280px, 39dvh, 420px);
   overflow-y: auto;
   padding-right: 2px;
 }
@@ -1068,17 +1079,16 @@ onUnmounted(() => {
 }
 
 .data-file-name {
-  overflow: hidden;
+  overflow-wrap: anywhere;
   color: var(--legacy-ink-graphite);
-  font-size: 12px;
-  font-weight: 500;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  font-size: 14px;
+  font-weight: 600;
+  white-space: normal;
 }
 
 .data-file-meta {
   color: var(--legacy-ink-mute);
-  font-size: 10px;
+  font-size: 12px;
   white-space: normal;
   overflow-wrap: anywhere;
 }
@@ -1092,8 +1102,19 @@ onUnmounted(() => {
   overflow: hidden;
 }
 
+.department-settings {
+  justify-content: space-between;
+  padding: 12px 0;
+  align-items: center;
+  font-size: 14px;
+  color: var(--ink-soft);
+  overflow-wrap: anywhere;
+}
+.data-files-section .department-settings { align-items: center; gap: 10px; }
 .profile-header {
   display: flex;
+  gap: 12px;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
   padding: 12px 14px;
@@ -1109,12 +1130,14 @@ onUnmounted(() => {
 }
 
 .profile-title {
-  font-size: 13px;
+  overflow-wrap: anywhere;
+  font-size: 15px;
   font-weight: 600;
 }
 
 .profile-stats {
-  font-size: 11px;
+  flex: none;
+  font-size: 13px;
   color: var(--legacy-ink-soft);
 }
 
@@ -1138,6 +1161,8 @@ onUnmounted(() => {
 }
 
 .col-list {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 280px), 1fr));
   padding: 8px 0;
 }
 
@@ -1146,12 +1171,11 @@ onUnmounted(() => {
   border-bottom: 1px solid var(--legacy-fill-plain);
 }
 
-.col-item:last-child {
-  border-bottom: none;
-}
+.col-item { min-width: 0; }
 
 .col-head {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 6px;
   margin-bottom: 4px;
@@ -1162,7 +1186,8 @@ onUnmounted(() => {
 }
 
 .col-name {
-  font-size: 13px;
+  overflow-wrap: anywhere;
+  font-size: 14px;
   font-weight: 500;
   color: var(--legacy-ink-strong);
 }
@@ -1185,7 +1210,8 @@ onUnmounted(() => {
 .col-missing.warn { color: var(--legacy-ep-orange); }
 
 .col-stats {
-  font-size: 11px;
+  font-size: 13px;
+  overflow-wrap: anywhere;
   color: var(--legacy-ink-soft);
 }
 

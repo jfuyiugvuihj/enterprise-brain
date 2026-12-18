@@ -287,7 +287,7 @@ import ReportTemplates from './ReportTemplates.vue'
 import SourceCard from './SourceCard.vue'
 import AnswerFeedback from './AnswerFeedback.vue'
 import { feedbackTurnKey } from '../lib/feedback.js'
-import { fetchRuntimeHealth, modelState, modelStatusText, runtimeFaces } from '../lib/health.js'
+import { fetchRuntimeHealth, healthForRole, modelState, modelStatusText, runtimeFaces } from '../lib/health.js'
 // R268 · G15：删会话那一步不再问浏览器。状态机不新建第三套 —— 取的是产物列表里那份既有实现
 // （advanceDelete：第一次点击只把按钮改成确认文案，同一目标第二次点击才真的 execute），
 // 与告警规则删除同一条行为口径：一次错位的点击删不掉没点过的那一行。
@@ -399,8 +399,23 @@ function historyTitle(row) {
     : questionDrafts.get(row.id)?.input
   return draft?.trim() ? '草稿 · ' + draft.trim().slice(0, 40) : '新对话'
 }
+function historyStamp(row) {
+  const day = historyDate(row)
+  if (!day) return ''
+  const time = new Date(row.updatedAt).toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit', hourCycle: 'h23' })
+  return day + ' ' + time
+}
 const historyChoices = computed(() => historyRows.value.flatMap(([group, rows]) =>
-  rows.map(row => ({ id: row.id, label: historyTitle(row), detail: group + ' · ' + historyDate(row) }))))
+  rows.map(row => ({ id: row.id, label: historyTitle(row), detail: group + ' · ' + historyStamp(row) }))))
+const repeatedTitles = computed(() => {
+  const seen = new Set(), repeated = new Set()
+  for (const row of sessions.value) {
+    const title = historyTitle(row)
+    if (seen.has(title)) repeated.add(title)
+    seen.add(title)
+  }
+  return repeated
+})
 const toolsOpen = ref(false)
 const historyRows = computed(() => {
   const needle = historyQuery.value.trim().toLowerCase()
@@ -415,7 +430,7 @@ const historyRows = computed(() => {
     if (needle) {
       const title = historyTitle(session).toLowerCase()
       const terms = needle.split(/\s+/)
-      const stamp = historyDate(session)
+      const stamp = historyStamp(session)
       if (!terms.every(term => title.includes(term) || group.includes(term) || stamp.includes(term))) continue
     }
     if (!groups.has(group)) groups.set(group, [])
@@ -794,14 +809,6 @@ function note(text, tone = 'info') {
 
 // ==================== 会话管理 ====================
 
-function formatTime(ts) {
-  const d = new Date(ts)
-  const diff = Date.now() - d
-  if (diff < 60000) return '刚刚'
-  if (diff < 3600000) return Math.floor(diff / 60000) + '分钟前'
-  if (diff < 86400000) return Math.floor(diff / 3600000) + '小时前'
-  return (d.getMonth() + 1) + '/' + d.getDate()
-}
 
 // ==================== R268 · G15：删会话是两步，不再问浏览器 ====================
 //
@@ -1785,7 +1792,8 @@ async function restoreScroll() {
 // 顶栏那个绿点以前是写死的：不管机器上有没有模型，它都显示「本地模型」。
 // 现在改成读 /health/details 的 problems，读不到就显示「状态未知」——不确定不是坏消息，
 // 把不确定画成健康才是。
-const runtimeHealth = ref(null)
+const serviceHealth = ref(null)
+const runtimeHealth = computed(() => healthForRole(serviceHealth.value, access.value.role))
 const modelStateValue = computed(() => modelState(runtimeHealth.value))
 const modelStateText = computed(() => modelStatusText(runtimeHealth.value))
 // R268 · G07：那枚点只管「权重在不在、还有没有别格不对劲」；具体不对劲的是哪几格，由这一份
@@ -1814,8 +1822,10 @@ function sharedRuntimeHealth() {
 
 async function refreshRuntimeHealth({ force = false } = {}) {
   const read = force ? await fetchRuntimeHealth({ force: true }) : await sharedRuntimeHealth()
-  runtimeHealth.value = read
-  return read
+  // 刷新失败时保留上一次的异常原因，但这次不能算刷新成功。
+  if (force && !read) return null
+  serviceHealth.value = read
+  return runtimeHealth.value
 }
 
 // ==================== R458 · 判据②：「再看一次」这一格 ====================
@@ -1854,11 +1864,11 @@ function runtimeRecheckFace(state) {
   if (state.outcome === 'unreachable') {
     return {
       tone: 'warn',
-      text: '暂时无法刷新，仍显示上次的服务状态。请稍后重试，或联系管理员。',
+      text: runtimeHealth.value ? '暂时无法刷新，仍显示上次的状态。请稍后再试。' : '暂时无法获取服务状态，请稍后再试。',
     }
   }
   const now = modelStatusText(runtimeHealth.value)
-  if (state.outcome === 'same') return { tone: 'info', text: `服务状态未变化：${now}。` }
+  if (state.outcome === 'same') return { tone: 'info', text: '已刷新，服务状态未变化。' }
   return { tone: 'info', text: `最新服务状态：${now}。` }
 }
 
@@ -2420,7 +2430,7 @@ async function refreshPendingDecision({ recoverReport = false, fromOtherTab = fa
         }
         messages.value = [...messages.value]
         if (aiMsg && exportReceipt(aiMsg)) note('')
-        else note(reportConfirmation(pending) ? '已拒绝，本次未导出。' : '服务端已记录拒绝，该动作不会执行。', 'info')
+        else note(reportConfirmation(pending) ? '已拒绝，本次未导出。' : '已拒绝，这次操作已取消。', 'info')
       } else if (['stale', 'expired', 'absent'].includes(status)) {
         note('这张确认卡已失效。请刷新待办或重新发起任务。', 'warn')
       } else if (status === 'resumed' && (parseCharts(messages.value.at(-1)?.content).length || messages.value.at(-1)?.content?.includes('未生成趋势图'))) {
@@ -3838,7 +3848,8 @@ function renderMd(raw) {
                @click="openSession(s.id)">
             <MessageSquareMore :size="16" aria-hidden="true" />
             <div class="session-info" role="button" tabindex="0" @keydown.enter.prevent="openSession(s.id)" @keydown.space.prevent="openSession(s.id)">
-              <div class="session-title" :title="historyTitle(s) + ' · ' + formatTime(s.updatedAt)">{{ historyTitle(s) }}</div>
+              <div class="session-title" :title="historyTitle(s) + ' · ' + historyStamp(s)">{{ historyTitle(s) }}</div>
+              <span v-if="repeatedTitles.has(historyTitle(s))" class="session-stamp">{{ historyStamp(s) }}</span>
               <span v-if="openingSession === s.id" role="status">正在打开…</span>
               <span v-else-if="sessionBodyFault?.id === String(s.id)" class="session-fault">暂时无法打开</span>
             </div>
@@ -3929,7 +3940,7 @@ function renderMd(raw) {
            控件棘轮一字未动，App.vue 那一枚文件也一枚未改）。纪律照本文件 session-pull 那一族：挂载期一枚
            请求都不发，员工伸手才发；读数没回来的那一刻按不动第二枚；那行字带一枚会自己退场的
            timer，卸载时清干净。文案只说人话：路径、方法、后端码名一个字都不上屏（判据④）。 -->
-      <div v-if="modelStateValue !== 'ready' || runtimeFaceList.length" class="runtime-recheck" data-testid="runtime-recheck">
+      <div v-if="modelStateValue !== 'ready' || runtimeRecheck.phase !== 'idle'" class="runtime-recheck" data-testid="runtime-recheck">
         <UiButton
           class="runtime-recheck-btn"
           size="sm"
@@ -5389,4 +5400,6 @@ function renderMd(raw) {
 .metric-choice small { color: var(--text-2); }
 </style>
 
-<style src="./chat-studio.css"></style>
+<style>
+@import './chat-studio.css';
+</style>

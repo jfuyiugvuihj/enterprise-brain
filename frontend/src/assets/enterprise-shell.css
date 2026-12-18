@@ -206,4 +206,6 @@
     padding: max(12px,env(safe-area-inset-top)) 16px max(14px,env(safe-area-inset-bottom));
   }
   .enterprise-shell:has(.notif__panel) .mobile-bottom-nav { display: none; }
+  /* The compact chat menu sits above the workspace, outside the full-screen inbox. */
+  .enterprise-shell:has(.notif__panel) .sidebar { visibility: hidden; }
 }

@@ -18,8 +18,7 @@
  *   角色  docs/superpowers/specs/2026-09-08-complete-rbac-abac-design.md §5.1 的定名。
  *
  * 三条不变量，逐条有钉（src/lib/__tests__/r316-users-contract.test.js）：
- *  ① 列只认后端真发的那五枚键。USER_BACKEND_COLUMNS 是与源码对账的账本而不是文档：
- *     「最近登录」「状态」「活跃度」这类后端从没给过的词在这里没有容身之处，多一列当场红。
+ *  ① 列只认后端返回的字段。是否需要修改密码用于提示用户，不作为名册的一列。
  *  ② 「不向你开放」是一张脸，不是空列表。403 / 401 / 503 / 回包读不出行 / 真零行，
  *     五张两两不等，任何一张都不许塌成空态那一句（同 lib/alerts.js 的 R1(c) 裁定）。
  *     这里不重做 faceOf 那六张脸：这一屏要分辨的「存储没就绪」与「读不出行」在那六张里
@@ -38,11 +37,11 @@ export const USERS_PATH = '/users'
 export const USERS_ROWS_KEY = 'users'
 
 /**
- * 后端 list_users() 真发的列名，顺序取 app/common/auth.py:543 那串 SELECT。
+ * 列名及顺序与 app/common/auth.py::list_users 的 SELECT 一致。
  * 这一枚数组不是注释，是账本：契约钉拿 `git show` 读源码里的 SELECT 逐列对，
  * 后端加一列而这里没跟上、或这里多一列而后端没有，都当场红。
  */
-export const USER_BACKEND_COLUMNS = ['id', 'username', 'role', 'department', 'created_at']
+export const USER_BACKEND_COLUMNS = ['id', 'username', 'role', 'department', 'created_at', 'must_change_password', 'status']
 /** 状态由 GET /users 的服务端扩展字段提供；未知/缺席值保留为未记录。 */
 export const USER_STATUS_VALUES = ['active', 'disabled']
 export const USER_STATUS_UNKNOWN = '未记录'
@@ -69,25 +68,25 @@ export const USERS_FACE_MALFORMED = 'malformed'
 export const USERS_FACE_FAILED = 'failed'
 
 /** 标题逐枚不同：看标题就知道该开权限、该重新登录、该修存储，还是该重发一次。 */
-export const USERS_DENIED_TITLE = '这一屏不向你开放'
+export const USERS_DENIED_TITLE = '你没有管理账号的权限'
 export const USERS_UNAUTHORIZED_TITLE = '登录状态已失效'
-export const USERS_STORAGE_TITLE = '账号存储还没就绪，名册取不到'
-export const USERS_MALFORMED_TITLE = '账号名册的回包读不出行'
-export const USERS_FAILED_TITLE = '账号名册没加载出来'
-export const USERS_EMPTY_TITLE = '这一发回包里没有行'
+export const USERS_STORAGE_TITLE = '暂时无法读取账号'
+export const USERS_MALFORMED_TITLE = '账号信息不完整'
+export const USERS_FAILED_TITLE = '账号列表加载失败'
+export const USERS_EMPTY_TITLE = '暂无账号'
 
-export const USERS_LOADING_TEXT = '正在读取账号名册'
+export const USERS_LOADING_TEXT = '正在加载账号列表'
 
 /** 403 之后必须指出下一步去哪：少了这一句，无权限卡就是一句死路（同 alerts 的 PERMISSION_WHERE）。 */
-export const USERS_DENIED_WHERE = '看名册、开账号、停账号走的是同一项权限，普通员工、部门负责人与审计人员的角色集里都没有这一项。'
-  + '请让系统管理员把这一项权限放到你的账号上，再回到这一屏重新加载；重新登录本身不会让这项权限出现。'
+export const USERS_DENIED_WHERE = '如需查看或管理账号，请联系系统管理员。'
+
 
 const USERS_UNAUTHORIZED_MESSAGE = errorText('authentication_required')
-const USERS_STORAGE_MESSAGE = '服务端还没能读出账号表，所以这一屏一行都不画；这里也不拿上一份名册装作读到了。'
-const USERS_MALFORMED_MESSAGE = '这一发回来的是 200，但账号列表不是可读的行，已按失败处理 —— 不会把它降成「名册里没有行」。'
-const USERS_FAILED_MESSAGE = '账号名册暂时读不到，请重新加载；一直读不到的话请联系系统管理员。'
-export const USERS_EMPTY_DESCRIPTION = '这一屏只按服务端这一发的回包说话：它回的是 200，账号列表里一行都没有。'
-  + '零行是后端说的一句话，不等于这一屏对你没有开放（那会是另一张脸），也不由前端替它补解释。'
+const USERS_STORAGE_MESSAGE = '请联系管理员检查账号服务，恢复后重新加载。'
+const USERS_MALFORMED_MESSAGE = '部分账号信息缺失，请刷新列表。'
+const USERS_FAILED_MESSAGE = '请重新加载。如果仍然打不开，请联系管理员。'
+export const USERS_EMPTY_DESCRIPTION = '开通账号后，可以在这里查看员工的部门和角色。'
+
 
 /** 列定义：key 逐字取自 USER_BACKEND_COLUMNS，label 是界面词汇，formatter 只做人话化。 */
 export const USER_COLUMNS = [
@@ -362,7 +361,7 @@ export const USER_RULE_HINTS = {
   passwordRequired: '密码不能是空的。',
   passwordTooShort: `密码至少要 ${USER_FORM_RULES.passwordMinLength} 位。`,
   newPasswordTooShort: `新密码至少要 ${USER_FORM_RULES.newPasswordMinLength} 位。`,
-  roleUnknown: '角色要在后端认得的那几枚里挑。',
+  roleUnknown: '请从列表中选择角色。',
 }
 
 /** 请求体三枚构造器：纯函数，不碰屏上任何东西，键名逐字等于后端模型字段名。 */
@@ -437,7 +436,7 @@ export function userFormRuleViolations(kind, form = {}) {
       errors[USER_FORM_FIELDS.password] = USER_RULE_HINTS.passwordTooShort
     }
     if (!USER_FORM_RULES.creatableRoles.includes(role)) {
-      errors[USER_FORM_FIELDS.role] = '角色要在后端认得的那几枚里挑。'
+      errors[USER_FORM_FIELDS.role] = '请从列表中选择角色。'
     }
   }
   if (kind === USER_WRITE_PASSWORD && newPassword.length < USER_FORM_RULES.newPasswordMinLength) {
@@ -465,22 +464,22 @@ export const USERS_FACE_INVALID = 'invalid'
 /** 后端回了 200 但这一发的结论读不出来：它不是成功，也不是「名册里没有账号」。 */
 export const USERS_FACE_WRITE_OK = 'ok'
 
-export const USERS_CONFLICT_TITLE = '这一步和名册现在的样子撞了'
-export const USERS_CONFLICT_MESSAGE = '后端说这一发与名册里已有的东西冲突，所以什么都没改。'
-export const USERS_NOT_FOUND_TITLE = '名册里找不到这一枚账号'
-export const USERS_NOT_FOUND_MESSAGE = '后端回的是「找不到这一枚账号」：它不是说这一屏不向你开放，也不是说名册里一个账号都没有。'
-export const USERS_INVALID_TITLE = '后端没有收下这一发'
-export const USERS_INVALID_MESSAGE = '这一步没做成，后端按它自己的规则拒了这一次提交，原因就在下面那句里。'
-export const USERS_WRITE_FAILED_TITLE = '这一步没成交'
-export const USERS_WRITE_FAILED_MESSAGE = '这一发写请求没成，名册上有没有改动以重新读回来的那几行为准。'
+export const USERS_CONFLICT_TITLE = '账号信息有冲突'
+export const USERS_CONFLICT_MESSAGE = '请刷新账号列表，核对账号名和当前设置后再试。'
+export const USERS_NOT_FOUND_TITLE = '找不到这个账号'
+export const USERS_NOT_FOUND_MESSAGE = '账号可能已被删除，请刷新列表核对。'
+export const USERS_INVALID_TITLE = '请检查填写的内容'
+export const USERS_INVALID_MESSAGE = '请核对账号、部门和角色后重新提交。'
+export const USERS_WRITE_FAILED_TITLE = '账号操作未完成'
+export const USERS_WRITE_FAILED_MESSAGE = '请先刷新列表，确认账号当前的状态。'
 /** 200 但没有 status: ok —— 这一张说的是「读不出结论」，绝不当成成功（判据乙的另一半）。 */
-export const USERS_WRITE_MALFORMED_TITLE = '后端回了成功状态，但这一发的结论读不出来'
-export const USERS_WRITE_MALFORMED_MESSAGE = '这一发的回包里认不出「成了」这句话，所以屏上不说它成功了；'
-  + '名册随后重新读过一次，那几行才是此刻的事实。'
+export const USERS_WRITE_MALFORMED_TITLE = '暂时无法确认保存结果'
+export const USERS_WRITE_MALFORMED_MESSAGE = '请先核对账号列表中的最新信息，避免重复操作。'
+
 /** 这一行没有编号：DELETE /users/{user_id} 没法定位它。 */
-export const USERS_UNADDRESSABLE_TITLE = '名册里这一枚账号没有编号'
-export const USERS_UNADDRESSABLE_MESSAGE = '删除按编号走（后端那枚出口的路径参数就是编号），这一行没给编号，'
-  + '前端不替它猜一个，所以这一枚账号今天删不了。'
+export const USERS_UNADDRESSABLE_TITLE = '缺少账号编号'
+export const USERS_UNADDRESSABLE_MESSAGE = '无法确定要删除的账号，请刷新列表后再试。'
+
 
 /**
  * 一次写失败 -> 一张脸。分派只认 errorCodeOf 与 HTTP status 两枚出处，与 usersErrorView 同一手法；
@@ -520,9 +519,9 @@ const USER_WRITE_FACE_COPY = {
 export const USER_WRITE_OK_KEY = 'status'
 export const USER_WRITE_OK_VALUE = 'ok'
 
-export const USERS_UNCHANGED_TITLE = '后端说这一发什么都没改'
-export const USERS_UNCHANGED_MESSAGE = '回包是 200，但它明写 changed=false：这一发没有改动任何东西。'
-  + '最常见的原因是填进去的值与它原来记的本来就是同一个，或是这一发压根没带上那一格。'
+export const USERS_UNCHANGED_TITLE = '账号信息没有变化'
+export const USERS_UNCHANGED_MESSAGE = '请核对填写的内容是否与原来的设置相同。'
+
 
 /** 读不出结论那一张：它既不是成功，也不是「名册里没有账号」。 */
 export function userWriteMalformedReceipt(kind, target) {
@@ -595,9 +594,9 @@ export function userWriteReceiptView(kind, target, payload, expected = {}) {
       face: USERS_FACE_WRITE_OK,
       kind,
       target,
-      title: '归属已经改写',
+      title: '所属部门已更新',
       // 那句归属取的是回包自己给的 department，不是表单里填的那一个：后端会 strip，也会把空串落成「无归属」。
-      description: `后端这一发回的是 200：${target} 现在的归属是「${departmentText(envelope.department)}」。`,
+      description: `${target} 的所属部门为「${departmentText(expected.departmentLabel?.(envelope.department) ?? envelope.department)}」。`,
       codeLabel: '',
       retryable: false,
       changed: true,
@@ -621,8 +620,8 @@ export function userWriteReceiptView(kind, target, payload, expected = {}) {
       face: USERS_FACE_WRITE_OK,
       kind,
       target,
-      title: '角色已经改写',
-      description: `后端这一发回的是 200：${target} 现在的角色是「${userRoleLabel(envelope.role)}」，可读密级上限 ${envelope.clearance} 级。`,
+      title: '角色已更新',
+      description: `${target} 的角色为「${userRoleLabel(envelope.role)}」，可查看密级不超过 ${envelope.clearance} 级的资料。`,
       codeLabel: '',
       retryable: false,
       changed: true,
@@ -646,9 +645,9 @@ export function userWriteReceiptView(kind, target, payload, expected = {}) {
     }
   }
   const COPY = {
-    [USER_WRITE_CREATE]: { title: '账号已开通', description: `后端这一发回的是 200：${target} 已按这一发的角色与归属写进名册。` },
-    [USER_WRITE_DELETE]: { title: '账号已删除', description: `后端这一发回的是 200：${target} 那一行已删除。这一步不可逆。` },
-    [USER_WRITE_PASSWORD]: { title: '密码已改写', description: `后端这一发回的是 200：${target} 的登录密码已按这一发提交的新密码改写。` },
+    [USER_WRITE_CREATE]: { title: '账号已开通', description: `${target} 可以使用新账号登录了。` },
+    [USER_WRITE_DELETE]: { title: '账号已删除', description: `已删除账号 ${target}，无法撤销。` },
+    [USER_WRITE_PASSWORD]: { title: '密码已更新', description: `请使用新密码登录 ${target}。` },
   }
   if (kind === USER_WRITE_RESET_PASSWORD) {
     return {
@@ -662,7 +661,7 @@ export function userWriteReceiptView(kind, target, payload, expected = {}) {
       changed: true,
     }
   }
-  const copy = COPY[kind] || { title: '这一步已成交', description: `后端这一发回的是 200：${target}。` }
+  const copy = COPY[kind] || { title: '操作已完成', description: `账号 ${target} 已更新。` }
   return {
     face: USERS_FACE_WRITE_OK,
     kind,
@@ -683,53 +682,53 @@ export function userWriteReceiptView(kind, target, payload, expected = {}) {
  * 同时摆出这两句话 ——「看着像成功了」的残影正是这一格要防的东西。
  */
 export function userWriteReadback(kind, target, roster, sent = {}) {
-  const NO_ROSTER = '名册这一次没读回来，所以上面那句只说后端对这一发的回话，不代表屏上此刻有几行。'
+  const NO_ROSTER = '账号列表未能刷新，请重新加载后核对结果。'
   const rows = roster && Array.isArray(roster.rows) ? roster.rows : []
   // 空名册是一次【读回来了的】结果（删掉最后一枚账号就该是它），只有真没读回来才对表说不了。
   if (usersFailureFace(roster)) {
     return {
       consistent: false,
       note: kind === USER_WRITE_STATUS
-        ? '状态写入已返回，但名册读取失败，账号状态尚未核实。'
+        ? '暂时无法读取账号状态，请刷新列表后核对。'
         : NO_ROSTER,
     }
   }
   const found = rows.some(row => textOf(row.username) === textOf(target))
   if (kind === USER_WRITE_CREATE && !found) {
-    return { consistent: false, note: `后端这一发回的是 200，但重新读回的名册里没有 ${target} 这一枚账号。` }
+    return { consistent: false, note: `账号列表里还没有 ${target}，请刷新确认后再操作。` }
   }
   if (kind === USER_WRITE_DELETE && found) {
-    return { consistent: false, note: `后端这一发回的是 200，但重新读回的名册里 ${target} 还在。` }
+    return { consistent: false, note: `列表中仍有 ${target}，请刷新核对删除结果。` }
   }
   if ((kind === USER_WRITE_PASSWORD || kind === USER_WRITE_RESET_PASSWORD || kind === USER_WRITE_DEPARTMENT || kind === USER_WRITE_ROLE) && !found) {
-    return { consistent: false, note: `后端这一发回的是 200，但重新读回的名册里已经找不到 ${target} 这一枚账号。` }
+    return { consistent: false, note: `刷新后找不到 ${target}，请核对账号。` }
   }
   if (kind === USER_WRITE_STATUS) {
-    if (!found) return { consistent: false, note: `状态写入已返回，但重新读回的名册里已经找不到 ${target}。` }
+    if (!found) return { consistent: false, note: `刷新后找不到 ${target}，请核对账号状态。` }
     const expected = sent.status
     if (!USER_STATUS_VALUES.includes(expected) || sent.accountStatus !== expected
       || roster.rows.find(row => textOf(row.username) === textOf(target))?.status !== expected) {
-      return { consistent: false, note: '状态写入已返回，但重新读回的账号状态与请求不一致，尚未核实。' }
+      return { consistent: false, note: '账号状态与刚才的选择不一致，请刷新核对。' }
     }
   }
   if (kind === USER_WRITE_RESET_PASSWORD && rows.find(row => textOf(row.username) === textOf(target))?.must_change_password !== true) {
-    return { consistent: false, note: '重置请求已返回，但名册尚未确认需要更改临时密码，请重新加载核对。' }
+    return { consistent: false, note: '暂时无法确认密码是否已重置，请刷新核对。' }
   }
   if (kind === USER_WRITE_DEPARTMENT && found) {
     const after = textOf(sent[USER_FORM_FIELDS.department])
     const row = rows.find(item => textOf(item.username) === textOf(target))
     if (textOf(row.department) !== after) {
-      return { consistent: false, note: '后端这一发回的是 200，但重新读回的名册里这一枚的归属与这一发提交的不是同一个值。' }
+      return { consistent: false, note: '列表中的部门与刚才的选择不一致，请刷新核对。' }
     }
   }
   if (kind === USER_WRITE_ROLE && found) {
     const after = textOf(sent[USER_FORM_FIELDS.role])
     const row = rows.find(item => textOf(item.username) === textOf(target))
     if (textOf(row.role) !== after) {
-      return { consistent: false, note: '后端这一发回的是 200，但重新读回的名册里这一枚的角色与这一发提交的不是同一个值。' }
+      return { consistent: false, note: '列表中的角色与刚才的选择不一致，请刷新核对。' }
     }
   }
-  return { consistent: true, note: '名册已按后端回包重新读过，屏上那几行就是这一次读回来的结果。' }
+  return { consistent: true, note: '账号列表已更新。' }
 }
 
 /**
@@ -768,9 +767,9 @@ export function submitUserStatus(username, status, client = http) {
   return submitWrite(USER_WRITE_STATUS, body.username, () => client.put(USER_STATUS_PATH, body), body)
 }
 
-export function submitDepartmentChange(form, client = http) {
+export function submitDepartmentChange(form, client = http, departmentLabel) {
   const body = departmentBody(form)
-  return submitWrite(USER_WRITE_DEPARTMENT, body[USER_BODY_KEYS.username], () => client.put(USER_DEPARTMENT_PATH, body))
+  return submitWrite(USER_WRITE_DEPARTMENT, body[USER_BODY_KEYS.username], () => client.put(USER_DEPARTMENT_PATH, body), { departmentLabel })
 }
 
 export function submitRoleChange(form, client = http) {

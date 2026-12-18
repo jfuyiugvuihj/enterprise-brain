@@ -108,6 +108,10 @@ const documentsFailure = ref(null)
 // 这一格失败也只换这一格的脸（R274 · X-6 同一条规矩），不把整屏拖进错误态。
 const trendPeriod = ref(TREND_DEFAULT_PERIOD)
 const trendBuckets = ref(TREND_DEFAULT_BUCKETS)
+const periodOptions = computed(() => TREND_BUCKET_OPTIONS.map(({ value }) => ({
+  value,
+  label: `近 ${value} ${trendPeriod.value === 'week' ? '周' : '个月'}`,
+})))
 const trendView = ref(trendBlankView())
 // token 闸门（沿用 R314 的手法）：切窗口、重新加载时迟到的回包一律丢掉，
 // 上一份 series 不许挂在屏上冒充这一份的结果。
@@ -115,7 +119,7 @@ let trendToken = 0
 
 // 总览只摆最近几行；完整列表与处置在各自的屏里。
 const RISK_ROW_LIMIT = 4
-const RISK_DENIED_TITLE = '这个账号看不到告警账本'
+const RISK_DENIED_TITLE = '你没有查看异常提醒的权限'
 const RISK_FAILED_TITLE = '异常与风险没加载出来'
 const EVIDENCE_HINT_IDLE = '输入费用或指标名称，查找计算方法和对应的制度。'
 const EVIDENCE_HINT_NO_MATCH = '没找到对应的计算规则，请换个名称。'
@@ -153,14 +157,14 @@ function textOf(value) {
 }
 
 // parse_status 的四档取值出自后端文档目录的 PARSE_STATUSES：pending / parsing / ready / failed。
-// 一行都没解析成功就写着「已解析」，是这一屏原先第二严重的假话（G02）。
+// 一行都没解析成功就写着「内容已读取」，是这一屏原先第二严重的假话（G02）。
 const PARSE_STATUS_TEXT = {
-  pending: '排队待解析',
-  parsing: '正在解析',
-  ready: '已解析',
-  failed: '解析失败',
+  pending: '等待读取',
+  parsing: '正在读取',
+  ready: '内容已读取',
+  failed: '读取失败',
 }
-const PARSE_STATUS_UNKNOWN_TEXT = '解析状态未知'
+const PARSE_STATUS_UNKNOWN_TEXT = '读取状态未记录'
 
 function parseStatusText(row) {
   return PARSE_STATUS_TEXT[keyOf(row?.parse_status)] || PARSE_STATUS_UNKNOWN_TEXT
@@ -803,7 +807,7 @@ onMounted(async () => {
               :block="false"
               label="统计范围"
               :model-value="trendBuckets"
-              :options="TREND_BUCKET_OPTIONS"
+              :options="periodOptions"
               @change="setTrendBuckets"
             />
           </div>
@@ -824,15 +828,16 @@ onMounted(async () => {
               <table class="trend-table" data-testid="dashboard-trend-table">
                 <caption class="trend-caption">
                   新增数量 · {{ trendView.windowLabel }} · {{ trendView.timeZone === 'Asia/Shanghai' ? '北京时间' : trendView.timeZone }}
+                  <span class="trend-swipe">左右滑动查看其他列</span>
                 </caption>
                 <thead>
                   <tr>
                     <th scope="col">期间</th>
-                    <th scope="col">新增文档（条）</th>
-                    <th scope="col">其中已解析（条）</th>
-                    <th scope="col">新增数据表（个）</th>
-                    <th v-if="trendView.alertsColumn" scope="col">新增告警（条）</th>
-                    <th v-if="trendView.alertsColumn" scope="col">其中当时待确认（条）</th>
+                    <th scope="col">新增文档<span>（篇）</span></th>
+                    <th scope="col">已读取内容<span>（篇）</span></th>
+                    <th scope="col">新增数据表<span>（个）</span></th>
+                    <th v-if="trendView.alertsColumn" scope="col">新增告警<span>（条）</span></th>
+                    <th v-if="trendView.alertsColumn" scope="col">当时待确认<span>（条）</span></th>
                   </tr>
                 </thead>
                 <tbody>
@@ -1038,11 +1043,34 @@ onMounted(async () => {
   outline: 2px solid var(--cyan);
   outline-offset: 3px;
 }
+.trend-body { container-type: inline-size; }
+.trend-swipe { display: none; }
+@container (max-width: 420px) {
+  .trend-swipe { display: block; color: var(--accent); margin-top: 4px; }
+  .trend-table :is(th, td) {
+    box-sizing: border-box;
+    min-width: 31cqi;
+    width: 31cqi;
+    padding-inline: 4px;
+    white-space: normal;
+    vertical-align: middle;
+  }
+  .trend-table th:first-child { min-width: 38cqi; width: 38cqi; text-align: left; }
+  .trend-table thead th { font-size: 12px; white-space: nowrap; }
+  .trend-table thead th span { display: block; font-weight: 400; }
+  .trend-table th[scope=row] { font-family: inherit; }
+  .trend-table .trend-bar { width: 28px; }
+}
+.trend-statistics { margin-top: 10px; }
+.trend-statistics summary { cursor: pointer; padding-block: 10px; }
 @media (max-width: 760px) {
+  .trend-caption { position: sticky; left: 0; width: fit-content; }
   .trend-scroll {
     overflow: auto;
   }
 
+  .trend-table thead th:first-child { z-index: calc(var(--z-dropdown) + 1); }
+  .trend-table tbody th:first-child { z-index: 1; }
   .trend-table th:first-child {
     position: sticky;
     left: 0;

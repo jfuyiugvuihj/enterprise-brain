@@ -13,8 +13,7 @@
  */
 import { readFileSync } from 'node:fs'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import { h } from 'vue'
-import { renderToString } from '@vue/server-renderer'
+import { renderDashboard } from './renderDashboard'
 
 vi.mock('../../lib/http', async (importOriginal) => {
   const actual = await importOriginal()
@@ -123,13 +122,13 @@ async function mountedPanel(options = {}, install = null) {
       return () => null
     },
   }
-  await renderToString(h(Host))
+  await renderDashboard(Host)
   await bindings.loadDashboard()
   return bindings
 }
 
 async function panelHtml(bindings) {
-  return renderToString(h({ ...DashboardPanel, setup: () => bindings }))
+  return renderDashboard({ ...DashboardPanel, setup: () => bindings })
 }
 
 /** 可控延迟：token 闸门只有「回包能迟到」才测得出来。 */
@@ -419,12 +418,12 @@ describe('R341②③⑧ · 数字只来自趋势回执、单位说人话、图�
     const bindings = await mountedPanel({})
     await bindings.loadTrend()
     const html = await panelHtml(bindings)
-    expect(html).toContain('新增条目数')
-    expect(html).toContain('新增文档（条）')
-    expect(html).toContain('新增数据集（个）')
+    expect(html).toContain('新增数量')
+    expect(visibleText(html)).toMatch(/新增文档\s*（篇）/)
+    expect(visibleText(html)).toMatch(/新增数据表\s*（个）/)
     expect(visibleText(html)).not.toMatch(/[¥￥$]|万元|[0-9]\s*元/)
     expect(visibleText(html)).not.toMatch(/营业额|销售额|费用额|预算|GMV/)
-    expect(visibleText(html)).toContain('没有任何金额刻度')
+    expect(visibleText(html)).toContain('文档按篇统计，数据表按个统计。')
   })
 
   it('条形与那一格的数同序：最高那格画满、其余等比、零那格收成零长', async () => {
@@ -447,7 +446,7 @@ describe('R341②③⑧ · 数字只来自趋势回执、单位说人话、图�
     expect(row).toContain('>2<')
     expect(row).toContain('>1<')
     expect(row).toContain('width:33.3%')
-    expect(html).toContain('其中已解析（条）')
+    expect(visibleText(html)).toMatch(/已读取内容\s*（篇）/)
   })
 
   it('一格只认一个字段：十格逐格对序，谁被别列顶掉当场红', async () => {

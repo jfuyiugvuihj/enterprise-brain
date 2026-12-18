@@ -73,7 +73,7 @@ const rawDetail = computed(() => rawDetailOf(props.rawError, { shown: props.desc
       <slot />
       <p v-if="codeLabel" class="ui-error-state__code" data-testid="ui-error-state-code">{{ codeLabel }}</p>
       <details v-if="rawDetail" class="ui-error-state__detail">
-        <summary class="ui-error-state__detail-summary">技术信息（后端原话，可整段贴给运维）</summary>
+        <summary class="ui-error-state__detail-summary">供管理员排查的信息</summary>
         <p class="ui-error-state__detail-text" data-testid="ui-error-state-raw">{{ rawDetail }}</p>
       </details>
     </div>

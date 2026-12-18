@@ -48,7 +48,7 @@ const TYPE_LABELS = {
 /** 产物类型 -> 中文。未知值给通用说法，绝不把后端原串画上屏。 */
 export function artifactTypeLabel(value) {
   const key = typeof value === 'string' ? value.trim().toLowerCase() : ''
-  return TYPE_LABELS[key] || '分析产物'
+  return TYPE_LABELS[key] || '分析成果'
 }
 
 /** 时间点按浏览器本地显示，未标时区的旧记录与业务日期保留原值。 */
@@ -84,7 +84,7 @@ export function artifactExpiryText(value) {
  *   没登记 -> 明说「没有登记」，不画「—」、不画 0、不画空串，也不借创建时间或 owner 猜一轮。
  * 两张脸必须由 face 分开，模板按 face 分支渲染，谁都不许顶替谁。
  */
-export const LINEAGE_UNRECORDED_TEXT = '这一条没有登记它是哪一次产生的'
+export const LINEAGE_UNRECORDED_TEXT = '没有记录来源'
 
 export function lineageView(source) {
   const row = source && typeof source === 'object' ? source : {}
@@ -103,7 +103,7 @@ export function lineageView(source) {
 /** 后端行 -> 视图模型。snake_case 字段名只在这一个函数里出现，模板里全是视图字段。 */
 export function mapArtifactRow(row) {
   const source = row && typeof row === 'object' ? row : {}
-  const filename = String(source.filename || '未命名产物')
+  const filename = String(source.filename || '未命名成果')
   const typeRaw = String(source.artifact_type || '')
   const generatedReportName = typeRaw === 'report' && generatedReportSuffix.test(filename)
   const businessPeriods = Array.isArray(source.business_periods) ? source.business_periods : []
@@ -152,10 +152,10 @@ export function listFace(state) {
 export function listErrorView(state) {
   const denied = Boolean(state.denied)
   return {
-    title: denied ? '没有权限查看分析产物' : '分析产物没读到',
+    title: denied ? '没有权限查看分析成果' : '成果列表加载失败',
     description: denied
-      ? '当前账号没有查看分析产物的权限，请联系管理员开通。'
-      : state.detail || '分析产物列表加载失败，请稍后重试。',
+      ? '当前账号没有查看分析成果的权限，请联系管理员开通。'
+      : state.detail || '分析成果列表加载失败，请稍后重试。',
     retryable: !denied,
   }
 }
@@ -168,10 +168,10 @@ export function listErrorView(state) {
 export function openErrorView(state) {
   const denied = Boolean(state.denied)
   return {
-    title: denied ? '没有权限打开这条产物' : '这条产物没能打开',
+    title: denied ? '没有权限打开这份成果' : '这份成果没能打开',
     description: denied
       ? '当前账号没有查看这份内容的权限，请联系管理员开通。'
-      : state.detail || '产物内容没能取回来，请稍后重试。',
+      : state.detail || '文件加载失败，请稍后重试。',
     retryable: !denied && state.retryable !== false,
   }
 }
@@ -181,7 +181,7 @@ export function openErrorView(state) {
  * 按钮，等于把两步确认压成一步。用户再点一次「删除」会重新走 arm -> execute。
  */
 export function deleteErrorView(state) {
-  const subject = state.subject || '这条产物'
+  const subject = state.subject || '这份成果'
   const denied = Boolean(state.denied)
   return {
     title: denied ? '没有权限删除' + subject : subject + '没能删除',
@@ -370,7 +370,7 @@ async function loadArtifacts(options) {
     offset.value = requestOffset + returned
   } catch (err) {
     const denied = isPermissionDenied(err)
-    const detail = errorDetail(err, append ? '后面的产物没读到' : '分析产物列表加载失败')
+    const detail = errorDetail(err, append ? '无法加载更多成果' : '分析成果列表加载失败')
     if (append) {
       moreError.value = detail
     } else {
@@ -463,7 +463,7 @@ async function openArtifact(item) {
   if (openingId.value) return
   const target = openTargetUrl(item)
   if (!target) {
-    noteAction(openErrorView({ denied: false, retryable: false, detail: '这条产物没有可打开的地址。' }), 'open', item.artifactId)
+    noteAction(openErrorView({ denied: false, retryable: false, detail: '暂时无法打开这份文件，请刷新成果列表。' }), 'open', item.artifactId)
     return
   }
   const token = ++openToken
@@ -583,8 +583,8 @@ defineExpose({ loadArtifacts, reload })
           :items="items" :status="status" :more-available="more"
           @toggle="active = $event" @select="openArtifact($event.row)" @submit="applyFilters" />
       </div>
-      <label>期间开始<input v-model="periodFrom" type="date" /></label>
-      <label>期间结束<input v-model="periodTo" type="date" /></label>
+      <label>开始日期<input v-model="periodFrom" type="date" /></label>
+      <label>结束日期<input v-model="periodTo" type="date" /></label>
       <div class="artifact-filter-actions">
         <UiButton variant="secondary" size="sm" type="submit" label="查找成果" :disabled="loading || loadingMore" />
         <UiButton v-if="search || periodFrom || periodTo || filtering" variant="ghost"
@@ -593,7 +593,7 @@ defineExpose({ loadArtifacts, reload })
       <p v-if="filterError" role="alert" class="artifact-filter-error">{{ filterError }}</p>
     </form>
 
-    <UiLoadingState v-if="face === 'loading'" label="正在读取分析产物..." dense />
+    <UiLoadingState v-if="face === 'loading'" label="正在读取分析成果..." dense />
     <UiErrorState
       v-else-if="face === 'error'"
       :title="listView.title"
@@ -608,7 +608,7 @@ defineExpose({ loadArtifacts, reload })
     />
     <UiEmptyState
       v-else-if="face === 'empty'"
-      :title="targetedArtifactId ? '此成果不可用' : filtering ? '没有符合条件的成果' : '暂无分析产物'"
+      :title="targetedArtifactId ? '此成果不可用' : filtering ? '没有符合条件的成果' : '暂无分析成果'"
       :description="targetedArtifactId ? '请返回成果列表。' : filtering ? '可调整名称或业务期间，也可清除筛选。' : '在智能助手中生成图表或报告。'"
       dense
     />
@@ -651,7 +651,7 @@ defineExpose({ loadArtifacts, reload })
               :id="evidenceId" :title="item.title" @close="evidenceId = ''" />
             <UiButton v-if="item.sessionId" variant="secondary" size="sm" data-testid="artifact-return-analysis"
               @click="router?.push({ name: 'chat', query: { session: item.sessionId } })"
-            >返回分析会话</UiButton>
+            >回到原对话</UiButton>
             <UiButton
               variant="secondary"
               size="sm"

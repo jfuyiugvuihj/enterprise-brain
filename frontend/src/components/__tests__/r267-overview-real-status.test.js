@@ -10,8 +10,7 @@
  */
 import { readFileSync } from 'node:fs'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import { h } from 'vue'
-import { renderToString } from '@vue/server-renderer'
+import { renderDashboard } from './renderDashboard'
 
 vi.mock('../../lib/http', async (importOriginal) => {
   const actual = await importOriginal()
@@ -55,12 +54,12 @@ async function loadedPanel(options = {}) {
       return () => null
     },
   }
-  await renderToString(h(Host))
+  await renderDashboard(Host)
   await bindings.loadDashboard()
   expect(bindings.metricQuery.value).toBe('')
   bindings.metricQuery.value = options.match?.context?.metric_name || '住宿费标准'
   await bindings.lookupMetric()
-  return { bindings, html: await renderToString(h({ ...DashboardPanel, setup: () => bindings })) }
+  return { bindings, html: await renderDashboard({ ...DashboardPanel, setup: () => bindings }) }
 }
 
 /** 从真 HTML 里取「最新文档」那一行的两个状态格：解析档与索引档。 */
@@ -83,10 +82,10 @@ beforeEach(() => {
 })
 
 describe('R267③-a · 最新文档的解析与索引状态读后端字段', () => {
-  it('源码形状：写死的「知识库 · 已解析」与行尾那个 <em>已解析</em> 都不许再出现', () => {
+  it('源码形状：写死的「知识库 · 已解析」与行尾那个 <em>内容已读取</em> 都不许再出现', () => {
     const s = panelSource()
     expect(s).not.toContain('知识库 · 已解析')
-    expect(s).not.toMatch(/<em>已解析<\/em>/)
+    expect(s).not.toMatch(/<em>内容已读取<\/em>/)
     expect(s).toContain('parseStatusText(item)')
     expect(s).toContain('indexStatusText(item)')
   })
@@ -99,18 +98,18 @@ describe('R267③-a · 最新文档的解析与索引状态读后端字段', () 
       { filename: 'c.pdf', parse_status: 'pending' },
     ]
     const { html } = await loadedPanel({ catalogRows: rows })
-    expect(docRows(html).map(row => row.parse)).toEqual(['已解析', '正在解析', '排队待解析'])
+    expect(docRows(html).map(row => row.parse)).toEqual(['内容已读取', '正在读取', '等待读取'])
   })
 
   it('反证钉：唯一一行解析失败时，状态格里不许出现「已解析」那张脸', async () => {
     const { html } = await loadedPanel({ catalogRows: [{ filename: 'x.pdf', parse_status: 'failed' }] })
-    expect(docRows(html)[0].parse).toBe('解析失败')
-    expect(html).not.toContain('>已解析<')
+    expect(docRows(html)[0].parse).toBe('读取失败')
+    expect(html).not.toContain('>内容已读取<')
   })
 
   it('后端没回 parse_status 就是「解析状态未知」，不许替它挑一档', async () => {
     const { html } = await loadedPanel({ catalogRows: [{ filename: 'legacy.pdf' }] })
-    expect(docRows(html)[0].parse).toBe('解析状态未知')
+    expect(docRows(html)[0].parse).toBe('读取状态未记录')
   })
 
   it('index_status 三档分明：键整个缺席是「未记录」，不许画成「未索引」', async () => {

@@ -152,7 +152,7 @@ const EXPECTED = [
   { own: 'shortcut', primitive: 'was', kls: 'ui-button ui-button--ghost ui-button--md', testid: 'shortcut-data', type: 'button', disabled: false, text: '分析数据', goto: 'data' },
   { own: 'resume-chat', primitive: 'was', kls: 'ui-button ui-button--ghost ui-button--md', testid: 'dashboard-resume', type: 'button', disabled: false, text: '继续上次对话', goto: null },
   { own: 'my-alerts', primitive: 'was', kls: 'ui-button ui-button--ghost ui-button--sm', testid: 'dashboard-my-alerts', type: 'button', disabled: false, text: '分配给我的异常', goto: null },
-  { own: 'kpi', primitive: 'slot', variant: 'secondary', size: 'md', theme: 'reference-kpi tone-green', testid: 'dashboard-kpi-pendingApprovals', type: 'button', disabled: false, text: '助手待确认1等待你确认', target: 'approval', goto: 'approval' },
+  { own: 'kpi', primitive: 'slot', variant: 'secondary', size: 'md', theme: 'reference-kpi tone-green', testid: 'dashboard-kpi-pendingApprovals', type: 'button', disabled: false, text: '等我确认的操作1去待办中确认', target: 'approval', goto: 'approval' },
   { own: 'kpi', primitive: 'slot', variant: 'secondary', size: 'md', theme: 'reference-kpi tone-blue', testid: 'dashboard-kpi-documents', type: 'button', disabled: false, text: '文档总量3已解析篇数未记录', target: 'docs', goto: 'docs' },
   { own: 'kpi', primitive: 'slot', variant: 'secondary', size: 'md', theme: 'reference-kpi tone-cyan', testid: 'dashboard-kpi-datasets', type: 'button', disabled: false, text: '数据表2可分析', target: 'data', goto: 'data' },
   { own: 'kpi', primitive: 'slot', variant: 'secondary', size: 'md', theme: 'reference-kpi tone-violet', testid: 'dashboard-kpi-alerts', type: 'button', disabled: false, text: '告警2未读 1 条', target: 'insights', goto: 'insights', alertState: 'counted' },

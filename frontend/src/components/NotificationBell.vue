@@ -1160,6 +1160,12 @@ defineExpose({
   text-align: center;
 }
 
+@media (max-width: 760px) {
+  .notif .notif__bell { width: 54px; min-height: 44px; padding: 0 0 0 4px; justify-content: flex-start; }
+  .notif .notif__icon { width: 21px; height: 21px; }
+  .notif .notif__badge { top: 4px; right: auto; left: 24px; font-size: 11px; padding-inline: 3px; }
+}
+
 .notif__marker {
   position: absolute;
   top: -2px;

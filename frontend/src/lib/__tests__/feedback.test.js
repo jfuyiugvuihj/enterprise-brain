@@ -198,7 +198,7 @@ describe('R195 判据② · 状态机没有撤回这支', () => {
     expect(canSendSignal(uncertain)).toBe(false)
     expect(requestFeedback(uncertain, 'rejected')).toBeNull()
     const notice = feedbackNotice(uncertain)
-    expect(notice.headline).toContain('没读到确认回执')
+    expect(notice.headline).toContain('暂时无法确认评价是否已保存')
     expect(notice.headline + notice.detail).not.toContain('已记录')
   })
 
@@ -282,11 +282,11 @@ describe('R195 判据④ · 三张失败脸各不相同且不谎报', () => {
     for (const item of trio) {
       const prose = item.headline + item.detail
       expect(prose).not.toMatch(/已记录|已记下|记上了|完成/)
-      expect(prose).toMatch(/没有记上|没有等到回执|说不准/)
+      expect(prose).toMatch(/评价未保存|评价提交失败|评价结果待确认/)
     }
     expect(unauthorized.headline).toContain('登录')
-    expect(refused.headline).toContain('提交被服务端挡下')
-    expect(offline.headline).toContain('连不上服务端')
+    expect(refused.headline).toContain('评价提交失败')
+    expect(offline.headline).toContain('连接中断')
   })
 
   it('每一档失败句子里都不许出现「已记录」，也不许把码名夹进人话', () => {
@@ -302,7 +302,7 @@ describe('R195 判据④ · 三张失败脸各不相同且不谎报', () => {
     for (const err of [networkDown(), timedOut()]) {
       const prose = signalFailureView(err)
       expect(prose.retryable).toBe(true)
-      expect(prose.detail).toContain('再点一次')
+      expect(prose.detail).toContain('避免重复提交')
     }
   })
 })
@@ -320,13 +320,13 @@ describe('R195 判据① · 措辞像人话，撤回不做就说明白', () => {
     expect(notice.headline + notice.detail).not.toMatch(/已记录|已记下|成功|完成/)
   })
 
-  it('记下那一句直说只记一次、改不了，并把原因给到后端没有撤回的门', () => {
+  it('记下那一句直说只记一次、无法修改，并把原因给到后端没有撤回的门', () => {
     const accepted = feedbackNotice(recorded('accepted'))
-    expect(accepted.headline).toBe('这处出处已记下「有用」。')
-    expect(accepted.detail).toContain('一处出处只记一次')
-    expect(accepted.detail).toContain('改不了')
+    expect(accepted.headline).toBe('你已评价为「有用」。')
+    expect(accepted.detail).toContain('每处引用只能评价一次')
+    expect(accepted.detail).toContain('无法修改')
     expect(accepted.detail).toContain('撤回')
-    expect(feedbackNotice(recorded('rejected')).headline).toBe('这处出处已记下「没用」。')
+    expect(feedbackNotice(recorded('rejected')).headline).toBe('你已评价为「没用」。')
   })
 
   it('idle 不留一个字：没点过就没有任何一句评价读数', () => {
@@ -336,7 +336,7 @@ describe('R195 判据① · 措辞像人话，撤回不做就说明白', () => {
   })
 
   it('aria 全称带上文件名，屏上只读到「有用」也知道在说哪一份', () => {
-    expect(feedbackAriaLabel('accepted', NAME)).toBe('把这处出处『' + NAME + '』标记为有用')
+    expect(feedbackAriaLabel('accepted', NAME)).toBe('将《' + NAME + '》标为有用')
     expect(feedbackAriaLabel('neutral', NAME)).toBe('')
   })
 })
@@ -356,9 +356,9 @@ describe('R195 判据① · 行能不能评价由文件名判，不由文案判'
     expect(rowMarkable({})).toBe(false)
     expect(rowMarkable({ filename: NAME + '\n' + QUESTION })).toBe(false)
     expect(rowMarkable({ filename: '长'.repeat(MAX_FILENAME_CHARS + 1) })).toBe(false)
-    expect(rowFeedbackBlocked({ filename: '' }).headline).toBe('这一行没有可记录的出处名称')
-    expect(rowFeedbackBlocked({ filename: NAME + '\n' + QUESTION }).headline).toBe('这份资料的名称里有换行，评价送不出去')
-    expect(rowFeedbackBlocked({ filename: '长'.repeat(MAX_FILENAME_CHARS + 1) }).headline).toBe('这份资料的名称太长，评价送不出去')
+    expect(rowFeedbackBlocked({ filename: '' }).headline).toBe('缺少文件名，无法评价')
+    expect(rowFeedbackBlocked({ filename: NAME + '\n' + QUESTION }).headline).toBe('文件名中有换行，无法评价')
+    expect(rowFeedbackBlocked({ filename: '长'.repeat(MAX_FILENAME_CHARS + 1) }).headline).toBe('文件名过长，无法评价')
     for (const bad of [{}, { filename: '' }, { filename: NAME + '\n' + QUESTION }]) {
       const prose = rowFeedbackBlocked(bad).headline + rowFeedbackBlocked(bad).detail
       expect(prose).not.toMatch(/已记录|已记下/)

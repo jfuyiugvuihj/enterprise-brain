@@ -5,7 +5,7 @@ import { onActivated, onDeactivated, onMounted, onUnmounted } from 'vue'
 export function useVisibleAccessReview(enabled, check) {
   let timer
   function start() {
-    if (timer) return
+    if (timer || typeof document === 'undefined') return
     timer = setInterval(() => {
       if (!document.hidden && enabled()) check()
     }, 15000)

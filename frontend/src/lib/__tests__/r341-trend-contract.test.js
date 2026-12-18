@@ -206,14 +206,14 @@ describe('R341④ · 整键缺席不等于 0', () => {
   // R340 · 口径句子逐字钉：这一句是员工判断「上周那根柱子会不会自己变矮」的唯一依据。
   // 上一枚 it 拿常量名对常量名，证不了措辞有没有跟着服务端翻面，所以这里钉字面。
   it('R340 · 未闭环那一列的句子说的是「到期末仍未确认也未关闭」，不再承认当下投影', () => {
-    expect(TREND_ALERTS_OPEN_NOTE).toContain('到期末仍未确认也未关闭')
-    expect(TREND_ALERTS_OPEN_NOTE).toContain('后续处理不影响以前的统计')
+    expect(TREND_ALERTS_OPEN_NOTE).toContain('到期末还没确认、也没关闭')
+    expect(TREND_ALERTS_OPEN_NOTE).toContain('以前的数字不会跟着变')
     // 最新那一档没有「已经结束的那一刻」可回放，句子必须自己承认它按当下算。
-    expect(TREND_ALERTS_OPEN_NOTE).toContain('本期尚未结束时按当前状态统计')
+    expect(TREND_ALERTS_OPEN_NOTE).toContain('本周或本月按当前状态统计')
     expect(TREND_ALERTS_OPEN_NOTE).not.toMatch(/这次请求时刻的处置状态计算|事后回看/)
     // 列名与那一格的口必须一致：标签改了句子没改（或反之）都算屏上留假话。
     expect(TREND_ALERTS_DENIED_NOTE).toContain('只能查看文档和数据表')
-    expect(TREND_ALERTS_OPEN_NOTE).toContain('待确认数量')
+    expect(TREND_ALERTS_OPEN_NOTE).toContain('当时待确认')
   })
 
   it('键在位但读不出数：整列只画横杠，并按「读不出」说，不冒充 0', () => {

@@ -256,9 +256,9 @@ describe('R505 判据 C 之① · 空条件一枚都不许是界面自己造的'
     expect(auditFilterPairs(pairs)).toEqual(pairs)
     expect(auditFiltersNote(pairs)).toBe(auditFiltersNote({ username: 'lishan', outcome: 'denied' }))
     expect(auditFilterPairs([{ key: '', value: 'x' }, 'nope', null])).toEqual([])
-    expect(auditFiltersNote([{ key: 'username', value: 'lishan' }])).toContain('真正用上')
-    expect(auditFiltersNote({ username: 'lishan' })).toContain('真正用上')
-    expect(auditFiltersNote({})).toContain('未使用筛选条件')
+    expect(auditFiltersNote([{ key: 'username', value: 'lishan' }])).toContain('已按以上条件筛选')
+    expect(auditFiltersNote({ username: 'lishan' })).toContain('已按以上条件筛选')
+    expect(auditFiltersNote({})).toContain('当前显示全部近期记录')
     expect(auditFiltersNote({})).not.toBe(auditFiltersNote({ username: 'x' }))
   })
 
@@ -297,17 +297,17 @@ describe('R505 判据 C 之② · 三枚计数与那枚截断逐格如实，本�
     expect(no).toContain('已显示近期窗口内所有符合条件的记录')
   })
 
-  it('limits 五格分开说，含「这一发没带 limit」那一句', () => {
+  it('limits 五格分开说，含「按默认条数显示」那一句', () => {
     const limits = auditLimitsView(REPORT.limits)
     expect(limits.defaultLimit).toBe('100 条')
     expect(limits.maxLimit).toBe('200 条')
     expect(limits.appliedLimit).toBe('100 条')
-    expect(limits.requestedLimit).toBe('这一发没带 limit')
+    expect(limits.requestedLimit).toBe('按默认条数显示')
     expect(limits.clamped).toBe(false)
-    expect(limits.clampedText).toBe('没夹')
+    expect(limits.clampedText).toBe('按选择的条数显示')
     const clamped = auditLimitsView({ default_limit: 100, max_limit: 200, applied_limit: 200, requested_limit: 9_000, clamped: true })
     expect(clamped.requestedLimit).toBe('9000 条')
-    expect(clamped.clampedText).toBe('被后端夹过')
+    expect(clamped.clampedText).toBe('已调整到允许的范围')
     expect(auditLimitsView(null).maxLimit).toBe(UNRECORDED)
   })
 
@@ -336,7 +336,7 @@ describe('R505 判据 C 之③ · 三种「空」各自一张脸，谁都不许�
   it('回执自己打脸（全库有记录、没带条件却交回空清单）走形状脸，不许被并进前两种空', () => {
     const view = auditViewFromResponse({ ...REPORT, events: [], event_count: 0, recorded_total: 12, filters: {} })
     expect(view.face).toBe(AUDIT_FACE_MALFORMED)
-    expect(view.description).toContain('近期窗口记录数和返回的列表不一致')
+    expect(view.description).toContain('记录数量与列表不一致')
   })
 
   it('有事件就是正常脸：标题留空，让账自己说话', () => {
@@ -396,7 +396,7 @@ describe('R505 判据 D · 三张失败脸分开留名', () => {
   it('403 那句出自全仓唯一的字典，后面接「下一步去哪」，并且不许出现「没有事件」那种说法', () => {
     const view = auditViewFromError(REFUSALS.denied)
     expect(view.description.startsWith(errorText(PERMISSION_DENIED))).toBe(true)
-    expect(view.description).toContain('重新登录')
+    expect(view.description).toContain('只有管理员和审计人员')
     expect(view.description).not.toContain('一条审计事件都没记下')
     expect(view.rows).toEqual([])
     expect(view.counts.recordedTotal).toBe(UNRECORDED)

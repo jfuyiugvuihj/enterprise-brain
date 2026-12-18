@@ -104,6 +104,7 @@
 .app-root .assistant-task.chat-studio .session-info { min-width: 0; flex: 1; }
 .app-root .assistant-task.chat-studio .session-title { font-size: 14px; font-weight: 500; white-space: nowrap; text-overflow: ellipsis; overflow: hidden; }
 .chat-studio .session-fault { color: #b12f27; font-size: 12px; }
+.chat-studio .session-stamp { display: block; margin-top: 3px; color: #516887; font-size: 12px; line-height: 1.4; font-variant-numeric: tabular-nums; }
 .chat-studio .session-item:focus-within .session-del { opacity: 1; }
 .app-root .assistant-task.chat-studio .session-item.confirm-delete {
   display: grid;
@@ -241,8 +242,27 @@
   .app-root .assistant-task.chat-studio .ask-heading { margin: 4px 0 12px; }
   .app-root .assistant-task.chat-studio .ask-heading svg { display: none; }
   .app-root .assistant-task.chat-studio .ask-heading h2 { margin: 0; font-size: 24px; }
-  .app-root .assistant-task.chat-studio.assistant-task--start .input-wrapper textarea { min-height: 48px; }
+  .app-root .assistant-task.chat-studio.assistant-task--start .chat-input-bar:not(.analysis-draft) .input-wrapper textarea { min-height: 48px; }
   .app-root .assistant-task.chat-studio.assistant-task--start .chat-input-bar { margin-bottom: 0; padding-bottom: 0; }
+}
+.app-root .assistant-task.chat-studio.assistant-task--start .analysis-draft .input-wrapper textarea {
+  field-sizing: content;
+  min-height: 100px;
+  max-height: 200px;
+  padding-block: 10px;
+  overflow-y: auto;
+}
+@media (max-width: 760px) {
+  .app-root .assistant-task.chat-studio.assistant-task--start .analysis-draft .input-wrapper textarea {
+    min-height: 124px;
+    max-height: 174px;
+  }
+  .chat-studio .chat-panel:has(.model-degraded-notice) .assistant-model-status { display: none; }
+  .chat-studio .chat-panel .model-degraded-notice,
+  .chat-studio .chat-panel .runtime-recheck { padding-inline: 14px; }
+  .chat-studio .runtime-recheck { flex-wrap: wrap; }
+  .chat-studio .runtime-recheck .runtime-recheck-btn { min-height: 44px; flex: none; white-space: nowrap; }
+  .chat-studio .runtime-recheck .runtime-recheck-face { flex: 1 1 156px; font-size: 13px; }
 }
 .app-root .assistant-task.chat-studio.has-conversation .input-wrapper {
   padding: 8px 12px;

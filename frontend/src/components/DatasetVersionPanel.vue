@@ -43,7 +43,7 @@ function extensionOf(filename) {
 function chooseReplacement() {
   if (props.disabled || busy.value || needsRefresh.value || !props.target) return
   if (!props.target.version_id) {
-    errorMessage.value = '当前文件缺少版本标识，请刷新数据文件列表后再试。'
+    errorMessage.value = '暂时无法确认当前版本，请刷新文件列表后再试。'
     resultMessage.value = ''
     return
   }
@@ -98,7 +98,7 @@ function failureMessage(error) {
   if (status === 503) return '版本更新暂不可用；上一版本仍保留，请稍后重试。'
   if (status === 403) return '当前账号无权更新此数据文件，请联系管理员核对权限。'
   if (!error?.response || ['ECONNABORTED', 'ETIMEDOUT', 'ERR_NETWORK'].includes(error?.code)) {
-    return '请求结果暂时无法确认。请先查看当前数据文件列表，确认版本后再决定是否重试。'
+    return '暂时无法确认是否已更新。请先查看文件的最新版本，避免重复上传。'
   }
   return errorDetail(error, '数据版本更新失败，请稍后重试。')
 }
@@ -118,13 +118,13 @@ async function confirmUpdate() {
     const response = await http.post('/upload-excel', form)
     if (response.status !== 200) {
       needsRefresh.value = true
-      errorMessage.value = '服务器未确认版本更新。请刷新数据文件列表核对当前版本。'
+      errorMessage.value = '暂时无法确认是否已更新。请刷新文件列表核对当前版本。'
       return
     }
     const data = response.data || {}
     if (!data.version_id) {
       needsRefresh.value = true
-      errorMessage.value = '更新回执缺少版本信息，结果暂时无法确认。请先刷新列表核对。'
+      errorMessage.value = '暂时无法确认文件是否已更新，请刷新列表核对版本。'
       return
     }
     changeSummary.value = data.version_change || null

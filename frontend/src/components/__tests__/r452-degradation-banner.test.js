@@ -45,7 +45,7 @@ vi.mock('../../lib/http', async (importOriginal) => {
 
 import App from '../../App.vue'
 import { http, ROLE_KEY, TOKEN_KEY, USER_KEY } from '../../lib/http'
-import { fetchRuntimeHealth, MODEL_STATE_TEXT, resetRuntimeHealthCache, runtimeFaces } from '../../lib/health.js'
+import { fetchRuntimeHealth, healthForRole, MODEL_STATE_TEXT, resetRuntimeHealthCache, runtimeFaces } from '../../lib/health.js'
 import { screenRouteIds } from '../../router'
 import { stripComments } from './r288-native-button-scan.js'
 
@@ -183,13 +183,22 @@ describe('R452 甲 · 三态分开：正常 / 降级 / 读数取不到（判据�
     expect(shell.paths.filter(path => path === HEALTH_PATH), '正常态也多打了一发').toHaveLength(1)
   })
 
+  it('员工不承担外部应用设置，其他异常仍需显示，管理员看到完整状态', async () => {
+    const read = { problems: ['open_platform_apps_read_only', 'queue_unavailable'] }
+    expect(healthForRole(read, 'staff').problems).toEqual(['queue_unavailable'])
+    expect(healthForRole(read, 'admin').problems).toEqual(['open_platform_apps_read_only', 'queue_unavailable'])
+    const shell = await boot({ ...TWO_FAMILIES, problems: ['open_platform_apps_read_only'] })
+    await shell.settle()
+    expect(hasBanner(await shell.render())).toBe(false)
+  })
+
   it('降级态：横幅在位，顶句就是那把尺的 modelStatusText，降级那一档自己写在类名上', async () => {
     const shell = await boot(TWO_FAMILIES)
     await shell.settle()
     const html = await shell.render()
     expect(hasBanner(html), '降级态没把横幅画出来（刀一那个形状）').toBe(true)
     expect(/class="[^"]*runtime-banner--degraded[^"]*"/.test(html), '降级那一档没自成一张脸').toBe(true)
-    expect(visibleText(html)).toContain('本机服务降级（2 格）')
+    expect(visibleText(html)).toContain('部分功能受限（2 项）')
   })
 
   it('读数取不到：第三张脸自己说话，既不画成正常、也不画成降级（刀二的形状）', async () => {
@@ -201,7 +210,7 @@ describe('R452 甲 · 三态分开：正常 / 降级 / 读数取不到（判据�
     expect(/class="[^"]*runtime-banner--unknown[^"]*"/.test(html), '取不到那一档没自成一张脸').toBe(true)
     expect(text).toContain('暂未获取服务状态')
     expect(text).not.toContain(MODEL_STATE_TEXT.ready, '取不到被画成了「本地模型就绪」')
-    expect(text).not.toContain('本机服务降级', '取不到被画成了降级：界面并不知道降级的是哪一族')
+    expect(text).not.toContain('部分功能受限', '取不到被画成了降级：界面并不知道降级的是哪一族')
   })
 
   it('读数还没回来：那一刻既不画正常也不画降级；放行之后才把降级那几张脸画出来', async () => {
@@ -331,10 +340,10 @@ describe('R452 丙 · 逐族出话：一族一句，族名与下一步都在（�
     const shell = await boot(TWO_FAMILIES)
     await shell.settle()
     const text = visibleText(await shell.render())
-    expect(text).toContain('检索模型缺失')
-    expect(text).toContain('队列服务连不上')
-    expect(text, '只坏两格却被横幅说成了别的格').not.toContain('只读')
-    expect(text).not.toContain('没走加速设备')
+    expect(text).toContain('资料搜索受限')
+    expect(text).toContain('任务提交受限')
+    expect(text, '只坏两格却被横幅说成了别的格').not.toContain('仅可查看')
+    expect(text).not.toContain('回答可能较慢')
   })
 })
 
@@ -392,7 +401,7 @@ describe('R452 丁 · 屏上零技术注脚（判据③ · 手法照 r267）', (
 /* -------------------------------------------------------------------- 戊 */
 
 describe('R452 戊 · 不新造第二把尺（工单正文那一句）', () => {
-  it('对 lib/health.js 的 import 恰一枚，请的就是既有那四枚工具，一枚不多一枚不少', () => {
+  it('对 lib/health.js 的 import 恰一枚，请的就是状态判断及角色显示工具，一枚不多一枚不少', () => {
     const imports = appCode.match(/import \{[^}]*\} from '\.\/lib\/health\.js'/g) || []
     expect(imports, 'App.vue 里对 health.js 的 import 不是一枚').toHaveLength(1)
     const names = imports[0]
@@ -402,7 +411,7 @@ describe('R452 戊 · 不新造第二把尺（工单正文那一句）', () => {
       .map(name => name.trim())
       .filter(Boolean)
     expect(names.sort(), '壳层请的工具换了人：要么是新造的尺，要么是没人用的死接线').toEqual([
-      'fetchRuntimeHealth', 'modelState', 'modelStatusText', 'runtimeFaces',
+      'fetchRuntimeHealth', 'healthForRole', 'modelState', 'modelStatusText', 'runtimeFaces',
     ])
   })
 
@@ -415,7 +424,7 @@ describe('R452 戊 · 不新造第二把尺（工单正文那一句）', () => {
 
   it('三态的尺只有一把：bannerKind 直接吃 modelState()，壳层不写第二套判定式', () => {
     expect(appCode, 'bannerKind 不再吃 modelState()：这里长出了第二把尺')
-      .toMatch(/bannerKind = computed\(\(\) =>[^\n]*modelState\(healthRead\.value\.health\)/)
+      .toMatch(/bannerKind = computed\(\(\) =>[^\n]*modelState\(bannerHealth\.value\)/)
   })
 })
 

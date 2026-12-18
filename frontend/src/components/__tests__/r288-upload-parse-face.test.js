@@ -197,36 +197,36 @@ async function runFullWindow() {
 // ==================== 甲 · 脸的唯一算法（纯函数判据） ====================
 
 describe('甲 · 一行的脸只由服务端读数决定', () => {
-  it('indexed 才有「已可检索」这一句', () => {
+  it('indexed 才有「可用于问答」这一句', () => {
     const face = retrievalFace(row({ index_status: 'indexed' }))
     expect(face).toBe('retrievable')
-    expect(retrievalFaceLabel(face)).toBe('已可检索')
+    expect(retrievalFaceLabel(face)).toBe('可用于问答')
   })
 
-  it('parse_status=ready 但索引那列没记录：只说「已解析」，绝不许说「已可检索」', () => {
+  it('parse_status=ready 但索引那列没记录：只说「已读取内容」，绝不许说「可用于问答」', () => {
     const legacy = { filename: '老文件.pdf', parse_status: 'ready' }
     expect(retrievalFace(legacy)).toBe('parsed')
     const label = retrievalFaceLabel(retrievalFace(legacy))
-    expect(label).toBe('已解析')
+    expect(label).toBe('已读取内容')
     expect(label).not.toBe(RETRIEVAL_FACE_LABEL.retrievable)
   })
 
-  it('只有「提交了」这一件事时不许出现「已可检索」：pending 不是一颗成功的种子', () => {
+  it('只有「提交了」这一件事时不许出现「可用于问答」：pending 不是一颗成功的种子', () => {
     const fresh = { filename: '刚传的.pdf', parse_status: 'pending' }
-    expect(retrievalFaceLabel(retrievalFace(fresh))).not.toBe('已可检索')
+    expect(retrievalFaceLabel(retrievalFace(fresh))).not.toBe('可用于问答')
     expect(retrievalFace(fresh)).toBe('unreadable')
   })
 
-  it('本屏自己那发上传还挂着 → 解析中（界面亲眼看见的在途，不是猜的）', () => {
+  it('本屏自己那发上传还挂着 → 正在读取（界面亲眼看见的在途，不是猜的）', () => {
     expect(retrievalFace(row({ parse_status: 'pending', index_status: '' }), ['报销制度.pdf'], [], [])).toBe('parsing')
     // 在途的是别的文件，不许顺手把这一行也涂成解析中。
     expect(retrievalFace(row({ parse_status: 'pending', index_status: '' }), ['别的文件.pdf'], [], [])).toBe('unreadable')
   })
 
-  it('后端明说 parsing → 解析中；后端说 failed → 解析失败（两张不同的脸）', () => {
+  it('后端明说 parsing → 正在读取；后端说 failed → 读取失败（两张不同的脸）', () => {
     expect(retrievalFace(row({ parse_status: 'parsing', index_status: '' }))).toBe('parsing')
     expect(retrievalFace(row({ parse_status: 'failed', index_status: '' }))).toBe('failed')
-    expect(retrievalFaceLabel('failed')).toBe('解析失败')
+    expect(retrievalFaceLabel('failed')).toBe('读取失败')
     // 上一版还挂在索引里也不许报「已可检索」：这一次的重传确实失败了。
     expect(retrievalFace(row({ parse_status: 'failed', index_status: 'indexed' }))).toBe('failed')
     // 但 excluded 优先：空正文那一档已经有「未索引 + 原因」两句话在一行上了。
@@ -239,10 +239,10 @@ describe('甲 · 一行的脸只由服务端读数决定', () => {
     expect(retrievalFaceLabel(face)).toBe('')
   })
 
-  it('盯过一整轮窗口仍没落定 → 「还没等到结果」，既不静默停在解析中也不假报成功', () => {
+  it('盯过一整轮窗口仍没落定 → 「还没等到结果」，既不静默停在正在读取也不假报成功', () => {
     const stale = { filename: '慢文件.pdf', parse_status: 'pending' }
     expect(retrievalFace(stale, [], [], ['慢文件.pdf'])).toBe('stalled')
-    expect(retrievalFaceLabel('stalled')).toBe('还没等到结果')
+    expect(retrievalFaceLabel('stalled')).toBe('仍在等待结果')
     // 没盯过的同一枚读数只能报「读不到」：两件事不是一张脸。
     expect(retrievalFace(stale)).toBe('unreadable')
   })
@@ -254,10 +254,10 @@ describe('甲 · 一行的脸只由服务端读数决定', () => {
     expect(retrievalFace(row({ index_status: 'indexed' }), '不是数组', null, undefined)).toBe('retrievable')
   })
 
-  it('六张脸的用词两两不同，「解析失败」与「长时间没完成」与「读不到」不是一张脸', () => {
+  it('六张脸的用词两两不同，「读取失败」与「长时间没完成」与「读不到」不是一张脸', () => {
     const faces = ['parsing', 'retrievable', 'parsed', 'failed', 'stalled', 'unreadable']
     const labels = faces.map(face => retrievalFaceLabel(face))
-    expect(labels).toEqual(['解析中', '已可检索', '已解析', '解析失败', '还没等到结果', '读不到'])
+    expect(labels).toEqual(['正在读取', '可用于问答', '已读取内容', '读取失败', '仍在等待结果', '状态未知'])
     expect(new Set(labels).size).toBe(labels.length)
   })
 
@@ -301,7 +301,7 @@ describe('乙 · 上传后不刷新：状态只跟着服务端读数走', () => 
     expect(catalogReads).toBe(1)
   })
 
-  it('服务端不改口，屏上就不许出现「已可检索」：走满窗口才收，且收得干净', async () => {
+  it('服务端不改口，屏上就不许出现「可用于问答」：走满窗口才收，且收得干净', async () => {
     serverRows = [{ filename: '慢文件.pdf', parse_status: 'pending' }]
     mountPanel()
     await settle()
@@ -310,16 +310,16 @@ describe('乙 · 上传后不刷新：状态只跟着服务端读数走', () => 
     const faces = await runFullWindow()
     // 每一拍都真的去读了一次：状态推进的物理来源只有这一发 GET。
     expect(catalogReads).toBe(1 + UPLOAD_POLL_MAX_TICKS)
-    expect(faces).not.toContain('已可检索')
+    expect(faces).not.toContain('可用于问答')
     // 数满次数：脸从「读不到」换成「还没等到结果」，并且就此收表，不在后台无限续。
-    expect(faces[faces.length - 1]).toBe('还没等到结果')
+    expect(faces[faces.length - 1]).toBe('仍在等待结果')
     const before = catalogReads
     await vi.advanceTimersByTimeAsync(UPLOAD_POLL_INTERVAL_MS * 3)
     await settle()
     expect(catalogReads).toBe(before)
   })
 
-  it('服务端第 2 拍改口 indexed：不刷新也立刻换成「已可检索」，并顺手停表', async () => {
+  it('服务端第 2 拍改口 indexed：不刷新也立刻换成「可用于问答」，并顺手停表', async () => {
     serverRows = [{ filename: '慢文件.pdf', parse_status: 'pending' }]
     mountPanel()
     await settle()
@@ -327,13 +327,13 @@ describe('乙 · 上传后不刷新：状态只跟着服务端读数走', () => 
 
     await vi.advanceTimersByTimeAsync(UPLOAD_POLL_INTERVAL_MS)
     await settle()
-    expect((byTestId(await screen(), 'doc-retrieval')[0] || {}).text).toBe('读不到')
+    expect((byTestId(await screen(), 'doc-retrieval')[0] || {}).text).toBe('状态未知')
 
     serverRows = [row({ filename: '慢文件.pdf' })]
     await vi.advanceTimersByTimeAsync(UPLOAD_POLL_INTERVAL_MS)
     await settle()
     const face = byTestId(await screen(), 'doc-retrieval')[0]
-    expect(face.text).toBe('已可检索')
+    expect(face.text).toBe('可用于问答')
     expect(face.attr('data-retrieval-face')).toBe('retrievable')
     // 落定即停表：后面那几拍不该再替它发请求。
     const before = catalogReads
@@ -342,7 +342,7 @@ describe('乙 · 上传后不刷新：状态只跟着服务端读数走', () => 
     expect(catalogReads).toBe(before)
   })
 
-  it('服务端说 failed：脸是「解析失败」，不是「解析中」，也不是一句「读不到」', async () => {
+  it('服务端说 failed：脸是「读取失败」，不是「正在读取」，也不是一句「读不到」', async () => {
     serverRows = [row({ filename: '坏文件.pdf', parse_status: 'failed', index_status: '' })]
     mountPanel()
     await settle()
@@ -350,7 +350,7 @@ describe('乙 · 上传后不刷新：状态只跟着服务端读数走', () => 
     await vi.advanceTimersByTimeAsync(UPLOAD_POLL_INTERVAL_MS)
     await settle()
     const face = byTestId(await screen(), 'doc-retrieval')[0]
-    expect(face.text).toBe('解析失败')
+    expect(face.text).toBe('读取失败')
     expect(face.attr('data-retrieval-face')).toBe('failed')
   })
 
@@ -369,7 +369,7 @@ describe('乙 · 上传后不刷新：状态只跟着服务端读数走', () => 
 
     catalogFailures = 0
     const rest = await runFullWindow()
-    expect(rest[rest.length - 1]).toBe('还没等到结果')
+    expect(rest[rest.length - 1]).toBe('仍在等待结果')
   })
 
   it('「还没等到结果」旁边要有出口：点一次「再读一次」重新开窗，旧的那句话同时作废', async () => {
@@ -379,23 +379,23 @@ describe('乙 · 上传后不刷新：状态只跟着服务端读数走', () => 
     live.state.armUploadPoll(['慢文件.pdf'])
     await runFullWindow()
     const stalled = byTestId(await screen(), 'doc-retrieval')[0]
-    expect(stalled.text).toBe('还没等到结果')
+    expect(stalled.text).toBe('仍在等待结果')
     expect(byTestId(await screen(), 'doc-retrieval-recheck')).toHaveLength(1)
 
     const before = catalogReads
     live.state.armUploadPoll(['慢文件.pdf'])
     await settle()
-    expect(byTestId(await screen(), 'doc-retrieval')[0].text).not.toBe('还没等到结果')
+    expect(byTestId(await screen(), 'doc-retrieval')[0].text).not.toBe('仍在等待结果')
     await vi.advanceTimersByTimeAsync(UPLOAD_POLL_INTERVAL_MS)
     await settle()
     expect(catalogReads).toBe(before + 1)
   })
 
-  it('同一篇重传：请求还挂着的时候这一行退回「解析中」，不许拿上一版的 indexed 冒充这一次', async () => {
+  it('同一篇重传：请求还挂着的时候这一行退回「正在读取」，不许拿上一版的 indexed 冒充这一次', async () => {
     serverRows = [row()]
     mountPanel()
     await settle()
-    expect(byTestId(await screen(), 'doc-retrieval')[0].text).toBe('已可检索')
+    expect(byTestId(await screen(), 'doc-retrieval')[0].text).toBe('可用于问答')
 
     let release
     http.post.mockImplementation(() => new Promise(resolve => {
@@ -406,13 +406,13 @@ describe('乙 · 上传后不刷新：状态只跟着服务端读数走', () => 
     const pending = live.state.uploadSingleFile({ name: '报销制度.pdf' })
     await settle()
     const during = byTestId(await screen(), 'doc-retrieval')[0]
-    expect(during.text, '上传还挂着就报「已可检索」：把「我提交了」当成了「已经能问到」').toBe('解析中')
+    expect(during.text, '上传还挂着就报「可用于问答」：把「我提交了」当成了「已经能问到」').toBe('正在读取')
     expect(during.attr('data-retrieval-face')).toBe('parsing')
 
     release()
     await pending
     await settle()
-    expect(byTestId(await screen(), 'doc-retrieval')[0].text).toBe('已可检索')
+    expect(byTestId(await screen(), 'doc-retrieval')[0].text).toBe('可用于问答')
   })
 
   it('上传回执那条路（整屏不重新挂载）与刷新那条路落在同一张脸上', async () => {
@@ -436,7 +436,7 @@ describe('乙 · 上传后不刷新：状态只跟着服务端读数走', () => 
     await live.state.uploadSingleFile({ name: '新制度.pdf' })
     await settle()
     const noRefresh = byTestId(await screen(), 'doc-retrieval')[0]
-    expect(noRefresh.text).toBe('已可检索')
+    expect(noRefresh.text).toBe('可用于问答')
 
     // 刷新：重新挂载一发，服务端同一行同一次读数。
     live.app.unmount()

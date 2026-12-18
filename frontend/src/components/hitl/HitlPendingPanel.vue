@@ -909,7 +909,7 @@ onUnmounted(() => { disposed = true })
     <aside v-if="latestDecision" class="hitl-receipt" role="status" data-testid="hitl-decision-receipt" :data-face="latestDecision.face">
       <div class="section-head">
         <strong>{{ latestDecision.title }}</strong>
-        <UiButton variant="ghost" size="sm" label="关闭回执" @click="latestDecision = null" />
+        <UiButton variant="ghost" size="sm" label="关闭处理结果" @click="latestDecision = null" />
       </div>
       <p class="hitl-receipt__description">{{ latestDecision.description }}</p>
     </aside>

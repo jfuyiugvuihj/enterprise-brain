@@ -125,7 +125,7 @@ describe('甲 · 三张脸分得开（反证：改回只认一枚码 ⇒ 本组�
     expect(faces.map(face => face.kind).sort()).toEqual(['embedding', 'queue', 'readOnly'])
     expect(new Set(voicesOf(read)).size).toBe(3)
     expect(modelState(read)).toBe('degraded')
-    expect(modelStatusText(read)).toContain('3 格')
+    expect(modelStatusText(read)).toContain('3 项')
   })
 
   it('降级一律不许落 ready：顶栏那句里不许出现「就绪」', () => {
@@ -173,7 +173,7 @@ describe('乙 · 认得出的每一族（反证：句子并格或名字丢失 �
     expect(faces).toHaveLength(3)
     expect(new Set(faces.map(face => `${face.headline}${face.detail}`)).size).toBe(3)
     expect(faces.map(face => face.label)).toEqual([
-      '主数据库连不上', '队列与缓存服务没配置', '本机模型服务应答降级',
+      '数据服务连不上', '任务处理服务尚未设置', '智能助手服务运行异常',
     ])
     for (const face of faces) expect(`${face.headline}${face.detail}`).not.toMatch(BARE_CODE)
   })
@@ -184,8 +184,8 @@ describe('乙 · 认得出的每一族（反证：句子并格或名字丢失 �
     expect(face.headline).toContain('长期记忆')
     expect(face.headline).toContain('知识图谱')
     expect(face.headline).toContain('仅可查看')
-    expect(face.detail).toContain('配置持久存储')
-    expect(readOnlyFace([]).label).toBe('只读保护')
+    expect(face.detail).toContain('检查保存设置')
+    expect(readOnlyFace([]).label).toBe('暂时只能查看')
   })
 
   it('算力那一格：只有后端真记了降级码才有脸，unknown 不许说成故障', () => {
@@ -196,7 +196,7 @@ describe('乙 · 认得出的每一族（反证：句子并格或名字丢失 �
       problems: [], computeKind: 'cpu', computeErrorCode: 'model_unavailable', computeAgeSeconds: 42,
     })
     expect(cpu.kind).toBe('compute')
-    expect(cpu.headline).toContain('CPU')
+    expect(cpu.headline).toContain('暂时无法加速回答')
     expect(modelState({ problems: [], computeKind: 'cpu', computeErrorCode: 'model_unavailable' }))
       .toBe('degraded')
   })
@@ -232,7 +232,7 @@ describe('丁 · 面板接线：那一串脸真的由 /health/details 驱动（�
     expect(b.runtimeHealth.value.problems).toEqual([EMBEDDING_MODEL_MISSING, QUEUE_UNAVAILABLE])
     expect(b.runtimeFaceList.value.map(face => face.kind)).toEqual(['embedding', 'queue'])
     expect(b.modelStateValue.value).toBe('degraded')
-    expect(b.modelStateText.value).toContain('降级')
+    expect(b.modelStateText.value).toContain('受限')
     expect(b.modelStateText.value).not.toContain('就绪')
   })
 

@@ -182,9 +182,8 @@ function unconfirmedView() {
   return {
     kind: 'uncertain',
     face: FACE_UNCONFIRMED,
-    headline: '这一下没读到确认回执',
-    detail: '服务端回的是成功，但回执里没有我们认得的那几格，所以这里既不能替你确认记下，'
-      + '也不宜再点一次——再点会多记一笔。',
+    headline: '暂时无法确认评价是否已保存',
+    detail: '你已经提交过一次，请先核对结果，避免重复评价。',
     retryable: false,
   }
 }
@@ -193,25 +192,25 @@ function unconfirmedView() {
 function refusalView(reason) {
   if (reason === 'too_long') {
     return view(FACE_TOO_LONG,
-      '这份资料的名称太长，评价送不出去',
-      '服务端记笔数的名称有长度上限，这一份超出了上限，所以请求没有发出去，也没有记上任何一笔。',
+      '文件名过长，无法评价',
+      '请联系资料负责人将文件名缩短到 ' + MAX_FILENAME_CHARS + ' 个字以内。',
       false)
   }
   if (reason === 'no_filename') {
     return view(FACE_NO_FILENAME,
-      '这一行没有可记录的出处名称',
-      '后端按资料名记这笔评价，这一行连名字都没有，所以请求没有发出去。',
+      '缺少文件名，无法评价',
+      '请重新打开引用的资料后再试。',
       false)
   }
   if (reason === 'bad_filename') {
     return view(FACE_NO_FILENAME,
-      '这份资料的名称里有换行，评价送不出去',
-      '后端不接受带换行的资料名，这一行的请求没有发出去，也没有记上任何一笔。',
+      '文件名中有换行，无法评价',
+      '请联系资料负责人修改文件名后再试。',
       false)
   }
   return view(FACE_UNKNOWN,
-    '这一枚评价值不认识，请求没有发出去',
-    '后端只认「有用」与「没用」两枚值，别的一律不收；这一发没有送出去，也没有记上。',
+    '请选择评价',
+    '请选择“有用”或“没用”。',
     false)
 }
 
@@ -222,40 +221,40 @@ function refusalView(reason) {
 export function signalFailureView(err) {
   const code = errorCodeOf(err)
   const status = Number(err && err.response ? err.response.status : err && err.status) || 0
-  const sentence = errorDetail(err, '服务端没有回话，这一笔评价没有记上。')
+  const sentence = errorDetail(err, '请稍后再试。')
 
   if (code === 'authentication_required' || status === 401) {
-    return view(FACE_UNAUTHORIZED, '评价没送出去：登录状态已经过期',
-      '这一处出处没有记上。' + sentence + '重新登录后再点一次就可以。', false)
+    return view(FACE_UNAUTHORIZED, '登录已过期，评价未保存',
+      '请重新登录后再评价。', false)
   }
   if (code === 'permission_denied' || status === 403) {
-    return view(FACE_DENIED, '评价没送出去：这份资料你现在记不了',
-      '这一处出处没有记上。' + sentence
-        + '能不能给一份资料记评价，走的就是能不能看见它的同一道判定，不另开一条。', false)
+    return view(FACE_DENIED, '你暂时无法评价这份资料',
+      '请联系资料负责人确认你是否有查看权限。', false)
+
   }
   if (code === 'resource_not_found' || status === 404) {
-    return view(FACE_MISSING, '评价没送出去：资料库里没有这份文件',
-      '这一处出处没有记上。' + sentence + '资料被移除或换过版本时会长这样，过一会儿再问一次未必能记上。', false)
+    return view(FACE_MISSING, '找不到这份资料，评价未保存',
+      '资料可能已更新或移除，请重新查找。', false)
   }
   if (code === 'validation_error' || status === 422) {
-    return view(FACE_BODY_REFUSED, '评价没送出去：这次提交被服务端挡下',
-      '这一处出处没有记上。' + sentence
-        + '出口只认资料名与「有用 / 没用」两格，反复出现请把这一屏报给管理员。', false)
+    return view(FACE_BODY_REFUSED, '评价提交失败',
+      '请重新打开资料，选择“有用”或“没用”。', false)
+
   }
   if (code === 'storage_unavailable' || code === 'model_unavailable') {
-    return view(FACE_STORAGE, '评价没送出去：服务端的计数表没写成',
-      '这一处出处没有记上。' + sentence, false)
+    return view(FACE_STORAGE, '暂时无法保存评价',
+      '请稍后再试，如果问题持续，请联系管理员。', false)
   }
   if (code === 'task_timeout') {
-    return view(FACE_TIMEOUT, '评价没送出去：这一等没有等到回音',
-      '请求发出去了，但服务端没在时限内回话，所以这一处到底记没记上说不准；再点一次有可能多记一笔。', true)
+    return view(FACE_TIMEOUT, '等待时间过长，评价结果待确认',
+      '请先确认评价是否已保存，避免重复提交。', true)
   }
   if (!err || !err.response) {
-    return view(FACE_OFFLINE, '评价没送出去：连不上服务端',
-      '这一处出处没有等到回执。' + sentence + '要是这一笔其实已经到了，再点一次会多记一笔。', true)
+    return view(FACE_OFFLINE, '连接中断，评价结果待确认',
+      '请检查网络，恢复后先核对结果，避免重复提交。', true)
   }
-  return view(FACE_UNKNOWN, '评价没送出去：没读到确认',
-    '这一处出处没有记上。' + sentence, true)
+  return view(FACE_UNKNOWN, '暂时无法确认评价结果',
+    sentence, true)
 }
 
 /**
@@ -329,13 +328,13 @@ export async function sendDocumentSignal(filename, signal, client = http, thread
     const response = await client.post(FEEDBACK_PATH, body, config)
     const receipt = receiptView(response && response.data, { filename: name, signal })
     if (key && receipt.kind === 'uncertain') {
-      return { ...receipt, detail: '回执无法确认这次评价。' }
+      return { ...receipt, detail: '稍后再查看这次评价的结果。' }
     }
     return receipt
   } catch (err) {
     const failure = signalFailureView(err)
     if (key && (failure.face === FACE_OFFLINE || failure.face === FACE_TIMEOUT)) {
-      return { ...failure, detail: '还未收到评价回执，可以重新提交。已保存的评价会原样返回。' }
+      return { ...failure, detail: '可以重新提交，已保存的评价只会记录一次。' }
     }
     return failure
   }
@@ -348,21 +347,21 @@ export async function sendDocumentSignal(filename, signal, client = http, thread
 export function feedbackNotice(state) {
   const current = normalizeState(state)
   if (current.phase === PHASE_SENDING) {
-    return { headline: '正在送出这处出处的评价…', detail: '', face: PHASE_SENDING }
+    return { headline: '正在提交评价…', detail: '', face: PHASE_SENDING }
   }
   if (current.phase === PHASE_RECORDED) {
     const label = signalLabel(current.signal)
     if (!label) return { headline: '', detail: '', face: PHASE_RECORDED }
     return {
-      headline: '这处出处已记下「' + label + '」。',
-      detail: '一处出处只记一次，记上就改不了：后端没有留撤回的门。',
+      headline: '你已评价为「' + label + '」。',
+      detail: '每处引用只能评价一次，提交后无法修改或撤回。',
       face: PHASE_RECORDED,
     }
   }
   if (current.phase === PHASE_FAILED || current.phase === PHASE_UNCERTAIN) {
     const settled = current.view || unconfirmedView()
     return {
-      headline: settled.headline || '这处出处的评价没有记上。',
+      headline: settled.headline || '暂时无法确认评价结果。',
       detail: settled.detail || '',
       face: settled.face || FACE_UNKNOWN,
     }
@@ -375,11 +374,11 @@ export function feedbackAriaLabel(signal, filename) {
   const label = signalLabel(signal)
   const name = text(filename)
   if (!label) return ''
-  return '把这处出处『' + (name || '未具名资料') + '』标记为' + label
+  return '将《' + (name || '未具名资料') + '》标为' + label
 }
 
 /** 两枚按钮那一组的名字：屏上读不出「采纳 / 驳回」这种内部词。 */
-export const FEEDBACK_GROUP_LABEL = '这处出处对你有帮助吗'
+export const FEEDBACK_GROUP_LABEL = '这份资料对你有帮助吗'
 
 // ==================== R46 差格 a · 点击与浏览（出处被真看过）====================
 //
@@ -416,7 +415,7 @@ const THREAD_ID_SHAPE = /^[A-Za-z0-9_.:#-]{1,128}$/
 /** 两枚动作的人话：界面上不说 click / view 这种内部词。 */
 export const EVENT_LABELS = {
   [EVENT_CLICK]: '点开原文',
-  [EVENT_VIEW]: '展开这处详情',
+  [EVENT_VIEW]: '查看引用详情',
 }
 
 const engagementText = value => (typeof value === 'string' ? value.trim() : '')
@@ -522,10 +521,10 @@ export function engagementReceiptView(data, { filename = '', event = '', threadI
 /** 发不出去的几种原因，各自一句人话（与 sendDocumentSignal 同一族判法）。 */
 export function engagementRefusalView(reason) {
   const sentences = {
-    no_filename: '这一处出处没有名字，点开这件事记不上账。',
-    no_thread: '这一轮没有可登记的题号，点开这件事记不上账。',
-    unknown_event: '这个动作后端还不认，先不落账。',
-    bad_rank: '这一条的名次读不出来，先不落账。',
+    no_filename: '缺少文件名，无法保存查看记录。',
+    no_thread: '找不到对应的问题，无法保存查看记录。',
+    unknown_event: '暂时无法保存这次操作。',
+    bad_rank: '无法确认资料的位置，查看记录未保存。',
   }
   return { kind: 'refused', face: reason, detail: sentences[reason] || '' }
 }

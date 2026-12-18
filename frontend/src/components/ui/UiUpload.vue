@@ -31,6 +31,7 @@ import './UiUpload.css'
 
 const props = defineProps({
   label: { type: String, default: '上传文件' },
+  pickLabel: { type: String, default: '选择文件' },
   hint: { type: String, default: '' },
   accept: { type: String, default: '' },
   multiple: { type: Boolean, default: true },
@@ -52,7 +53,11 @@ const blocked = computed(() => props.disabled || props.busy)
 const hasItems = computed(() => (props.items || []).length > 0)
 const autoHint = computed(() => {
   const parts = []
-  if (props.accept) parts.push(`可传 ${props.accept.split(',').map((token) => token.trim()).filter(Boolean).join(' / ')}`)
+  if (props.accept) {
+    const formats = props.accept.split(',').map(token => token.trim()).filter(Boolean)
+      .map(token => token.startsWith('.') ? token.slice(1).toUpperCase().replace(/^JPEG$/, 'JPG') : token)
+    parts.push('支持 ' + [...new Set(formats)].join('、'))
+  }
   if (Number(props.maxSizeMb) > 0) parts.push(`单个不超过 ${props.maxSizeMb}MB`)
   if (!props.multiple) parts.push('一次一个文件')
   return parts.join('，')
@@ -131,7 +136,7 @@ defineExpose({ openPicker, take, rejected })
         </svg>
       </span>
       <p class="ui-upload__tip">
-        {{ busy ? '正在上传…' : hasItems ? '可继续拖入文件' : '把文件拖到这里，或' }}
+        {{ busy ? '' : hasItems ? '可继续拖入文件' : '把文件拖到这里，或' }}
       </p>
       <button
         class="ui-upload__pick"
@@ -140,7 +145,7 @@ defineExpose({ openPicker, take, rejected })
         data-testid="ui-upload-pick"
         @click="openPicker"
       >
-        选择文件
+        {{ busy ? '正在上传…' : pickLabel }}
       </button>
       <input
         ref="input"

@@ -27,17 +27,17 @@ const hiddenRows = computed(() => {
   return Math.max(0, snapshot.value.total_rows - mappedRows)
 })
 
-const departmentChoices = computed(() => [{ label: '不映射', value: '' },
+const departmentChoices = computed(() => [{ label: '暂不分配', value: '' },
   ...(snapshot.value?.departments || []).map(row => ({ value: row.key, label: row.name }))])
 function describeMapping(row) {
   const key = assignments.value.get(row.value)
   const dept = departmentChoices.value.find(option => option.value === key)
-  return { id: row.value, label: row.value, category: key ? '已映射' : '未映射',
+  return { id: row.value, label: row.value, category: key ? '已分配' : '未分配',
     detail: [dept?.label, row.rows + ' 行'].filter(Boolean).join(' · ') }
 }
 function showConflict() {
   conflicted.value = true
-  message.value = '文件版本或部门映射已更新。请重新读取后核对并发布。'
+  message.value = '文件或所属部门有变化。请刷新后核对，再发布。'
 }
 
 function applyMapping(data, selectedColumn = '') {
@@ -80,7 +80,7 @@ async function loadMapping(selectedColumn = '') {
   } catch (error) {
     if (controller.signal.aborted) return
     column.value = previousColumn
-    message.value = errorDetail(error, '部门映射读取失败，请重新读取。')
+    message.value = errorDetail(error, '暂时无法查看所属部门，请刷新后再试。')
   } finally {
     if (loadController === controller) loading.value = false
   }
@@ -116,9 +116,9 @@ async function publishMapping() {
     if (error?.response?.status === 409) showConflict()
     else if (!error?.response || error.response.status === 503) {
       conflicted.value = true
-      message.value = '暂时无法确认发布结果。请重新读取后核对当前映射。'
+      message.value = '暂时无法确认是否已发布。请刷新后核对所属部门。'
     } else {
-      message.value = errorDetail(error, '部门映射发布失败。')
+      message.value = errorDetail(error, '部门设置未能发布。')
     }
   } finally {
     saving.value = false
@@ -145,22 +145,22 @@ onBeforeUnmount(() => loadController?.abort())
 </script>
 
 <template>
-  <UiDialog :model-value="Boolean(filename)" title="设置部门映射" :description="filename"
+  <UiDialog :model-value="Boolean(filename)" title="设置数据所属部门" :description="filename"
     :close-on-backdrop="false" @close="closeMapping">
     <div data-testid="dataset-department-mapping" class="mapping-editor" :aria-busy="loading || saving">
-      <p v-if="loading" role="status">正在读取部门映射…</p>
+      <p v-if="loading" role="status">正在加载部门设置…</p>
       <p v-if="message" role="alert">{{ message }}</p>
-      <p v-if="published" role="status">部门映射已发布。</p>
-      <UiButton v-if="message && !loading && (conflicted || !snapshot)" size="sm" label="重新读取"
+      <p v-if="published" role="status">已发布各行数据的所属部门。</p>
+      <UiButton v-if="message && !loading && (conflicted || !snapshot)" size="sm" label="刷新"
         data-testid="reload-department-mapping" @click="loadMapping()" />
       <fieldset v-if="snapshot && !conflicted" class="mapping-fields" :disabled="loading || saving">
-        <UiSelect searchable class="mapping-column" label="部门来源列" :model-value="column" data-testid="mapping-column"
+        <UiSelect searchable class="mapping-column" label="哪一列写着部门名称或代号？" :model-value="column" data-testid="mapping-column"
           :options="snapshot.columns" :disabled="loading || saving" placeholder="选择含部门名称或代号的列" @change="loadMapping" />
         <template v-if="column && !loading">
-          <p>共 {{ snapshot.total_rows }} 行，{{ hiddenRows }} 行未映射。普通账号无法查看未映射的行。</p>
-          <p v-if="!snapshot.departments.length">请先在账号管理中建立部门。</p>
+          <p>共 {{ snapshot.total_rows }} 行，其中 {{ hiddenRows }} 行还没分配部门。普通员工看不到这些未分配的行。</p>
+          <p v-if="!snapshot.departments.length">请先在「账号与组织」中添加部门。</p>
           <RecordFinder :key="column" v-slot="{ rows }" :items="snapshot.values" :describe="describeMapping"
-            label="查找部门映射" placeholder="搜索表内名称、代号或部门">
+            label="查找表格中的部门" placeholder="搜索表内名称、代号或部门">
             <div v-for="row in rows" :key="row.value" class="mapping-row" :data-source-value="row.value">
               <span><strong>{{ row.value }}</strong> · {{ row.rows }} 行</span>
               <UiSelect searchable :aria-label="row.value + '对应的部门'" :model-value="assignments.get(row.value) || ''"
@@ -170,13 +170,13 @@ onBeforeUnmount(() => loadController?.abort())
           </RecordFinder>
           <label class="mapping-grant">
             <input v-model="grantAccess" type="checkbox" data-testid="mapping-grant-access" @change="published = false" />
-            <span>向映射中的部门开放各自对应的行，仍受文件密级限制</span>
+            <span>允许各部门查看分给自己的数据。员工还需要有权查看该密级的文件。</span>
           </label>
         </template>
       </fieldset>
       <div class="mapping-actions">
         <UiButton variant="ghost" label="关闭" :disabled="saving" @click="closeMapping" />
-        <UiButton variant="primary" label="发布映射" :loading="saving" :disabled="!canPublish"
+        <UiButton variant="primary" label="发布部门设置" :loading="saving" :disabled="!canPublish"
           data-testid="save-department-mapping" @click="publishMapping" />
       </div>
     </div>

@@ -652,7 +652,8 @@ onActivated(() => {
         <span>可选。查看标准、所需材料和自查记录，返回后继续填写。</span>
       </div>
       <UiUpload label="票据和费用明细" accept=".jpg,.jpeg,.png,.pdf" :max-size-mb="10"
-        hint="最多 5 份，提交后审批人可查看。临时材料保留 24 小时。"
+        hint="最多 5 份。提交前保留 24 小时，提交后审批人可查看。"
+        pick-label="添加票据或明细"
         :items="files" :busy="fileBusy" :disabled="filesLocked" :error="fileError"
         @select="addFiles" @remove="removeFile" @retry="upload(files[$event])">
         <template #file="{ item }">
@@ -831,7 +832,8 @@ onActivated(() => {
   .expense-form :deep(.ui-upload__item:has(.ui-upload__status--failed)) { grid-template-columns: minmax(0,1fr) auto; }
   .expense-form :deep(.ui-upload__status--failed) { grid-row: 2; grid-column: 1 / -1; line-height: 1.5; margin-top: 4px; }
   .expense-form :deep(.ui-upload__dropzone) { justify-content: center; gap: 4px; padding: 6px; }
-  .expense-form :deep(.ui-upload__icon) { display: none; }
+  .expense-form :deep(.ui-upload__icon), .expense-form :deep(.ui-upload__tip) { display: none; }
+  .expense-form :deep(.ui-upload__pick) { width: 100%; border: 0; background: transparent; }
   .expense-form :deep(.ui-upload__hint) { font-size: 13px; }
   .expense-form :deep(.ui-upload__action), .expense-form :deep(.ui-upload__pick) { min-height: 44px; }
   .expense-form .workspace-actions { scroll-margin-bottom: calc(88px + env(safe-area-inset-bottom)); }

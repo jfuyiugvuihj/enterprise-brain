@@ -75,7 +75,8 @@ async function renderPreview(payload) {
     },
   })
   await renderToString(h(Capture))
-  await bindings.selectDataFile('月度经营.csv')
+  http.get.mockResolvedValueOnce({ data: { files: [{ filename: payload.filename }] } })
+  await bindings.loadDataFiles(payload.filename)
   expect(bindings.profile.value, '假 http 的 profile 应原样落到组件状态里').toBeTruthy()
 
   const Probe = defineComponent({ ...DataPanel, __name: 'R182DataPanelProbe', setup: () => bindings })
@@ -110,15 +111,15 @@ describe('R182 · 文本列的卡要真的上屏', () => {
 
     const month = cardOf(chunks, '月份')
     expect(month).toContain('📝')
-    expect(month).toContain('3 个唯一值')
+    expect(month).toContain('3 种不同的内容')
     expect(month).not.toContain('📦')
 
     const dept = cardOf(chunks, '部门')
     expect(dept).toContain('📝')
-    expect(dept).toContain('2 个唯一值')
+    expect(dept).toContain('2 种不同的内容')
   })
 
-  it('数值列不被顺手改动：仍是 🔢 与最小/最大/均值那一行', async () => {
+  it('数值列不被顺手改动：仍是 🔢 与最小/最大/平均那一行', async () => {
     const { cards } = await renderPreview({
       filename: '月度经营.csv',
       columns: ['月份', '部门', '额'],
@@ -129,9 +130,9 @@ describe('R182 · 文本列的卡要真的上屏', () => {
     const amount = cardOf(cards(), '额')
 
     expect(amount).toContain('🔢')
-    expect(amount).toContain('最小 10 · 最大 20 · 均值 15')
-    // 一列不许被说两次：数值列的卡上不许同时出现「个唯一值」
-    expect(amount).not.toContain('个唯一值')
+    expect(amount).toContain('最小 10 · 最大 20 · 平均 15')
+    // 一列不许被说两次：数值列的卡上不许同时出现「种不同的内容」
+    expect(amount).not.toContain('种不同的内容')
   })
 
   it('取值数只落在文本列那两张卡上，整屏不许有空读数', async () => {
@@ -145,7 +146,7 @@ describe('R182 · 文本列的卡要真的上屏', () => {
 
     expect(html).not.toContain('undefined')
     expect(html).not.toContain('null')
-    expect(html.match(/个唯一值/g)).toHaveLength(2)
+    expect(html.match(/种不同的内容/g)).toHaveLength(2)
   })
 })
 
@@ -162,7 +163,7 @@ describe('R182 · 病灶留档：后端不发这一格时，界面自己变不�
 
     expect(chunks).toHaveLength(3)
     for (const name of ['月份', '部门']) {
-      expect(cardOf(chunks, name)).not.toContain('个唯一值')
+      expect(cardOf(chunks, name)).not.toContain('种不同的内容')
     }
   })
 })
@@ -177,8 +178,12 @@ describe('R182 · 跨层反证：图标判定改回只认 object，这里也红'
     expect(icon).toContain("dtype.includes('object')")
   })
 
-  it('excel.py 里那处字面 dtype 比较不许回来', () => {
-    const excel = source('../../../../app/tools/excel.py')
+  it('识别文字列和统计表格时不按固定的 dtype 名称判断', () => {
+    const file = source('../../../../app/tools/excel.py')
+    // 日期筛选另有时区判断，和文本列识别无关。
+    const excel = file.slice(file.indexOf('def _is_text_series('), file.indexOf('def _profile_failure('))
+    expect(excel).toContain('def profile_dataframe(')
+    expect(excel).toContain('is_text = _is_text_series(series)')
 
     expect(excel).not.toContain('"object"')
     expect(excel).not.toContain("'object'")

@@ -205,7 +205,7 @@ function openTagOf(html, testId) {
 /** 从面板源码的模板里抠出「再看一次」那一段（含它自己的开标签，嵌套 div  counted）。 */
 function recheckBlockSource() {
   const source = panelSource()
-  const start = source.indexOf('<div class="runtime-recheck"')
+  const start = source.search(/<div\b[^>]*\bdata-testid="runtime-recheck"/)
   if (start < 0) return null
   const scan = /<div\b|<\/div>/g
   scan.lastIndex = start
@@ -271,13 +271,13 @@ describe('R458 甲 · 入口落在 runtime-faces 那一区', () => {
   })
 
   it('甲2 真产物里那枚按钮画得出来：testid、原生 type、屏幕上叫什么，都读渲染结果', async () => {
-    const panel = await mountWithWarmCache()
+    const panel = await mountWithWarmCache(degradedBody)
     const html = await renderHtml()
     const open = openTagOf(html, 'runtime-recheck-button')
     expect(open, '渲染产物里没有那枚「再看一次」的按钮开标签').toBeTruthy()
     expect(open, '原语给的原生 type 没跟着上屏').toMatch(/type="button"/)
     expect(open, '那一枚按钮的可及名称不在渲染产物里').not.toMatch(/disabled/)
-    const labeled = /data-testid="runtime-recheck-button"[\s\S]{0,240}?再看一次/.exec(html)
+    const labeled = /data-testid="runtime-recheck-button"[\s\S]{0,240}?刷新服务状态/.exec(html)
     expect(labeled, '钮上那句话没画上屏（假控件的另一种形状）').toBeTruthy()
     expect(panel.errors).toEqual([])
     // R278 那一族的病：画得出来、按下去什么都没发生。SSR 产物里看不见监听器，所以这条腿
@@ -292,7 +292,7 @@ describe('R458 甲 · 入口落在 runtime-faces 那一区', () => {
   it('甲3 它长在面板不长在壳层：三枚在册棘轮一字未动（不放宽的自证）', () => {
     const shellCode = stripComments(appSource)
     expect(shellCode, 'App.vue 里出现了 runtime-recheck：这一枚不许长在壳层').not.toContain('runtime-recheck')
-    expect((appSource.match(/<UiButton\b/g) || []).length, 'r307b 第一枚：App.vue 里 <UiButton 恰 8 枚').toBe(8)
+    expect((appSource.match(/<UiButton\b/g) || []).length, '主界面含导航、账户和手机操作按钮').toBe(19)
     expect(countNativeButtons(appSource), 'r288 那枚：App.vue 裸 <button> 归零').toBe(0)
     // r307b 第二枚（屏上渲染枚数 = navigation.length + 2）数的是【壳层真挂载】那一面，本仓没有
     // jsdom / @vue/test-utils，那一枚由它自己的件在 App 那侧守着；本件证的是它的前提：这枚新控件
@@ -313,7 +313,7 @@ describe('R458 乙 · 员工伸手才发请求', () => {
     expect(unref(panel.state.runtimeRecheck).phase).toBe('idle')
     const html = await renderHtml()
     expect(html, 'idle 那一刻就把那行字画上了屏（v-show 的形状）').not.toContain('data-testid="runtime-recheck-face"')
-    expect(html).toContain('data-testid="runtime-recheck"')
+    expect(html).not.toContain('data-testid="runtime-recheck"')
   })
 
   it('乙2 按下去那一刻：sending 那句先在屏上，读数回来后那句改口，且只发一发', async () => {
@@ -330,7 +330,7 @@ describe('R458 乙 · 员工伸手才发请求', () => {
     await pending
     await flush()
     const html = await renderHtml()
-    expect(faceLine(html), '读数回来之后那行字没改口').toContain('降级')
+    expect(faceLine(html), '读数回来之后那行字没改口').toContain('受限')
     expect(healthCount()).toBe(1)
     expect(unref(panel.state.runtimeFaceList).map(face => face.kind)).toEqual(['embedding'])
   })
@@ -361,9 +361,11 @@ describe('R458 乙 · 员工伸手才发请求', () => {
     await panel.state.recheckRuntimeHealth()
     await flush()
     const line = faceLine(await renderHtml())
-    expect(line, '取不到那一句没上屏').toContain('没问到')
+    expect(line, '取不到那一句没上屏').toContain('暂时无法刷新')
+    expect(line).toContain('上次的状态')
+    expect(unref(panel.state.runtimeHealth)).not.toBeNull()
     expect(line).not.toContain('就绪')
-    expect(line).not.toContain('降级')
+    expect(line).not.toContain('受限')
   })
 
   it('乙5 三种落法三句话，两两不等：同一句红文案兜三格是判据点名的假话', async () => {
@@ -435,7 +437,7 @@ describe('R458 丙 · 卸载清 timer，且不靠它轮询', () => {
 
   it('丙4 卸载那一段确实调用收口函数（摘掉它丙1 当场红）', () => {
     const panel = stripComments(panelSource())
-    const unmount = /onUnmounted\(\(\) => \{[\s\S]*?\n\}\)/.exec(panel)[0]
+    const unmount = /onUnmounted\(\(\) => \{\n[\s\S]*?\n\}\)/.exec(panel)[0]
     expect(unmount, 'onUnmounted 里没收口这一枚 timer').toMatch(/clearRecheckFaceTimer\(\)/)
   })
 })

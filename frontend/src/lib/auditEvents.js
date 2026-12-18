@@ -36,8 +36,8 @@ export const AUDIT_EVENTS_PATH = '/audit/events'
 
 /** 后端写死的那一枚排序：observability.py:1232 的字面量，屏上原话印出来。 */
 export const AUDIT_ORDER_NEWEST_FIRST = 'newest_first'
-export const AUDIT_ORDER_TEXT = '从最近一条往回列（服务端给的就是这一档顺序）'
-export const AUDIT_ORDER_UNKNOWN = '回执没交代排序'
+export const AUDIT_ORDER_TEXT = '最新记录排在最前面。'
+export const AUDIT_ORDER_UNKNOWN = '未说明排列顺序'
 
 // ==================== 脸谱（判据 D：三张失败脸两两不等） ====================
 
@@ -61,25 +61,23 @@ export const AUDIT_STORAGE_CODE = 'storage_unavailable'
 
 export const AUDIT_LOADING_TEXT = '正在读这台服务记下的审计事件'
 export const AUDIT_TITLES = {
-  [AUDIT_FACE_LOADING]: '正在读审计事件',
+  [AUDIT_FACE_LOADING]: '正在加载操作记录',
   [AUDIT_FACE_READY]: '',
-  [AUDIT_FACE_EMPTY_FILTERED]: '近期窗口内没有匹配的审计记录',
-  [AUDIT_FACE_EMPTY_RECORDED]: '近期窗口内暂无审计记录',
-  [AUDIT_FACE_UNAUTHORIZED]: '审计事件要重新登录才读得到',
-  [AUDIT_FACE_DENIED]: '审计事件不向你开放',
-  [AUDIT_FACE_STORAGE]: '审计账落不到这台机器上：存储不可用',
-  [AUDIT_FACE_MALFORMED]: '审计事件的回执读不出形状',
-  [AUDIT_FACE_FAILED]: '审计事件没读回来',
+  [AUDIT_FACE_EMPTY_FILTERED]: '近期没有符合条件的操作记录',
+  [AUDIT_FACE_EMPTY_RECORDED]: '近期暂无操作记录',
+  [AUDIT_FACE_UNAUTHORIZED]: '请重新登录后查看操作记录',
+  [AUDIT_FACE_DENIED]: '你没有查看操作记录的权限',
+  [AUDIT_FACE_STORAGE]: '暂时无法读取操作记录',
+  [AUDIT_FACE_MALFORMED]: '操作记录不完整',
+  [AUDIT_FACE_FAILED]: '操作记录加载失败',
 }
 
 /** 三种「空」各自一张脸：把筛掉了画成没记过，就是审计屏最不能犯的一种谎。 */
-export const AUDIT_EMPTY_FILTERED_DESCRIPTION = '可调整筛选条件后重新查询。结果仅覆盖近期窗口。'
-export const AUDIT_EMPTY_RECORDED_DESCRIPTION = '本次读取的近期窗口中没有可显示的记录。'
+export const AUDIT_EMPTY_FILTERED_DESCRIPTION = '可调整筛选条件后重新查询近期记录。'
+export const AUDIT_EMPTY_RECORDED_DESCRIPTION = '当前时段内没有可显示的操作记录。'
 
 export const AUDIT_DENIED_WHERE =
-  '这一屏读的出口过的是审计那一项权限，它只登记在管理员与审计人员名下；员工与部门负责人账号打进来'
-  + '拿回的就是这一发 403。请让企业管理员在账号权限里核对这一项，再回到这一页重新读取——'
-  + '重新登录本身不会让这项权限出现，也不要在界面上猜一条事件到底存不存在。'
+  '只有管理员和审计人员能查看操作记录。'
 
 // ==================== 封闭词表 ====================
 
@@ -335,8 +333,8 @@ export function auditFilterPairs(filters) {
 /** 「这一发到底带没带过滤条件」这句话由回执说，不由表单说。 */
 export function auditFiltersNote(filters) {
   return auditFilterPairs(filters).length
-    ? '上面这几枚条件就是服务端这一发真正用上的过滤（回执里给的，空的条件后端不会留下）'
-    : '未使用筛选条件，下方显示近期窗口内的记录。'
+    ? '已按以上条件筛选。'
+    : '当前显示全部近期记录。'
 }
 
 // ==================== 行模型（键名逐枚对 app/common/audit.py:537-562） ====================
@@ -390,9 +388,9 @@ export function auditLimitsView(limits) {
     maxLimit: countText(source.max_limit, '条'),
     appliedLimit: countText(source.applied_limit, '条'),
     requestedLimit: source.requested_limit === null || source.requested_limit === undefined
-      ? '这一发没带 limit'
+      ? '按默认条数显示'
       : countText(source.requested_limit, '条'),
-    clampedText: auditBoolText(source.clamped, '被后端夹过', '没夹'),
+    clampedText: auditBoolText(source.clamped, '已调整到允许的范围', '按选择的条数显示'),
     clamped: typeof source.clamped === 'boolean' ? source.clamped : null,
   }
 }
@@ -464,7 +462,7 @@ export function auditViewFromResponse(payload) {
     return {
       ...auditBlankView(AUDIT_FACE_MALFORMED),
       title: AUDIT_TITLES[AUDIT_FACE_MALFORMED],
-      description: '回执里读不到事件清单或那一格计数：这一屏宁可什么都不画，也不拿一份空数组当「没有事件」。',
+      description: '部分操作记录或统计数字缺失，请重新加载。',
     }
   }
   const counts = auditCountsView(source)
@@ -475,7 +473,7 @@ export function auditViewFromResponse(payload) {
     return {
       ...auditBlankView(AUDIT_FACE_MALFORMED),
       title: AUDIT_TITLES[AUDIT_FACE_MALFORMED],
-      description: '近期窗口记录数和返回的列表不一致。请重新加载。',
+      description: '记录数量与列表不一致，请重新加载。',
     }
   }
   const face = empty

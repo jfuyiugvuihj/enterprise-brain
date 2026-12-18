@@ -115,22 +115,29 @@ async function probeOnce(now) {
 /** 子系统名 → 员工认得出的那一格的名字。名单外的原样带出，不猜、不并格。 */
 const SUBSYSTEM_NAMES = {
   memories: '长期记忆',
-  user_profiles: '用户画像',
+  user_profiles: '个人偏好',
   knowledge_graph: '知识图谱',
-  open_platform_apps: '开放平台应用',
+  open_platform_apps: '外部应用设置',
   users: '账号库',
   queue: '后台任务队列',
 }
 
 /** 依赖名 → 人话。monitoring.py 交出来的是 postgres / redis / ollama 三枚。 */
 const DEPENDENCY_NAMES = {
-  postgres: '主数据库',
-  redis: '队列与缓存服务',
-  ollama: '本机模型服务',
+  postgres: '数据服务',
+  redis: '任务处理服务',
+  ollama: '智能助手服务',
 }
 
-const namedSubsystem = (name) => SUBSYSTEM_NAMES[name] || String(name)
+const namedSubsystem = (name) => SUBSYSTEM_NAMES[name] || '部分功能'
 const namedDependency = (name) => DEPENDENCY_NAMES[name] || String(name)
+
+// 只有管理员能登记应用。按当前账号生成展示用的副本，保留共享缓存里的完整状态。
+export function healthForRole(health, role) {
+  if (role === 'admin' || !Array.isArray(health?.problems)) return health
+  const problems = health.problems.filter(code => code !== 'open_platform_apps_read_only')
+  return problems.length === health.problems.length ? health : { ...health, problems }
+}
 
 /**
  * 一枚故障码归哪一族：model / embedding / queue / store / readOnly / dependency / other。
@@ -157,19 +164,19 @@ export function problemFamily(problem) {
  */
 const FAMILY_FACES = {
   embedding: {
-    label: '检索模型缺失',
-    headline: '这台机器上的向量检索模型没就绪',
-    detail: '仍可提问，可能少找到相关资料。请联系管理员安装检索模型。',
+    label: '资料搜索受限',
+    headline: '部分资料可能搜不到',
+    detail: '仍可提问。若缺少相关资料，请联系管理员检查搜索功能。',
   },
   queue: {
-    label: '队列服务连不上',
-    headline: '后台任务队列连不上',
-    detail: '部分任务暂时无法提交。请联系管理员检查队列。',
+    label: '任务提交受限',
+    headline: '暂时无法提交部分任务',
+    detail: '请稍后再试。若仍无法提交，请联系管理员。',
   },
   store: {
-    label: '账号库不落盘',
-    headline: '账号库没有落在持久存储上',
-    detail: '重启可能丢失新账号。请联系管理员配置持久存储。',
+    label: '新账号可能无法保留',
+    headline: '新账号可能无法保留',
+    detail: '重启后新账号可能会丢失，请联系管理员检查保存设置。',
   },
   dependency: {
     headline: '',
@@ -200,11 +207,19 @@ export function readOnlyFace(codesOrNames) {
     return namedSubsystem(raw.endsWith('_read_only') ? raw.slice(0, -'_read_only'.length) : raw)
   }).filter(Boolean)
   const what = list.join('、')
+  if (list.length === 1 && what === SUBSYSTEM_NAMES.open_platform_apps) {
+    return {
+      kind: 'readOnly',
+      label: '外部应用设置仅可查看',
+      headline: '外部应用设置仅可查看',
+      detail: '如需添加或修改应用，请先检查设置的保存位置。',
+    }
+  }
   return {
     kind: 'readOnly',
-    label: list.length ? `${what}只读` : '只读保护',
+    label: list.length ? `${what}仅可查看` : '暂时只能查看',
     headline: list.length ? `${what}仅可查看` : '部分功能仅可查看',
-    detail: '如需保存更改，请联系管理员配置持久存储。',
+    detail: '暂时不能保存更改，请联系管理员检查保存设置。',
   }
 }
 
@@ -215,9 +230,9 @@ export function readOnlyFace(codesOrNames) {
  * 认不出来时也要开口说「这一格我还不认识」，不许闭嘴——闭嘴就又回到报绿。
  */
 const DEPENDENCY_STATUS_TEXT = {
-  unavailable: { label: '连不上', text: '这一刻连不上' },
-  not_configured: { label: '没配置', text: '还没配置好，这项服务今天不可能应答' },
-  degraded: { label: '应答降级', text: '能连上但应答降级' },
+  unavailable: { label: '连不上', text: '暂时连不上' },
+  not_configured: { label: '尚未设置', text: '尚未设置，暂时无法使用' },
+  degraded: { label: '运行异常', text: '能连接，但暂时无法正常工作' },
 }
 
 /** 依赖那一族：三枚依赖各是一张脸——主数据库坏了与模型服务坏了不是同一句话。 */
@@ -231,7 +246,7 @@ export function dependencyFaces(problems) {
     out.push({
       kind: 'dependency',
       id: String(code),
-      label: `${name}${known ? known.label : '状态不认识'}`,
+      label: `${name}${known ? known.label : '状态未知'}`,
       headline: known
         ? `${name}${known.text}`
         : `${name}状态未知`,
@@ -254,17 +269,17 @@ export function computeFace(health) {
   if (kind && kind !== 'cpu') {
     return {
       kind: 'compute',
-      label: '推理设备状态不一致',
-      headline: '推理设备状态不一致',
-      detail: '请联系管理员核对模型服务日志。',
+      label: '暂时无法确认回答速度',
+      headline: '暂时无法确认回答速度',
+      detail: '请联系管理员检查智能助手的运行情况。',
     }
   }
-  const age = Number.isFinite(health.computeAgeSeconds) ? `（读数取自约 ${Math.round(health.computeAgeSeconds)} 秒前）` : ''
+  const age = Number.isFinite(health.computeAgeSeconds) ? `（上次检查在 ${Math.round(health.computeAgeSeconds)} 秒前）` : ''
   return {
     kind: 'compute',
-    label: '没走加速设备',
-    headline: '这台机器的推理没走加速设备，落在 CPU 上' + age,
-    detail: '回答可能较慢。请联系管理员检查显卡和驱动。',
+    label: '回答可能较慢',
+    headline: '智能助手暂时无法加速回答' + age,
+    detail: '回答可能需要更长时间。请联系管理员检查设备。',
   }
 }
 
@@ -320,10 +335,10 @@ export function modelState(health) {
 }
 
 export const MODEL_STATE_TEXT = {
-  ready: '本地模型就绪',
-  down: '本机模型未就绪',
-  degraded: '本机服务降级',
-  unknown: '模型状态未知',
+  ready: '智能助手可以使用',
+  down: '智能助手暂不可用',
+  degraded: '部分功能受限',
+  unknown: '暂时无法确认助手状态',
 }
 
 /**
@@ -334,7 +349,7 @@ export function modelStatusText(health) {
   const state = modelState(health)
   if (state !== 'degraded') return MODEL_STATE_TEXT[state]
   const faces = runtimeFaces(health)
-  if (faces.length === 1) return `本机服务降级：${faces[0].label}`
-  if (faces.length > 1) return `本机服务降级（${faces.length} 格）`
+  if (faces.length === 1) return `部分功能受限：${faces[0].label}`
+  if (faces.length > 1) return `部分功能受限（${faces.length} 项）`
   return MODEL_STATE_TEXT.degraded
 }

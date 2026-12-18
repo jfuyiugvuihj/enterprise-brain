@@ -159,7 +159,7 @@ describe('R186 判据 1② · 有行但你不能看全：后端原句上屏，�
     expect(html).toContain('data-testid="row-scope-denied"')
     expect(text).not.toContain(DENIED_MESSAGE)
     expect(text).toContain('可见范围')
-    expect(text).toContain('这份数据文件有行，只是没有显示给你')
+    expect(text).toContain('这张表有数据，但你暂时无法查看')
     expect(text).not.toContain('undefined')
     expect(text).not.toContain('null')
   })
@@ -198,7 +198,7 @@ describe('R186 判据 2 · no_visible_rows：话只能由后端说，前端一�
     for (const word of CAUSE_WORDS) {
       expect(bindings.previewScopeNotice.value.description).not.toContain(word)
     }
-    expect(text).toContain('当前没有可显示的数据行')
+    expect(text).toContain('请核对所选文件，或联系文件负责人')
     expect(text).not.toContain('共有 7 行')
   })
 
@@ -206,8 +206,8 @@ describe('R186 判据 2 · no_visible_rows：话只能由后端说，前端一�
     const denied = await renderPanel({ list: oneFileList, preview: deniedPreview })
     const neutral = await renderPanel({ list: oneFileList, preview: noVisiblePreview })
     expect(neutral.text).not.toContain(DENIED_MESSAGE)
-    expect(neutral.text).not.toContain('这份数据文件有行，只是没有显示给你')
-    expect(denied.text).not.toContain('这份数据文件没有显示任何一行')
+    expect(neutral.text).not.toContain('这张表有数据，但你暂时无法查看')
+    expect(denied.text).not.toContain('暂时没有可显示的记录')
     expect(neutral.bindings.previewScopeNotice.value.description)
       .not.toBe(denied.bindings.previewScopeNotice.value.description)
     expect(neutral.html).not.toBe(denied.html)
@@ -217,7 +217,7 @@ describe('R186 判据 2 · no_visible_rows：话只能由后端说，前端一�
     const { text, bindings } = await renderPanel({ list: oneFileList, preview: noVisiblePreview })
     expect(text).not.toContain('空表')
     expect(text).not.toContain('暂无数据')
-    expect(bindings.previewModalError.value).toContain('当前没有可显示的数据行')
+    expect(bindings.previewModalError.value).toContain('请核对所选文件，或联系文件负责人')
   })
 })
 

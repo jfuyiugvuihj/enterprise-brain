@@ -19,8 +19,7 @@
  * axios 实例，先跑组件自己的加载，再把真 bindings 渲染成真 HTML——断言打在屏幕文本上。
  */
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import { h } from 'vue'
-import { renderToString } from '@vue/server-renderer'
+import { renderDashboard } from './renderDashboard'
 
 vi.mock('../../lib/http', async (importOriginal) => {
   const actual = await importOriginal()
@@ -106,10 +105,10 @@ async function renderWith(options = {}) {
       return () => null
     },
   }
-  await renderToString(h(Host))
+  await renderDashboard(Host)
   await bindings.loadDashboard()
   await bindings.lookupMetric()
-  return renderToString(h({ ...DashboardPanel, setup: () => bindings }))
+  return renderDashboard({ ...DashboardPanel, setup: () => bindings })
 }
 
 beforeEach(() => {
@@ -126,7 +125,7 @@ describe('R274① · 回执不带「已解析篇数」这一格（违约形状�
       ],
     })
     // 先证明那篇失败文档真的在屏上：不然上面那句 not.toContain 就是一句空话。
-    expect(html).toContain('解析失败')
+    expect(html).toContain('读取失败')
     expect(html).not.toContain(OLD_LIE)
     expect(tileNote(html, 'documents')).toBe(DOCUMENTS_UNRECORDED_NOTE)
   })
@@ -141,7 +140,7 @@ describe('R274① · 回执不带「已解析篇数」这一格（违约形状�
   it('未记录那句下面跟着人话的口径说明，而且不把后端字段名画上屏', () => {
     const tile = documentsTile(summaryBody())
     expect(tile.hint.length).toBeGreaterThan(10)
-    expect(tile.hint).toContain('只回了')
+    expect(tile.hint).toContain('暂时无法确认有多少篇已读取内容')
     expect(tile.delta + tile.hint).not.toMatch(/parse_status|index_status|documents_ready/)
   })
 
@@ -170,19 +169,19 @@ describe('R274③ · 回执带上这一数（R284 起的常态）：同一处代
     const all = documentsTile(summaryBody({ documents: 5, documents_ready: 5 }))
     const partial = documentsTile(summaryBody({ documents: 5, documents_ready: 3 }))
     expect(all.delta).toBe(DOCUMENTS_ALL_READY_NOTE)
-    expect(partial.delta).toBe('2 篇还没解析完')
+    expect(partial.delta).toBe('2 篇尚未成功读取')
     expect(partial.hint).toBe(all.hint)
     for (const tile of [all, partial]) expect(tile.delta).not.toBe(OLD_LIE)
   })
 
   it('一篇都没解析完也要报差额，不许退化成「未记录」蒙过去', () => {
-    expect(documentsTile(summaryBody({ documents: 5, documents_ready: 0 })).delta).toBe('5 篇还没解析完')
+    expect(documentsTile(summaryBody({ documents: 5, documents_ready: 0 })).delta).toBe('5 篇尚未成功读取')
   })
 
   it('已解析比总数还大 = 一次坏掉的回执：只说对不上，不挑一句好听的', () => {
     const tile = documentsTile(summaryBody({ documents: 5, documents_ready: 7 }))
     expect(tile.delta).toBe(DOCUMENTS_MISMATCH_NOTE)
-    expect(tile.hint).toContain('不可能同时成立')
+    expect(tile.hint).toContain('已读取的篇数超过文档总数')
   })
 
   it('真渲染走一遍「后端已补列」的形状：屏上换成正解的那句，旧那句仍 0 命中', async () => {

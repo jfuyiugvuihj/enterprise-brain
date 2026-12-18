@@ -51,10 +51,10 @@ export const ALERTS_UNREADABLE_NOTE = '告警计数读不出来'
  * 状态归了真，漏的就是 lib 这一层。现在这句话只从聚合回执里的「已解析篇数」来（前端读作
  * documents_ready），五种走法五种说法，谁也不许顶替谁：
  *   一篇都没有        -> 「还没有文档」
- *   任一枚数读不出来  -> 「已解析篇数未记录」
- *   两数相等          -> 「全部已解析」
- *   还有没解析完的    -> 「N 篇还没解析完」
- *   已解析比总数还大  -> 「已解析篇数与总数对不上」
+ *   任一枚数读不出来  -> 「未记录已读取的篇数」
+ *   两数相等          -> 「内容已全部读取」
+ *   还有没解析完的    -> 「N 篇尚未成功读取」
+ *   已解析比总数还大  -> 「已读取篇数与总数不符」
  * 五档是五次独立的判断：「读不出来」与「确实没有」不共用一张脸，坏掉的回执也不挑一句好听的。
  *
  * R411 归真的第一笔：这一档的旧稿（:54 / :58 / :66-67 / :176，原文只在 git 里活着，见
@@ -68,18 +68,18 @@ export const ALERTS_UNREADABLE_NOTE = '告警计数读不出来'
  * 那它为什么必须留着：落到这一档只剩一种形状——这一格缺席，或缺回来的值读不出非负整数。
  * parseSummaryPayload 少 documents / datasets / pending_approvals 任意一枚就整块判失败，唯独
  * 把这一数留成 null 走这张脸，所以它是一枚活的契约违约脸，不是死分支。摘掉它，一份缺列的
- * 回执就会被画成「全部已解析」：那是用一句新假话去换一句旧假话。
+ * 回执就会被画成「内容已全部读取」：那是用一句新假话去换一句旧假话。
  * 🚫 无论哪一档都不许退回一句写死的好话：宁可说没记录。
  */
 export const DOCUMENTS_EMPTY_NOTE = '还没有文档'
-export const DOCUMENTS_UNRECORDED_NOTE = '已解析篇数未记录'
-export const DOCUMENTS_ALL_READY_NOTE = '全部已解析'
-export const DOCUMENTS_MISMATCH_NOTE = '已解析篇数与总数对不上'
+export const DOCUMENTS_UNRECORDED_NOTE = '未记录已读取的篇数'
+export const DOCUMENTS_ALL_READY_NOTE = '内容已全部读取'
+export const DOCUMENTS_MISMATCH_NOTE = '已读取篇数与总数不符'
 
 const DOCUMENTS_COUNTED_HINT = '这里只统计你能查看的文档。'
-const DOCUMENTS_UNRECORDED_HINT = '已知文档总数，但暂时无法确认有多少篇已解析。'
-const DOCUMENTS_READY_HINT = '显示你能查看的文档中，有多少篇已解析。'
-const DOCUMENTS_MISMATCH_HINT = '已解析数量超出文档总数，请重新加载或联系管理员。'
+const DOCUMENTS_UNRECORDED_HINT = '已知文档总数，但暂时无法确认有多少篇已读取内容。'
+const DOCUMENTS_READY_HINT = '显示你能查看的文档中，有多少篇已读取内容。'
+const DOCUMENTS_MISMATCH_HINT = '已读取的篇数超过文档总数，请重新加载或联系管理员。'
 
 const hasOwn = (target, key) => Object.prototype.hasOwnProperty.call(target, key)
 
@@ -129,7 +129,7 @@ export function alertTileView(face) {
       state,
       value: COUNT_PLACEHOLDER,
       note: ALERTS_DENIED_NOTE,
-      hint: '这一项没有数字，是服务端按权限把告警计数省略了，不代表当前没有告警。',
+      hint: '你没有查看异常提醒数量的权限。',
     }
   }
   if (state === ALERT_STATE_COUNTED) {
@@ -274,7 +274,7 @@ export function documentsTileView(metrics) {
   if (counted === null || ready === null) return { delta: DOCUMENTS_UNRECORDED_NOTE, hint: DOCUMENTS_UNRECORDED_HINT }
   if (ready > counted) return { delta: DOCUMENTS_MISMATCH_NOTE, hint: DOCUMENTS_MISMATCH_HINT }
   if (ready === counted) return { delta: DOCUMENTS_ALL_READY_NOTE, hint: DOCUMENTS_READY_HINT }
-  return { delta: `${counted - ready} 篇还没解析完`, hint: DOCUMENTS_READY_HINT }
+  return { delta: `${counted - ready} 篇尚未成功读取`, hint: DOCUMENTS_READY_HINT }
 }
 
 /**
@@ -300,9 +300,9 @@ export function summaryTiles(metrics) {
     },
     {
       id: 'pendingApprovals',
-      label: '助手待确认',
+      label: '等我确认的操作',
       value: formatSummaryCount(metrics.pendingApprovals),
-      delta: metrics.pendingApprovals ? '等待你确认' : '无需确认',
+      delta: metrics.pendingApprovals ? '去待办中确认' : '助手暂无待办',
       hint: '查看等待你确认的操作，例如生成报告。',
     },
     {
@@ -428,10 +428,10 @@ export const TREND_ALERTS_DENIED_NOTE = '此账号只能查看文档和数据表
 export const TREND_ALERTS_UNREADABLE_NOTE = '告警数量暂时无法读取，以横线标记。'
 
 /** R340 · 未闭环那一列回放的是「当时」：每档按自己结束的那一刻数，事后处置不回头改写既往那一格。 */
-export const TREND_ALERTS_OPEN_NOTE = '待确认数量只统计本期新增、到期末仍未确认也未关闭的告警。本期尚未结束时按当前状态统计。后续处理不影响以前的统计。'
+export const TREND_ALERTS_OPEN_NOTE = '“当时待确认”只统计当周或当月新增，到期末还没确认、也没关闭的告警。本周或本月按当前状态统计，以前的数字不会跟着变。'
 
 /** 已解析那一列沿用总览那笔已声明的偏差，两列不许在图上被合并成一个数。 */
-export const TREND_READY_NOTE = '旧文档可能缺少解析记录，已解析的实际数量可能更多。'
+export const TREND_READY_NOTE = '部分旧文档没有记录读取状态，实际已读取的篇数可能更多。'
 
 /**
  * 参数原样交给服务端。非法值不发那一发请求 —— 前端没有权力替服务端猜一个合法值，
@@ -580,7 +580,7 @@ export function parseTrendPayload(payload) {
   if (columnState === ALERT_STATE_DENIED ? undatedAlerts.length !== 0 : undatedAlerts.length !== 2) return null
 
   const notes = [TREND_UNIT_NOTE, TREND_BAR_NOTE, TREND_READY_NOTE, TREND_WINDOW_NOTE]
-  notes.push(`窗口按服务端自报的时区 ${timeZone} 截日历，不是协调世界时。`)
+  notes.push(timeZone === 'Asia/Shanghai' ? '日期按北京时间计算。' : `统计日期按 ${timeZone} 时区计算。`)
   if (allZero) notes.push(TREND_ZERO_NOTE)
   // 告警那两列的脸单说一句、单独一格：整列缺席是权限，不许和口径提示混成一段小字。
   const alertsNote = columnState === ALERT_STATE_DENIED

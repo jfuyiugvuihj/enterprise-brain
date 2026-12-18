@@ -32,7 +32,7 @@ const comparison = computed(() => {
 })
 const lanes = { resumed: '确认后继续执行', qa: '知识问答', chat: '日常对话', analysis: '数据分析', report: '生成报告' }
 const states = { completed: '已完成', failed: '失败', timeout: '超时' }
-const readings = [['cpu','处理器',Cpu], ['memory','内存',MemoryStick], ['disk','存储空间',HardDrive], ['gpu','显存',Monitor]]
+const readings = [['cpu','处理器',Cpu], ['memory','内存',MemoryStick], ['disk','存储空间',HardDrive], ['gpu','显卡内存',Monitor]]
 const cards = computed(() => {
   const a = activity.value
   return a ? [['使用人数', a.users, Users], ['任务总数', a.total, ClipboardList],
@@ -42,13 +42,13 @@ const services = computed(() => {
   const s = system.value?.services
   if (!s) return []
   function status(key, name, icon, ok) {
-    const labels = { unavailable:'无法连接', degraded:'部分异常', not_configured:'未配置', full:'排队已满', missing:'缺少模型' }
+    const labels = { unavailable:'无法连接', degraded:'部分功能异常', not_configured:'尚未设置', full:'排队已满', missing:'暂不可用' }
     const state = s[key]
-    return [name, icon, state === 'ok' ? ok : labels[state] || '未采集', state]
+    return [name, icon, state === 'ok' ? ok : labels[state] || '暂无数据', state]
   }
-  return [status('model','模型',Box,'可连接'), status('database','数据库',Database,'可连接'),
-    status('files','数据文件',Folder,'目录可读'), status('queue','排队',ListOrdered,s.waiting + ' 条等待'),
-    ['后台任务', Settings, s.processing == null ? '未采集' : s.processing + ' 条处理中', 'neutral']]
+  return [status('model','智能助手',Box,'已连接'), status('database','数据存储',Database,'已连接'),
+    status('files','数据文件',Folder,'可以读取'), status('queue','等待处理',ListOrdered,s.waiting == null ? '暂无数据' : s.waiting + ' 个任务'),
+    ['正在处理', Settings, s.processing == null ? '暂无数据' : s.processing + ' 个任务', 'neutral']]
 })
 const date = value => value ? new Date(value).toLocaleString('zh-CN', { timeZone:'Asia/Shanghai', hour12:false }) : '未记录'
 let lastRead = 0
@@ -99,7 +99,7 @@ function destination(row) {
     </header>
     <UiLoadingState v-if="activityState === 'loading'" label="正在统计任务" :rows="1" />
     <div v-else-if="!activity" class="box" role="alert">
-      {{ activityState === 'missing' ? '未启用历史记录，不能按时段统计。' : '暂时读不到任务记录。' }}
+      {{ activityState === 'missing' ? '未启用历史记录，不能按时段统计。' : '暂时无法加载任务记录。' }}
       <UiButton label="重试" size="sm" @click="readActivity" />
     </div>
     <template v-else>
@@ -109,7 +109,7 @@ function destination(row) {
           <div>{{ name }}<strong>{{ value }}</strong></div>
         </div>
       </div>
-      <p class="scope">按已记录的请求统计，确认后继续执行另计一次。失败 {{ activity.failed }} 次，超时 {{ activity.timeout }} 次，取消 {{ activity.cancelled }} 次，拒绝 {{ activity.rejected }} 次，未见结果 {{ activity.pending }} 次。</p>
+      <p class="scope">按任务执行次数统计。确认后继续执行，会再计一次。失败 {{ activity.failed }} 次，超时 {{ activity.timeout }} 次，取消 {{ activity.cancelled }} 次，拒绝 {{ activity.rejected }} 次，暂无结果 {{ activity.pending }} 次。</p>
     </template>
 
     <ServiceFollowup ref="followup" />
@@ -154,7 +154,7 @@ function destination(row) {
       <div class="metrics devices">
         <div v-for="[key,name,icon] in readings" :key="key">
           <component :is="icon" :size="18" />{{ name }}
-          <strong>{{ system.devices[key] == null ? '未采集' : system.devices[key] + '%' }}</strong>
+          <strong>{{ system.devices[key] == null ? '暂无数据' : system.devices[key] + '%' }}</strong>
           <progress v-if="system.devices[key] != null" :aria-label="name" max="100" :value="system.devices[key]" />
         </div>
       </div>
