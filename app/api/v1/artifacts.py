@@ -1,4 +1,5 @@
 """Authenticated Artifact content and download routes."""
+import asyncio
 import os
 import hashlib
 import json
@@ -237,6 +238,12 @@ DEFAULT_LIST_LIMIT = 20
 MAX_LIST_LIMIT = 100
 
 
+def _generated_chart(record) -> bool:
+    return record.artifact_type == "chart" and bool(re.fullmatch(
+        r"[0-9a-f]{10,64}(?:-[a-z0-9_]{8})?\.(?:png|jpg|webp|svg)", record.filename, re.I,
+    ))
+
+
 def _artifact_row(record) -> dict:
     """One artifact as the list reports it: delivery URLs, its scope, and its generation lineage.
 
@@ -272,6 +279,8 @@ def _artifact_row(record) -> dict:
         source = dataset_registry.dataset_for_version(record.source_version_id)
         if source:
             historical = source.current_version_id != record.source_version_id
+            if _generated_chart(record) and source.filename:
+                row["title"] = f"{Path(source.filename).stem} · 分析图表"
         versions.append(record.source_version_id)
     if sources:
         from app.rag.indexing import read_index_metadata, document_index_id
@@ -310,8 +319,21 @@ def _artifact_business_periods(record) -> list[dict[str, str]]:
         except ValueError:
             continue
         span = {"start": start.isoformat(), "end": end.isoformat()}
+        if calculation.get("parameters", {}).get("operation") == "template_report":
+            section = calculation["result"].get("report_section")
+            span["section"] = {"summary": "汇总", "detail": "明细"}.get(section, "汇总与明细")
+            span["source"] = calculation["result"].get("source") or (
+                label + " · " + calculation["parameters"].get("filename", ""))
         if start <= end and span not in periods:
             periods.append(span)
+    # The initial templates shared a calculation when both sections had the same dates.
+    if len(periods) == 2 and all('section' in p for p in periods):
+        sections = {p['section'] for p in periods}
+        if '汇总与明细' in sections and len(sections) == 2:
+            for p in periods:
+                if p['section'] == '汇总与明细':
+                    p['section'] = '明细' if '汇总' in sections else '汇总'
+        periods.sort(key=lambda p: p['section'] != '汇总')
     return periods
 
 
@@ -338,6 +360,20 @@ async def list_artifacts(
     principal = principal_from_request(request)
     if principal is None:
         raise HTTPException(status_code=401, detail="authentication_required")
+    return await asyncio.to_thread(
+        _visible_artifacts, principal, artifact_type, limit, offset, search, period_from, period_to, artifact_id,
+    )
+
+
+def _visible_artifacts(principal, artifact_type, limit, offset, search, period_from, period_to, artifact_id):
+    from app.storage.datasets import dataset_read_scope
+    from app.storage.persistence import persistence_read_scope
+
+    with dataset_read_scope(), persistence_read_scope():
+        return _artifact_page(principal, artifact_type, limit, offset, search, period_from, period_to, artifact_id)
+
+
+def _artifact_page(principal, artifact_type, limit, offset, search, period_from, period_to, artifact_id):
     applied_limit = max(1, min(int(limit), MAX_LIST_LIMIT))
     applied_offset = max(0, int(offset))
     if period_from and period_to and period_from > period_to:
@@ -346,16 +382,25 @@ async def list_artifacts(
     start_day = period_from.isoformat() if period_from else None
     end_day = period_to.isoformat() if period_to else None
     visible = []
+    named_charts = {}
     for record in artifact_storage.artifact_registry.list_active(artifact_type=artifact_type):
         if artifact_id and record.artifact_id != artifact_id:
             continue
-        if needle and needle not in record.filename.casefold():
+        needs_title = bool(needle and needle not in record.filename.casefold())
+        if needs_title and not (record.source_version_id and _generated_chart(record)):
             continue
         allowed = authorization_decision(
             principal, record.resource_scope, action=ACTION_VIEW, require_resource_scope=True,
         ).allowed
         if not allowed or not artifact_storage.artifact_sources_allowed(record, principal):
             continue
+        # Dataset names may themselves be confidential. Resolve them only for
+        # authorized generated charts, and reuse the row on the requested page.
+        if needs_title:
+            row = _artifact_row(record)
+            if needle not in row.get("title", "").casefold():
+                continue
+            named_charts[record.artifact_id] = row
         periods = _artifact_business_periods(record) if start_day or end_day else None
         if (start_day or end_day) and not any(
             (not start_day or period["end"] >= start_day)
@@ -367,7 +412,7 @@ async def list_artifacts(
     page = visible[applied_offset : applied_offset + applied_limit]
     rows = []
     for record, periods in page:
-        row = _artifact_row(record)
+        row = named_charts.get(record.artifact_id) or _artifact_row(record)
         if periods is None:
             periods = _artifact_business_periods(record)
         if periods:

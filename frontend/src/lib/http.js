@@ -15,6 +15,7 @@ export const EXPIRY_REMINDER_MS = 5 * 60 * 1000
 export const http = axios.create({ baseURL: API_BASE, timeout: 30000 })
 
 let listener = null
+let tabToken = null
 let lastUnauthorizedAt = 0
 
 function emit(event) {
@@ -25,9 +26,10 @@ function emit(event) {
 }
 
 // App.vue 订阅这里，Toast 与回登录都由它统一呈现。
-export function subscribeAuth(handler) {
+export function subscribeAuth(handler, readTabToken = null) {
   listener = handler
-  return () => { listener = null }
+  tabToken = readTabToken
+  return () => { listener = null; tabToken = null }
 }
 
 export function getToken() {
@@ -95,15 +97,34 @@ function handleUnauthorized(message = '登录状态已失效，请重新登录�
   emit({ type: 'unauthorized', message })
 }
 
+// An old tab must not borrow a new login, or sign it out when its own late
+// request returns 401. Keep request identity out of serialized error objects.
+const requestTokens = new WeakMap()
+function assertCurrent(token) {
+  if (token !== getToken() || (tabToken && tabToken() !== token)) {
+    throw new axios.CanceledError('登录状态已变化，请重新打开页面。')
+  }
+}
+function checkResponse(config) {
+  if (requestTokens.has(config)) assertCurrent(requestTokens.get(config))
+}
+
 http.interceptors.request.use(config => {
+  if (isLoginRequest(config.url)) return config
   const token = getToken()
+  assertCurrent(token)
+  requestTokens.set(config, token)
   if (token) config.headers.Authorization = `Bearer ${token}`
   return config
 })
 
 http.interceptors.response.use(
-  response => response,
+  response => {
+    checkResponse(response.config)
+    return response
+  },
   error => {
+    checkResponse(error?.config)
     const status = error?.response?.status
     if (status === 401 && !isLoginRequest(error?.config?.url)) handleUnauthorized()
     if (status === 403 && error?.response?.data?.detail === 'account_unavailable') {
@@ -118,8 +139,13 @@ http.interceptors.response.use(
 
 // 到期前提醒；真的过期了就与 401 走同一条收尾路径。
 export function startExpiryWatch(intervalMs = 20000) {
+  const watched = getToken()
   let reminded = false
   const tick = () => {
+    if (watched !== getToken()) {
+      clearInterval(timer)
+      return
+    }
     const remaining = msUntilExpiry()
     if (remaining === Infinity) return
     if (remaining <= 0) {
@@ -141,12 +167,15 @@ export function startExpiryWatch(intervalMs = 20000) {
 export async function authedFetch(path, { headers, ...options } = {}) {
   const merged = { ...(headers || {}) }
   const token = getToken()
+  assertCurrent(token)
   if (token) merged.Authorization = `Bearer ${token}`
   const url = String(path).startsWith('http') ? path : `${API_BASE}${path}`
   const response = await fetch(url, { ...options, headers: merged })
+  assertCurrent(token)
   if (response.status === 401 && !isLoginRequest(path)) handleUnauthorized()
   if (response.status === 403) {
     const body = await response.clone().json().catch(() => null)
+    assertCurrent(token)
     if (body?.detail === 'account_unavailable') handleUnauthorized('账号已停用，请联系管理员。')
     if (body?.detail === 'password_change_required') emit({ type: 'password_change_required' })
   }

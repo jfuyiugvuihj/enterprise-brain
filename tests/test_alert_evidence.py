@@ -126,3 +126,51 @@ def test_reviewed_ratio_alert_distinguishes_zero_from_an_undefined_ratio():
     assert alert['current'] == 0 and alert['breached']
     with pytest.raises(ValueError, match='分母合计为零'):
         calculate_finding(frame.assign(**{'收款（元）': [0]}), rule, **inputs)
+
+
+@pytest.mark.parametrize(('op', 'threshold', 'expected'), [
+    ('gt', 10, ['C']), ('gt', 11, []), ('gte', 11, ['C']), ('lt', 6, []), ('lte', 6, ['A', 'B']),
+])
+def test_row_inspection_compares_each_visible_order(op, threshold, expected):
+    from app.insights.alert_evidence import calculate_finding
+    frame = pd.DataFrame({'部门': ['财务', '销售', '财务', '财务'], '订单号': ['A', '隐藏', 'B', 'C'],
+                          '逾期天数': [6, 30, 6, 11]})
+    rule = {'id': 1, 'metric': '逾期天数', 'op': op, 'threshold': threshold, 'options': {'check_mode': 'row'}}
+    owner = Principal.from_user({'username': 'fin', 'role': 'manager', 'department': '财务'})
+    result = calculate_finding(frame, rule, filename='订单.csv', dataset_id='d', version_id='v', sha256='h', principal=owner)
+    assert result['checked_count'] == 3
+    assert result['hit_count'] == len(expected) and result['breached'] == bool(expected)
+    assert [record['订单号'] for record in result['records']] == expected
+
+
+def test_group_decline_is_visible_despite_total_growth_and_requires_matching_groups():
+    from app.insights.alert_evidence import calculate_finding
+    frame = pd.DataFrame({'日期': ['2026-11-01', '2026-11-02', '2026-12-01', '2026-12-02', '2026-12-03'],
+                          '部门': ['华东', '华南', '华东', '华东', '华南'], '销售额': [100, 100, 30, 40, 180]})
+    rule = {'id': 2, 'metric': '销售额', 'op': 'lt', 'threshold': 0,
+            'options': {'check_mode': 'change', 'group_by': '部门', 'query': '2026年12月'}}
+    args = dict(filename='订单.csv', dataset_id='d', version_id='v', sha256='h', principal=None)
+    result = calculate_finding(frame, rule, **args)
+    assert result['hit_groups'] == [{'label': '华东', 'previous': 100, 'current': 70, 'value': -30}]
+    assert [row['销售额'] for row in result['records']] == [30, 40]
+    with pytest.raises(ValueError, match='分组或数值不完整'):
+        calculate_finding(frame.iloc[1:], rule, **args)
+    frame.loc[2, '销售额'] = None
+    with pytest.raises(ValueError, match='缺少检查数值'):
+        calculate_finding(frame, rule, **args)
+
+
+def test_yearly_inspection_uses_calendar_month_and_identical_filter():
+    from app.insights.alert_evidence import calculate_finding, explain_finding
+    frame = pd.DataFrame({'日期': ['2024-02-29', '2025-01-31', '2025-02-01', '2024-02-04'],
+                          '金额': [35, 200, 70, 60], '状态': ['已支付'] * 3 + ['待支付']})
+    rule = {'id': 1, 'metric': '金额', 'threshold': 50, 'options': {
+        'query': '2025-02，仅统计状态为「已支付」', 'compare_previous': True, 'compare_year': True,
+    }}
+    evidence = calculate_finding(frame, rule, filename='表.csv', dataset_id='d', version_id='v1', sha256='h', principal=None)
+    comparison = evidence['comparison']
+    assert comparison['period'] == '2024-02（日期）' and comparison['current'] == 35
+    assert comparison['percent_change'] == 100 and '去年同期' in explain_finding(evidence)
+    rule['options']['query'] = '2024-02-29'
+    evidence = calculate_finding(frame, rule, filename='表.csv', dataset_id='d', version_id='v1', sha256='h', principal=None)
+    assert evidence['comparison']['status'] == 'unavailable'

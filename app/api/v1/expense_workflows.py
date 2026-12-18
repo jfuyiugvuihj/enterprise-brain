@@ -2,12 +2,13 @@
 
 from datetime import date
 from decimal import Decimal
-from typing import Literal
+from typing import Annotated, Literal
+from urllib.parse import quote
 
-from fastapi import APIRouter, HTTPException, Path, Query, Request, Response
+from fastapi import APIRouter, HTTPException, Path, Query, Request, Response, UploadFile
 from pydantic import BaseModel, Field
 
-from app.approval import workflow
+from app.approval import attachments, workflow
 from app.common import auth, department_directory, job_roles
 from app.common.audit import record_audit
 from app.common.authorization import authorize_request, principal_from_request
@@ -40,6 +41,7 @@ class GrantInput(BaseModel):
 
 
 class ExpenseInput(BaseModel):
+    attachment_ids: list[Annotated[str, Field(pattern=r'^[a-f0-9]{32}$')]] = Field(default_factory=list, max_length=5)
     amount: Decimal = Field(gt=0, max_digits=14, decimal_places=2, allow_inf_nan=False)
     expense_type: str = Field(min_length=1, max_length=100)
     expense_date: date
@@ -123,11 +125,57 @@ def save_department_reviewer(body: DepartmentReviewerInput, request: Request, re
     return reviewer
 
 
+@router.post('/attachments', status_code=201)
+def upload_attachment(request: Request, response: Response, file: UploadFile):
+    actor = _authorized(request, response, ACTION_UPLOAD)
+    return _run(attachments.stage, actor=actor, name=file.filename, data=file.file.read(attachments.MAX_BYTES + 1))
+
+
+@router.delete('/attachments/{file_id}', status_code=204)
+def remove_attachment(request: Request, response: Response, file_id: str):
+    actor = _authorized(request, response, ACTION_UPLOAD)
+    _run(attachments.remove, actor=actor, file_id=file_id)
+
+
+@router.get('/requests/{request_id}/attachments')
+def list_attachments(request: Request, response: Response, request_id: str):
+    actor = _authorized(request, response, ACTION_VIEW)
+    return _run(attachments.read, actor=actor, request_id=request_id)
+
+
+@router.get('/requests/{request_id}/attachments/{file_id}')
+def read_attachment(request: Request, response: Response, request_id: str, file_id: str):
+    actor = _authorized(request, response, ACTION_VIEW)
+    item = _run(attachments.read, actor=actor, request_id=request_id, file_id=file_id)
+    return Response(content=bytes(item['content']), media_type=item['mime'], headers={
+        **NO_STORE_HEADERS, 'X-Content-Type-Options': 'nosniff',
+        'Content-Disposition': "attachment; filename*=UTF-8''" + quote(item['filename'], safe=''),
+    })
+
+
 @router.get('/requests')
 def list_requests(request: Request, response: Response, offset: int = Query(default=0, ge=0),
-                  view: Literal['own', 'assigned', 'handled', 'blocked'] | None = None):
+                  view: Literal['own', 'assigned', 'handled', 'blocked'] | None = None,
+                  limit: int | None = Query(default=None, ge=1, le=100),
+                  state: Literal['all', 'pending', 'closed'] = 'all',
+                  since: date | None = None, until: date | None = None, oldest: bool = False,
+                  expense_type: str = Query(default='', max_length=100),
+                  search: str = Query(default='', max_length=160),
+                  request_id: str | None = Query(default=None, max_length=128, pattern=r'^[a-zA-Z0-9_-]+$')):
     actor = _authorized(request, response, ACTION_VIEW)
-    rows = _run(workflow.list_requests, actor=actor, offset=offset, view=view)
+    if request_id is not None and view != 'assigned':
+        raise HTTPException(status_code=422, detail='只能按编号查找待审批费用单。')
+    if limit is not None:
+        if (view is None or '\x00' in search + expense_type or (expense_type and view != 'handled')
+                or (since and until and since > until)):
+            raise HTTPException(status_code=422, detail='请核对单据范围、日期和关键词。')
+        return _run(workflow.list_requests, actor=actor, offset=offset, view=view, request_id=request_id,
+                    expense_type=expense_type, page={'limit': limit, 'terms': search.split(), 'state': state,
+                                                    'since': since, 'until': until, 'oldest': oldest})
+    if (expense_type or search) and view != 'handled':
+        raise HTTPException(status_code=422, detail='仅支持筛选本人已处理的单据。')
+    rows = _run(workflow.list_requests, actor=actor, offset=offset, view=view, request_id=request_id,
+                expense_type=expense_type, search=search)
     return {'requests': rows[:100], 'next_offset': offset + 100 if len(rows) > 100 else None}
 
 

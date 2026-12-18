@@ -65,12 +65,8 @@ export function shortId(value) {
 }
 
 /** 后端没有这一条、这台浏览器也翻不到：真没有可回看的东西。 */
-export const REPLAY_NONE = '这一笔没有可回看的对话：后端说没有这一条会话，这台浏览器里也翻不到，'
-  + '所以这一行不给跳转，也不会替你新开一份。'
-
-/** 后端没有、只有这台浏览器还留着：与上面那句不是一回事，单独一句（判据②原话「别并格」）。 */
-export const REPLAY_LOCAL_ONLY = '这一条只在这台浏览器里：后端已经没有这一条会话了。换台机器、换个浏览器打开同一串链接就回不去，'
-  + '所以这一行仍然不给跳转 —— 要落的那一份正文已经不在了。'
+export const REPLAY_NONE = '暂时无法回看原对话。'
+export const REPLAY_LOCAL_ONLY = '此浏览器留有记录，但原对话已无法在线查看。'
 </script>
 
 <script setup>
@@ -82,22 +78,27 @@ import { UiButton } from '../ui'
 const props = defineProps({
   row: { type: Object, required: true },
   canOpen: { type: Boolean, default: false },
+  opening: { type: Boolean, default: false },
   busy: { type: Boolean, default: false },
+  busyChoice: { type: String, default: '' },
+  expanded: Boolean,
+  checking: Boolean,
+  focused: Boolean,
+  question: { type: String, default: '' },
   outcome: { type: Object, default: null },
   // 父组件算好的那一格判定（{ canOpen, note, basis }）。判定住在面板里，本组件只画结果 ——
   // 一屏两套「能不能回看」的口径是这仓反复犯过的病，这里不再开第二份。
   replay: { type: Object, default: null },
 })
 
-const emit = defineEmits(['decide', 'open'])
+const emit = defineEmits(['decide', 'open', 'inspect'])
 
 const labels = computed(() => rowLabels(props.row))
 const face = computed(() => rowFace({ busy: props.busy, outcome: props.outcome }))
-const requestShort = computed(() => shortId(props.row.requestId))
 const statusTitles = {
-  awaiting: '等你拍板',
+  awaiting: '待你确认',
   processing: '确认正在处理',
-  resumed: '已续跑',
+  resumed: '已确认并继续处理',
   refused: '已驳回',
   abandoned: '本轮处理已取消',
   stale: '这条确认已失效',
@@ -105,7 +106,10 @@ const statusTitles = {
   failed: '本轮执行失败',
   unavailable: '暂时无法读取确认状态',
 }
-const statusTitle = computed(() => statusTitles[props.row.status] || statusTitles.unavailable)
+const statusTitle = computed(() => {
+  if (props.busy) return props.busyChoice === 'reject' ? '正在提交驳回决定' : '正在处理确认'
+  return statusTitles[props.row.status] || statusTitles.unavailable
+})
 const actionable = computed(() => props.row.status === 'awaiting' && Boolean(props.row.approvalId))
 const decisionDisabled = computed(() => ['expired', 'unknown'].includes(props.outcome?.face))
 // 为什么跳不过去，父组件判完带下来；没带就兜底走 REPLAY_NONE —— 宁可多说一句，也不静默。
@@ -124,12 +128,21 @@ const replayBasis = computed(() => String((props.replay && props.replay.basis) |
     <div class="hitl-row__head">
       <strong class="hitl-row__title" role="status">{{ statusTitle }}</strong>
       <span v-for="(label, index) in labels" :key="index" class="chip">{{ label }}</span>
+      <UiButton v-if="actionable && !focused" variant="ghost" size="sm" class="inspect-question"
+        :label="expanded ? '收起原问题' : '核对原问题'" data-testid="hitl-inspect"
+        :aria-expanded="expanded" @click="emit('inspect', expanded ? null : row)" />
     </div>
 
-    <p class="hitl-row__meta">
-      <span v-if="row.createdAt">挂起于 {{ row.createdAt }}</span>
-      <span v-if="row.status === 'awaiting' && row.expiresAt">· 超过 {{ row.expiresAt }} 就不再算挂着</span>
-      <span v-if="requestShort" class="hitl-row__trace">请求 #{{ requestShort }}</span>
+    <p v-if="row.createdAt || (actionable && row.expiresAt)" class="hitl-row__meta">
+      <span v-if="row.createdAt">发起时间　{{ row.createdAt }}</span>
+      <span v-if="row.approvalId">编号尾号　{{ row.approvalId.slice(-8) }}</span>
+      <span v-if="actionable && row.expiresAt">确认期限　{{ row.expiresAt }}</span>
+    </p>
+    <p v-if="expanded && actionable" class="hitl-row__question" role="status">
+      {{ checking ? '正在查找原问题…' : question || '暂时无法核对原问题，请先查看原对话。' }}
+    </p>
+    <p v-if="actionable && canOpen && !busy && !outcome" class="hitl-row__hint">
+      {{ row.steps.includes('export') ? '批准后将导出报告。请先核对原问题、统计期间和数据范围。' : row.steps.includes('chart') ? '批准后将生成图表。请先核对原问题和所选数据。' : '请先回到原对话，核对要执行的操作。' }}
     </p>
 
     <div class="hitl-row__actions">
@@ -137,8 +150,8 @@ const replayBasis = computed(() => String((props.replay && props.replay.basis) |
         v-if="actionable"
         variant="primary"
         size="sm"
-        :loading="busy"
-        :disabled="decisionDisabled"
+        :loading="busy && busyChoice === 'approve'"
+        :disabled="busy || opening || decisionDisabled"
         label="批准执行"
         data-testid="hitl-approve"
         @click="emit('decide', { row, approved: true })"
@@ -147,8 +160,8 @@ const replayBasis = computed(() => String((props.replay && props.replay.basis) |
         v-if="actionable"
         variant="secondary"
         size="sm"
-        :loading="busy"
-        :disabled="decisionDisabled"
+        :loading="busy && busyChoice === 'reject'"
+        :disabled="busy || opening || decisionDisabled"
         label="驳回"
         data-testid="hitl-reject"
         @click="emit('decide', { row, approved: false })"
@@ -157,13 +170,14 @@ const replayBasis = computed(() => String((props.replay && props.replay.basis) |
         v-if="canOpen"
         variant="ghost"
         size="sm"
-        label="回到这一轮对话"
+        :loading="opening"
+        :label="opening ? '正在打开原对话' : '回到这一轮对话'"
         data-testid="hitl-open"
         @click="emit('open', row)"
       />
     </div>
 
-    <p v-if="busy && row.steps.includes('export')" role="status">正在处理报告，可以切换到其他页面。</p>
+    <p v-if="busy && busyChoice === 'approve' && row.steps.includes('export')" role="status">正在处理报告，可以切换到其他页面。</p>
     <p v-if="!row.approvalId">这张确认卡已失效。请刷新待办或重新发起任务。</p>
 
     <p v-if="!canOpen" class="hitl-row__noturn" data-testid="hitl-no-turn" :data-replay="replayBasis">
@@ -204,15 +218,28 @@ const replayBasis = computed(() => String((props.replay && props.replay.basis) |
   font-weight: 600;
 }
 
-.hitl-row__meta {
-  color: var(--ink-soft);
-  font-size: var(--t-xs);
+.inspect-question { margin-inline-start: auto; min-height: 44px; }
+.hitl-row__question {
+  padding: var(--s-2) var(--s-3);
+  background: var(--surface-1);
+  border-radius: var(--r-md);
+  margin: 0;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  line-height: 1.6;
+  font-weight: 500;
+  max-height: 10em;
+  overflow: auto;
+}
+.hitl-row__meta, .hitl-row__hint {
+  margin: 0;
+  line-height: 1.6;
+  color: var(--text-2);
+  font-size: var(--t-sm);
 }
 
-.hitl-row__trace {
-  color: var(--ink-faint);
-  font-family: var(--font-mono);
-  font-size: var(--t-xs);
+.hitl-row__actions :deep(button) {
+  min-height: 44px;
 }
 
 .hitl-row__noturn {

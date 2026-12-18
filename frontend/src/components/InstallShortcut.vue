@@ -1,4 +1,5 @@
 <script setup>
+import { UiButton } from './ui'
 import { nextTick, onMounted, onUnmounted, ref } from 'vue'
 
 const open = ref(false)
@@ -62,13 +63,13 @@ async function installFromBrowser() {
 </script>
 
 <template>
-  <button v-if="!installed" ref="triggerButton" class="install-shortcut-trigger" type="button" @click="showGuide">
+  <UiButton custom-layout v-if="!installed" ref="triggerButton" class="install-shortcut-trigger" type="button" @click="showGuide">
     添加到手机桌面
-  </button>
+  </UiButton>
   <Teleport to="body">
-    <div v-if="open" class="install-shortcut-backdrop" @click.self="closeGuide" @keydown.esc="closeGuide">
+    <div v-if="open" class="install-shortcut-backdrop" @click.self="closeGuide" @keydown.esc.stop.prevent="closeGuide">
       <section class="install-shortcut-dialog" role="dialog" aria-modal="true" aria-labelledby="install-shortcut-title">
-        <button ref="closeButton" class="install-shortcut-close" type="button" aria-label="关闭" @click="closeGuide">×</button>
+        <UiButton custom-layout ref="closeButton" class="install-shortcut-close" type="button" aria-label="关闭" @click="closeGuide">×</UiButton>
         <img :src="appIcon" alt="" width="56" height="56" />
         <h2 id="install-shortcut-title">添加到手机桌面</h2>
         <p>添加后，点桌面上的“企业智脑”图标就能打开这个工作空间。</p>
@@ -77,8 +78,8 @@ async function installFromBrowser() {
         <p v-else>在手机浏览器菜单中选择“添加到桌面”“添加到主屏幕”或“安装应用”。菜单名称因浏览器而异。</p>
         <p class="install-shortcut-note">图标仍需要连接企业内网才能打开。当前内网 HTTP 地址在部分浏览器中只会创建网页快捷方式；独立应用式打开需要企业配置 HTTPS。</p>
         <p v-if="installError" role="alert">{{ installError }}</p>
-        <button v-if="promptEvent" class="install-shortcut-action" type="button" @click="installFromBrowser">安装应用</button>
-        <button v-else class="install-shortcut-action" type="button" @click="closeGuide">知道了</button>
+        <UiButton custom-layout v-if="promptEvent" class="install-shortcut-action" type="button" @click="installFromBrowser">安装应用</UiButton>
+        <UiButton custom-layout v-else class="install-shortcut-action" type="button" @click="closeGuide">知道了</UiButton>
       </section>
     </div>
   </Teleport>

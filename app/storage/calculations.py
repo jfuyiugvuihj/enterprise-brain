@@ -12,7 +12,7 @@ from app.common.permissions import ACTION_VIEW
 from app.common.policy import authorization_decision, is_administrator
 from app.storage.artifacts import artifact_registry
 from app.storage.datasets import dataset_registry
-from app.storage.persistence import PersistenceWriteError
+from app.storage.persistence import PersistenceWriteError, read_connection
 
 
 _COLUMNS = (
@@ -29,6 +29,21 @@ def _base_session(value: Any) -> str:
 
 def artifact_matches_run(artifact, record: dict) -> bool:
     session_id = _base_session(record["parameters"].get("session_id"))
+    if record["parameters"].get("operation") == "template_report":
+        # Scheduled reports have no chat turn. Each saved section can retain
+        # its own earlier run and version when only the other section changes.
+        from app.knowledge_graph.project_index import declared_calculation_ids, declared_report_datasets
+
+        result = record.get("result") or {}
+        # First-generation templates shared one run between the two sections.
+        legacy = ("report_section" not in result and result.get("metric")
+                  and (result.get("analysis_scope") or {}).get("period_kind") == "requested")
+        return bool(artifact.artifact_type == "report" and artifact.owner_id == record["owner_id"]
+                    and not (session_id or record["request_id"] or artifact.session_id or artifact.request_id)
+                    and record["status"] == "completed"
+                    and (legacy or result.get("report_section") in ("summary", "detail"))
+                    and record["calculation_run_id"] in declared_calculation_ids(artifact)
+                    and record["dataset_version_id"] in declared_report_datasets(artifact))
     return bool(artifact.owner_id == record["owner_id"] and record["request_id"]
                 and artifact.request_id == record["request_id"] and session_id
                 and _base_session(artifact.session_id) == session_id)
@@ -57,10 +72,12 @@ class CalculationStorage:
             factory = getattr(self.persistence, "connection_factory", None)
             if factory is None:
                 raise PersistenceWriteError("calculation history requires PostgreSQL persistence")
+            if not write:
+                with read_connection(factory) as reader:
+                    return [_record(row) for row in reader.execute(sql, params).fetchall()]
             connection = factory()
             rows = connection.execute(sql, params).fetchall()
-            if write:
-                connection.commit()
+            connection.commit()
             return [_record(row) for row in rows]
         except Exception as exc:
             if connection is not None and write:
@@ -93,6 +110,27 @@ class CalculationStorage:
              json.dumps(parameters, ensure_ascii=False, allow_nan=False, default=str)), write=True,
         )
         return rows[0]
+
+    def record_inspection(self, owner_id, dataset_version_id, parameters, *, result=None, formula=None,
+                          metric_definition_id=None, connection=None):
+        """A sweep computes before writing. Persist its final state with the alert when possible."""
+        scope = parameters.get('scope') or {}
+        if not owner_id or not dataset_version_id or not scope.get('classification') or not isinstance(scope.get('department_ids'), list):
+            raise ValueError('巡检缺少数据版本或归属范围。')
+        parameters = dict(parameters, operation='alert_threshold', scope=dict(scope, visibility='private'))
+        key = "calc_" + uuid.uuid4().hex
+        sql = ("INSERT INTO calculation_runs (calculation_run_id,owner_id,dataset_version_id,metric_definition_id,"
+               "status,formula,parameters,started_at,completed_at,result,error_code) "
+               "VALUES (%s,%s,%s,%s,%s,%s,%s::jsonb,NOW(),NOW(),%s::jsonb,%s) RETURNING calculation_run_id")
+        args = (key, owner_id, dataset_version_id, metric_definition_id, 'completed' if result is not None else 'failed',
+                formula, json.dumps(parameters, ensure_ascii=False, allow_nan=False, default=str),
+                json.dumps(result or {}, ensure_ascii=False, allow_nan=False, default=str),
+                None if result is not None else 'inspection_incomplete')
+        if connection is None:
+            self._query(sql, args, write=True)
+        else:
+            connection.execute(sql, args)
+        return key
 
     def _finish(self, run_id: str, status: str, result: dict, error_code: str | None) -> dict:
         rows = self._query(
@@ -196,19 +234,19 @@ class CalculationStorage:
         return dict(record, artifacts=artifacts)
 
     def list_for(self, principal: Principal, *, request_id: str | None = None,
-                 trace_id: str | None = None, limit: int = 50) -> list[dict]:
+                 trace_id: str | None = None, limit: int = 50, offset: int = 0) -> list[dict]:
         from itertools import islice
 
         limit = max(1, min(int(limit), 100))
         candidates = artifact_registry.list_active()
         return [
             self.with_artifacts(row, principal, candidates=candidates)
-            for row in islice(self.iter_for(principal, request_id=request_id, trace_id=trace_id), limit)
+            for row in islice(self.iter_for(principal, request_id=request_id, trace_id=trace_id), offset, offset + limit)
         ]
 
     def iter_for(self, principal: Principal, *, request_id: str | None = None,
                  trace_id: str | None = None, provenance_ids: set[str] | None = None,
-                 provenance_dataset_version: str = ""):
+                 provenance_dataset_version: str = "", operation: str = ""):
         """Read visible calculations, optionally scoped to the graph's known inputs and outputs."""
         where, params = [], []
         if not is_administrator(principal):
@@ -220,6 +258,9 @@ class CalculationStorage:
         if trace_id:
             where.append("parameters->>'trace_id'=%s")
             params.append(trace_id)
+        if operation:
+            where.append("parameters->>'operation'=%s")
+            params.append(operation)
         if provenance_ids is not None:
             linked = ["metric_definition_id IS NOT NULL"]
             if provenance_ids:

@@ -159,6 +159,20 @@ def test_pending_work_is_served_in_arrival_order_and_capacity_is_atomic():
     assert queue.reserve().request_id == second.request_id
 
 
+def test_reliable_queue_publishes_after_reserving_with_redis_without_lpos():
+    from redis.exceptions import ResponseError
+
+    class OlderRedis(FakeRedis):
+        def lpos(self, key, element):
+            raise ResponseError("unknown command 'LPOS'")
+
+    queue = ReliableQueue(OlderRedis(), name="test:old")
+    message = queue.enqueue({"task": "one"}, "old-redis")
+    assert queue.reserve().request_id == message.request_id
+    assert queue.complete(message.request_id, "answer")
+    assert queue.status(message.request_id) == "done"
+
+
 def test_reliable_queue_retries_then_dead_letters():
     queue = ReliableQueue(FakeRedis(), name="test:q", lease_seconds=30, max_attempts=2)
     message = queue.enqueue({"task": "one"}, "idem-1")

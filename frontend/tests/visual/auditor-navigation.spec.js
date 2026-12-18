@@ -26,6 +26,7 @@ for (const [role, width] of [['admin', 1440], ['admin', 390], ['auditor', 1440],
     test.skip(!distReady(), 'Build frontend/dist first')
     await page.setViewportSize({ width, height: 900 })
     await hostDistFromDisk(page.context(), { apiReply: { status: 200, body: '{}' } })
+    const auditRequests = []
     const canRead = role === 'admin' || role === 'auditor'
     await page.addInitScript(role => {
       localStorage.setItem('eb_token', 'audit-navigation-fixture')
@@ -38,6 +39,7 @@ for (const [role, width] of [['admin', 1440], ['admin', 390], ['auditor', 1440],
         return route.fulfill({ json: { username: role + '-tester', role, must_change_password: false } })
       }
       if (path !== auditPath) return route.fallback()
+      auditRequests.push(route.request().url())
       if (!canRead) return route.fulfill({ status: 403, json: { detail: 'permission_denied' } })
       const deniedOnly = new URL(route.request().url()).searchParams.get('outcome') === 'denied'
       const events = deniedOnly
@@ -126,8 +128,12 @@ for (const [role, width] of [['admin', 1440], ['admin', 390], ['auditor', 1440],
     } else {
       await expect(entry).toHaveCount(0)
       await page.goto('/audit/events')
-      await expect(panel).toHaveAttribute('data-face', 'denied')
-      await expect(panel.getByTestId('audit-events-table')).toHaveCount(0)
+      const blocked = page.getByTestId('page-unavailable')
+      await expect(blocked).toContainText('当前账号不能查看')
+      await expect(panel).toHaveCount(0)
+      await blocked.getByRole('button', { name: '返回工作台' }).click()
+      await expect(page.getByTestId('dashboard-panel')).toBeVisible()
+      expect(auditRequests).toEqual([])
     }
   })
 }

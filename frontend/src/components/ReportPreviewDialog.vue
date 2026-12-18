@@ -1,6 +1,6 @@
 <script setup>
 import { defineAsyncComponent, onMounted, onScopeDispose, ref, shallowRef } from 'vue'
-import { downloadArtifactWithTicket, fetchArtifactBlob } from '../lib/artifacts'
+import { downloadArtifactFile, fetchArtifactBlob } from '../lib/artifacts'
 import { errorDetail } from '../lib/http'
 import { UiButton } from './ui'
 
@@ -30,7 +30,7 @@ async function download() {
   downloading.value = true
   downloadError.value = ''
   try {
-    await downloadArtifactWithTicket(props.artifactId, { signal: controller.signal })
+    await downloadArtifactFile(props.artifactId, { signal: controller.signal })
   } catch (error) {
     if (!controller.signal.aborted) downloadError.value = errorDetail(error, '下载失败，请重试。')
   } finally {
@@ -51,7 +51,7 @@ onScopeDispose(() => {
             data-testid="chat-report-preview" @close="emit('close')">
       <header class="report-dialog__header">
         <h2 id="report-preview-title" :title="file?.filename">{{ file?.filename || '报告预览' }}</h2>
-        <UiButton v-if="file" variant="secondary" size="sm" :loading="downloading" @click="download">下载</UiButton>
+        <UiButton v-if="file" variant="primary" size="sm" :loading="downloading" @click="download">下载</UiButton>
         <form method="dialog">
           <UiButton variant="ghost" size="sm" type="submit">关闭</UiButton>
         </form>
@@ -86,6 +86,12 @@ onScopeDispose(() => {
 .report-dialog__header { display: flex; align-items: center; gap: 8px; padding: 8px 12px; border-bottom: 1px solid var(--border-1); }
 .report-dialog__header h2 { flex: 1; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; font-size: 16px; margin: 0; }
 .report-dialog__header .ui-button { min-height: 44px; }
-.report-dialog__notice { margin: 12px; }
+.report-dialog__notice { margin: 10px 12px; padding: 10px 12px; font-size: 14px; line-height: 1.55; border-radius: 8px; background: var(--surface-2); }
+.report-dialog__notice[role="alert"] { color: var(--danger); background: color-mix(in srgb,var(--danger) 6%,var(--surface-1)); }
+.report-dialog__header form { margin: 0; }
+@media (max-width: 600px) {
+  .report-dialog__header { gap: 5px; }
+  .report-dialog__header .ui-button { min-width: 50px; }
+}
 .report-dialog :deep(.pdf-pages) { flex: 1; min-height: 0; }
 </style>

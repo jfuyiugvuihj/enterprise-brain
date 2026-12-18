@@ -204,11 +204,13 @@ describe('R315 判据⑥ · 六枚一级屏真的可达', () => {
   // 加长的是名单本身，断言一字不降（仍是定长逐字相等 + 定长计数 + 逐枚 not.toContain），
   // 没有一枚换成包含式；非管理员那一档仍然一枚管理员屏都拿不到。
   const ADMIN_ONLY_SCREEN_IDS = ['admin', 'expense-approval-settings', 'traces', 'slo', 'evaluations', 'audit-events']
-  it('按角色派生入口那把尺子带上它：其余角色就这六枚，管理员那一档只多管理员屏那一族', () => {
-    for (const role of ['staff', 'manager', 'editor', '', undefined, null]) {
-      expect(navigationForRole(role).map(item => item.id), '角色 ' + String(role) + ' 看到的入口不是这六枚').toEqual(PRIMARY_IDS)
+  it('成果中心对各角色可见，异常提醒仅对部门负责人和管理员可见', () => {
+    const regular = ['overview', 'feed', 'chat', 'project-graph', 'approval', 'expense-approval', 'artifacts']
+    for (const role of ['staff', 'editor', '', undefined, null]) {
+      expect(navigationForRole(role).map(item => item.id), String(role)).toEqual(regular)
     }
-    expect(navigationForRole('auditor').map(item => item.id)).toEqual([...PRIMARY_IDS, 'audit-events'])
+    expect(navigationForRole('manager').map(item => item.id)).toEqual(PRIMARY_IDS)
+    expect(navigationForRole('auditor').map(item => item.id)).toEqual([...regular, 'audit-events'])
     const forAdmin = navigationForRole(ADMINISTRATOR_ROLE)
     expect(forAdmin.map(item => item.id)).toEqual([...PRIMARY_IDS, ...ADMIN_ONLY_SCREEN_IDS])
     expect(forAdmin).toHaveLength(navIds.length + ADMIN_ONLY_SCREEN_IDS.length)

@@ -93,32 +93,42 @@ describe('判据 ④ · 三态各一张脸', () => {
     expect(screen).not.toContain('回答正文已到')
   })
 
-  it('态一｜拿到卡且正文已到：filled，且明写「不是结论」', async () => {
+  it('回答已到且没有重复来源列表时保留核对提示', async () => {
     const html = await renderCard({ headline: cardProp([row('travel-policy.pdf')]), hasAnswer: true, streaming: false })
     const screen = text(html)
     expect(html).toContain('data-kind="filled"')
     expect(screen).toContain('travel-policy.pdf')
-    expect(screen).toContain('不是结论')
-    expect(screen).toContain('要引用请指向正文')
+    expect(screen).toContain('查找时参考了')
+    expect(screen).toContain('引用前请核对原文')
+    expect(screen).not.toContain('发卡读数')
     // 每一格都指得回读数：密级、部门、版本都是载荷里那一份，界面不自己补一个。
     expect(screen).toContain('密级 2 级')
     expect(screen).toContain('finance')
     expect(screen).toContain('版本 7')
   })
 
+  it('回答已到且下方有可打开的引用时，不重复显示查找提示', async () => {
+    const headline = cardProp([{ ...row('制度.pdf'), department: 'dept-1726af' }])
+    const html = await renderCard({ headline, hasAnswer: true, hasSourceList: true })
+    expect(html).not.toContain('r48-headline-card')
+    const pending = await renderCard({ headline, streaming: true })
+    expect(pending).toContain('制度.pdf')
+    expect(pending).not.toContain('dept-1726af')
+  })
+
   it('态二之一｜拿到卡但正文还在流：pending（这一态不许长得像 filled）', async () => {
     const filled = text(await renderCard({ headline: cardProp([row('a.pdf')]), hasAnswer: true, streaming: false }))
     const pending = text(await renderCard({ headline: cardProp([row('a.pdf')]), hasAnswer: false, streaming: true }))
     expect(pending).not.toBe(filled)
-    expect(pending).toContain('正文还在生成')
-    expect(pending).toContain('不是结论')
+    expect(pending).toContain('正在根据资料整理回答')
+    expect(pending).not.toContain('完整回答见下方')
   })
 
-  it('态二之二｜卡片在场而正文最终没到：unfilled「首屏卡片未获补齐」', async () => {
+  it('找到资料但没有生成回答时提示重试', async () => {
     const html = await renderCard({ headline: cardProp([row('a.pdf')]), hasAnswer: false, streaming: false })
     const screen = text(html)
     expect(html).toContain('data-kind="unfilled"')
-    expect(screen).toContain('首屏卡片未获补齐')
+    expect(screen).toContain('找到相关资料，但未能生成回答')
     // 三张脸两两不同名：同一枚载荷，三种屏上读数。
     const pending = text(await renderCard({ headline: cardProp([row('a.pdf')]), hasAnswer: false, streaming: true }))
     const filled = text(await renderCard({ headline: cardProp([row('a.pdf')]), hasAnswer: true, streaming: false }))
@@ -128,7 +138,7 @@ describe('判据 ④ · 三态各一张脸', () => {
   it('判据 ③ 的措辞红线｜三张脸屏上都不许出现 done-no-result 那两句话', async () => {
     const provenance = source('../../lib/provenance.js')
     const card = source('../AnswerHeadlineCard.vue')
-    const old = /headline: '([^']*跑完了[^']*)'/.exec(provenance)
+    const old = /kind: 'done-no-result',\s*headline: '([^']+)'/.exec(provenance)
     expect(old, 'provenance.js 里 done-no-result 那句还在原处（本单没动它）').toBeTruthy()
     // 比的是**屏上真出现的那句话**，不是源文件全文：组件注释里正引用着那一句来解释「不许复用」，
     // 拿全文做 not.toContain 会红在注释上——那是自伤，不是红线。
@@ -146,7 +156,7 @@ describe('判据 ④ · 三态各一张脸', () => {
       expect(screen).not.toContain('读数里没带回答案')
     }
     // 两句说的是不同的事：那一句是「跑完而没答案」，这一句是「给了线索而线索后面没接上回答」。
-    expect(/headline: '首屏卡片未获补齐'/.test(card), '未补齐那句是自造的，不是从既有字典搬的').toBe(true)
+    expect(/headline: '找到相关资料，但未能生成回答'/.test(card), '未补齐那句是自造的，不是从既有字典搬的').toBe(true)
   })
 
   it('态三｜本轮不该有卡：挂载点认按键表，收端没读到就不写这格', async () => {
@@ -277,7 +287,7 @@ describe('H · 卡片真挂在 ChatPanel 上，且走的是能触发重渲染那
     expect(html).toContain('data-testid="r48-headline-card"')
     expect(text(html)).toContain('a.pdf')
     const flat = text(html)
-    const cardAt = flat.indexOf('本轮命中的资料')
+    const cardAt = flat.indexOf('查找时参考了')
     const answerAt = flat.indexOf('限额以内据实报销')
     expect(cardAt).toBeGreaterThan(-1)
     expect(answerAt).toBeGreaterThan(-1)
@@ -302,7 +312,7 @@ describe('H · 卡片真挂在 ChatPanel 上，且走的是能触发重渲染那
     expect(mount).toContain('headlineOf(msg, i)')
     expect(mount, '挂载点直接读 msg.headline：这一轮在流里不会重渲染，正是本班抓到过的假绿')
       .not.toContain('msg.headline')
-    expect(panel).toMatch(/function headlineOf\(msg, index\) \{\r?\n  return readTurn\(headlineReads, msg, index\)/)
+    expect(panel).toMatch(/function headlineOf\(msg, index\) \{\r?\n  if \(msg\.answer_withheld\) return null\r?\n  return readTurn\(headlineReads, msg, index\)/)
   })
 
   it('卡片那张表的键是 turnKey：两轮各画各的，写死常数当场红', async () => {

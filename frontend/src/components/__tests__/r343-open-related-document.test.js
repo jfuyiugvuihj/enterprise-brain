@@ -496,7 +496,7 @@ describe('乙 · 真产物：SSR 首屏、单一实例与两张新脸', () => {
 
   it('新增的字面里没有英文装饰字（R314 清掉那枚眉标的口径继续算）', () => {
     const copy = MODAL.slice(MODAL.indexOf('<template>'))
-    for (const added of ['对端那一篇', '再打开一次', '这会儿对不上库里的文档名单', '打开这一篇：']) {
+    for (const added of ['关联资料', '再打开一次', '暂时无法读取文档列表', '打开这一篇：']) {
       expect(copy, added).toContain(added)
     }
     expect(MODAL).toContain('回到《${props.filename}》')
@@ -571,7 +571,7 @@ describe('丙 · 契约、闸门与预算（判据②③⑥⑧，源码形状）
     expect(previewBody.slice(unregisteredAt).match(/UiErrorState|UiEmptyState/g) ?? []).toHaveLength(0)
     // 没登记那一张脸不许借「没有内容」那两句话
     expect(previewBody).not.toMatch(/preview-unregistered[^>]*>[^<]*(?:暂无数据|没有内容)/)
-    expect(MODAL).toContain('<span v-if="navActive && !navReady">对端那一篇</span>')
+    expect(MODAL).toContain('<span v-if="navActive && !navReady">关联资料</span>')
   })
 
   it('🔴 反证 4：可点那一行是 components/ui 的真按钮，不是 div 也不是裸 button', () => {
@@ -588,7 +588,7 @@ describe('丙 · 契约、闸门与预算（判据②③⑥⑧，源码形状）
     expect(MODAL).toContain('if (mine !== token) return')
     expect(MODAL.match(/if \(mine !== token\) return/g)).toHaveLength(3)
     const relations = MODAL.slice(MODAL.indexOf('export function createRelatedDocsStore'), MODAL.indexOf('export function createPreviewNavStore'))
-    expect(relations).toContain('const next = await readDocumentRelations(name, fetchRelations)')
+    expect(relations).toContain('const next = await readDocumentRelations(name, fetchRelations, version)')
     expect(relations).toContain('if (mine !== token) return')
     // 关掉与换文档都先作废这一层，再谈读不读
     const watcher = MODAL.slice(MODAL.indexOf('watch([() => props.open'), MODAL.indexOf('watch(relatedRows'))
@@ -596,7 +596,7 @@ describe('丙 · 契约、闸门与预算（判据②③⑥⑧，源码形状）
     expect(watcher).toContain('documentNames.reset()')
     expect(watcher).toContain('relatedDocs.reset()')
     // 卸载兜底：这一层自己造的对象 URL，组件没了它也必须没
-    expect(MODAL).toContain('onBeforeUnmount(() => {\n  previewNav.reset()')
+    expect(MODAL).toContain('onBeforeUnmount(() => {\n  restorePreviewFocus()\n  previewNav.reset()')
   })
 
   it('🔴 反证 5：密级与部门仍然不在界面重算，可点只由名单裁定', () => {
@@ -618,7 +618,7 @@ describe('丙 · 契约、闸门与预算（判据②③⑥⑧，源码形状）
     // 也不许多出第二枚关系读法，更不许多带第二枚过滤参数。
     expect(MODAL).toContain('api.get(relationsListingUrl(documentName))')
     expect(MODAL).toContain("`/knowledge-graph/relations?document=${encodeURIComponent(")
-    expect(MODAL.match(/api\.request\(/g)).toHaveLength(3)
+    expect(MODAL.match(/api\.request\(/g)).toHaveLength(4)
     expect(MODAL).toContain("url: '/documents/catalog'")
     expect(MODAL.match(/documentNames\.load\(/g)).toHaveLength(1)
     expect(MODAL.match(/relatedDocs\.load\(/g)).toHaveLength(3)

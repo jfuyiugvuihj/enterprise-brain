@@ -3,7 +3,8 @@ export default { name: 'SloPanel' }
 </script>
 
 <script setup>
-import { computed, onMounted, onUnmounted, ref } from 'vue'
+import OperationsOverview from './OperationsOverview.vue'
+import { computed, onUnmounted, ref } from 'vue'
 import {
   SLO_FACE_DENIED,
   SLO_FACE_LOADING,
@@ -28,8 +29,8 @@ const busy = ref(false)
 const loading = computed(() => view.value.face === SLO_FACE_LOADING)
 const ready = computed(() => view.value.face === SLO_FACE_READY)
 const failureMessages = {
-  [SLO_FACE_UNAUTHORIZED]: '登录后才能查看响应速度。',
-  [SLO_FACE_DENIED]: '你没有权限查看响应速度，请联系管理员。',
+  [SLO_FACE_UNAUTHORIZED]: '登录后才能查看等待时间。',
+  [SLO_FACE_DENIED]: '你没有权限查看等待时间，请联系管理员。',
   [SLO_FACE_STORAGE]: '暂时无法读取速度记录，请稍后再来。',
 }
 const tiers = computed(() => view.value.tiers || [])
@@ -96,7 +97,13 @@ async function loadIntoView() {
   busy.value = false
 }
 
-onMounted(loadIntoView)
+const opened = ref(false)
+function openMeasures(event) {
+  if (event.target.open && !opened.value) {
+    opened.value = true
+    void loadIntoView()
+  }
+}
 onUnmounted(() => { sloToken += 1 })
 
 function observedText(tier) {
@@ -106,6 +113,10 @@ function observedText(tier) {
 
 <template>
   <div class="panel-shell admin-workspace" data-testid="slo-panel" :data-face="view.face">
+    <OperationsOverview />
+    <details class="extra-speed" @toggle.self="openMeasures">
+      <summary>按任务类型查看等待时间和目标</summary>
+      <p>以下只统计本次服务启动后收集的记录，不随上方时间切换。</p>
     <header class="diagnostic-intro speed-intro">
       <div>
         <h2>大家通常要等多久？</h2>
@@ -125,7 +136,7 @@ function observedText(tier) {
 
     <UiErrorState
       v-else-if="!ready"
-      :title="failureMessages[view.face] || '未能读取响应速度，请重试。'"
+      :title="failureMessages[view.face] || '未能读取等待时间，请重试。'"
       :retryable="SLO_RETRYABLE_FACES.includes(view.face)"
       :busy="busy"
       data-testid="slo-failure"
@@ -173,10 +184,14 @@ function observedText(tier) {
         </details>
       </section>
     </template>
+    </details>
   </div>
 </template>
 
 <style scoped>
+.extra-speed { padding: 16px 20px; border: 1px solid var(--border-1); background:white; border-radius:14px; }
+.extra-speed > summary { cursor:pointer; font-weight:600; }
+.extra-speed > p { margin-block: 12px; color:var(--text-2); }
 .speed-intro { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px; }
 .speed-picker, .speed-metrics { display: grid; gap: 14px; }
 .speed-picker { grid-template-columns: repeat(3, minmax(0, 1fr)); }

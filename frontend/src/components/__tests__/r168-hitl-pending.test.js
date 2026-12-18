@@ -71,7 +71,7 @@ const renderState = (component, bindings) => renderToString(h({ ...component, se
 function pendingRow(overrides) {
   return Object.assign({
     session_id: 'sess-1',
-    approval_id: 'park-sess-1',
+    approval_id: 'park-' + (overrides?.session_id || 'sess-1'),
     owner_user_id: 'u-1',
     parked_steps: ['chart'],
     labels: ['📈 生成图表'],
@@ -218,7 +218,7 @@ describe('R168 判据① · 四种响应画出四张不复制的脸（真 loadPe
     if (view.codeLabel) expect(view.codeLabel).toMatch(/^错误码：/)
   })
 
-  it('这一屏只发一条请求，打的就是挂起账本，分页参数按后端默认档', async () => {
+  it('待确认首屏只请求一批卡片', async () => {
     http.get.mockResolvedValue({ data: pendingPage([pendingRow()]) })
     const bindings = await mountBindings(HitlPendingPanel)
     await bindings.loadPending()
@@ -242,6 +242,11 @@ describe('R168 判据① · 四种响应画出四张不复制的脸（真 loadPe
 // ==================== 判据③ · 🔴 一条假行都不许有（位阶最高） ====================
 
 describe('R168 判据③ · 行只可能来自响应（反证甲的靶子）', () => {
+  it('确认期限与通知使用同一北京时间，跨日保留日期，旧记录不重复换算', () => {
+    expect(mapPendingRow({ created_at: '2026-12-17T16:03:00Z', expires_at: '2026-12-18T03:13:38+00:00' }))
+      .toMatchObject({ createdAt: '2026-12-18 00:03', expiresAt: '2026-12-18 11:13' })
+    expect(mapPendingRow({ expires_at: '2026-12-18 11:13' }).expiresAt).toBe('2026-12-18 11:13')
+  })
   it('mapPendingRow 逐字段照契约搬，不发明后端没给的东西', () => {
     const mapped = mapPendingRow(pendingRow())
     expect(mapped).toEqual({
@@ -274,16 +279,18 @@ describe('R168 判据③ · 行只可能来自响应（反证甲的靶子）', (
   // 后端复核不过的行会被就地排除：游标必须按「消费掉多少行账本」推进，否则同一笔会列两次。
   it('翻页游标按 limit 推进，不把被复核掉的行再读一遍', async () => {
     const first = []
-    for (let n = 0; n < 3; n += 1) first.push(pendingRow({ session_id: 'sess-' + n }))
+    for (let n = 0; n < 3; n += 1) first.push(pendingRow({ session_id: 'sess-' + n, approval_id: 'approval-' + n }))
     http.get.mockResolvedValue({ data: pendingPage(first, { has_more: true }) })
     const bindings = await mountBindings(HitlPendingPanel)
     await bindings.loadPending()
-    http.get.mockResolvedValue({ data: pendingPage([pendingRow({ session_id: 'sess-3' })]) })
+    http.get.mockResolvedValue({ data: pendingPage([first[2], pendingRow({ session_id: 'sess-3', approval_id: 'approval-3' })]) })
     await bindings.loadMore()
     expect(http.get.mock.calls.map(call => call[1].params.offset)).toEqual([0, PENDING_PAGE_SIZE])
     expect(bindings.rows.value.map(row => row.sessionId)).toEqual(['sess-0', 'sess-1', 'sess-2', 'sess-3'])
     const html = await renderState(HitlPendingPanel, bindings)
     expect(html.match(/data-testid="hitl-row"/g)).toHaveLength(4)
+    await bindings.loadPending()
+    expect(http.get.mock.calls.at(-1)[1].params).toEqual({ limit: PENDING_PAGE_SIZE * 2, offset: 0 })
   })
 
   // 反证甲第一把：谁把空态换成演示行，这一枚先红。
@@ -358,11 +365,15 @@ describe('R168 判据③ · 行只可能来自响应（反证甲的靶子）', (
     const assigns = code.match(/rows\.value = [^\n]*/g) || []
     expect(assigns).toEqual([
       'rows.value = []',
-      'rows.value = append ? rows.value.concat(mapped) : mapped',
+      'rows.value = []',
+      'rows.value = Array.from(byId.values())',
+      'rows.value = []',
       'rows.value = []',
     ])
     // mapped 也只有一条来源：items.map(mapPendingRow)。这里不承认任何第二份行来源。
     expect(code).toContain('const mapped = items.map(mapPendingRow)')
+    expect(code).toContain('for (const item of append ? rows.value.concat(mapped) : mapped)')
+    expect(code).toContain('byId.set(item.approvalId || item, item)')
     expect(code.match(/const mapped = /g)).toHaveLength(1)
   })
 
@@ -374,7 +385,8 @@ describe('R168 判据③ · 行只可能来自响应（反证甲的靶子）', (
     expect(text).not.toMatch(/待审批\s*\d+/)
     expect(text).not.toMatch(/审批\s*\d+\s*条/)
     expect(text).not.toMatch(/待办\s*\d+\s*(条|笔)/)
-    expect(text).toContain('已显示最近 50 条待办')
+    expect(text).toContain('已显示 1 条待办')
+    expect(text).not.toContain('已显示最近 50 条待办')
     expect(text).toContain('加载更多')
   })
 })

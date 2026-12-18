@@ -2093,7 +2093,7 @@ def _authoritative_department(state) -> str:
     return str(row.get("department") or "")
 
 
-def load_memory(state) -> dict:
+def load_memory(state, config=None) -> dict:
     """召回长期记忆注入 state"""
     user_id = _memory_user_id(state)
     if not user_id:
@@ -2107,16 +2107,21 @@ def load_memory(state) -> dict:
             },
             "memory_error": "authorization_required",
         }
-    q = _last_user(state)
+    # A saved PDF is based solely on the reviewed answer. The prompt includes
+    # the entire appendix, which can exhaust the embedder and disrupt later asks.
+    conf = (config or {}).get("configurable") or {}
+    context = state.get("task_context") or state.get("data_context") or {}
+    q = "" if conf.get("report_body") or context.get("report_body") else _last_user(state)
     long_mem = recall(_scoped_memory_user_id(state), q, k=3) if q else []
-    profile = get_profile(
-        user_id,
-        fallback={
-            "department": _authoritative_department(state),
-            "role": state.get("role") or "",
-        },
-    )
-    profile_context = compose_profile_context(profile)
+    # The profile endpoints persist usernames. Numeric principal IDs are for
+    # memory isolation and may also be another person's literal login name.
+    principal = state.get("principal")
+    username = principal.get("username") if isinstance(principal, dict) else getattr(principal, "username", None)
+    username = str(username or "").strip()
+    identity = {"department": _authoritative_department(state), "role": state.get("role") or ""}
+    profile = get_profile(username, fallback=identity) if username else identity
+    # Never include self-edited free text in the routing prompt.
+    profile_context = compose_profile_context(identity)
     logger.info(f"[LoadMemory] user={user_id} 召回 {len(long_mem)} 条")
     return {"memory": {"long": long_mem, "work": [], "profile": profile, "profile_context": profile_context}}
 
@@ -2171,6 +2176,23 @@ def plan(state, config=None) -> dict:
 
 
 # ==================== 反思 ====================
+
+def saved_report_delivered(state, answer: str) -> bool:
+    """A saved answer may mention charts, but this turn only delivers its PDF."""
+    context = state.get("task_context") or state.get("data_context") or {}
+    if not context.get("report_body"):
+        return False
+    export = (state.get("agent_results") or {}).get("export")
+    if isinstance(export, AgentResult):
+        export = export.model_dump()
+    if not isinstance(export, dict) or export.get("status") != "success":
+        return False
+    for row in _report_artifacts_in_state({"agent_results": {"export": export}}):
+        url = f"/api/v1/artifacts/{row.get('artifact_id')}/download"
+        if row.get("artifact_id") and row.get("download_url") == url and f"]({url})" in answer:
+            return True
+    return False
+
 
 def reflect_node(state, config=None) -> dict:
     """检查最终回答质量，决定重派(redo)或放行"""
@@ -2228,6 +2250,9 @@ def reflect_node(state, config=None) -> dict:
             and {result.worker: result.status for result in structured_results}
                 == {'data': 'success', 'doc': 'success'}
         )
+        if saved_report_delivered(state, final):
+            # Assess the actual request, not instructions quoted in the appendix.
+            q = "导出PDF报告"
         if scoped_review:
             redo = False
         elif not final or len(final) < 5:
@@ -3281,7 +3306,9 @@ def synthesize(state, config=None) -> dict:
         if recipe_update is not None:
             worker_update = recipe_update
 
-        if state.get("intent") == "task" and q and final:
+        if (state.get("intent") == "task" and q and final
+                and not ((config or {}).get("configurable") or {}).get("report_body")
+                and not (state.get("task_context") or state.get("data_context") or {}).get("report_body")):
             user_id = _memory_user_id(state)
             if user_id:
                 remember(_scoped_memory_user_id(state), f"问: {q[:60]} → 答: {final[:80]}")

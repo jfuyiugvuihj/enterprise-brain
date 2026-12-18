@@ -20,12 +20,12 @@ class MappingConflict(ValueError):
 
 
 @contextmanager
-def _connection():
+def _connection(*, write=False):
     store = _postgres_store()
     if store is None:
         raise MappingUnavailable('部门映射存储未就绪。')
     try:
-        connection = store._connect()
+        connection = store._connect(read=not write)
     except (ValueError, psycopg.Error) as exc:
         raise MappingUnavailable('部门映射存储未就绪。') from exc
     try:
@@ -170,7 +170,7 @@ def observation_allowed(version_id, revision):
 
 
 def save_mapping(record, revision, mapping):
-    with _connection() as connection:
+    with _connection(write=True) as connection:
         current = connection.execute('''
             SELECT current_version_id FROM datasets WHERE dataset_id = %s FOR UPDATE
         ''', (record.dataset_id,)).fetchone()

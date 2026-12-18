@@ -56,6 +56,7 @@ import { UiEmptyState, UiErrorState, UiLoadingState } from '../ui'
 
 const source = (name) => readFileSync(new URL('../' + name, import.meta.url), 'utf8').replace(/\r\n/g, '\n')
 const render = (component) => renderToString(h({ render: () => h(component) }))
+const localStamp = (iso) => new Date(iso).toLocaleString('sv-SE')
 
 /**
  * 跑真组件的 setup()：借一个最小宿主组件把实例上下文递进去，
@@ -226,10 +227,11 @@ describe('ArtifactList · 后端行 -> 视图模型（snake_case 只在这一处
       typeLabel: '图表',
       contentUrl: '/api/v1/artifacts/a1/content',
       downloadUrl: '/api/v1/artifacts/a1/download',
-      createdAt: '2026-09-16 03:12',
-      expiryText: '有效期至 2026-09-30',
+      createdAt: localStamp(apiRow().created_at).slice(0, 16),
+      expiryText: '有效期至 ' + localStamp(apiRow().expires_at).slice(0, 10),
       sessionId: '',
       requestId: '',
+      version: '',
       sourceVersionLabel: '',
       sourceArtifactIds: [],
       sourceAlertId: null,
@@ -237,8 +239,18 @@ describe('ArtifactList · 后端行 -> 视图模型（snake_case 只在这一处
     })
   })
 
-  it('经营周报展示实际业务期间和生成时间，同时保留下载文件名', () => {
-    const filename = '销售周报-20261203-b3ead8.pdf'
+  it.each(['fa9822a06c21.png', 'fa9822a06c21-b06q9ig1.png'])(
+    '自动命名的图表显示已授权的来源表、原期间和简短版号 %s', (filename) => {
+    const item = mapArtifactRow(apiRow({
+      filename, title: '十一月销售 · 分析图表', source_version_id: 'c02139b831fdf0eb:v2',
+      business_periods: [{ start: '2026-11-01', end: '2026-11-30' }],
+    }))
+    expect(item).toMatchObject({ filename, title: '十一月销售 · 分析图表 · 2026-11-01 至 2026-11-30',
+      version: '生成时使用第 2 版数据' })
+  })
+
+  it.each(['销售周报-20261203-b3ead8.pdf', '销售周报-20261203-b3ead8-t2nojw2o.pdf'])(
+    '经营周报展示实际业务期间和生成时间，同时保留下载文件名 %s', (filename) => {
     const item = mapArtifactRow(apiRow({
       artifact_type: 'report', filename,
       business_periods: [{ start: '2026-11-09', end: '2026-11-15' }],
@@ -246,7 +258,7 @@ describe('ArtifactList · 后端行 -> 视图模型（snake_case 只在这一处
     }))
     expect(item).toMatchObject({
       filename, title: '销售周报', businessPeriod: '2026-11-09 至 2026-11-15',
-      createdAt: '2026-12-03 09:58:13',
+      createdAt: localStamp('2026-12-03T09:58:13Z'),
     })
   })
 
@@ -257,15 +269,16 @@ describe('ArtifactList · 后端行 -> 视图模型（snake_case 只在这一处
     expect(mapArtifactRow({ expires_at: null }).expiryText).toBe('')
   })
 
-  it('UTC isoformat 串只截到分，不做时区换算', () => {
-    expect(formatArtifactTime('2026-09-16T03:12:44.123456+00:00')).toBe('2026-09-16 03:12')
+  it('带时区的时间点转为本地时间，旧记录与业务日期不平移', () => {
+    expect(formatArtifactTime(apiRow().created_at)).toBe(localStamp(apiRow().created_at).slice(0, 16))
+    expect(formatArtifactTime('2026-09-16T11:12:44+08:00')).toBe(formatArtifactTime(apiRow().created_at))
     expect(formatArtifactTime('2026-09-16 03:12:44')).toBe('2026-09-16 03:12')
     expect(formatArtifactTime('')).toBe('')
     expect(formatArtifactTime(undefined)).toBe('')
   })
 
   it('有效期只给到日：时刻级的过期提醒没有可操作余地', () => {
-    expect(artifactExpiryText('2026-09-30T23:59:59+00:00')).toBe('有效期至 2026-09-30')
+    expect(artifactExpiryText('2026-09-30T23:59:59+00:00')).toBe('有效期至 ' + localStamp('2026-09-30T23:59:59Z').slice(0, 10))
     expect(artifactExpiryText('')).toBe('')
   })
 
@@ -358,7 +371,7 @@ describe('ArtifactList · 进行 / 失败 / 空 / 有数据四张脸各来一次
     expect(vm.face.value).toBe('list')
     expect(vm.rows.value.map(row => row.filename)).toEqual(['销售额趋势.png', '月度经营报告.md'])
     expect(vm.rows.value.map(row => row.typeLabel)).toEqual(['图表', '报告'])
-    expect(vm.rows.value[0].createdAt).toBe('2026-09-16 03:12')
+    expect(vm.rows.value[0].createdAt).toBe(localStamp(apiRow().created_at).slice(0, 16))
     expect(vm.total.value).toBe(7)
     expect(vm.hasMore.value).toBe(true)
     expect(vm.offset.value).toBe(2)

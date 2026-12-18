@@ -3,8 +3,10 @@ Day 11: Data API — Excel 画像 / 图表生成 / 报表导出
 """
 import asyncio
 import hashlib
+import json
 import mimetypes
 import os
+import re
 from datetime import date, datetime
 from pathlib import Path
 from typing import Annotated
@@ -346,21 +348,21 @@ def put_dataset_department_mapping(filename: str, payload: DatasetDepartmentMapp
         raise HTTPException(status_code=503, detail='部门映射暂时无法保存，请刷新核对。') from exc
 
 
-class GrossMarginSource(BaseModel):
+class TableSource(BaseModel):
     filename: str = Field(min_length=1)
     version_id: str = Field(min_length=1)
 
 
 class GrossMarginRequest(BaseModel):
-    sales: GrossMarginSource
-    cost: GrossMarginSource
+    sales: TableSource
+    cost: TableSource
     start_date: date
     end_date: date
     cost_basis_confirmed: bool = False
 
 
-def _authorized_margin_source(request, selected, principal):
-    message = '所选销售表或成本表暂不可用，请核对两份资料并重新选择。'
+def _authorized_table_source(request, selected, principal):
+    message = '所选资料暂不可用，请核对两份资料并重新选择。'
     try:
         current = _authorized_dataset(request, selected.filename, ACTION_ANALYZE)
     except HTTPException as exc:
@@ -374,6 +376,80 @@ def _authorized_margin_source(request, selected, principal):
     if not authorization_decision(principal, scope, action=ACTION_ANALYZE, require_resource_scope=True).allowed:
         raise HTTPException(status_code=404, detail=message)
     return version
+
+
+class ReconciliationSource(TableSource):
+    key: str = Field(min_length=1, max_length=256)
+    amount: str = Field(min_length=1, max_length=256)
+
+
+class ReconciliationRequest(BaseModel):
+    orders: ReconciliationSource
+    receipts: ReconciliationSource
+    download_revision: str | None = Field(None, pattern=r'^[0-9a-f]{64}$')
+
+
+def _reconciliation_frame(record, selected, principal):
+    path = Path(record.storage_path)
+    if not _preview_digest_matches(path, record.content_sha256):
+        raise HTTPException(status_code=409, detail='dataset_version_changed')
+    mapping = department_mapping.mapping_for_path(path, version_id=record.version_id, enforce_dataset_grant=True)
+    if mapping == {}:
+        raise HTTPException(status_code=409, detail='dataset_version_mapping_unavailable')
+    frame = department_mapping.load_rows(path, mapping=mapping, text_columns=(selected.key, selected.amount))
+    visible, _ = filter_dataframe_rows_with_scope(frame, role=principal.role, department=principal.department,
+                                                  dept_mapping=mapping, department_ids=principal.department_ids)
+    return visible, _row_mapping_rules(mapping)
+
+
+@router.post('/data-files/reconcile')
+def reconcile_tables(data: ReconciliationRequest, request: Request, response: Response):
+    from app.common.auth import principal_current_reason
+    from app.semantics.receivables import reconcile, workbook
+
+    response.headers.update(NO_STORE_HEADERS)
+    principal = _authorized_principal(request, ACTION_ANALYZE)
+    inputs = (data.orders, data.receipts)
+    if data.download_revision:
+        _authorized_principal(request, ACTION_EXPORT)
+        for source in inputs:
+            _authorized_dataset(request, source.filename, ACTION_DOWNLOAD)
+    records = [_authorized_table_source(request, source, principal) for source in inputs]
+    if records[0].dataset_id == records[1].dataset_id:
+        raise HTTPException(status_code=400, detail='请分别选择订单表和回款表。')
+    try:
+        scoped = [_reconciliation_frame(record, source, principal) for record, source in zip(records, inputs)]
+    except (OSError, ValueError, BadZipFile) as exc:
+        raise HTTPException(status_code=400, detail='无法读取表格，请检查文件格式和列名。') from exc
+    if sum(len(frame) for frame, _ in scoped) > 50000:
+        raise HTTPException(status_code=400, detail='两张表合计超过五万条，请先按相同期间缩小核对范围。')
+    try:
+        result = reconcile(scoped[0][0], scoped[1][0], data.orders.key, data.orders.amount,
+                           data.receipts.key, data.receipts.amount)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    revision = hashlib.sha256(json.dumps([[s.model_dump() for s in inputs], result],
+                                         sort_keys=True, ensure_ascii=False).encode()).hexdigest()
+    if data.download_revision and revision != data.download_revision:
+        raise HTTPException(status_code=409, detail='核对范围已变化，请重新核对后下载。')
+    content = workbook(result, inputs) if data.download_revision else None
+    reason = principal_current_reason(principal)
+    if reason:
+        raise HTTPException(status_code=503 if reason == 'storage_unavailable' else 403, detail=reason)
+    for source, previous, (_, mapping) in zip(inputs, records, scoped):
+        current = _authorized_table_source(request, source, principal)
+        latest = department_mapping.mapping_for_path(Path(current.storage_path),
+            version_id=current.version_id, enforce_dataset_grant=True)
+        if current != previous or latest == {} or _row_mapping_rules(latest) != mapping:
+            raise HTTPException(status_code=409, detail='dataset_version_changed')
+    record_audit(principal, ACTION_EXPORT if content else ACTION_ANALYZE, 'succeeded',
+                 records[0].dataset_id, 'orders_reconciled',
+                 after_summary={'source_version_ids': [r.version_id for r in records],
+                                'matched': result['matched'], 'unresolved': result['unresolved']})
+    if content:
+        return Response(content, media_type='application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+                        headers={**NO_STORE_HEADERS, 'Content-Disposition': 'attachment; filename="orders.xlsx"'})
+    return {**result, 'revision': revision}
 
 
 def _margin_frame(record, principal, amount_column):
@@ -398,8 +474,8 @@ def gross_margin(data: GrossMarginRequest, request: Request, response: Response)
     principal = _authorized_principal(request, ACTION_ANALYZE)
     if not data.cost_basis_confirmed:
         raise HTTPException(status_code=400, detail='请确认成本表是同期间已结转的商品销售成本，且已处理退款冲回。')
-    sales = _authorized_margin_source(request, data.sales, principal)
-    cost = _authorized_margin_source(request, data.cost, principal)
+    sales = _authorized_table_source(request, data.sales, principal)
+    cost = _authorized_table_source(request, data.cost, principal)
     if sales.dataset_id == cost.dataset_id:
         raise HTTPException(status_code=400, detail='请选择不同的销售表和成本表。')
     try:
@@ -413,8 +489,8 @@ def gross_margin(data: GrossMarginRequest, request: Request, response: Response)
     reason = principal_current_reason(principal)
     if reason:
         raise HTTPException(status_code=503 if reason == 'storage_unavailable' else 403, detail=reason)
-    _authorized_margin_source(request, data.sales, principal)
-    _authorized_margin_source(request, data.cost, principal)
+    _authorized_table_source(request, data.sales, principal)
+    _authorized_table_source(request, data.cost, principal)
     sources = [{'kind': kind, 'filename': record.filename, 'version_id': record.version_id,
                 'sha256': record.content_sha256} for kind, record in (('sales', sales), ('cost', cost))]
     result['sources'] = sources
@@ -510,7 +586,7 @@ async def list_data_files(request: Request = None):
     return await asyncio.to_thread(_list_data_files, request)
 
 
-def _list_data_files(request: Request | None):
+def _list_data_files(request: Request | None, *, header_filter=None):
     files = []
     # A registered file the caller is refused at the file level is neither appended to
     # `files` nor dropped in silence: it is counted and its reason kept, so the catalogue
@@ -541,6 +617,8 @@ def _list_data_files(request: Request | None):
                 # on the audit path (subject / dataset id / verdict, zero body).
                 restricted_withheld.append((record.dataset_id, decision.reason_code))
                 continue
+        if header_filter is not None and not header_filter(path):
+            continue
         stat = path.stat()
         item = {
             "filename": record.filename,
@@ -754,11 +832,62 @@ async def preview_data_file(
     response: Response,
     version_id: Annotated[str | None, Query(min_length=1, max_length=128)] = None,
 ):
+    response.headers.update(NO_STORE_HEADERS)
+    return await _scoped_data_read(filename, request, version_id)
+
+
+@router.get("/data-files/{filename}/project-rows")
+async def preview_project_rows(filename: str, request: Request, response: Response,
+                               version_id: str = Query(..., min_length=1, max_length=128),
+                               project: str = Query(..., pattern=r"^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$"),
+                               offset: int = Query(0, ge=0), q: str = ""):
+    response.headers.update(NO_STORE_HEADERS)
+    if len(q) > 160:
+        raise HTTPException(status_code=422, detail="invalid_search")
+    return await _scoped_data_read(filename, request, version_id, project=project, offset=offset, q=q)
+
+
+def _matching_column(frame, code):
+    pattern = re.compile(r"(?<![a-zA-Z0-9_-])" + re.escape(code) + r"(?![a-zA-Z0-9_-])", re.I)
+    for name, column in frame.items():
+        if column.astype("string[python]").str.contains(pattern, na=False).any():
+            return str(name)
+    return None
+
+
+@router.get("/data-files/project-matches")
+async def project_matches(request: Request, response: Response,
+                          code: str = Query(..., pattern=r"^[a-zA-Z]{1,12}-[0-9]{1,12}$"),
+                          offset: int = Query(0, ge=0)):
+    """Search a bounded set of current versions without returning any row contents."""
+    response.headers.update(NO_STORE_HEADERS)
+    catalog = (await list_data_files(request))["files"]
+    matches = []
+    incomplete = False
+    for row in catalog[offset:offset + 8]:
+        if await request.is_disconnected():
+            break
+        try:
+            result = await _scoped_data_read(row["filename"], request, row["version_id"], code=code)
+        except HTTPException as error:
+            if error.status_code == 401:
+                raise
+            incomplete = True
+            continue
+        if result["column"] is not None:
+            matches.append(result)
+    return {"matches": matches, "incomplete": incomplete,
+            "next_offset": offset + 8 if len(catalog) > offset + 8 else None}
+
+
+async def _scoped_data_read(filename, request, version_id, *, code=None, business=False, project=None, offset=0, q="",
+                            progress=False, recipient=None):
     current = _authorized_dataset(request, filename, ACTION_VIEW)
     principal = principal_from_request(request)
+    if progress and current.version_id != version_id:
+        raise HTTPException(409, 'dataset_version_changed')
     record = _pinned_preview_record(current, version_id, principal) if version_id else current
     path = Path(record.storage_path)
-    response.headers.update(NO_STORE_HEADERS)
     # 登记表里可能留着一份切换前落盘的 .xls：那一格同样只能给一句具名拒绝，
     # 不许顺着 `except Exception` 滑成 500 dataset_preview_failed（那是把拒绝伪装成故障）。
     _refuse_unreadable_data_file(record.filename)
@@ -768,7 +897,11 @@ async def preview_data_file(
         else:
             mapping = await asyncio.to_thread(department_mapping.mapping_for_path, path,
                                                version_id=record.version_id, enforce_dataset_grant=True)
-        df = await asyncio.to_thread(department_mapping.load_rows, path, mapping=mapping)
+        if business or project is not None:
+            from app.knowledge_graph.project_business import IDENTIFIERS
+            df = await asyncio.to_thread(department_mapping.load_rows, path, mapping=mapping, text_columns=IDENTIFIERS)
+        else:
+            df = await asyncio.to_thread(department_mapping.load_rows, path, mapping=mapping)
         # R180: the preview is a structured excerpt channel, so it must apply the same
         # row-level scope app/agents/tools.py uses on the tool leg, not only the file-level
         # grant above. `_authorized_dataset` (file level) already ran and, for a
@@ -792,7 +925,36 @@ async def preview_data_file(
             record_audit(
                 principal, ACTION_VIEW, "denied", record.dataset_id, ROW_SCOPE_DENIED
             )
-        preview = build_dataframe_preview(scoped_df, record.filename, rows_limited=len(scoped_df) < len(df))
+        if business:
+            from app.knowledge_graph.project_business import identified_rows
+            business_rows = await asyncio.to_thread(identified_rows, scoped_df)
+        elif project is not None:
+            from app.knowledge_graph.project_business import project_rows
+            filtered = await asyncio.to_thread(project_rows, scoped_df, project, q)
+            if progress:
+                from app.insights.project_progress import project_items
+                revision = (mapping or {}).get('revision', 0)
+                args = (project, filename, version_id, revision)
+                items = await asyncio.to_thread(project_items, filtered, *args)
+                if recipient and items:
+                    other, _ = filter_dataframe_rows_with_scope(
+                        df, role=recipient.role, department=recipient.department,
+                        dept_mapping=mapping, department_ids=recipient.department_ids)
+                    visible = await asyncio.to_thread(project_rows, other, project)
+                    keys = {r['key'] for r in await asyncio.to_thread(project_items, visible, *args)}
+                    items = [r for r in items if r['key'] in keys]
+                preview = dict(items=items, revision=revision)
+            else:
+                page = filtered.iloc[offset:offset + 10]
+                preview = {
+                    "filename": filename, "project": project,
+                    "rows": [{str(k): _json_value(v) for k, v in row.items()} for row in page.to_dict("records")],
+                    "total": len(filtered), "next_offset": offset + 10 if len(filtered) > offset + 10 else None,
+                }
+        elif code is not None:
+            match = await asyncio.to_thread(_matching_column, scoped_df, code)
+        else:
+            preview = build_dataframe_preview(scoped_df, record.filename, rows_limited=len(scoped_df) < len(df))
         if version_id:
             # Check again after parsing so a changed active version or mapping cannot
             # authorize rows that were selected under the earlier policy.
@@ -803,6 +965,10 @@ async def preview_data_file(
             latest_mapping = await _pinned_preview_mapping(latest, checked)
             if checked != record or _row_mapping_rules(latest_mapping) != _row_mapping_rules(mapping):
                 raise HTTPException(status_code=409, detail="dataset_version_changed", headers=NO_STORE_HEADERS)
+        if business:
+            return business_rows
+        if code is not None:
+            return {"filename": record.filename, "version_id": record.version_id, "column": match}
         preview["row_scope"] = row_scope
         # R337: the preview names its owner with the same single reader the catalogue row above uses,
         # over the record already in hand -- no second lookup, no second permission chain.
@@ -824,13 +990,79 @@ async def preview_data_file(
         raise HTTPException(status_code=500, detail="dataset_preview_failed") from exc
 
 
+@router.get("/project-progress")
+async def project_progress(request: Request, response: Response,
+                           project: str = Query(..., pattern=r"^[A-Za-z]{1,12}-[0-9]{1,12}$"),
+                           offset: int = Query(0, ge=0)):
+    from app.knowledge_graph.project_business import may_contain_identifiers
+    from app.insights.project_followup import add_receipts, manager_for
+    response.headers.update(NO_STORE_HEADERS)
+    authorize_request(request, ACTION_ANALYZE, resource_name="project_progress")
+    actor = principal_from_request(request)
+    catalog = (await asyncio.to_thread(_list_data_files, request, header_filter=may_contain_identifiers))['files']
+    items = []
+    partial = False
+    for entry in catalog[offset:offset + 8]:
+        try:
+            source = await _scoped_data_read(entry['filename'], request, entry['version_id'],
+                                             project=project, progress=True)
+        except HTTPException as exc:
+            if exc.status_code in (401, 403):
+                raise
+            partial = True
+            continue
+        items.extend(source['items'])
+    recipient = None
+    if any(i['state'] == 'pending' for i in items) and actor.role in ('staff', 'manager', 'admin'):
+        await asyncio.to_thread(add_receipts, actor, items)
+        recipient = await asyncio.to_thread(manager_for, actor)
+    return dict(items=items, partial=partial, recipient=recipient.username if recipient else '',
+                next_offset=offset + 8 if len(catalog) > offset + 8 else None)
+
+
+class ProjectRequest(TableSource):
+    project: str = Field(pattern=r"^[A-Za-z]{1,12}-[0-9]{1,12}$")
+    key: str = Field(pattern=r"^[0-9a-f]{64}$")
+    recipient: str = Field(min_length=1, max_length=160)
+
+
+@router.post("/project-progress/follow")
+async def follow_project(data: ProjectRequest, request: Request, response: Response):
+    from app.insights.project_followup import manager_for, request_followup
+    response.headers.update(NO_STORE_HEADERS)
+    authorize_request(request, ACTION_ANALYZE, resource_name="project_followup")
+    actor = principal_from_request(request)
+    if actor.role not in ('staff', 'manager', 'admin'):
+        raise HTTPException(403, 'permission_denied')
+    manager = await asyncio.to_thread(manager_for, actor)
+    if not manager or manager.username != data.recipient:
+        raise HTTPException(409, 'recipient_changed')
+    source = await _scoped_data_read(data.filename, request, data.version_id, project=data.project,
+                                     progress=True, recipient=manager)
+    item = next((i for i in source['items'] if i['key'] == data.key and i['state'] == 'pending'), None)
+    if not item:
+        raise HTTPException(409, 'project_item_changed')
+    receipt = await asyncio.to_thread(request_followup, actor, manager, source, item)
+    record_audit(actor, ACTION_ANALYZE, 'allowed', str(receipt['id']), 'project_followup')
+    return receipt
+
+
 @router.get("/data-files/{filename}/file")
-async def get_data_file(filename: str, request: Request, inline: bool = False):
+async def get_data_file(
+    filename: str, request: Request, inline: bool = False,
+    expected_version_id: Annotated[str | None, Query(min_length=1, max_length=128)] = None,
+):
     record = _authorized_dataset(request, filename, ACTION_DOWNLOAD)
+    if expected_version_id is not None and record.version_id != expected_version_id:
+        raise HTTPException(status_code=409, detail="dataset_version_changed", headers=NO_STORE_HEADERS)
     path = Path(record.storage_path)
     await asyncio.to_thread(
         authorize_raw_table_download, request, path, record.dataset_id, version_id=record.version_id
     )
+    if expected_version_id is not None:
+        active = dataset_registry.get_active_by_filename(record.filename)
+        if active != record or not await asyncio.to_thread(_preview_digest_matches, path, record.content_sha256):
+            raise HTTPException(status_code=409, detail="dataset_version_changed", headers=NO_STORE_HEADERS)
     media_type, _ = mimetypes.guess_type(record.filename)
     return FileResponse(
         path,

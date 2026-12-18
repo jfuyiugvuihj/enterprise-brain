@@ -46,7 +46,7 @@ describe('P1 · 控件上屏（SSR 真产物）', () => {
   it('部分问题失败后显示未完成，不倒退为等待分析', async () => {
     const html = await bare([assistantTurn({content: '前四项已有结果，第五项缺预算字段。',
       steps: [{tool: 'data', label: '分析数据', status: 'failed'}]})])
-    expect(html).toContain('本轮未完成，请查看结果')
+    expect(html).toContain('本轮未完成')
     expect(html).not.toContain('等待分析')
   })
   it('四枚取值都在下拉里，且默认落在「系统判断」', async () => {
@@ -111,21 +111,21 @@ describe('P3 · 每一轮画回的是读数，不是选择框（判据③ 的自
   it('你选的：句子里写着"你选的"，并点名是哪一档', async () => {
     const html = await bare([assistantTurn({ lane: { lane: 'analysis', source: 'explicit', declared: 'analysis' } })])
     expect(html).toContain('data-testid="lane-readout"')
-    expect(html).toContain('本轮档位：数据分析（你选的）')
+    expect(html).toContain('处理方式：数据分析（手动选择）')
   })
 
   it('系统判的：没人选就要说得出口"没人在选"', async () => {
     const html = await bare([assistantTurn({ lane: { lane: 'qa', source: 'r42', declared: '' } })])
-    expect(html).toContain('（系统按问题内容判的，你没选）')
+    expect(html).toContain('（系统自动选择）')
   })
 
   it('没走图：缓存命中/排队这一轮档位没参与，且把你选过的 say 回来', async () => {
     const html = await bare([assistantTurn({ lane: { lane: '', source: 'not_routed', declared: 'report' } })])
-    expect(html).toContain('本轮没有走进分析图')
-    expect(html).toContain('档位「生成报告」没参与这一轮的路径')
+    expect(html).toContain('本次已排队或沿用之前的结果')
+    expect(html).toContain('未使用你选择的「生成报告」')
     // 与"没走图"不同的另一格：批准后续跑，原始声明掉在确认门外
     const resumed = await bare([assistantTurn({ lane: { lane: '', source: 'resumed', declared: '' } })])
-    expect(resumed).toContain('确认门')
+    expect(resumed).toContain('确认后已继续处理，使用系统默认设置。')
   })
 
   it('四态两两不同句，没有并成一句"出错了"', async () => {

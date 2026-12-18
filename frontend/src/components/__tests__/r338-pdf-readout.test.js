@@ -538,7 +538,8 @@ describe('R338 戊 · 新格是追加，不是替换', () => {
     http.post.mockImplementation(async () => { throw Object.assign(new Error('boom'), { response: { status: 500 } }) })
     await state.uploadSingleFile(fileFixture())
     await settle()
-    expect(state.uploads[0].status).toBe('error')
+    expect(state.uploads[0].status).toBe('uncertain')
+    expect(state.uploads[0].msg).toContain('请核对')
     expect(state.uploads[0].pdf).toBeNull()
     expect(await screenHtml()).not.toContain(READOUT)
     state.stopUploadPoll()
@@ -546,7 +547,7 @@ describe('R338 戊 · 新格是追加，不是替换', () => {
 
   it('源码级：回执那两行（status / msg）没被这一格动过，新格只有一枚写点', () => {
     expect(SRC).toMatch(/item\.status = res\.data\.status === 'ok' \? 'done' : 'skipped'/)
-    expect(SRC).toMatch(/item\.msg = res\.data\.message \|\| '上传完成'/)
+    expect(SRC).toContain('item.msg = uploadMessage(res.data)')
     expect(CODE).toMatch(/item\.pdf = res\.data\.pdf_extraction \?\? null/)
     expect(countOf(SRC, 'item.pdf = ')).toBe(1)
     expect(countOf(SRC, 'item.pdfLines = ')).toBe(1)

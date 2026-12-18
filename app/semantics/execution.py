@@ -14,6 +14,10 @@ _PERCENT_UNITS = {"%", "％", "百分比"}
 
 
 def _formula_columns(formula: str) -> tuple[str, tuple[str, ...]] | None:
+    difference = re.fullmatch(rf"\s*SUM\s*\(({_COLUMN_NAME})\)\s*-\s*SUM\s*\(({_COLUMN_NAME})\)\s*", formula, re.I)
+    if difference:
+        columns = tuple(field.strip() for field in difference.groups())
+        return ("DIFFERENCE", columns) if len(set(columns)) == 2 and all(field and field != "*" for field in columns) else None
     ratio = re.fullmatch(rf"\s*SUM\s*\(({_COLUMN_NAME})\)\s*/\s*SUM\s*\(({_COLUMN_NAME})\)\s*", formula, re.I)
     if ratio:
         columns = tuple(column.strip() for column in ratio.groups())
@@ -32,7 +36,7 @@ def execution_support(definition) -> dict:
         return {"supported": False, "reason": "口径未指定适用数据文件"}
     parsed = _formula_columns(definition.formula)
     if not parsed or not definition.unit:
-        return {"supported": False, "reason": "需要明确的 SUM(列名)、MEAN(列名) 或 COUNT(列名/*) 公式及单位，也支持两列合计相除"}
+        return {"supported": False, "reason": "需要明确的 SUM(列名)、MEAN(列名) 或 COUNT(列名/*) 公式及单位，也支持两列合计相减或相除"}
     operation, columns = parsed
     if operation == "RATIO" and definition.unit not in (_PERCENT_UNITS | {"比例"}):
         return {"supported": False, "reason": "汇总比率的结果单位须登记为百分比或比例"}
@@ -41,7 +45,8 @@ def execution_support(definition) -> dict:
            for key, value in definition.filters.items()):
         return {"supported": False, "reason": "当前仅支持明确的字段等值筛选"}
     return {"supported": True, "operation": operation, "column": columns[0],
-            **({"denominator": columns[1]} if operation == "RATIO" else {})}
+            **({"denominator": columns[1]} if operation == "RATIO" else
+               {"subtrahend": columns[1]} if operation == "DIFFERENCE" else {})}
 
 
 def _snapshot(definition) -> dict:
@@ -94,6 +99,7 @@ def calculate_metric(df, binding: dict, question: str, *, dimension: str | None 
         raise ValueError("当前无法执行所选指标公式。")
     operation, columns = parsed
     column = columns[0]
+    difference = operation == "DIFFERENCE"
     ratio = operation == "RATIO"
     if ratio and binding["unit"] not in (_PERCENT_UNITS | {"比例"}):
         raise ValueError("汇总比率的结果单位须登记为百分比或比例。")
@@ -135,6 +141,11 @@ def calculate_metric(df, binding: dict, question: str, *, dimension: str | None 
             if source_units[0] != source_units[1]:
                 raise ValueError("比率分子与分母的源字段单位不一致，未自动换算。")
             notes.append("比率只纳入分子和分母均非空的记录。")
+        elif difference:
+            if any(unit != binding["unit"] for unit in source_units):
+                raise ValueError("相减的两列须标注相同单位，并与规则中的单位一致。")
+            if frame[list(columns)].isna().any().any():
+                raise ValueError("相减的两列有空值，请核实金额后再计算。没有退款时请明确填写 0。")
         elif source_units[0] == "单位未标注":
             notes.append("源字段未标注单位；结果单位采用已核对口径中的登记值")
         elif source_units[0] != binding["unit"]:
@@ -143,7 +154,13 @@ def calculate_metric(df, binding: dict, question: str, *, dimension: str | None 
     def aggregate(part):
         if operation == "COUNT":
             return int(len(part) if column == "*" else part[column].count())
-        if ratio:
+        if difference:
+            if part.empty:
+                return None
+            from decimal import Decimal
+            value = float(sum((Decimal(str(a)) - Decimal(str(b))
+                               for a, b in zip(part[column], part[columns[1]])), Decimal(0)))
+        elif ratio:
             pairs = part.loc[part[list(columns)].notna().all(axis=1)]
             if pairs.empty:
                 return None
@@ -180,6 +197,28 @@ def calculate_metric(df, binding: dict, question: str, *, dimension: str | None 
                                     *(f"口径筛选：{note}" for note in notes if "=" in note)]))
     frame.attrs["metric_result"] = result
     return frame, result
+
+
+def readable_metric_summary(text: str) -> str:
+    """Make generated version labels readable in reports made from stored answers."""
+    text = re.sub(
+        r"^(计算公式：.+?；口径版本：[^\n；]+)；口径ID：md:[a-f0-9]{32}。$",
+        r"\1。",
+        text,
+        flags=re.MULTILINE,
+    )
+    text = re.sub(
+        r"^(登记的核对依据：[^\n]+?)#version=(\d+) · ",
+        r"\1（第 \2 版） · ",
+        text,
+        flags=re.MULTILINE,
+    )
+    return re.sub(
+        r"^(来源：.+；工作表：.+)；版本：[a-f0-9]{32}:v(\d+)。$",
+        r"\1；第 \2 版。",
+        text,
+        flags=re.MULTILINE,
+    )
 
 
 def metric_answer(result: dict, *, include_groups: bool = True) -> str:

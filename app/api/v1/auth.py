@@ -1,6 +1,8 @@
 """Day 19: 登录 + 用户管理 API"""
 from fastapi import APIRouter, HTTPException, Request, Response
 from fastapi.concurrency import run_in_threadpool
+from psycopg import Error as DatabaseError
+from psycopg.errors import UndefinedColumn, UndefinedTable
 from pydantic import BaseModel, Field
 from typing import Literal
 from app.common import audit as audit_log
@@ -150,11 +152,14 @@ def change_department_parent(data: DepartmentParentChange, request: Request):
 
 
 class JobRoleCreate(BaseModel):
+    description: str = Field(default='', max_length=500)
     name: str = Field(min_length=1, max_length=100)
     role: str = Field(min_length=1, max_length=32)
 
 
 class JobRoleRename(BaseModel):
+    description: str | None = Field(default=None, max_length=500)
+    expected_description: str | None = Field(default=None, max_length=500)
     id: str = Field(min_length=1, max_length=100)
     name: str = Field(min_length=1, max_length=100)
     expected_name: str = Field(min_length=1, max_length=100)
@@ -193,7 +198,7 @@ def create_job_role(data: JobRoleCreate, request: Request):
     authorize_request(request, ACTION_MANAGE_USERS, resource_name='job_roles')
     actor = principal_from_request(request)
     try:
-        entry = job_roles.create(data.name, data.role, actor)
+        entry = job_roles.create(data.name, data.role, actor, description=data.description)
     except (job_roles.ActorChanged, auth.UserStoreUnavailable, ValueError) as exc:
         raise _job_role_error(exc) from exc
     audit_log.record_audit(actor, ACTION_MANAGE_USERS, 'allowed', f"job_roles:{entry['id']}",
@@ -206,13 +211,17 @@ def rename_job_role(data: JobRoleRename, request: Request):
     authorize_request(request, ACTION_MANAGE_USERS, resource_name='job_roles')
     actor = principal_from_request(request)
     try:
-        entry = job_roles.rename(data.id, data.name, data.expected_name, actor)
+        entry = job_roles.rename(data.id, data.name, data.expected_name, actor,
+                                 description=data.description, expected_description=data.expected_description)
     except (job_roles.ActorChanged, auth.UserStoreUnavailable, ValueError) as exc:
         raise _job_role_error(exc) from exc
     if entry['name'] != data.expected_name:
         audit_log.record_audit(actor, ACTION_MANAGE_USERS, 'allowed', f"job_roles:{entry['id']}",
                                'job_role_renamed', before_summary={'name': data.expected_name},
                                after_summary={'name': entry['name']})
+    if data.description is not None and entry['description'] != data.expected_description:
+        audit_log.record_audit(actor, ACTION_MANAGE_USERS, 'allowed', f"job_roles:{entry['id']}",
+                               'job_description_updated', after_summary={'name': entry['name']})
     return entry
 
 
@@ -341,7 +350,11 @@ async def health_details():
 @router.post("/login")
 def login(data: LoginRequest):
     """登录，返回 JWT"""
-    u = auth.authenticate_user(data.username, data.password)
+    try:
+        u = auth.authenticate_user(data.username, data.password)
+    except (DatabaseError, auth.UserStoreUnavailable) as exc:
+        detail = "storage_schema_missing" if isinstance(exc, (UndefinedColumn, UndefinedTable)) else "account_lookup_unavailable"
+        raise HTTPException(status_code=503, detail=detail) from exc
     if not u:
         raise HTTPException(status_code=401, detail="用户名或密码错误")
     if u.get('status', 'active') != 'active':

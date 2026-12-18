@@ -4,6 +4,48 @@ import pytest
 from app.tools.excel import filter_explicit_categories
 
 
+def test_whole_month_span_includes_last_day_without_crossing_boundaries():
+    df = pd.DataFrame({'日期': ['2026-08-31', '2026-09-01', '2026-11-30 23:59', '2026-12-01']})
+    selected = filter_explicit_categories(df, '请汇总2026年9月到11月的交付工时，直接导出一份PDF报告。')
+    assert selected.index.tolist() == [1, 2]
+    assert selected.attrs['requested_period'] == '2026-09-01 至 2026-11-30（日期）'
+    leap = pd.DataFrame({'日期': ['2023-12-01', '2024-02-29', '2024-03-01']})
+    assert filter_explicit_categories(leap, '2023年12月至2024年2月').index.tolist() == [0, 1]
+    for invalid in ['2026年11月到9月', '2026年9月至13月', '2026年9月到11月8日', '2026年9月到']:
+        with pytest.raises(ValueError):
+            filter_explicit_categories(df, invalid)
+
+
+def test_exact_duplicate_request_preserves_source_and_respects_visible_dates():
+    from app.agents.task_review import table_summary_intent
+    from app.agents.tools import _report_data_facts, _verified_data_answer
+
+    data = pd.DataFrame({
+        '日期': pd.to_datetime(['2026-11-05'] * 3 + ['2026-11-06', '2026-12-01']),
+        '单据编号': ['A', 'A', 'B', 'C', 'D'], '销售额': [37.25, 37.25, 37.25, 41.5, 700],
+        '币种': ['人民币元'] * 5,
+    })
+    q = '请将完全相同的行去重后，计算2026年11月的销售额合计。'
+    assert table_summary_intent(q)
+    result = filter_explicit_categories(data, q)
+    assert list(result['单据编号']) == ['A', 'B', 'C']
+    answer = _verified_data_answer([_report_data_facts('表.xlsx', result, q)], question=q)
+    assert '116.00（人民币元）' in answer and '00:00:00' not in answer and '去除 1 条' in answer
+    for prefix in ('', '不去重，', '请不要将完全相同的行去重后，', '按单据编号去重后，'):
+        assert len(filter_explicit_categories(data, prefix + '计算2026年11月的销售额合计。')) == 4
+    assert len(data) == 5
+
+
+@pytest.mark.parametrize('currency', ['美元', None, '未知'])
+def test_mixed_or_unmarked_currency_and_missing_values(currency):
+    from app.agents.tools import _report_data_facts, _verified_data_answer
+
+    data = pd.DataFrame({'币种': ['人民币元', currency], '销售额': [125.25, None], '销售数量': [0, 1]})
+    facts = _report_data_facts('表.csv', data, '')
+    assert all(m['unit'] == '单位未标注' for m in facts['metrics'])
+    assert '另有 1 条缺失' in _verified_data_answer([facts])
+
+
 @pytest.fixture
 def expenses():
     return pd.DataFrame({
@@ -38,6 +80,39 @@ def test_ambiguous_column_requires_name(expenses):
 
 def test_no_category_instruction_preserves_amounts(expenses):
     assert filter_explicit_categories(expenses, "按部门汇总金额")["金额"].sum() == 1710
+
+
+def test_monthly_sum_of_named_sales_metric_is_not_a_category():
+    frame = pd.DataFrame({
+        "发生日期": ["2026-11-30", "2026-11-20", "2026-11-21", "2026-10-20"],
+        "商品编码": ["CC-301", "CC-301", "CC-302", "CC-303"],
+        "净销售额（元）": [160000, 1500, 133800, 500],
+    })
+    question = "请只统计2026年11月的净销售额（元）合计，按商品编码分别汇总净销售额，并绘制柱状图。"
+    selected = filter_explicit_categories(frame, question)
+    assert selected.attrs["requested_period"] == "2026-11（发生日期）"
+    assert selected.groupby("商品编码")["净销售额（元）"].sum().to_dict() == {"CC-301": 161500, "CC-302": 133800}
+    for bad in ["净销售额（万元）", "已撤销的净销售额（元）", "商品编码为CC-999的净销售额（元）"]:
+        with pytest.raises(ValueError):
+            filter_explicit_categories(frame, question.replace("净销售额（元）", bad))
+    conditional = "请统计2026年11月商品编码为 CC-999 的净销售额（元）合计，并绘制柱状图。"
+    with pytest.raises(ValueError, match="CC-999"):
+        filter_explicit_categories(frame, conditional)
+    assert filter_explicit_categories(frame, conditional.replace("CC-999", "CC-301"))["净销售额（元）"].sum() == 161500
+
+
+@pytest.mark.parametrize("status", ["failed", "rejected", "timeout"])
+def test_unsuccessful_calculation_cannot_request_chart_confirmation(status):
+    from langchain_core.messages import AIMessage, HumanMessage
+    from app.agents.orchestrator import route_main
+
+    state = {
+        "messages": [HumanMessage(content="请将2026年11月的净销售额按商品编码绘制柱状图"), AIMessage(content="")],
+        "worker_results": {"data": "筛选条件无法执行"},
+        "agent_results": {"data": {"status": status}},
+        "data_filename": "销售.csv",
+    }
+    assert route_main(state) == "synthesize"
 
 
 def test_named_file_and_chinese_month_do_not_become_a_category_filter(expenses):

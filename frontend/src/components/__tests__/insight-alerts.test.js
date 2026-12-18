@@ -20,7 +20,8 @@
 import { execFileSync } from 'node:child_process'
 import { readFileSync } from 'node:fs'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import { h } from 'vue'
+import { createSSRApp, h } from 'vue'
+import { createMemoryHistory, createRouter } from 'vue-router'
 import { renderToString } from '@vue/server-renderer'
 
 // 只换网络层：errorDetail / errorCodeOf 保持真身，判据才不会被 mock 顺带改掉。
@@ -125,7 +126,14 @@ async function mountBindings(component) {
  * 把同一份绑定交回组件自己的 ssrRender 渲染整屏。
  * vitest 下 plugin-vue 产出的是 ssrRender（没有 render），所以整体展开组件、只替换 setup。
  */
-const renderState = (component, bindings) => renderToString(h({ ...component, setup: () => bindings }))
+const renderState = (component, bindings) => {
+  const app = createSSRApp({ ...component, setup: () => bindings })
+  app.use(createRouter({
+    history: createMemoryHistory(),
+    routes: ['project-graph', 'insights', 'approval', 'slo'].map(name => ({ path: '/' + name, name, component })),
+  }))
+  return renderToString(app)
+}
 const insightHtml = bindings => renderState(InsightPanel, bindings)
 
 /** 401 / 403 / 500 的真形状：axios 的 { response: { status, data: { detail } } }。 */
@@ -256,7 +264,9 @@ describe('W7 判据① · 401 / 403 / 200空 / 200有数据 渲染出四种不�
 
   it('403 时整页的写操作一起失效：巡检与新增规则按钮都 disabled', async () => {
     const err = httpError(403, 'permission_denied')
-    const { html } = await faceFor(boom(err), boom(err))
+    const { bindings } = await faceFor(boom(err), boom(err))
+    bindings.section.value = 1
+    const html = await insightHtml(bindings)
     const buttons = html.match(/<button[\s\S]*?>/g) || []
     for (const testId of ['run-alert-check', 'create-rule', 'reload-alerts', 'reload-rules']) {
       expect(buttons.some(item => item.includes(testId)), testId + ' 应该在屏上').toBe(true)
@@ -515,7 +525,7 @@ describe('W7 判据② 追加 · 五个端点是后端真存在的路由，且�
   it('取数与处置只走 lib/alerts.js 的出口，面板里不再手写路径、不再用旧 api 封装', () => {
     // R271 起三枚处置动作也走同一个出口：disposeAlert 是面板唯一的处置写路径，
     // 路径字符串只许出现在 lib/alerts.js 里（下面那条 /alerts 字面量判据就是钉这一件事）。
-    for (const name of ['fetchAlerts(', 'fetchRules(', 'createRule(', 'removeRule(', 'runCheck(', 'disposeAlert(']) {
+    for (const name of ['fetchAlertPage(', 'fetchRules(', 'createRule(', 'removeRule(', 'runCheck(', 'disposeAlert(']) {
       expect(code(), '面板没接上 ' + name).toContain(name)
     }
     expect(code()).toContain("from '../lib/alerts'")
@@ -615,6 +625,7 @@ describe('W7 请求编排 · 进页面只读，写操作只认人工点击', () 
     await bindings.loadAll()
     const first = bindings.rules.value[0]
     const second = bindings.rules.value[1]
+    expect([first.id, second.id]).toEqual(['4', '3'])
     bindings.askDeleteRule(first)
     expect(http.delete.mock.calls).toHaveLength(0)
     expect(bindings.ruleDeleteLabel(first)).toBe('确认删除？')
@@ -625,7 +636,7 @@ describe('W7 请求编排 · 进页面只读，写操作只认人工点击', () 
     expect(bindings.ruleDeleteLabel(second)).toBe('确认删除？')
     bindings.askDeleteRule(second)
     await flush()
-    expect(http.delete.mock.calls.map(call => call[0])).toEqual([RULES_PATH + '/4'])
+    expect(http.delete.mock.calls.map(call => call[0])).toEqual([RULES_PATH + '/' + second.id])
     expect(bindings.pendingRuleId.value).toBe('')
   })
 
@@ -662,15 +673,16 @@ describe('W7 请求编排 · 进页面只读，写操作只认人工点击', () 
     expect(bindings.ruleDeleteFailure.value.title).toBe('这条规则的编号不对，删除没有发出')
   })
 
-  it('取满后端 LIMIT 100 条时要说明「这里不是全部」', async () => {
-    const rows = []
-    for (let index = 0; index < ALERTS_FEED_LIMIT; index += 1) rows.push(alertRow({ id: index + 1 }))
-    routeGet({ [ALERTS_PATH]: ok({ alerts: rows }), [RULES_PATH]: ok({ rules: [] }) })
-    const bindings = await mountBindings(InsightPanel)
-    await bindings.loadAll()
-    expect(bindings.alerts.value).toHaveLength(ALERTS_FEED_LIMIT)
-    const html = await insightHtml(bindings)
-    expect(html).toContain(ALERTS_LIMIT_NOTE)
+  it('后端还有下一页时必须明确显示翻页入口', async () => {
+    const rows = Array.from({ length: 6 }, (_, index) => alertRow({ id: index + 1 }))
+    const { html, bindings } = await faceFor(ok({ alerts: rows, next_offset: 6 }), ok({rules:[]}))
+    expect(bindings.alerts.value).toHaveLength(6)
+    expect(bindings.alertNext.value).toBe(6)
+    expect(visibleText(html)).toContain('第 1 页')
+    const next = html.match(/<button [^>]*>下一页<\/button>/)?.[0]
+    expect(next).toContain('type="button"')
+    expect(next).not.toContain('disabled')
+    expect(html).not.toContain(ALERTS_LIMIT_NOTE)
   })
 
   it('后端回来的行缺字段也不崩，并给一句人话而不是 undefined', async () => {
@@ -706,8 +718,8 @@ describe('W7 判据③ · 审批页区分待确认操作与费用制度自查', 
 
   it('费用制度自查屏说明用途、标准依据和状态边界', async () => {
     const text = visibleText(await render(ApprovalPanel, { mode: 'selfcheck' }))
-    for (const phrase of ['费用制度自查', '按知识库标准检查费用是否超标', '结果仅供参考', '单据状态不变',
-      '正式审批请走企业流程', '报销标准与依据由系统从知识库查询', '重新自查', '自查参数', '自查结论']) {
+    for (const phrase of ['费用制度自查', '按公司制度核对费用和材料', '自查仅供参考', '不会提交申请或改变审批进度',
+      '报销标准与依据由系统从知识库查询', '开始自查', '费用信息', '自查结论']) {
       expect(text).toContain(phrase)
     }
   })
@@ -717,25 +729,26 @@ describe('W7 判据③ · 审批页区分待确认操作与费用制度自查', 
     expect(labels.join(' / ')).not.toMatch(/批准|驳回|正式审批|同意|否决|通过|不通过/)
   })
 
-  it('整屏只渲染一个按钮，文案是「重新自查」，没有任何审批动作', async () => {
+  it('自查可切换多笔、开始自查和查历史，没有审批动作', async () => {
     const html = await render(ApprovalPanel, { mode: 'selfcheck' })
     const labels = buttonLabels(html)
-    expect(labels).toEqual(['重新自查'])
+    expect(labels).toEqual(['多笔费用自查', '开始自查', '搜索', '最新在前 ↓'])
     expect(labels.join(' / ')).not.toMatch(/批准|驳回|同意|否决|拒绝|通过|不通过/)
   })
 
-  it('自查屏不摆待审批数字，并把待确认操作指向待办事项', async () => {
+  it('自查屏不摆待审批数字，并明确不会提交或改变审批进度', async () => {
     const text = visibleText(await render(ApprovalPanel, { mode: 'selfcheck' }))
     expect(text).not.toMatch(/待审批\s*\d+/)
     expect(text).not.toMatch(/审批\s*\d+\s*条/)
-    expect(text).toContain('请在「待办事项」处理需要确认的操作')
-    expect(text).toContain('正式审批请走企业流程')
+    expect(text).toContain('不会提交申请或改变审批进度')
   })
 
-  it('这一页只发一个请求：预审端点。没有任何工单/告警端点，也不复制洞察页那套判定', () => {
+  it('只写预审端点，读取本人、部门和历史，不写审批或告警', () => {
     const code = approvalCode()
-    const calls = code.match(/(api|http|axios)\.(get|post|put|patch|delete)\(/g) || []
-    expect(calls).toHaveLength(1)
+    expect(code.match(/(?:api|http|axios)\.(?:post|put|patch|delete)\(/g)).toEqual(['api.post('])
+    expect([...code.matchAll(/api\.get\('([^']+)'/g)].map(m => m[1])).toEqual([
+      '/profile','/admin/departments','/approval/prechecks','/approval/prechecks','/approval/prechecks/',
+    ])
     expect(code).toContain("api.post('/approval/precheck'")
     for (const banned of ['/approval/approve', '/approval/reject', '/approval/pending',
       '/work-orders', '/work_orders', '/tickets', '/alerts', "'/approve'"]) {
@@ -744,12 +757,13 @@ describe('W7 判据③ · 审批页区分待确认操作与费用制度自查', 
     expect(source('ApprovalPanel.vue')).not.toMatch(/alerts/i)
   })
 
-  it('人工确认的入口全仓只有一个：对话页那张 HITL 卡片', () => {
+  it('对话页确认和拒绝分别发送对应决定', () => {
     const chat = source('ChatPanel.vue')
     expect(chat).toContain('async function approve(')
     expect(chat).toContain('hitl-btn approve')
     expect(chat).toContain('确认执行')
-    expect(chat).toContain('拒绝这个动作')
+    expect(chat).toContain('@click="approve(false)">拒绝')
+    expect(chat).toContain('@click="approve(true)"')
     expect(chat).toContain("'/approve'")
   })
 })
@@ -837,13 +851,13 @@ describe('W7 lib/alerts.js · 判脸与归码矩阵（R1 裁定 (c) 的逻辑全
   it('常量：LIMIT 100 与「这里不是全部」成对出现；空态文案不许被写成「一切正常」或「你没权限」', () => {
     expect(ALERTS_FEED_LIMIT).toBe(100)
     expect(ALERTS_LIMIT_NOTE).toContain('100')
-    expect(ALERTS_EMPTY_TITLE).toBe('当前没有触发中的告警')
-    expect(ALERTS_EMPTY_DESCRIPTION).toContain('不等于业务一切正常')
-    expect(ALERTS_EMPTY_DESCRIPTION).toContain('也不等于你的账号没有权限')
+    expect(ALERTS_EMPTY_TITLE).toBe('暂无异常提醒')
+    expect(ALERTS_EMPTY_DESCRIPTION).toContain('数据符合提醒规则时，会在这里列出')
+    expect(ALERTS_EMPTY_DESCRIPTION).not.toMatch(/一切正常|没有权限/)
     expect(RULES_EMPTY_TITLE).toBe('还没有配置任何告警规则')
     expect(RULES_EMPTY_DESCRIPTION).toContain('新增告警规则')
     expect(ALERTS_EMPTY_TITLE + ALERTS_EMPTY_DESCRIPTION).not.toMatch(ZERO_CLAIM)
-    expect(SHAPE_FAILURE_DESCRIPTION).toContain('结构不对')
+    expect(SHAPE_FAILURE_DESCRIPTION).toContain('收到的信息不完整，请重新加载')
   })
 
   it('listRows 只认键下的数组：字符串、对象、缺键、错键一律判 null', () => {
@@ -903,7 +917,7 @@ describe('W7 lib/alerts.js · 判脸与归码矩阵（R1 裁定 (c) 的逻辑全
       statusLabel: '还没人处理',
       statusKnown: true,
       handled: false,
-      evidence: null,
+      evidence: null, runtime: false, assignedTo: '', followup: null,
       observations: [],
       recoveredAt: '',
       closeNote: '',
@@ -932,7 +946,7 @@ describe('W7 lib/alerts.js · 判脸与归码矩阵（R1 裁定 (c) 的逻辑全
       statusLabel: '还没人处理',
       statusKnown: true,
       handled: false,
-      evidence: null,
+      evidence: null, runtime: false, assignedTo: '', followup: null,
       observations: [],
       recoveredAt: '',
       closeNote: '',
@@ -1019,7 +1033,7 @@ describe('W7 lib/alerts.js · 判脸与归码矩阵（R1 裁定 (c) 的逻辑全
     expect(view.title + view.detail).not.toMatch(ZERO_CLAIM)
   })
   it('emptyRuleForm / validateRuleForm：四格全空起步，阈值留空不许静默变成 0', () => {
-    expect(emptyRuleForm()).toMatchObject({ name: '', metric: '', op: 'lt', threshold: '', versionPolicy: 'fixed', dataFilename: '' })
+    expect(emptyRuleForm()).toMatchObject({ name: '', metric: '', checkMode: 'row', op: 'gt', threshold: '', versionPolicy: 'fixed', dataFilename: '' })
     const blank = validateRuleForm(emptyRuleForm())
     expect(blank.ok).toBe(false)
     expect(Object.keys(blank.errors).sort()).toEqual(['dataFilename', 'metric', 'name', 'threshold'])
@@ -1048,7 +1062,7 @@ describe('W7 lib/alerts.js · 判脸与归码矩阵（R1 裁定 (c) 的逻辑全
     expect(await removeRule(9, { delete: async () => ({ data: { status: 'not_found' } }) })).toBe('not_found')
     expect(await removeRule(7, { delete: async () => ({}) })).toBe('ok')
     expect(await removeRule(7, { delete: async () => ({ data: null }) })).toBe('ok')
-    // 后两次调用各用自己的假 client，seen 只记第一次那条：路径必须精确到编号。
+    // 只有首次删除规则 4 使用了记录路径的 client。
     expect(seen).toEqual([RULES_PATH + '/4'])
     let fired = 0
     const never = { delete: async () => { fired += 1; return { data: {} } } }

@@ -136,14 +136,14 @@ describe('R505 · 入口只由路由表派生：管理员看到三枚，审计�
 
   it.each(['staff', 'manager', 'editor', '', undefined, null])('角色 %s：入口清单里三枚管理屏一枚都没有', role => {
     const ids = navigationForRole(role).map(item => item.id)
-    expect(ids).toEqual(['overview', 'feed', 'chat', 'project-graph', 'insights', 'approval', 'expense-approval', 'artifacts'])
+    expect(ids).toEqual(role === 'manager' ? screenIds : screenIds.filter(id => id !== 'insights'))
     for (const name of SCREEN_NAMES) {
       expect(ids, '侧栏长出了管理员屏入口：' + name).not.toContain(name)
     }
   })
 
-  it('审计人员只多审计事件', () => {
-    expect(navigationForRole('auditor').map(item => item.id)).toEqual([...screenIds, 'audit-events'])
+  it('审计人员能查操作记录，看不到经理异常', () => {
+    expect(navigationForRole('auditor').map(item => item.id)).toEqual([...screenIds.filter(id => id !== 'insights'), 'audit-events'])
   })
 
   it('系统管理员那一档恰好多这三枚，顺序 = 路由表顺序', () => {
@@ -163,10 +163,11 @@ describe('R505 · 入口只由路由表派生：管理员看到三枚，审计�
 })
 
 describe('R505 · 壳层没有第二套导航清单', () => {
-  it('App.vue 里找不到这三枚名字的任何字面量：入口是派生出来的，不是补上去的', () => {
+  it('侧栏沿用角色导航，手机审计按钮仅提供给审计员', () => {
     const source = readFileSync(new URL('../../App.vue', import.meta.url), 'utf8').replace(/\r\n/g, '\n')
     expect(source).toMatch(/<WorkspaceNavigation\b[^>]*:items="navigationForRole\(userRole\)"/)
-    for (const needle of ["'slo'", "'evaluations'", "'audit-events'", '/audit/events', 'slo-panel', 'evaluations-panel', 'audit-panel']) {
+    expect(source).toMatch(/v-if="access\.role === 'auditor'"[^>]*data-testid="mobile-nav-audit-events"/)
+    for (const needle of ["'slo'", "'evaluations'", '/audit/events', 'slo-panel', 'evaluations-panel', 'audit-panel']) {
       expect(source, 'App.vue 里出现了第二处入口清单：' + needle).not.toContain(needle)
     }
   })

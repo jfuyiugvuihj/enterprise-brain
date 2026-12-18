@@ -1,4 +1,5 @@
 <script setup>
+import WorkspaceSearch from './WorkspaceSearch.vue'
 /**
  * R136 · 「喂料」屏：文档 + 数据，一屏两标签
  *
@@ -64,6 +65,7 @@ function forwardAsk(payload) {
 
 <template>
   <div class="feed-panel" data-testid="feed-panel">
+    <div class="feed-search"><WorkspaceSearch browse /></div>
     <UiTabs :model-value="activeTab.id" :items="FEED_TABS" :aria-label="screenTitle" @change="selectTab">
       <template v-for="tab in FEED_TABS" :key="tab.id" #[`panel-${tab.id}`]="{ active }">
         <component :is="tab.component" v-if="active" v-bind="panelProps" @ask="forwardAsk" />
@@ -74,6 +76,7 @@ function forwardAsk(payload) {
 
 <style scoped>
 /* 标签条与面板都不许把工作台撑出横向滚动：UiTabs 自己只管 min-width，这一格管这一屏。 */
+.feed-search { display:flex; justify-content:flex-end; margin-bottom:8px; }
 .feed-panel {
   min-width: 0;
 }

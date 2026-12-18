@@ -12,6 +12,22 @@ from app.storage import artifacts, calculations, datasets
 from test_metric_execution import definition
 
 
+def test_template_report_requires_an_explicit_finished_section_and_its_source_version():
+    report = SimpleNamespace(artifact_type="report", owner_id="lead", request_id=None, session_id=None,
+                             source_version_id="current", metadata={"source_version_ids": ["current", "prior"],
+                             "calculation_run_ids": ["overview", "retained"]})
+    run = dict(owner_id="lead", request_id=None, status="completed", dataset_version_id="prior",
+               calculation_run_id="retained", parameters={"operation": "template_report"},
+               result={"report_section": "detail"})
+    assert calculations.artifact_matches_run(report, run)
+    shared = {"metric": "交付工时", "analysis_scope": {"period_kind": "requested"}}
+    assert calculations.artifact_matches_run(report, dict(run, result=shared))
+    for change in (dict(owner_id="other"), dict(request_id="chat"), dict(status="failed"),
+                   dict(dataset_version_id="another"), dict(calculation_run_id="unrelated"),
+                   dict(parameters={"operation": "query_data"}), dict(result={})):
+        assert not calculations.artifact_matches_run(report, dict(run, **change))
+
+
 def test_versioned_provenance_rechecks_retained_inputs_and_ignores_unrelated_report(monkeypatch, tmp_path):
     from app.knowledge_graph.project_provenance import collect_provenance
 

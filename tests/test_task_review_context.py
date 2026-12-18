@@ -882,6 +882,7 @@ def test_mixed_expenses_cite_applicable_selected_policy_versions(monkeypatch, tm
 
     state = _initial_execution_state(MIXED_EXPENSE_QUESTION, thread_id='mixed-policies',
         user={'data_filename': '费用.csv'}, request_id='', trace_id='', task_id='')
+    state['data_context'] = {'filename': '费用.csv', 'analysis_question': MIXED_EXPENSE_QUESTION}
     state['document_selection'] = {'requested_documents': [{'filename': filename, 'version_id': '6'}]}
     principal = Principal.from_user({'id': 'policy-reader', 'username': 'policy-reader',
         'role': 'manager', 'department': 'finance'})
@@ -893,6 +894,9 @@ def test_mixed_expenses_cite_applicable_selected_policy_versions(monkeypatch, tm
     evidence = result['agent_results']['doc']['evidence']
     assert {row['document_version_id'] for row in evidence} == {'1', '2'}
     assert len({row['source_id'] for row in evidence}) == 2
+    assert result['data_context']['mixed_report_sources'] == [
+        {'source_name': filename, 'version_id': str(version)} for version in (1, 2)]
+    assert 'mixed_report_sources' not in state['data_context']
 
     state['document_selection']['requested_documents'][0]['version_id'] = '3'
     answer = _make_worker_wrapper(None, 'doc')(state, {'configurable': {'principal': principal}})['worker_results']['doc']

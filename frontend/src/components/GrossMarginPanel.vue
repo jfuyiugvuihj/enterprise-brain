@@ -1,9 +1,14 @@
 <script setup>
 import { computed, ref, shallowRef, watch } from 'vue'
 import { errorDetail, http } from '../lib/http'
-import { UiButton } from './ui'
+import { useVisibleAccessReview } from '../composables/useVisibleAccessReview'
+import { usePageReturn } from '../composables/usePageReturn'
+import { projectGraphVersionLabel } from '../lib/project-graph'
+import RecordFinder from './ui/RecordFinder.vue'
+import { UiButton, UiSelect } from './ui'
 
-const props = defineProps({ files: { type: Array, required: true } })
+const props = defineProps({ files: { type: Array, required: true }, checkOnReturn: Boolean })
+const emit = defineEmits(['refresh'])
 
 const opened = ref(false)
 const salesFilename = ref('')
@@ -14,8 +19,17 @@ const costBasisConfirmed = ref(false)
 const busy = ref(false)
 const result = shallowRef(null)
 const error = ref('')
+const changed = ref('')
 
 const files = computed(() => props.files.filter(file => file.version_id))
+function fileChoices(taken) {
+  return files.value.map(file => ({ label: file.filename, value: file.filename, disabled: file.filename === taken }))
+}
+function describeProduct(row) {
+  return { id: row.product, label: String(row.product), category: row.issues.length ? '待核对' : '已核算',
+    detail: row.issues.map(issue => issueLabels[issue]).join('、') || '毛利 ' + displayMoney(row.gross_profit) + ' 元',
+    keywords: [row.sales, row.cost, row.gross_profit].join(' ') }
+}
 const sales = computed(() => files.value.find(file => file.filename === salesFilename.value))
 const cost = computed(() => files.value.find(file => file.filename === costFilename.value))
 const query = computed(() => sales.value && cost.value && sales.value.filename !== cost.value.filename
@@ -37,6 +51,23 @@ const issueLabels = {
   refund_period_unknown: '请核对退款的原销售日期及冲回期间',
 }
 
+function sourceKey(file) {
+  return file ? JSON.stringify([file.filename, file.version_id, file.classification, file.department_ids]) : ''
+}
+const bindings = computed(() => [sourceKey(sales.value), sourceKey(cost.value)])
+watch(bindings, (now, before) => {
+  const labels = ['销售表', '成本表'].filter((_, i) => before[i] && now[i] !== before[i])
+  if (!labels.length) return
+  costBasisConfirmed.value = false
+  if (!sales.value) salesFilename.value = ''
+  if (!cost.value) costFilename.value = ''
+  changed.value = labels.join('和') + '已更换或查看范围有变化。请核对两张表，重新确认成本后再核算。'
+})
+function hasSelection() {
+  return opened.value && !!(sales.value || cost.value)
+}
+usePageReturn(() => { if (props.checkOnReturn && hasSelection()) emit('refresh') })
+useVisibleAccessReview(hasSelection, () => emit('refresh'))
 watch(queryKey, () => {
   result.value = null
   error.value = ''
@@ -46,13 +77,19 @@ async function calculate() {
   if (busy.value || !query.value) return
   const submittedKey = queryKey.value
   busy.value = true
+  changed.value = ''
   error.value = ''
   result.value = null
   try {
     const response = await http.post('/data-files/gross-margin', query.value)
     if (queryKey.value === submittedKey) result.value = response.data
   } catch (err) {
-    if (queryKey.value === submittedKey) error.value = errorDetail(err, '未能核算毛利，请核对资料后重试。')
+    if (queryKey.value !== submittedKey) return
+    if ([403, 404, 409].includes(err.response?.status)) {
+      costBasisConfirmed.value = false
+      changed.value = '请重新核对两份资料的版本和查看权限。'
+      emit('refresh')
+    } else error.value = errorDetail(err, '未能核算毛利，请核对资料后重试。')
   } finally {
     busy.value = false
   }
@@ -79,24 +116,10 @@ function displayMoney(value) {
       <form v-else @submit.prevent="calculate">
         <fieldset :disabled="busy">
           <legend>选择资料和核算期间</legend>
-          <label>
-            <span>销售表</span>
-            <select v-model="salesFilename" data-testid="gross-margin-sales" required>
-              <option value="" disabled>请选择销售表</option>
-              <option v-for="file in files" :key="file.filename" :value="file.filename" :disabled="file.filename === costFilename">
-                {{ file.filename }}
-              </option>
-            </select>
-          </label>
-          <label>
-            <span>成本表</span>
-            <select v-model="costFilename" data-testid="gross-margin-cost" required>
-              <option value="" disabled>请选择成本表</option>
-              <option v-for="file in files" :key="file.filename" :value="file.filename" :disabled="file.filename === salesFilename">
-                {{ file.filename }}
-              </option>
-            </select>
-          </label>
+          <UiSelect searchable v-model="salesFilename" data-testid="gross-margin-sales" :disabled="busy" label="销售表"
+            placeholder="请选择销售表" :options="fileChoices(costFilename)" />
+          <UiSelect searchable v-model="costFilename" data-testid="gross-margin-cost" :disabled="busy" label="成本表"
+            placeholder="请选择成本表" :options="fileChoices(salesFilename)" />
           <label>
             <span>开始日期</span>
             <input v-model="startDate" type="date" :max="endDate || undefined" data-testid="gross-margin-start" required />
@@ -105,6 +128,7 @@ function displayMoney(value) {
             <span>结束日期</span>
             <input v-model="endDate" type="date" :min="startDate || undefined" data-testid="gross-margin-end" required />
           </label>
+          <p v-if="changed" class="margin-change" role="status">{{ changed }}</p>
           <label class="cost-basis">
             <input v-model="costBasisConfirmed" type="checkbox" data-testid="gross-margin-confirm" required />
             <span>成本表是同期已结转的商品销售成本，已处理退款冲回。</span>
@@ -123,11 +147,14 @@ function displayMoney(value) {
         <p>{{ result.period.start_date }} 至 {{ result.period.end_date }} · 人民币元 · 当前账号可见记录</p>
         <p v-if="result.gross_profit !== null">毛利合计 <strong>{{ displayMoney(result.gross_profit) }}</strong> 元</p>
         <p v-else>{{ result.products.length ? '部分商品仍需核对，明细仅显示可以确认的毛利。' : '所选期间没有可用于核算的商品记录。' }}</p>
-        <div v-if="result.products.length" class="margin-detail">
+        <p v-if="result.products.length > 1">筛选只改变下方明细，不影响毛利合计。</p>
+        <RecordFinder v-if="result.products.length" v-slot="{ rows }" :items="result.products" :describe="describeProduct"
+          label="查找毛利明细" placeholder="商品编码、金额或核对事项">
+        <div class="margin-detail">
           <table role="table">
             <thead><tr><th>商品编码</th><th>净销售额</th><th>成本</th><th>毛利</th><th>核对事项</th></tr></thead>
             <tbody>
-              <tr v-for="row in result.products" :key="row.product">
+              <tr v-for="row in rows" :key="row.product">
                 <td data-label="商品编码">{{ row.product }}</td>
                 <td data-label="净销售额">{{ displayMoney(row.sales) }}</td>
                 <td data-label="成本">{{ displayMoney(row.cost) }}</td>
@@ -137,14 +164,15 @@ function displayMoney(value) {
             </tbody>
           </table>
         </div>
+        </RecordFinder>
         <details>
           <summary>查看数据来源和计算记录</summary>
           <ul>
             <li v-for="source in result.sources" :key="source.kind">
-              {{ source.kind === 'sales' ? '销售表' : '成本表' }} {{ source.filename }} · {{ source.version_id }}
+              {{ source.kind === 'sales' ? '销售表' : '成本表' }} {{ source.filename }} · {{ projectGraphVersionLabel({kind:'dataset', version:source.version_id}) }}
             </li>
           </ul>
-          <p>{{ result.formula }} · 记录 {{ result.calculation_run_id }}</p>
+          <p>{{ result.formula }} · 核算编号尾号 {{ result.calculation_run_id.slice(-8) }}</p>
         </details>
       </section>
     </div>
@@ -178,11 +206,29 @@ function displayMoney(value) {
   font: inherit;
   color: inherit;
 }
+.margin-change {
+  grid-column: 1 / -1;
+  margin: 0;
+  padding: 10px 12px;
+  border-radius: var(--radius-sm);
+  background: var(--surface-soft, #edf4ff);
+}
 .margin-panel .cost-basis {
   grid-column: 1 / -1;
   display: flex;
-  align-items: start;
+  align-items: flex-start;
+  justify-content: flex-start;
   gap: .5rem;
+}
+.margin-panel .cost-basis input[type=checkbox] {
+  flex: 0 0 20px;
+  width: 20px;
+  max-width: 20px;
+  padding: 0;
+  height: 20px;
+  min-height: 0;
+  margin: 2px 0;
+  accent-color: var(--accent);
 }
 .margin-panel details {
   margin-block: .5rem;

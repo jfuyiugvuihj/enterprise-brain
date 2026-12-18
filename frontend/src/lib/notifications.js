@@ -21,7 +21,8 @@
  */
 import { errorDetail, http, PERMISSION_DENIED } from './http'
 import { errorCodeLabel, errorCodeOf } from './errcodes'
-import { failureRetryable, formatStamp, readFailureView, SHAPE_FAILURE_DESCRIPTION } from './alerts'
+import { readableAlertMessage, failureRetryable, formatStamp, readFailureView, SHAPE_FAILURE_DESCRIPTION } from './alerts'
+import { expenseTime } from './expense-workflow'
 
 /** 三条路由：一条读，两条写（app/api/v1/notifications.py:187 / :212 / :218）。 */
 export const INBOX_PATH = '/notifications'
@@ -88,19 +89,31 @@ export function mapRow(row) {
   const state = text(source.state)
   const { filename, version: rawVersion } = source.reference || {}
   const version = typeof rawVersion === 'string' && /^[1-9]\d*$/.test(rawVersion) ? Number(rawVersion) : rawVersion
+  const expenseRequestId = source.source_type === 'approval' && /^[a-zA-Z0-9_-]{1,128}$/.test(source.reference?.expense_request_id || '')
+    ? text(source.reference.expense_request_id) : ''
   return {
     id: text(source.id),
     sourceType: text(source.source_type),
     sourceId: text(source.source_id),
+    ...(source.source_type === 'approval' && /^[a-zA-Z0-9_-]{1,128}$/.test(source.reference?.result_artifact || '')
+      ? { resultArtifact: text(source.reference.result_artifact) } : {}),
+    ...(source.source_type === 'approval' && /^[a-zA-Z0-9_-]{1,128}$/.test(source.reference?.result_session || '')
+      ? { resultSession: text(source.reference.result_session) } : {}),
+    ...(source.source_type === 'alert' && /^aud-[a-f0-9]{32}$/.test(source.reference?.review_id || '')
+      ? { reviewId: source.reference.review_id } : {}),
     ...(source.source_type === 'approval' && source.reference?.approval_id ? {
       approvalId: text(source.reference.approval_id),
       sessionId: text(source.reference.session_id),
     } : {}),
+    ...(expenseRequestId ? { expenseRequestId } : {}),
+    ...(source.source_type === 'approval' && /^[a-zA-Z0-9_-]{1,128}$/.test(source.reference?.expense_result_id || '')
+      ? { expenseResultId: source.reference.expense_result_id } : {}),
     ...(source.source_type === 'document' && typeof filename === 'string' && filename.trim()
       && Number.isSafeInteger(version) && version > 0 ? { documentReference: { filename, version } } : {}),
     title: text(source.title) || '（这一枚没给标题）',
-    detail: text(source.detail),
-    createdAt: formatStamp(source.created_at),
+    detail: source.source_type === 'alert' ? readableAlertMessage(text(source.detail)) : text(source.detail),
+    createdAt: expenseRequestId || source.reference?.expense_result_id
+      ? expenseTime(source.created_at) : noticeTime(source.created_at),
     state,
     read: state === 'read',
   }
@@ -138,8 +151,8 @@ export function normalizeInbox(payload) {
 }
 
 /** 读一页收件箱。 */
-export async function readInbox({ state = ALL_FILTER, limit = INBOX_PAGE_LIMIT, offset = 0 } = {}) {
-  const response = await http.get(INBOX_PATH, { params: { state, limit, offset } })
+export async function readInbox({ state = ALL_FILTER, limit = INBOX_PAGE_LIMIT, offset = 0, full = false } = {}) {
+  const response = await http.get(INBOX_PATH, { params: { state, limit, offset, ...(full ? { full } : {}) } })
   return normalizeInbox(response && response.data)
 }
 
@@ -241,11 +254,11 @@ export function dismissNotifications(ids) {
  *   · 只把【当前这一页】的未读当成「全部」；后端说还有更多却没给行，同样不许蒙混；
  *   · 撞到翻页上限还没收完就抛错 —— 「没收完」画成「已读完」是一句假话。
  */
-export async function collectUnreadIds() {
+export async function collectUnreadIds(full = false) {
   const ids = []
   let offset = 0
   for (let page = 0; page < MAX_COLLECTION_PAGES; page += 1) {
-    const inbox = await readInbox({ state: UNREAD_FILTER, offset })
+    const inbox = await readInbox({ state: UNREAD_FILTER, offset, full })
     if (!inbox.rows.length) {
       if (inbox.hasMore) throw shapeFailure('未读清单还没读完就不给行了，这不能当成全部已读。')
       return ids
@@ -257,8 +270,8 @@ export async function collectUnreadIds() {
   throw shapeFailure('未读清单超出翻页上限，这不能当成全部已读。')
 }
 
-export async function markAllUnread() {
-  const ids = await collectUnreadIds()
+export async function markAllUnread(full = false) {
+  const ids = await collectUnreadIds(full)
   return applyAction(READ_ACTION_PATH, ids)
 }
 
@@ -331,4 +344,16 @@ export function badgeText(unread, { isExact = true } = {}) {
 export function panelSummary(inbox) {
   if (!inbox) return ''
   return unreadPhrase(inbox.unread, { isExact: inbox.isExact })
+}
+
+// Legacy local times have no offset. New service events carry UTC or an explicit offset.
+const businessClock = new Intl.DateTimeFormat('sv-SE', {
+  timeZone: 'Asia/Shanghai', dateStyle: 'short', timeStyle: 'short',
+})
+export function noticeTime(value) {
+  if (typeof value === 'string' && /(?:Z|[+-]\d{2}:?\d{2})$/i.test(value)) {
+    const time = Date.parse(value)
+    if (Number.isFinite(time)) return businessClock.format(time)
+  }
+  return formatStamp(value)
 }

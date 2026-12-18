@@ -622,30 +622,29 @@ class Walk:
 
     # ------------------------------------------------------------- 问答三兄弟
     def _pick_table(self, page: Page, wanted: str) -> None:
-        """选一张数据表：清单是 lazy 的，伸手（focus／改选／点重读）才发那一枪。
-
-        读数把「屏上选项名册」与「最终选中那一枚」都记下来；wanted 匹配不到时
-        取第一枚真实选项，并把这一格照记，不冒充命中。
-        """
+        """从任务设置选表，记录可选项、实际选择及文件提示。"""
         select = page.locator("[data-testid=chat-data-table-select]")
         choice: dict[str, Any] = {"wanted": wanted, "select_present": select.count()}
         if not select.count():
             self.state["table_choice"] = choice
             return
-        select.first.scroll_into_view_if_needed()
-        select.first.focus()
-        page.wait_for_timeout(600)
-        if page.locator("[data-testid=chat-data-table-reload]").count():
-            page.click("[data-testid=chat-data-table-reload]")
-            page.wait_for_timeout(2000)
-        labels = select.first.evaluate(
-            "el => Array.from(el.options).map(o => (o.textContent || '').trim()).filter(Boolean)"
-        )
+        if not select.first.is_visible():
+            page.get_by_role("button", name="设置", exact=True).click()
+        picker = select.first
+        reload_button = page.locator("[data-testid=chat-data-table-reload]")
+        if reload_button.count():
+            with page.expect_response(lambda r: r.url.split("?")[0].endswith("/data-files")):
+                reload_button.click()
+        picker.get_by_role("combobox").click()
+        options = picker.get_by_role("option")
+        labels = [label.strip() for label in options.all_inner_texts() if label.strip()]
         real = [x for x in labels if x != "不指定"]
         hit = next((x for x in real if wanted in x), real[0] if real else None)
         if hit:
-            select.first.select_option(label=hit)
-            page.wait_for_timeout(400)
+            picker.get_by_role("searchbox").fill(hit)
+            picker.get_by_role("option", name=hit, exact=True).click()
+        else:
+            page.keyboard.press("Escape")
         choice.update({
             "options_on_screen": labels,
             "chosen": hit,

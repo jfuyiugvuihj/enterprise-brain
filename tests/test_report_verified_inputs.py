@@ -221,7 +221,9 @@ def test_report_includes_business_findings_from_real_filtered_rows():
     assert "管理摘要" in text and "建议与限制" in text
     assert "1,310" in text and "187.14" in text
     assert "销售" in text and "36.64%" in text
-    assert "expenses:v1" in text and "2026-10-01" in text and "2026-10-07" in text
+    assert facts["version_id"] == "expenses:v1"
+    assert "第 1 版" in text and "expenses:v1" not in text
+    assert "2026-10-01" in text and "2026-10-07" in text
     assert "单位未标注" in text and "890" not in text
 
 
@@ -291,6 +293,25 @@ def test_equivalent_filter_wording_keeps_report_input_total():
     result = filter_explicit_categories(frame, question)
     assert result["金额"].sum() == 1310
     assert set(result["状态"]) == {"已支付", "已批准"}
+
+
+def test_add_chart_before_matching_table_only_for_current_group_values():
+    import pandas as pd
+    from app.agents.tools import (_report_data_facts, _matching_report_table,
+        _report_sections, _verified_data_answer, _calculation_scope)
+
+    frame = pd.DataFrame({"区域": ["华北", "华南", "华北"], "到货数量": [120, 85, 30]})
+    question = "请按区域分别汇总到货数量，对比各区域的到货数量并列出合计。"
+    facts = [_report_data_facts("到货.csv", frame, question)]
+    body = _verified_data_answer(facts, question=question)
+    sections = _report_sections(facts, "", body)
+    assert _calculation_scope(frame, question)["period"] == "原表没有日期列"
+    index = _matching_report_table(sections, facts, question)
+    assert index is not None and sections[index]["headers"][0] == "区域"
+    assert _matching_report_table(sections, facts, question + "不要图表") is None
+    assert _matching_report_table(sections + [{"type": "chart_slot"}], facts, question) is None
+    sections[index]["rows"][0][1] = "151.00"
+    assert _matching_report_table(sections, facts, question) is None
 
 
 def test_sales_report_explains_negative_values_using_its_own_metric():

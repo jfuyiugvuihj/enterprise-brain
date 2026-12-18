@@ -14,7 +14,9 @@
  */
 import { readFileSync } from 'node:fs'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import { h } from 'vue'
+import { createSSRApp, h } from 'vue'
+import { createMemoryHistory } from 'vue-router'
+import { createAppRouter } from '../../router'
 import { renderToString } from '@vue/server-renderer'
 
 // 只换网络层：判脸的 errorDetail / errorCodeOf 走真身，mock 改不动它们。
@@ -115,6 +117,10 @@ function makeServer(rows, opts) {
       return { data: { alerts: matching.map(row => ({ ...row })) } }
     }
     if (url === RULES_PATH) return { data: { rules: options.rules === undefined ? [] : options.rules } }
+    if (params.include_assignees) {
+      const alert = server.rows.find(row => url === ALERTS_PATH + '/' + row.id)
+      if (alert) return { data: { alert, assignees: options.assignable || [] } }
+    }
     throw new Error('未预期的 GET 路径：' + url)
   })
   http.post.mockImplementation(async (url, body) => {
@@ -171,6 +177,11 @@ function makeServer(rows, opts) {
 }
 
 /** 跑真组件的 setup() 取回真绑定；ref 不解包，一律写 .value。 */
+function renderScreen(component) {
+  const router = createAppRouter({ history: createMemoryHistory() })
+  return renderToString(createSSRApp(component).use(router))
+}
+
 async function mountBindings(component) {
   let bindings = null
   const Probe = {
@@ -180,13 +191,13 @@ async function mountBindings(component) {
       return () => null
     },
   }
-  await renderToString(h(Probe))
+  await renderScreen(Probe)
   expect(bindings, '组件应暴露可调用的 setup()').toBeTruthy()
   return bindings
 }
 
 /** 同一份绑定交回组件自己的 ssrRender 渲染整屏（vitest 下产出的是 ssrRender，没有 render）。 */
-const renderState = bindings => renderToString(h({ ...InsightPanel, setup: () => bindings }))
+const renderState = bindings => renderScreen({ ...InsightPanel, setup: () => bindings })
 
 /** 装好服务端并走完首屏读取：返回服务端账本、真绑定、当前这一行的视图模型取法。 */
 async function openPanel(serverRows, opts) {
@@ -244,7 +255,7 @@ it('首屏显示两期变化、负责人和下一步，技术依据默认收起'
   expect(visibleText(summary)).toContain('请负责人确认并核对明细。')
   expect(summary).not.toContain('internal-v2')
   expect(page).toMatch(/<details[^>]*data-testid="alert-evidence"[^>]*>/)
-  expect(page).not.toMatch(/<details[^>]*data-testid="alert-evidence"[^>]*open/)
+  expect(page).not.toMatch(/<details[^>]*data-testid="alert-evidence"[^>]*\bopen\b/)
 })
 
 it('按负责人和未结状态查历史，改派后仍显示回执，清除筛选可找回记录', async () => {
@@ -352,13 +363,13 @@ describe('R271 判据① · 确认：就地做完，处理人与处理时间留�
 })
 
 describe('R271 判据① · 关闭：两下才发，发完这一条到此为止', () => {
-  it('第一下只把「确认关闭？」点亮在这一行，一个请求都不发', async () => {
+  it('第一下只把「确认处理完毕」点亮在这一行，一个请求都不发', async () => {
     const { server, bindings } = await openPanel()
     const row = bindings.alerts.value[0]
     bindings.askCloseAlert(row)
     expect(server.posts).toHaveLength(0)
-    expect(bindings.closeLabel(row)).toBe('确认关闭？')
-    expect(bindings.closeLabel(bindings.alerts.value[0])).toBe('确认关闭？')
+    expect(bindings.closeLabel(row)).toBe('确认处理完毕')
+    expect(bindings.closeLabel(bindings.alerts.value[0])).toBe('确认处理完毕')
   })
 
   it('第二下发 POST /alerts/{id}/close 且不带请求体，之后三枚动作全不再点亮', async () => {
@@ -406,8 +417,8 @@ describe('R271 判据① · 关闭：两下才发，发完这一条到此为止'
     await settled()
     expect(server.posts).toHaveLength(0)
     expect(bindings.pendingCloseId.value).toBe('8')
-    expect(bindings.closeLabel(a)).toBe('关闭')
-    expect(bindings.closeLabel(b)).toBe('确认关闭？')
+    expect(bindings.closeLabel(a)).toBe('处理完毕')
+    expect(bindings.closeLabel(b)).toBe('确认处理完毕')
   })
 
   it('三枚按钮的 :title 写明后果，关闭说明区分处理状态和监测结果', async () => {
@@ -421,6 +432,19 @@ describe('R271 判据① · 关闭：两下才发，发完这一条到此为止'
 })
 
 describe('R271 判据① · 指派：只换「现在归谁」，不改处置状态', () => {
+  it('负责人来自当前可见提醒，指派只建议后端核准的人，点选不写入', async () => {
+    const { server, bindings } = await openPanel([rawRow({ assignee: 'previous', department: 'dept-abcd0123' })], { assignable: ['current'] })
+    const row = bindings.alerts.value[0]
+    expect(row.departmentText).toBe('按部门限制查看')
+    expect(bindings.responsibleNames.value).toEqual([{ label: 'previous' }])
+    await bindings.openAssign(row)
+    expect(bindings.matchingAssignees.value).toEqual([{ label: 'current' }])
+    bindings.setAssignDraft(row, 'other')
+    expect(bindings.matchingAssignees.value).toEqual([])
+    bindings.setAssignDraft(row, 'current')
+    expect(server.posts).toEqual([])
+  })
+
   it('草稿空着就点发送：一个请求都不发，屏上说清要填登录用户名', async () => {
     const { server, bindings, html } = await openPanel()
     const row = bindings.alerts.value[0]
@@ -748,7 +772,7 @@ describe('R271 判据④ · G18：面板头的数字只能来自服务端', () =
   })
 
   it('首屏两格都是「正在读取」；读到 2 条告警 1 条规则就变成 2 与 1', async () => {
-    const cold = await renderToString(h({ render: () => h(InsightPanel) }))
+    const cold = await renderScreen({ render: () => h(InsightPanel) })
     expect(visibleText(cold)).toContain('正在读取')
     const fresh = await mountBindings(InsightPanel)
     expect(fresh.summary.value.map(item => item.value)).toEqual(['正在读取', '正在读取'])

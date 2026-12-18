@@ -406,7 +406,11 @@ class KnowledgeGraph:
                 self._persist(record)
                 self._relations[record.relation_id] = record
 
-    def document_relations(self, principal, *, verified_only=False, relation_ids=None, documents=None) -> list[Relation]:
+    def document_relations(
+        self, principal, *, verified_only=False, relation_ids=None, documents=None, query: str = "",
+    ) -> list[Relation]:
+        from app.knowledge_graph.project_types import matches_graph_text
+
         if relation_ids == set():
             return []
         with self._lock:
@@ -427,12 +431,16 @@ class KnowledgeGraph:
                 matched = document_index_candidates(records, documents)
                 if matched is not None:
                     records = [record for record in records if record.relation_id in matched]
+        terms = query.casefold().split()
         return [
             record for record in records
             if record.source_document_version is not None
             and (relation_ids is None or record.relation_id in relation_ids)
             and (documents is None or (record.source_entity, record.source_document_version) in documents
                  or (record.target, record.target_document_version) in documents)
+            and (not terms
+                 or matches_graph_text(terms, record.source_entity, str(record.source_document_version))
+                 or matches_graph_text(terms, record.target, str(record.target_document_version)))
             and self.can_read(record, principal)
         ]
 
@@ -509,6 +517,7 @@ class KnowledgeGraph:
         section: str = "",
         note: str = "",
         document_version: int | None = None,
+        expected_version: int | None = None,
     ) -> Relation:
         """Record what a reviewer concluded about one relation's source.
 
@@ -535,6 +544,8 @@ class KnowledgeGraph:
                 raise PermissionError("permission_denied")
             if record.owner_id and record.owner_id == verifier:
                 raise PermissionError("self_verification_refused")
+            if expected_version is not None and record.version != expected_version:
+                raise ValueError("relation_version_changed")
             checked_document = str(document or "").strip()
             checked_section = str(section or "").strip()
             if outcome == VERIFIED and record.source_document_version is not None:

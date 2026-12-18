@@ -27,10 +27,11 @@ _RELATIONS = {
 # Match a complete positive clause. Never take a substring out of a negated,
 # conditional, or merely quoted clause.
 _VERBS = "|".join(_RELATIONS)
-_EXPLICIT = re.compile(
+_CLUE = r"(?:相关资料|配套文件|参考资料|另见|详见)[ \t]*[：:]?"
+_CLAUSE = re.compile(
     rf"(?:^|(?<=[。；;]))[ \t]*(?:[-*][ \t]+)?"
     rf"(?P<quote>(?:本(?:制度|办法|规定|文件|细则|规则|通知|流程|规范|指引)[ \t]*)?"
-    rf"(?P<verb>{_VERBS})[ \t]*《(?P<title>[^《》\r\n]{{1,255}})》"
+    rf"(?:(?P<verb>{_VERBS})|{_CLUE})[ \t]*《(?P<title>[^《》\r\n]{{1,255}})》"
     rf"(?:[ \t]*(?:[vV][ \t]*(?P<v>[1-9][0-9]{{0,8}})|第[ \t]*(?P<edition>[1-9][0-9]{{0,8}})[ \t]*版))?"
     rf"[ \t]*(?:[。；;]|$))"
 )
@@ -95,16 +96,45 @@ def _sections(path: Path):
             yield {"line": number}, text
 
 
-def _resolve_target(title: str, version: int | None, registered: list[dict]) -> dict | None:
-    # A literal filename can disambiguate matching titles. A bare title must
-    # name just one catalog object, even if the second object would be hidden.
+# Plain prose is a lead for a reviewer, even when it contains a strong verb.
+# A full sentence is required so that a negative or an example cannot match midway.
+_PROSE = re.compile(
+    r"^[ \t]*(?P<quote>(?:(?:办理|处理|提交|核对|登记|填写)[\w、 ]{1,32}时[，,]?[ \t]*)?"
+    r"(?:请(?:参照|参考|查阅|查看|阅读|核对)|参照|参考|详见|另见|配套文件|相关资料|参考资料)"
+    r"[ \t]*[：:]?[ \t]*(?P<title>[^《》。；;，,：:\r\n]{2,255}?)(?:[ \t]+[vV](?P<v>[1-9][0-9]{0,8})"
+    r"|[ \t]*第[ \t]*(?P<edition>[1-9][0-9]{0,8})[ \t]*版)?[ \t]*[。；;]?)[ \t]*$"
+)
+
+
+def _targets(title, version, registered):
     matches = [row for row in registered if row["filename"] == title]
     if not matches:
         matches = [row for row in registered if Path(row["filename"]).stem == title]
-    if len(matches) != 1 or not _registered(matches[0]):
-        return None
-    target = matches[0]
-    return target if version is None or target["version"] == version else _exact_version(target["filename"], version)
+    # Don't disclose the existence of a similarly named object in another scope.
+    if len(matches) > 1:
+        scopes = {(r.get("department"), r.get("classification"), r.get("visibility"), r.get("owner_id"))
+                  for r in matches}
+        if len(scopes) != 1:
+            return []
+    result = []
+    for row in matches:
+        if not _registered(row):
+            continue
+        target = row if version is None or version == row["version"] else _exact_version(row["filename"], version)
+        if target:
+            result.append((target, len(matches) > 1))
+    return result
+
+
+def _references(line):
+    match = _CLAUSE.match(line)
+    if not match:
+        plain = _PROSE.fullmatch(line)
+        if plain:
+            yield plain, "相关资料"
+    while match:
+        yield match, _RELATIONS.get(match["verb"], "相关资料")
+        match = _CLAUSE.match(line, match.end())
 
 
 def locator_section(locator: dict) -> str:
@@ -130,40 +160,39 @@ def _candidates(source: dict):
     for locator, text in _sections(Path(source["storage_path"])):
         # PDF and Word parsers may keep line breaks within a page or paragraph.
         for line in text.split("\n"):
-            match = _EXPLICIT.match(line)
-            while match:
-                clause = match
-                match = _EXPLICIT.match(line, clause.end())
-                title = clause["title"]
+            for clause, kind in _references(line):
+                title = clause["title"].strip()
                 number = clause["v"] or clause["edition"]
                 selector = (title, int(number) if number else None)
                 if selector not in targets:
-                    targets[selector] = _resolve_target(*selector, registered)
-                target = targets[selector]
-                if not target or target["filename"] == source["filename"] and target["version"] == source["version"]:
-                    continue
-                relation = _RELATIONS[clause["verb"]]
-                identity = (target["filename"], target["version"], target["created_at"], relation)
-                if identity in emitted:
-                    continue
-                emitted.add(identity)
-                yield Relation(
-                    relation_id=_key(source["filename"], source["version"], source["created_at"], *identity),
-                    source_entity=source["filename"],
-                    relation=relation,
-                    target=target["filename"],
-                    source=f'{source["filename"]} v{source["version"]} {locator_section(locator)}',
-                    owner_id=source["owner_id"],
-                    department_ids=[source["department"]],
-                    classification=str(source["classification"]),
-                    created_at=source["created_at"],
-                    source_document_version=source["version"],
-                    source_document_created_at=source["created_at"],
-                    target_document_version=target["version"],
-                    target_document_created_at=target["created_at"],
-                    source_quote=clause["quote"],
-                    source_locator=locator,
-                )
+                    targets[selector] = _targets(*selector, registered)
+                for target, ambiguous in targets[selector]:
+                    if not target or target["filename"] == source["filename"] and target["version"] == source["version"]:
+                        continue
+                    # A cross-reference is a review suggestion, never a binding
+                    # citation or a reason to expand the assistant's evidence.
+                    relation = "相关资料" if ambiguous else kind
+                    identity = (target["filename"], target["version"], target["created_at"], relation)
+                    if identity in emitted:
+                        continue
+                    emitted.add(identity)
+                    yield Relation(
+                        relation_id=_key(source["filename"], source["version"], source["created_at"], *identity),
+                        source_entity=source["filename"],
+                        relation=relation,
+                        target=target["filename"],
+                        source=f'{source["filename"]} v{source["version"]} {locator_section(locator)}',
+                        owner_id=source["owner_id"],
+                        department_ids=[source["department"]],
+                        classification=str(source["classification"]),
+                        created_at=source["created_at"],
+                        source_document_version=source["version"],
+                        source_document_created_at=source["created_at"],
+                        target_document_version=target["version"],
+                        target_document_created_at=target["created_at"],
+                        source_quote=clause["quote"],
+                        source_locator=locator,
+                    )
 
 
 def queue_document(filename: str, version: int, *, graph: KnowledgeGraph) -> bool:
@@ -264,10 +293,10 @@ def status_for_document(filename: str, version: int | None, principal, *, graph:
         return dict(_UNAVAILABLE)
 
 
-def iter_verified_document_relations(principal, graph: KnowledgeGraph | None = None, *, documents=None):
+def iter_verified_document_relations(principal, graph: KnowledgeGraph | None = None, *, documents=None, query: str = ""):
     """Yield scoped exact associations for the project graph and retrieval expansion."""
     if graph is None:
         from app.api.v1.intelligence import _graph
 
         graph = _graph
-    yield from graph.document_relations(principal, verified_only=True, documents=documents)
+    yield from graph.document_relations(principal, verified_only=True, documents=documents, query=query)

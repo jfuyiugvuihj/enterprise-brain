@@ -194,13 +194,13 @@ describe('R368 乙 · 判据②：字典没说过的那一族，屏上仍给「�
     expect(view.retryable).toBe(false)
   })
 
-  it('shapeFailureView（结构不对）那一支逐字未动：仍给重试，仍与空态两张脸', () => {
+  it('shapeFailureView（信息不完整）：仍给重试，仍与空态两张脸', () => {
     const view = shapeFailureView(ARGS.failedTitle)
     expect(view.face).toBe('error')
     expect(view.title).toBe(ARGS.failedTitle)
     expect(view.codeLabel).toBe('')
     expect(view.retryable).toBe(true)
-    expect(view.description).toContain('结构不对')
+    expect(view.description).toContain('收到的信息不完整，请重新加载')
   })
 })
 
@@ -236,14 +236,14 @@ describe('R368 丙 · 判据③：internal_error 的句子与 flag 不再互相�
 })
 
 describe('R368 丁 · 判据④：三枚点名用例逐枚落屏（insight-alerts 那三枚钉的改口读数以此为准）', () => {
-  it('503 storage_unavailable ⇒ 不挂重试，句子仍指向「联系管理员 / 确认迁移」', () => {
+  it('503 storage_unavailable ⇒ 不挂重试，提示先查看任务或成果状态', () => {
     const view = readFailureView(httpError(503, 'storage_unavailable'), ARGS)
     expect(view.face).toBe('error')
     expect(view.retryable).toBe(false)
     expect(view.description).toBe(ERROR_CODES.storage_unavailable.message)
-    expect(view.description).toContain('联系管理员')
-    expect(view.description).toContain('迁移')
-    expect(errorText('storage_unavailable')).toContain('迁移')
+    expect(view.description).toContain('暂时无法读取或保存内容')
+    expect(view.description).toContain('请先查看任务或成果状态')
+    expect(errorText('storage_unavailable')).toBe(view.description)
   })
 
   it('500 internal_error ⇒ 改前 true（屏上硬编）／改后 false（跟字典）；脸与标题那两格一分未动', () => {

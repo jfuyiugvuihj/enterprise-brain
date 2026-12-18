@@ -106,6 +106,14 @@ function textOf(value) {
 }
 
 /** 角色 -> 中文。词表外一律回「无法识别的角色」，不猜、也不把后端原串画上屏。 */
+export function jobTitle(name) {
+  return name?.replace(/^【(?:验收补样|澄川演练|澄川验收)】\s*/u, '') || name
+}
+
+export function jobOptionLabel(name) {
+  return jobTitle(name) === name ? name : jobTitle(name) + '（演练）'
+}
+
 export function userRoleLabel(role) {
   const key = textOf(role)
   return USER_ROLE_LABELS[key] || USER_ROLE_UNKNOWN

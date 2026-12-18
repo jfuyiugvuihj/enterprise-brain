@@ -24,13 +24,13 @@ const SUMMARY_TIMEOUT_MS = 15000
 
 /** 三面失败标题各不相同：看标题就知道该找管理员开权限、找运维查存储，还是直接再点一次重试。 */
 export const SUMMARY_DENIED_TITLE = '没有权限查看经营总览'
-export const SUMMARY_STORAGE_TITLE = '存储服务还没就绪，总览数字取不到'
+export const SUMMARY_STORAGE_TITLE = '暂时无法读取工作概况'
 export const SUMMARY_FAILED_TITLE = '经营总览没加载出来'
-export const SUMMARY_MALFORMED_TITLE = '总览聚合返回的内容读不出数字'
+export const SUMMARY_MALFORMED_TITLE = '工作概况暂时无法显示'
 
 const SUMMARY_FAILED_MESSAGE = '经营总览暂时读不到数字，请重新加载；一直读不到的话请联系管理员。'
-const SUMMARY_MALFORMED_MESSAGE = '聚合响应里缺少总览需要的计数字段，已按失败处理，不会用旧数字或 0 顶上。'
-const SUMMARY_STORAGE_MESSAGE = '服务需要的存储还没有就绪，总览这次拿不到真实数字，请联系管理员确认迁移与数据库状态。'
+const SUMMARY_MALFORMED_MESSAGE = '部分数字不完整，请重新加载。若仍无法查看，请联系管理员。'
+const SUMMARY_STORAGE_MESSAGE = '请稍后重新加载。若仍无法查看，请联系管理员。'
 
 /** 数字取不到时的占位：宁可画一道横杠，也不画一个像真的一样的 0。 */
 export const COUNT_PLACEHOLDER = '—'
@@ -76,12 +76,10 @@ export const DOCUMENTS_UNRECORDED_NOTE = '已解析篇数未记录'
 export const DOCUMENTS_ALL_READY_NOTE = '全部已解析'
 export const DOCUMENTS_MISMATCH_NOTE = '已解析篇数与总数对不上'
 
-const DOCUMENTS_COUNTED_HINT = '按你有权查看的文档目录计数，不是全租户文档总数。'
-const DOCUMENTS_UNRECORDED_HINT = '文档篇数与「其中已解析多少篇」是两件事：这份聚合回执只回了前者，'
-  + '后者没读出一个数，所以这一格不说已解析，也不拿「还没有文档」冒充读到了零。'
-  + '两个数同一批由服务端交回来，缺了后一句就是这一份回执不合契约，请联系管理员核对。'
-const DOCUMENTS_READY_HINT = '已解析篇数与文档总数同一口径，都按你当前的可见范围计算。'
-const DOCUMENTS_MISMATCH_HINT = '回执里已解析的篇数比文档总数还大，这两个数不可能同时成立，所以这一格不下结论。'
+const DOCUMENTS_COUNTED_HINT = '这里只统计你能查看的文档。'
+const DOCUMENTS_UNRECORDED_HINT = '已知文档总数，但暂时无法确认有多少篇已解析。'
+const DOCUMENTS_READY_HINT = '显示你能查看的文档中，有多少篇已解析。'
+const DOCUMENTS_MISMATCH_HINT = '已解析数量超出文档总数，请重新加载或联系管理员。'
 
 const hasOwn = (target, key) => Object.prototype.hasOwnProperty.call(target, key)
 
@@ -139,7 +137,7 @@ export function alertTileView(face) {
       state,
       value: formatSummaryCount(face.total),
       note: face.unread ? `未读 ${face.unread} 条` : '暂无未读',
-      hint: '告警总数按你有权读取的告警范围统计，与告警列表那一页的长度无关。',
+      hint: '显示全部可见告警，包含已关闭的记录。未读数量与待处理数量分开统计。',
     }
   }
   return {
@@ -302,10 +300,10 @@ export function summaryTiles(metrics) {
     },
     {
       id: 'pendingApprovals',
-      label: '待我确认',
+      label: '助手待确认',
       value: formatSummaryCount(metrics.pendingApprovals),
-      delta: metrics.pendingApprovals ? '等你处理' : '暂无待办',
-      hint: '挂起账本里属于你的待确认项，只看你名下开着的行。',
+      delta: metrics.pendingApprovals ? '等待你确认' : '无需确认',
+      hint: '查看等待你确认的操作，例如生成报告。',
     },
     {
       id: 'alerts',
@@ -329,8 +327,8 @@ export function summaryTiles(metrics) {
 export const DOCUMENTS_DENIED_TITLE = '这个账号看不到文档目录'
 export const DOCUMENTS_FAILED_TITLE = '最新文档没加载出来'
 
-const DOCUMENTS_DENIED_MESSAGE = '这个账号没有读取文档目录的权限，所以这一格没有行；上面四个数字与其余卡片不受影响。'
-const DOCUMENTS_FAILED_MESSAGE = '文档目录这一发没有回来，所以这一格没有行；这不代表公司没有文档，也不影响上面四个数字。'
+const DOCUMENTS_DENIED_MESSAGE = '当前账号无法查看文档目录。'
+const DOCUMENTS_FAILED_MESSAGE = '请重新加载文档列表，其他功能仍可使用。'
 
 export function documentsFailureView(err) {
   const denied = isPermissionDenied(err)
@@ -378,7 +376,7 @@ export const TREND_BUCKET_OPTIONS = [
   { label: '近 6 期', value: 6 },
   { label: '近 12 期', value: TREND_DEFAULT_BUCKETS },
   { label: '近 24 期', value: 24 },
-  { label: '近 60 期（服务端上限）', value: TREND_MAX_BUCKETS },
+  { label: '近 60 期', value: TREND_MAX_BUCKETS },
 ]
 
 /**
@@ -398,42 +396,42 @@ export const TREND_FACE_FAILED = 'failed'
 
 /** 四面失败标题各不相同：看标题就知道该开权限、该修存储、该改参数，还是直接再点一次。 */
 export const TREND_DENIED_TITLE = '这个账号看不到数据趋势'
-export const TREND_STORAGE_TITLE = '存储服务还没就绪，趋势取不到'
-export const TREND_INVALID_TITLE = '趋势的期间参数没有被接受'
-export const TREND_MALFORMED_TITLE = '趋势回包读不出数'
+export const TREND_STORAGE_TITLE = '暂时无法读取趋势'
+export const TREND_INVALID_TITLE = '请重新选择统计范围'
+export const TREND_MALFORMED_TITLE = '趋势数据不完整'
 export const TREND_FAILED_TITLE = '数据趋势没加载出来'
 
-const TREND_DENIED_MESSAGE = '这个账号没有查看这条趋势的权限，所以这一格没有数字；再点一次也不会改变它。'
-const TREND_STORAGE_MESSAGE = '服务需要的存储还没有就绪。三本账任意一本读不出，服务端就不回部分序列，所以这里也没有半成品可以画。'
-const TREND_INVALID_MESSAGE = '请求的期间或期数没有被接受：服务端只认按月或按周，期数在 1 到 60 之间。这一格没有数字，这不代表那几期没有新增。'
-const TREND_MALFORMED_MESSAGE = '回包里的期间序列读不出数，已按失败处理，不会用旧数字或 0 顶上。'
-const TREND_FAILED_MESSAGE = '这一格暂时读不到按期间汇总的计数，请重新加载；一直读不到的话请联系管理员。'
+const TREND_DENIED_MESSAGE = '如需查看，请联系管理员开通权限。'
+const TREND_STORAGE_MESSAGE = '请稍后重新加载。若仍无法查看，请联系管理员。'
+const TREND_INVALID_MESSAGE = '可按月或按周查看最近 1 至 60 期的数据。'
+const TREND_MALFORMED_MESSAGE = '部分日期或数量缺失，请重新加载。'
+const TREND_FAILED_MESSAGE = '请重新加载。若仍无法查看，请联系管理员。'
 
 /** never 与 loading 两张脸的正文：都在说「还没有数」，但都不许被读成「没有新增」。 */
-export const TREND_NEVER_TEXT = '这一格还没有取过按期间汇总的计数：没取到就不画线，也不放一个像真的刻度。上面的按月、按周与窗口就是这一格的取数参数。'
+export const TREND_NEVER_TEXT = '还没有读取趋势数据。'
 export const TREND_LOADING_TEXT = '正在加载趋势数据…'
 
 /** 单位口径（R332 裁定①）：这一格只表条目数，不表钱。 */
-export const TREND_UNIT_NOTE = '表里每一格都是「这一期新增了几条」：文档按条、数据集按个、告警按条，不是金额，这里也没有任何金额刻度。'
+export const TREND_UNIT_NOTE = '文档按篇统计，数据表按个统计。'
 
 /** 条形只按同一列里最高的那一格等比缩短；全窗口都是 0 时每一根都收成零长。 */
-export const TREND_BAR_NOTE = '条形长度按窗口里最高的新增文档条数等比缩短，只表条数，最高的那一格画满。'
+export const TREND_BAR_NOTE = '蓝条越长，表示这一期新增的文档越多。'
 
 /** 窗口口径：这一句是「为什么这张表加总不等于上面的文档数字」的唯一解释。 */
-export const TREND_WINDOW_NOTE = '上面四个数字数的是全部可见行，这张表只数窗口这几期新产生的行：语料比窗口老的时候，两边本来就不该相等。'
+export const TREND_WINDOW_NOTE = '工作概况显示你能查看的总数，这里只统计所选时间内的新增数量。'
 
 /** 那几期真的什么都没有新增（服务端逐期回了 0），与「读不到」是两句话。 */
-export const TREND_ZERO_NOTE = '窗口里每一期的新增都是服务端说出来的 0：这是「确实没有新增」，不是「读不到」，也不是「没有权限」。'
+export const TREND_ZERO_NOTE = '所选时间内没有新增记录。'
 
 /** 告警两列的三张脸。整键缺席时两列一起不出现，而不是画 0，也不是画横杠冒充没权限。 */
-export const TREND_ALERTS_DENIED_NOTE = '「新增告警」与「其中当时未闭环」这两列没有出现在这张表里：服务端按权限把这两列整个省掉了。这是「不向你开放」，不是「0 条告警」。'
-export const TREND_ALERTS_UNREADABLE_NOTE = '告警那两列的键在位但读不出数，表里只画横杠，不按 0 画。'
+export const TREND_ALERTS_DENIED_NOTE = '此账号只能查看文档和数据表的变化。'
+export const TREND_ALERTS_UNREADABLE_NOTE = '告警数量暂时无法读取，以横线标记。'
 
 /** R340 · 未闭环那一列回放的是「当时」：每档按自己结束的那一刻数，事后处置不回头改写既往那一格。 */
-export const TREND_ALERTS_OPEN_NOTE = '「其中当时未闭环」按每一档自己结束的那一刻计算：这一档后来被人确认或关闭，不会回头改写它。最新那一档还没结束，所以它按本次请求的时刻算；「没有期间」那一格仍按今日算，因为那些行没有「哪一档结束」可言。'
+export const TREND_ALERTS_OPEN_NOTE = '待确认数量只统计本期新增、到期末仍未确认也未关闭的告警。本期尚未结束时按当前状态统计。后续处理不影响以前的统计。'
 
 /** 已解析那一列沿用总览那笔已声明的偏差，两列不许在图上被合并成一个数。 */
-export const TREND_READY_NOTE = '「其中已解析」与上面文档卡同一口径，迁移前登记的历史行一律算「还没解析完」，所以这一列只会偏保守。'
+export const TREND_READY_NOTE = '旧文档可能缺少解析记录，已解析的实际数量可能更多。'
 
 /**
  * 参数原样交给服务端。非法值不发那一发请求 —— 前端没有权力替服务端猜一个合法值，
@@ -447,9 +445,9 @@ const TREND_UNDATED_BOOKS = [
 ]
 
 /** 服务端一格都没报缺时间：这一句与「那几期真的零新增」是两句话。 */
-export const TREND_UNDATED_CLEAR_NOTE = '服务端没有报出「没有时间」的行：窗口里每一行的期间都读得出来。'
+export const TREND_UNDATED_CLEAR_NOTE = '所有记录都有日期。'
 
-const TREND_UNDATED_TAIL = '条没有时间，未计入上面任何一期：那是「那一格没有记录」，不是「这一期没有新增」。'
+const TREND_UNDATED_TAIL = '没有日期，未计入上表。'
 
 /**
  * 把 undated 三本账折成一句人话。只搬运：这里不出现任何加减，也不拿总览的数字减一遍

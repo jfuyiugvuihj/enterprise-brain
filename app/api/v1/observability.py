@@ -26,7 +26,7 @@ from fastapi import APIRouter, HTTPException, Query, Request, Response
 from pydantic import BaseModel
 
 from app.agents.contracts import ErrorEnvelope, Principal
-from app.common import audit as audit_log
+from app.common import audit as audit_log, audit_review
 from app.common.authorization import principal_from_request
 from app.common.no_store import NO_STORE_HEADERS
 from app.common.permissions import ACTION_AUDIT, ACTION_VIEW
@@ -622,6 +622,103 @@ async def retrieval_debug(payload: RetrievalDebugRequest, request: Request) -> d
         "retrieval_environment": retrieval_environment(),
         "generated_at": _now(),
     }
+
+
+@router.get("/operations/activity", responses=_ERROR_RESPONSES)
+def operations_activity(request: Request, response: Response, days: int = 1) -> dict[str, Any]:
+    from datetime import timedelta
+    from app.common.runtime_overview import activity_bounds
+    from app.trace.run_reader import TraceDatabaseUnavailable
+
+    _require_action(request, ACTION_AUDIT, "traces")
+    _require_admin(request, ACTION_AUDIT, "traces")
+    response.headers.update(NO_STORE_HEADERS)
+    if days not in (1, 7, 30):
+        _fail(400, "validation_error", "Unsupported period.")
+    database = _trace_store().database
+    if database is None:
+        return {"activity": None}
+    start, end = activity_bounds(days, datetime.now(timezone.utc))
+    try:
+        result = database.activity_window(start, end)
+        offset = timedelta(days=days)
+        previous = database.activity_window(start - offset, end - offset)
+        result["previous"] = {key: previous[key] for key in ("timed", "mean_ms")}
+    except TraceDatabaseUnavailable:
+        _fail(503, "internal_error", "Task history is temporarily unavailable.", retryable=True)
+    return {"activity": result, "start": start, "end": end}
+
+
+@router.get("/operations/incidents", responses=_ERROR_RESPONSES)
+def system_incidents(request: Request, response: Response) -> dict[str, Any]:
+    from app.scheduler.service_checks import incidents
+
+    _require_action(request, ACTION_AUDIT, "traces")
+    principal = _require_admin(request, ACTION_AUDIT, "traces")
+    response.headers.update(NO_STORE_HEADERS)
+    try:
+        return {"incidents": incidents(principal.username)}
+    except Exception:
+        _fail(503, "internal_error", "Service check history unavailable.", retryable=True)
+
+
+@router.get("/operations/current", responses=_ERROR_RESPONSES)
+def current_services(request: Request, response: Response) -> dict[str, Any]:
+    from app.common.runtime_overview import runtime_overview
+
+    _require_action(request, ACTION_AUDIT, "traces")
+    _require_admin(request, ACTION_AUDIT, "traces")
+    response.headers.update(NO_STORE_HEADERS)
+    return runtime_overview()
+
+
+@router.get("/operations/wait/{trace_id}", responses=_ERROR_RESPONSES)
+def user_confirmation_time(trace_id: str, request: Request, response: Response) -> dict[str, Any]:
+    from app.trace.run_reader import TraceDatabaseUnavailable
+
+    _require_action(request, ACTION_AUDIT, "traces")
+    _require_admin(request, ACTION_AUDIT, "traces")
+    response.headers.update(NO_STORE_HEADERS)
+    database = _trace_store().database
+    if database is None or len(trace_id) > MAX_TRACE_ID_CHARS:
+        return {"confirmation": None}
+    try:
+        return {"confirmation": database.confirmation_wait(trace_id)}
+    except TraceDatabaseUnavailable:
+        _fail(503, "internal_error", "Confirmation history unavailable.", retryable=True)
+
+
+@router.get("/traces", responses=_ERROR_RESPONSES)
+def recent_traces(request: Request, response: Response, q: str = "", state: str = "", offset: int = 0,
+                  limit: int = 60, oldest: bool = False, tz: int = 0) -> dict[str, Any]:
+    """List recent task metadata for administrators without opening anyone's conversation."""
+    _require_action(request, ACTION_AUDIT, "traces")
+    _require_admin(request, ACTION_AUDIT, "traces")
+    response.headers.update(NO_STORE_HEADERS)
+    database = _trace_store().database
+    if database is None:
+        # A journal-only installation can only offer the existing process window.
+        from app.common.stage_timing import stage_latency_readout
+
+        report = stage_latency_readout()
+        report.pop("samples", None)
+        return {**report, "scope": "process"}
+    from app.trace.run_reader import TraceDatabaseUnavailable
+
+    if (not 1 <= limit <= 60 or offset < 0 or len(q) > 160 or "\x00" in q or not -840 <= tz <= 840
+            or state not in ("", "pending", "failed", "completed", "cancelled", "rejected")):
+        raise HTTPException(400, detail="validation_error")
+    try:
+        recent = database.recent_requests(limit + 1, q=q, state=state, offset=offset, oldest=oldest, tz=tz)
+    except TraceDatabaseUnavailable:
+        _fail(503, "internal_error", "Task history is temporarily unavailable.", retryable=True)
+    items = {}
+    for row in recent[:limit]:
+        key = row["trace_id"]
+        if key and len(key) <= MAX_TRACE_ID_CHARS:
+            items.setdefault(key, row)
+    return {"scope": "persisted", "limit": limit, "tasks": list(items.values()),
+            "next_offset": offset + limit if len(recent) > limit else None}
 
 
 @router.get("/traces/{trace_id}", responses=_ERROR_RESPONSES)
@@ -1916,6 +2013,53 @@ def _audit_time_bound(value: str, field: str) -> datetime | None:
     _fail(422, "validation_error", "Audit timestamps must include a time zone.", details={"field": field})
 
 
+class ReviewDecision(BaseModel):
+    revision: str = ""
+    status: str
+    note: str
+
+
+def _review_response(event_id, principal=None, decision=None):
+    try:
+        data = audit_review.review(event_id, principal, decision)
+        data["event"] = _bounded_events([data["event"]])[0]
+        return data
+    except audit_review.Changed:
+        _fail(409, "conflict", "Review already changed.")
+    except audit_review.Missing:
+        _fail(404, "resource_not_found", "Review unavailable.")
+    except Exception:
+        _fail(503, "internal_error", "Review history unavailable.", retryable=True)
+
+
+@router.get("/audit/reviews")
+def review_pending(request: Request, response: Response):
+    _require_admin(request, ACTION_AUDIT, "audit/events")
+    _require_action(request, ACTION_AUDIT, "audit/events")
+    response.headers.update(NO_STORE_HEADERS)
+    try:
+        return {"items": audit_review.pending()}
+    except Exception:
+        _fail(503, "internal_error", "Review queue unavailable.", retryable=True)
+
+
+@router.get("/audit/reviews/{event_id}")
+def read_review(event_id: str, request: Request, response: Response):
+    _require_action(request, ACTION_AUDIT, "audit/events")
+    response.headers.update(NO_STORE_HEADERS)
+    return _review_response(event_id)
+
+
+@router.post("/audit/reviews/{event_id}")
+def record_review(event_id: str, data: ReviewDecision, request: Request, response: Response):
+    principal = _require_admin(request, ACTION_AUDIT, "audit/events")
+    _require_action(request, ACTION_AUDIT, "audit/events")
+    response.headers.update(NO_STORE_HEADERS)
+    if data.status not in audit_review.STATES or not 1 <= len(data.note.strip()) <= 300 or "\x00" in data.note:
+        _fail(422, "validation_error", "Please supply a decision and a short note.")
+    return _review_response(event_id, principal, data)
+
+
 @router.get("/audit/events", responses=_ERROR_RESPONSES)
 async def read_audit_events(
     request: Request,
@@ -1927,8 +2071,18 @@ async def read_audit_events(
     resource: str = "",
     from_time: Annotated[str, Query(alias="from")] = "",
     to_time: Annotated[str, Query(alias="to")] = "",
+    department: str = "",
+    keyword: str = "",
+    alert_id: str = "",
+    trace_id: str = "",
+    confirmation: str = "",
+    document: str = "",
+    category: str = "",
+    saved: bool = False,
+    offset: int = 0,
+    oldest: bool = False,
 ) -> dict[str, Any]:
-    """Read the recent process view newest-first without adding an allowed audit event."""
+    """Read a bounded page of saved or recent events without adding an allowed audit event."""
     principal = _require_action(request, ACTION_AUDIT, "audit/events")
     response.headers.update(NO_STORE_HEADERS)
     start = _audit_time_bound(from_time, "from")
@@ -1943,40 +2097,133 @@ async def read_audit_events(
         for key, value in (("username", username), ("action", action), ("outcome", outcome), ("resource", resource))
         if str(value or "").strip()
     }
-    events = list(audit_log.get_audit_events() or [])
-    dated_events = [(event, audit_log.audit_event_time(event or {})) for event in events]
-    times = [stamp for _, stamp in dated_events if stamp is not None]
-    earliest = min(times, default=None)
-    latest = max(times, default=None)
-    matching = [
-        event
-        for event, stamp in dated_events
-        if all(str((event or {}).get(key) or "") == value for key, value in text_filters.items())
-        and (start is None or stamp is not None and stamp >= start)
-        and (end is None or stamp is not None and stamp < end)
-    ]
+    department, keyword, alert_id = department.strip(), keyword.strip(), alert_id.strip()
+    trace_id = trace_id.strip()
+    if max(len(keyword), len(department), len(alert_id), len(trace_id), len(confirmation)) > 200 or len(document) > 512:
+        _fail(422, "validation_error", "Audit search text is too long.")
+
+    from app.common.department_directory import display_names_for
+    from starlette.concurrency import run_in_threadpool
+
+    if offset < 0 or category not in ("", "catalog", "exclude_catalog", "expense", "assistant", "alert", "risk", "reviews"):
+        _fail(422, "validation_error", "Invalid audit category or offset.")
+    archive = None
+    if saved:
+        try:
+            archive = await run_in_threadpool(
+                audit_log.saved_audit_page, fields=text_filters, category=category, start=start, end=end,
+                keyword=keyword, department=department, alert_id=alert_id, trace_id=trace_id, limit=applied_limit,
+                confirmation=confirmation, document=document,
+                offset=offset, oldest=oldest,
+            )
+        except Exception:
+            _fail(503, "internal_error", "Saved history is temporarily unavailable.", retryable=True)
+    if category in ("risk", "reviews") and not archive:
+        _fail(503, "internal_error", "Review history unavailable.", retryable=True)
+    events = archive["rows"] if archive else list(audit_log.get_audit_events() or [])
+    keys = {key for event in events for key in (event.get("actor_departments") or []) if isinstance(key, str)}
+    directory = await run_in_threadpool(display_names_for, keys) if keys else []
+    names = {item["key"]: item["name"] for item in directory}
+
+    def departments_of(event):
+        return [names.get(key, key) for key in (event.get("actor_departments") or []) if isinstance(key, str)]
+
+    def relevant(event):
+        if confirmation:
+            summary = event.get("after_summary")
+            if not (str(event.get("reason") or "").startswith("operation_")
+                    and isinstance(summary, dict) and summary.get("approval_id") == confirmation):
+                return False
+        if document:
+            scope = event.get("resource_scope")
+            if not (event.get("resource") == document and isinstance(scope, dict)
+                    and scope.get("resource_type") == "document"):
+                return False
+        if category:
+            summary = event.get("after_summary")
+            filtered = isinstance(summary, dict) and summary.get("origin") == "catalog_filter"
+            if category == "catalog" and not filtered or category == "exclude_catalog" and filtered:
+                return False
+            reason = str(event.get("reason") or "")
+            if category == "expense" and not reason.startswith("expense_approval_"):
+                return False
+            if category == "assistant" and not reason.startswith("operation_"):
+                return False
+            if category == "alert" and event.get("resource") != "alert_disposal":
+                return False
+        if department and department not in departments_of(event) and department not in (event.get("actor_departments") or []):
+            return False
+        if trace_id:
+            summary = event.get("after_summary")
+            if not (str(event.get("reason") or "").startswith("operation_")
+                    and isinstance(summary, dict) and summary.get("trace_id") == trace_id):
+                return False
+        if not keyword and not alert_id:
+            return True
+        after = event.get("after_summary") if isinstance(event.get("after_summary"), dict) else {}
+        before = event.get("before_summary") if isinstance(event.get("before_summary"), dict) else {}
+        incident = str(after.get("alert_id") or "") if event.get("resource") == "alert_disposal" else ""
+        if alert_id and alert_id != incident:
+            return False
+        if not keyword:
+            return True
+        values = [event.get("username"), event.get("resource"), event.get("event_id"),
+                  after.get("name"), before.get("name"), *departments_of(event)]
+        if incident:
+            values.append("异常提醒 " + incident)
+        return any(keyword.casefold() in str(value).casefold() for value in values if value)
+
+    if archive:
+        earliest, latest = archive["earliest"], archive["latest"]
+        total, recorded, offset = archive["total"], archive["recorded"], archive["offset"]
+        batch = events
+    else:
+        dated_events = [(event, audit_log.audit_event_time(event or {})) for event in events]
+        times = [stamp for _, stamp in dated_events if stamp is not None]
+        earliest = min(times, default=None)
+        latest = max(times, default=None)
+        matching = [
+            event
+            for event, stamp in dated_events
+            if all(str((event or {}).get(key) or "") == value for key, value in text_filters.items())
+            and relevant(event or {})
+            and (start is None or stamp is not None and stamp >= start)
+            and (end is None or stamp is not None and stamp < end)
+        ]
+        total, recorded = len(matching), len(events)
+        offset = min(offset, max(0, (total - 1) // applied_limit * applied_limit))
+        if not oldest:
+            matching.reverse()
+        batch = matching[offset:offset + applied_limit]
     filters = {**text_filters}
+    for name, value in (("department", department), ("keyword", keyword), ("alert_id", alert_id),
+                        ("trace_id", trace_id), ("confirmation", confirmation), ("document", document), ("category", category)):
+        if value:
+            filters[name] = value
     if start is not None:
         filters["from"] = start.isoformat()
     if end is not None:
         filters["to"] = end.isoformat()
-    page = list(reversed(matching))[:applied_limit]
+    page = [{**event, "department_names": departments_of(event)}
+            for event in batch]
     return {
         "requested_by": _principal_summary(principal),
         "source": AUDIT_EVENT_SOURCE,
         "filters": filters,
         "events": _bounded_events(page),
         "event_count": len(page),
-        "events_total": len(matching),
-        "recorded_total": len(events),
+        "events_total": total,
+        "recorded_total": recorded,
+        "offset": offset,
         "window": {
-            "max_events": audit_log.MAX_VIEW_EVENTS,
+            "max_events": None if archive else audit_log.MAX_VIEW_EVENTS,
+            "saved": bool(archive),
             "earliest_at": earliest.astimezone(timezone.utc).isoformat() if earliest is not None else None,
             "latest_at": latest.astimezone(timezone.utc).isoformat() if latest is not None else None,
             "before_window": earliest is not None and end is not None and end <= earliest,
         },
-        "truncated": len(matching) > len(page),
-        "order": "newest_first",
+        "truncated": total > offset + len(page),
+        "order": "oldest_first" if oldest else "newest_first",
         "limits": {
             "default_limit": DEFAULT_AUDIT_EVENTS,
             "max_limit": MAX_AUDIT_EVENTS,
@@ -2247,13 +2494,13 @@ def _evaluation_run_call(operation, *args, **kwargs):
 
 
 @router.get("/evaluations/runs")
-def list_evaluation_runs(request: Request):
+def list_evaluation_runs(request: Request, directory: bool = False):
     from app.quality.evaluation_runs import SUITE_ID, suite_version
     from app.quality.evaluation_store import list_runs
 
     principal = _require_admin(request, ACTION_AUDIT, "evaluations/runs")
     return {
-        "runs": _evaluation_run_call(list_runs, principal.user_id),
+        "runs": _evaluation_run_call(list_runs, principal.user_id, directory=directory),
         "suites": [{"id": SUITE_ID, "name": "经营场景合成题集 · 30 题", "version": suite_version()}],
     }
 

@@ -30,6 +30,7 @@ unread_total 跟着虚高 —— 与「把问不出说成没有」是同句病�
 """
 from __future__ import annotations
 
+from datetime import date, datetime, timedelta, timezone
 from typing import Any
 
 from fastapi import HTTPException
@@ -37,10 +38,15 @@ from fastapi.concurrency import run_in_threadpool
 
 from app.api.v1 import alerts as alerts_api
 from app.api.v1 import chat as chat_api
+from app.common import auth
 from app.documents.index_policy import INDEX_STATUS_INDEXED
 from app.notifications import states as state_store
 from app.notifications.contracts import (
     APPROVAL_SOURCE_PREFIX,
+    EXPENSE_SOURCE_PREFIX,
+    EXPENSE_RESULT_PREFIX,
+    TASK_RESULT_PREFIX,
+    SHARING_PREFIX,
     NOTIFICATION_SOURCES,
     SOURCE_ALERT,
     SOURCE_APPROVAL,
@@ -50,14 +56,22 @@ from app.notifications.contracts import (
     STATE_UNKNOWN,
     STATE_UNREAD,
     Notification,
+    notification_order,
     parse_notification_id,
 )
 from app.notifications.sources import (
     STORAGE_UNAVAILABLE,
     SourceBundle,
     alert_candidates,
+    alert_notification,
+    review_notices,
     approval_candidates,
+    assigned_expenses,
     document_candidates,
+    expense_notice,
+    expense_results,
+    task_results,
+    sharing_notices,
 )
 from app.storage import pending_approvals
 
@@ -98,13 +112,35 @@ def _bundle_for(source_type: str, bundles: list[SourceBundle]) -> SourceBundle:
     raise RuntimeError(f'unknown notification source in bundles: {source_type}')
 
 
-async def collect(principal, request) -> list[SourceBundle]:
+async def collect(principal, request, *, full: bool = False) -> list[SourceBundle]:
     """三枚源各读一次。任何一枚抛错都原样往上走，不在这里降级成空列表。"""
-    return [
-        await approval_candidates(principal),
-        await alert_candidates(request),
-        await document_candidates(request),
-    ]
+    approvals = await approval_candidates(principal, full=full)
+    alerts = await alert_candidates(request, principal.username, full=full, user_id=principal.user_id)
+    if alerts.included:
+        try:
+            reviews = await review_notices(principal)
+            alerts.items.extend(reviews)
+            alerts.scanned += len(reviews)
+        except HTTPException:
+            alerts.truncated = True
+            alerts.reason_code = 'storage_unavailable'
+    return [approvals, alerts, await document_candidates(request, full=full)]
+
+
+def _matches_notice(item: Notification, words: list[str], since: date | None, until: date | None) -> bool:
+    if since or until:
+        stamp = notification_order(item)[0]
+        if stamp == float('-inf'):
+            return False
+        day = datetime.fromtimestamp(stamp, timezone(timedelta(hours=8))).date()
+        if (since and day < since) or (until and day > until):
+            return False
+    if not words:
+        return True
+    # Only match visible fields and business references, never internal event keys.
+    visible = ' '.join((item.title, item.detail, str(item.reference.get('filename', '')),
+                        str(item.reference.get('expense_request_id') or item.reference.get('expense_result_id', '')))).casefold()
+    return all(word in visible for word in words)
 
 
 async def build_inbox(
@@ -113,12 +149,17 @@ async def build_inbox(
     *,
     state_filter: str = 'all',
     source_filter: str = 'all',
+    search: str = '',
+    since: date | None = None,
+    until: date | None = None,
+    oldest: bool = False,
+    full: bool = False,
     limit: int = DEFAULT_LIMIT,
     offset: int = 0,
 ) -> dict[str, Any]:
     """拼出这一页收件箱：两条计数口径分开交回，第三张脸（状态这本账没答）另占一格。"""
     recipient = str(getattr(principal, 'username', '-') or '-')
-    bundles = await collect(principal, request)
+    bundles = await collect(principal, request, full=True) if full or search or since or until or oldest else await collect(principal, request)
     # 两枚脸在这儿一枚都不许并（R388）：``None`` = 生命周期那本账这一格答不上来（生产而库不在位，
     # 见 states.recipient_states），``{}`` = 它答上了、而且确实没有行。基点上这两枚是同一枚，于是
     # 客户机上每一条通知都被判成未读 —— 徽标虚高，员工读过的痕迹一格不剩。
@@ -135,7 +176,7 @@ async def build_inbox(
                 # 不是 read 也不是 dismissed，只能留在列表里等那本账回来。
                 continue
             merged.append((item, state))
-    merged.sort(key=lambda pair: (pair[0].created_at, pair[0].id), reverse=True)
+    merged.sort(key=lambda pair: notification_order(pair[0]), reverse=not oldest)
 
     total = len(merged)
     # 未读只数**有依据说它是未读**的那几条：状态答不上来的条目一枚都不进这两枚计数（判据①），
@@ -144,11 +185,13 @@ async def build_inbox(
     unknown_total = sum(1 for _item, state in merged if state is STATE_UNKNOWN)
     # 按 unread / read 过滤时，状态答不上来的那些条目一枚都不进这一页：`unread` 那一档问的是
     # 「有依据说它没读过」，把 unknown 放进来就是替它答一次未读，与上面两枚计数同一把尺。
+    words = search.casefold().split()
     page_rows = [
         (item, state)
         for item, state in merged
         if (source_filter == 'all' or item.source_type == source_filter)
         and (state_filter == 'all' or state == state_filter)
+        and _matches_notice(item, words, since, until)
     ]
     start = max(0, int(offset))
     bounded = page_rows[start : start + max(1, int(limit))]
@@ -163,6 +206,7 @@ async def build_inbox(
         'offset': start,
         # 本页长度。
         'returned': len(page),
+        'matched': len(page_rows),
         'has_more': start + len(page) < len(page_rows),
         # 全集总数：候选窗口内、该收件人可见、未被自己划掉，不分页。
         'total': total,
@@ -195,6 +239,24 @@ async def can_address(principal, request, notification_id: str) -> bool:
     source_type, source_id = parse_notification_id(notification_id)
 
     if source_type == SOURCE_APPROVAL:
+        if source_id.startswith(TASK_RESULT_PREFIX):
+            try:
+                results = await run_in_threadpool(task_results, principal, source_id.removeprefix(TASK_RESULT_PREFIX))
+            except auth.UserStoreUnavailable as exc:
+                raise HTTPException(status_code=503, detail=STORAGE_UNAVAILABLE) from exc
+            return any(item.id == notification_id for item in results)
+        if source_id.startswith(EXPENSE_RESULT_PREFIX):
+            request_id = source_id.removeprefix(EXPENSE_RESULT_PREFIX).partition(':')[0]
+            if not request_id:
+                return False
+            results = await expense_results(principal, request_id)
+            return any(item.id == notification_id for item in results)
+        if source_id.startswith(EXPENSE_SOURCE_PREFIX):
+            request_id = source_id.removeprefix(EXPENSE_SOURCE_PREFIX).partition(':')[0]
+            if not request_id:
+                return False
+            rows = await assigned_expenses(principal, request_id)
+            return any(expense_notice(row).id == notification_id for row in rows)
         owner = str(getattr(principal, 'user_id', '-') or '-')
         approval_id = source_id.removeprefix(APPROVAL_SOURCE_PREFIX)
         if not approval_id or approval_id == source_id:
@@ -203,8 +265,10 @@ async def can_address(principal, request, notification_id: str) -> bool:
         return bool(rows)
 
     if source_type == SOURCE_ALERT:
+        if source_id.startswith("review-"):
+            return any(item.id == notification_id for item in await review_notices(principal))
         try:
-            alert_id = int(source_id)
+            alert_id = int(source_id.partition('#a')[0])
         except (TypeError, ValueError):
             return False
         try:
@@ -223,12 +287,14 @@ async def can_address(principal, request, notification_id: str) -> bool:
                 # 别人的告警编号用的。理由码在审计里，不在响应里。
                 return False
             raise
-        row = dict(payload.get('alert') or {})
-        return str(row.get('status') or alerts_api.ALERT_STATUS_OPEN) not in (
-            alerts_api.ALERT_TERMINAL_STATUSES
-        )
+        notice = alert_notification(dict(payload.get('alert') or {}), principal.username, principal.user_id)
+        return notice is not None and notice.id == notification_id
 
     if source_type == SOURCE_DOCUMENT:
+        if source_id.startswith(SHARING_PREFIX) and '#v' not in source_id:
+            payload = await chat_api.list_document_catalog(request)
+            notices = await sharing_notices(request, payload.get('documents') or [])
+            return any(item.id == notification_id for item in notices)
         filename, marker, version = str(source_id).rpartition('#v')
         if not marker or not filename or not version:
             return False

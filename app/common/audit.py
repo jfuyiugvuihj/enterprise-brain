@@ -617,15 +617,41 @@ def record_audit(
     return dict(event)
 
 
+def record_answer_sources(principal, rows, *, request_id, trace_id):
+    """Record only document versions included in this answer's visible sources."""
+    versions = dict.fromkeys((str(row['source']), str(row['document_version_id']))
+                             for row in rows if row.get('source') and row.get('document_version_id'))
+    if versions:
+        _record_events([
+            _new_event(principal, 'resource:view', 'completed', filename, 'operation_document_source',
+                       request_id=request_id, resource_scope={'resource_type': 'document', 'version_id': version},
+                       after_summary={'trace_id': trace_id})
+            for filename, version in versions
+        ])
+
+
 def record_resource_denials(principal, action: str, denials: list[tuple[str, str]]) -> None:
     """Persist catalogue denials together while retaining one event per resource."""
     if denials:
-        _record_events([_new_event(principal, action, "denied", resource, reason) for resource, reason in denials])
+        _record_events([
+            _new_event(principal, action, "denied", resource, reason,
+                       after_summary={"origin": "catalog_filter"})
+            for resource, reason in denials
+        ])
 
 
 def audit_event_time(event: Mapping[str, Any]) -> datetime | None:
     """Return the recorded event instant, including legacy timestamp-only rows."""
     return _parse_iso(event.get("created_at")) or _parse_iso(event.get("timestamp"))
+
+
+def saved_audit_page(**filters):
+    _ensure_storage()
+    if not isinstance(_persistence, PostgresPersistenceAdapter):
+        return None
+    result = _persistence.audit_page(**filters)
+    result["rows"] = [_from_durable_record(row) for row in result["rows"]]
+    return result
 
 
 def get_audit_events(

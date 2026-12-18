@@ -179,6 +179,15 @@ def test_unverified_or_unpermitted_fragments_cannot_feed_the_guard():
         assert ACCRUAL_WORDING not in body, over
 
 
+def test_project_code_and_selected_filename_do_not_quote_an_unrelated_task():
+    from app.rag.retrieval_pipeline import select_caliber_quotes
+    fragments = [{"source": "CC-304 复测与签认待办清单.docx",
+                  "text": "| E-04 | CC304-P1-11 的甲方现场复核与关闭时间 | 现场主管 | 缺件 |"}]
+    q = "仅依据以下文件《CC-304 复测与签认待办清单.docx》回答：\nCC-304 的复测与签认待办清单由谁共同维护？"
+    assert not select_caliber_quotes(fragments, q)
+    assert select_caliber_quotes(fragments, "CC-304 的甲方现场复核与关闭时间是否缺件？")
+
+
 def test_a_question_that_is_not_about_a_caliber_stays_silent():
     """问的是别的角度（住宿费标准），登记表里那几行不许被拖进答案。"""
     body = run_synthesize(cited_state("住宿费标准是多少？", "500元/晚。", caliber_fragment()))

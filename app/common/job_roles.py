@@ -61,7 +61,7 @@ def _valid_name(name):
 
 def directory():
     with connection() as conn:
-        roles = conn.execute('SELECT id, name, role FROM job_roles ORDER BY name_key, id').fetchall()
+        roles = conn.execute('SELECT id, name, role, description FROM job_roles ORDER BY name_key, id').fetchall()
         assigned = conn.execute('SELECT username, job_role_id, auth_version, department, role FROM users ORDER BY username').fetchall()
         return {'job_roles': [dict(row) for row in roles], 'assignments': [dict(row) for row in assigned]}
 
@@ -76,27 +76,32 @@ def name_for(username):
     return result['name'] if result else None
 
 
-def create(name, role, actor):
+def create(name, role, actor, *, description=''):
     name, key = _valid_name(name)
     if role not in CREATABLE_ROLES:
         raise ValueError('请选择有效的权限角色。')
     with connection() as conn:
         verify_actor(conn, actor)
-        row = conn.execute('INSERT INTO job_roles (id, name, name_key, role) VALUES (%s, %s, %s, %s) '
-                           'RETURNING id, name, role', (f'job-{uuid4().hex}', name, key, role)).fetchone()
+        row = conn.execute('INSERT INTO job_roles (id, name, name_key, role, description) VALUES (%s, %s, %s, %s, %s) '
+                           'RETURNING id, name, role, description',
+                           (f'job-{uuid4().hex}', name, key, role, description.strip())).fetchone()
         return dict(row)
 
 
-def rename(job_role_id, name, expected_name, actor):
+def rename(job_role_id, name, expected_name, actor, *, description=None, expected_description=None):
     name, key = _valid_name(name)
+    if description is not None and expected_description is None:
+        raise ValueError('请重新读取岗位职责后再保存。')
     with connection() as conn:
         verify_actor(conn, actor)
-        row = conn.execute('UPDATE job_roles SET name = %s, name_key = %s '
-                           'WHERE id = %s AND name = %s RETURNING id, name, role',
-                           (name, key, job_role_id, expected_name)).fetchone()
+        row = conn.execute('UPDATE job_roles SET name = %s, name_key = %s, description = COALESCE(%s, description) '
+                           'WHERE id = %s AND name = %s AND description = COALESCE(%s, description) '
+                           'RETURNING id, name, role, description',
+                           (name, key, description.strip() if description is not None else None,
+                            job_role_id, expected_name, expected_description)).fetchone()
         if row is None:
             role_in_connection(conn, job_role_id)
-            raise Conflict('岗位名称已更新，请重新读取。')
+            raise Conflict('岗位信息已更新，请重新读取。')
         return dict(row)
 
 

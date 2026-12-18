@@ -14,7 +14,7 @@ from fastapi.responses import Response
 from fastapi.staticfiles import StaticFiles
 
 from app.api.v1 import expense_workflows, project_graph
-from app.api.v1 import artifacts, calculations, chat, data, auth, alerts, dashboard, feedback, intelligence, open_platform, observability, notifications
+from app.api.v1 import answer_corrections, work_preferences, report_templates, artifacts, calculations, chat, data, auth, alerts, dashboard, feedback, intelligence, open_platform, observability, notifications
 
 
 _PRODUCTION_ENVIRONMENTS = {"production", "prod"}
@@ -91,6 +91,9 @@ app.include_router(dashboard.router, prefix="/api/v1")  # R14-A1 总览聚合（
 app.include_router(open_platform.router, prefix="/api/v1")
 app.include_router(observability.router, prefix="/api/v1")
 app.include_router(open_platform.apps_router, prefix="/api/v1")
+app.include_router(answer_corrections.router, prefix="/api/v1")
+app.include_router(report_templates.router, prefix="/api/v1")
+app.include_router(work_preferences.router, prefix="/api/v1")
 app.include_router(feedback.router, prefix="/api/v1")  # R46 活动信号出口（只落计数，不存内容）
 app.include_router(notifications.router, prefix="/api/v1")  # R299 通知中心（三本既有账的投影，不新开一本账）
 

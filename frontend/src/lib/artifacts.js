@@ -29,13 +29,17 @@ export function reportDownloadIds(content) {
   return [...new Set(Array.from(links, match => match[1]))]
 }
 
-export async function downloadArtifactWithTicket(artifactId, { signal } = {}) {
-  const response = await http.post(`/artifacts/${encodeURIComponent(artifactId)}/download-link`, undefined, { signal })
-  const url = response?.data?.url
-  if (typeof url !== 'string' || !/^\/api\/v1\/artifacts\/attachment\/[A-Za-z0-9_-]{43}$/.test(url)) {
-    throw new Error('下载地址无效')
+export async function downloadArtifactFile(artifactId, { signal } = {}) {
+  const handle = await fetchArtifactBlob('/api/v1/artifacts/' + encodeURIComponent(artifactId) + '/download', { signal })
+  if (signal?.aborted) { handle.revoke(); return }
+  try {
+    const link = document.createElement('a')
+    link.href = handle.objectUrl
+    link.download = handle.filename || '分析成果'
+    link.click()
+  } finally {
+    setTimeout(() => handle.revoke(), 1000)
   }
-  if (!signal?.aborted) window.location.assign(url)
 }
 
 function createObjectUrl(blob) {

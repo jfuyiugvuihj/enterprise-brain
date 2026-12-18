@@ -9,6 +9,8 @@ const props = defineProps({
 })
 const emit = defineEmits(['reload'])
 
+const filter = ref('')
+const filtered = computed(() => directoryRows.value.filter(row => row.label.toLowerCase().includes(filter.value.trim().toLowerCase())))
 const open = ref(false)
 const original = ref(null)
 const name = ref('')
@@ -77,6 +79,7 @@ async function save() {
       await http.post('/admin/departments', { name: displayName })
     }
     open.value = false
+    filter.value = ''
     emit('reload')
   } catch (failure) {
     const detail = failure.response?.data?.detail
@@ -131,9 +134,9 @@ async function saveParent() {
 
 <template>
   <section v-if="status !== 'legacy'" class="panel-shell" data-testid="admin-department-directory">
-    <header class="panel-head">
+    <header class="dept-head">
       <h2>部门管理</h2>
-      <UiButton v-if="status === 'ready'" label="新增部门" size="sm" data-testid="new-department" @click="edit()" />
+      <UiButton v-if="status === 'ready'" label="新增部门" variant="primary" size="sm" data-testid="new-department" @click="edit()" />
     </header>
     <p v-if="status === 'loading'" role="status">正在读取部门目录…</p>
     <div v-else-if="status === 'unavailable'" role="alert">
@@ -141,9 +144,11 @@ async function saveParent() {
       <UiButton label="重试" size="sm" @click="emit('reload')" />
     </div>
     <template v-else>
+      <input v-if="departments.length" type="search" class="dept-search" placeholder="查找部门或上级" aria-label="查找部门或上级" v-model="filter" />
       <p v-if="!departments.length">还没有部门。新增后即可给账号分配部门。</p>
+      <p v-else-if="!filtered.length">没找到相关部门，请换个名称试试。</p>
       <ul v-else class="department-list">
-        <li v-for="{ department, label } in directoryRows" :key="department.key" :data-department-key="department.key">
+        <li v-for="{ department, label } in filtered" :key="department.key" :data-department-key="department.key">
           <span>{{ label }}</span>
           <div class="department-actions">
             <UiButton label="改名" variant="ghost" size="sm" :aria-label="`改名：${department.name}`" @click="edit(department)" />
@@ -163,7 +168,7 @@ async function saveParent() {
     </UiDialog>
     <UiDialog v-model="parentOpen" title="调整上级部门" :busy="parentSaving"
       :close-on-backdrop="!parentSaving" :close-on-esc="!parentSaving">
-      <UiSelect v-model="parentKey" label="上级部门" :options="parentOptions" :error="parentError"
+      <UiSelect v-model="parentKey" searchable label="上级部门" :options="parentOptions" :error="parentError"
         :disabled="parentSaving || parentRequiresReload || status !== 'ready'" data-testid="department-parent-select" />
       <template #footer="{ close }">
         <UiButton variant="ghost" label="取消" :disabled="parentSaving" @click="close" />
@@ -176,6 +181,14 @@ async function saveParent() {
 </template>
 
 <style scoped>
+.dept-head { display: flex; gap: .5rem; align-items: center; justify-content: space-between; }
+.dept-head h2 { margin: 0; font-size: 1.15rem; }
+.dept-search { background: var(--surface-1); color: var(--text-1); font: inherit; padding: .65rem .9rem; border-radius: .6rem; border: 1px solid var(--line,#dbe3f0); width: min(100%,30rem); }
+.department-list li { padding: .45rem .1rem; border-bottom: 1px solid var(--line,#dbe3f0); }
+.department-list li:hover { background: var(--surface-2); }
+.department-list li span { flex: 1; min-width: 7rem; }
+.department-actions button { min-height: 40px; }
+
 .department-list {
   display: grid;
   gap: 0.4rem 1rem;

@@ -46,7 +46,7 @@ import {
   shouldSendEngagement,
   signalLabel,
 } from '../lib/feedback.js'
-import { classificationLabel, formatDayStamp, scoreLabel } from '../lib/provenance.js'
+import { classificationLabel, formatDayStamp, sourceDepartment } from '../lib/provenance.js'
 import { UiButton } from './ui'
 
 const props = defineProps({
@@ -179,17 +179,7 @@ const effectiveMoment = row => formatDayStamp(row?.effectiveDate)
         <span v-if="row.pageNumber" class="source-meta" data-testid="source-page">第 {{ row.pageNumber }} 页</span>
         <span v-else-if="row.textLocation" class="source-meta" data-testid="source-text-location">{{ row.textLocation.label }}</span>
         <span v-else-if="row.chunkIndex !== null" class="source-meta" data-testid="source-chunk">第 {{ row.chunkIndex + 1 }} 段</span>
-        <span v-if="scoreLabel(row)" class="source-meta" data-testid="source-score">{{ scoreLabel(row) }}</span>
-        <span v-if="classificationLabel(row.classification)" class="source-meta" data-testid="source-classification">{{ classificationLabel(row.classification) }}</span>
-        <span v-if="row.department" class="source-meta" data-testid="source-department">{{ row.department }}</span>
         <span v-if="row.versionId" class="source-meta" data-testid="source-version">版本 {{ row.versionId }}</span>
-        <span v-if="effectiveMoment(row)" class="source-meta" data-testid="source-effective">知识库更新 {{ effectiveMoment(row) }}</span>
-        <p v-if="hitSentence(row)" class="source-excerpt" data-testid="source-excerpt">{{ hitSentence(row) }}</p>
-        <!--
-          R46 差格 a · 展开这一条的详情：第一次展开落一枚 view。
-          看得见的那几格全是这一条命中本来就带着的读数（名次 / 出处号 / 相关度），不新造任何
-          东西，也不含正文——命中句那一行上面已经画着，这里不重复抄一份。
-        -->
         <details
           class="source-detail"
           data-testid="source-detail"
@@ -197,11 +187,13 @@ const effectiveMoment = row => formatDayStamp(row?.effectiveDate)
           @toggle="onDetailToggle(row, index, $event)"
         >
           <summary class="source-detail__summary" data-testid="source-detail-summary">{{ detailLabel(EVENT_VIEW) }}</summary>
-          <span class="source-detail__body">
-            <span class="source-detail__rank" data-testid="source-detail-rank">本轮第 {{ index + 1 }} 名</span>
-            <span v-if="row.sourceId" class="source-detail__id" data-testid="source-detail-id">出处 {{ row.sourceId }}</span>
-            <span v-if="scoreLabel(row)" class="source-detail__score" data-testid="source-detail-score">{{ scoreLabel(row) }}</span>
-          </span>
+          <div class="source-detail__body">
+            <span v-if="classificationLabel(row.classification)" data-testid="source-classification">{{ classificationLabel(row.classification) }}</span>
+            <span v-if="sourceDepartment(row)" data-testid="source-department">{{ sourceDepartment(row) }}</span>
+            <span v-if="effectiveMoment(row)" data-testid="source-effective">知识库更新 {{ effectiveMoment(row) }}</span>
+            <p v-if="hitSentence(row)" class="source-excerpt" data-testid="source-excerpt">{{ hitSentence(row) }}</p>
+            <span v-else>点击文件名查看完整内容。</span>
+          </div>
         </details>
         <!-- R195 · 一处出处一次评价：两枚互斥，点亮只等真回执；没有撤回那一支（后端没这枚出口）。 -->
         <span

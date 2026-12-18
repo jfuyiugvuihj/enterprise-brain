@@ -3,6 +3,7 @@ Day 7-8: Excel 数据处理
 优化 #4 CSV编码, #5 大文件, #6 合并单元格, #1 Excel画像, #2 pandas纠错, #22 沙箱
 """
 import ast
+from calendar import monthrange
 import datetime as _datetime
 import os
 import io
@@ -281,6 +282,21 @@ def calendar_dates(values: pd.Series) -> pd.Series:
 
 
 def normalize_calendar_query(query: str) -> str:
+    # Expand complete months before the day parser, so a follow-up replaces
+    # both endpoints and shares the same inclusive dates as the calculation.
+    def month_span(match: re.Match[str]) -> str:
+        year, month, last_year, last_month = match.groups()
+        last_year = last_year or year
+        if not (1 <= int(month) <= 12 and 1 <= int(last_month) <= 12):
+            raise ValueError("月份应在 1 月到 12 月之间，请核对统计期间。")
+        last_day = monthrange(int(last_year), int(last_month))[1]
+        return f"{year}-{month.zfill(2)}-01 至 {last_year}-{last_month.zfill(2)}-{last_day}"
+
+    query = re.sub(
+        r"(?<!\d)(\d{4})\s*年\s*(\d{1,2})\s*月\s*(?:至|到|~|～)\s*"
+        r"(?:(\d{4})\s*年\s*)?(\d{1,2})\s*月(?!\s*\d+\s*[日号])",
+        month_span, query,
+    )
     query = re.sub(
         r"(?<!\d)(\d{4})\s*年\s*(\d+)\s*月(?:\s*(\d+)\s*[日号])?",
         lambda match: "-".join(part.zfill(2) for part in match.groups() if part is not None),
@@ -362,10 +378,10 @@ def _filter_numeric_conditions(df: pd.DataFrame, query: str):
 
 def filter_explicit_categories(
     df: pd.DataFrame, query: str, *, category_frame: pd.DataFrame | None = None,
-    source_filename: str = "", previous_period: bool = False,
+    source_filename: str = "", previous_period: bool = False, previous_year: bool = False,
 ) -> pd.DataFrame:
     """在计算、样本和图表之前执行用户明确引用的分类筛选。"""
-    from app.agents.task_review import REPORT_TITLE
+    from app.agents.task_review import REPORT_TITLE, whole_row_dedup_requested
 
     query = REPORT_TITLE.sub('', query)
     if source_filename:
@@ -377,7 +393,7 @@ def filter_explicit_categories(
     periods = calendar_query_periods(query)
     if len({match.groups() for match in periods}) > 1:
         raise ValueError("包含多段统计期间，请逐项明确口径。")
-    if previous_period and not periods:
+    if (previous_period or previous_year) and not periods:
         raise ValueError("请为规则填写单日、完整的统计起止日期或一个月份。")
     date_columns = calendar_columns(df) if periods else []
     if periods:
@@ -394,7 +410,17 @@ def filter_explicit_categories(
         chosen_dates = named_dates or date_columns
         if len(chosen_dates) != 1 or pd.isna(start) or pd.isna(end) or start > end:
             raise ValueError("日期字段或日期范围无法确定，请明确字段和有效起止日期。")
-        if previous_period:
+        if previous_year:
+            # Whole months include the last calendar day even in a leap year.
+            whole_months = start.day == 1 and end.is_month_end
+            if not whole_months and any(d.month == 2 and d.day == 29 for d in (start, end)):
+                raise ValueError("去年没有对应的 2 月 29 日，请选择完整月份。")
+            if end >= start + pd.DateOffset(years=1):
+                raise ValueError("比较去年同期时，请选择不超过一年的范围。")
+            start, end = start - pd.DateOffset(years=1), end - pd.DateOffset(years=1)
+            if whole_months:
+                end += pd.offsets.MonthEnd(0)
+        elif previous_period:
             if start.day == 1 and end.is_month_end:
                 month_count = (end.year - start.year) * 12 + end.month - start.month + 1
                 start, end = start - pd.DateOffset(months=month_count), start - pd.Timedelta(days=1)
@@ -439,18 +465,39 @@ def filter_explicit_categories(
     for value in sorted(known_values, key=len, reverse=True):
         if value.startswith("已") and len(value) > 1:
             query = query.replace("已经" + value[1:], value)
-    category_amount_pattern = r"(?:统计|合计|汇总|计算)([^，。；;\n]+?)的(?:金额|费用|记录|数据|总额)(?!数|量)"
+    metrics = {str(column) for column in df.select_dtypes(include=["number"]).columns}
+    metric_names = "|".join(re.escape(name) for name in sorted(metrics, key=len, reverse=True) if name)
+    amount_terms = "金额|费用|记录|数据|总额" + ("|" + metric_names if metric_names else "")
+    category_amount_pattern = rf"(?:统计|合计|汇总|计算)([^，。；;\n]+?)的\s*(?:{amount_terms})(?!数|量)"
     period_prefix = ""
     if periods:
         date_field = rf"(?:{re.escape(str(date_column))}\s*(?:为|是|等于|[：:=])?\s*)?"
         period_prefix = rf"{date_field}{_CALENDAR_PERIOD_PATTERN}\s*[的内]?\s*"
+    # Numbered questions often start directly with "2026年11月商品编码为 X 的净销售额".
+    # Bind the named field even when the user omitted the verb "统计".
+    fields = "|".join(re.escape(str(c)) for c in columns if c not in date_columns and str(c))
+    named_amount = (rf"(?:^|[，。；;\n])\s*(?:{period_prefix})?"
+                    rf"(?P<condition>(?:{fields})\s*(?:为|是|等于|[:：=])\s*[^，。；;\n]+?)的\s*(?:{amount_terms})(?!数|量)"
+                    if fields else r"(?!)")
     for exclude, pattern in (
         (False, r"(?<![不非])(?:仅|只)(?:统计|计算|包含|保留|分析|汇总)([^，。；;\n]+)"),
         (True, r"(?:排除|不含|不计入|不统计)([^，。；;\n]+)"),
         (True, r"([^，。；;\n]+?)(?:不计入|不统计)(?=[，。；;\n]|$)"),
         (False, category_amount_pattern),
+        (False, named_amount),
     ):
-        for clause in re.findall(pattern, query):
+        for match in re.finditer(pattern, query):
+            # The calendar prefix may itself capture the start and end date.
+            clause = match.group("condition" if pattern == named_amount else 1)
+            # "只统计11月的净销售额（元）合计" requests a numeric aggregation,
+            # not a category called "净销售额（元）合计". Only accept an exact
+            # numeric column (including any unit), never an unrelated condition.
+            if not exclude and period_prefix:
+                body = re.sub(rf"^{period_prefix}", "", clause.strip(), count=1)
+                if body != clause.strip():
+                    metric = re.sub(r"\s*(?:的\s*)?(?:合计|总计|求和|平均值|均值|平均)$", "", body).strip()
+                    if metric in metrics:
+                        continue
             values = re.findall(r'[「“"]([^」”"]+)[」”"]', clause)
             columns = select_text_columns(df)
             # Prefer the longest explicit column name (复核状态 must not also name 状态).
@@ -474,6 +521,8 @@ def filter_explicit_categories(
                     named, values = [column], [value]
             if not values:
                 raw = clause.strip()
+                if period_prefix:
+                    raw = re.sub(rf"^{period_prefix}", "", raw)
                 for column in named:
                     raw = raw.replace(str(column), "", 1)
                 raw = re.sub(r"^(?:为|是|等于|中|的|[:：=])+", "", raw).strip()
@@ -485,7 +534,7 @@ def filter_explicit_categories(
                 values = [raw] if raw in known else [v.strip() for v in re.split(r"或者|以及|或|和|与|、", raw)]
                 # “仅统计金额” is an operation, not a categorical condition.
                 if not named and not any(v in known for v in values):
-                    operations = {str(c) for c in df.select_dtypes(include=["number"]).columns} | {"合计", "总金额", "金额合计", "总额", "行数", "总行数", "记录数", "总记录数", "数量", "总数"}
+                    operations = metrics | {"合计", "总金额", "金额合计", "总额", "行数", "总行数", "记录数", "总记录数", "数量", "总数"}
                     operation = raw
                     if period_prefix:
                         operation = re.sub(rf"^{period_prefix}", "", operation)
@@ -506,6 +555,13 @@ def filter_explicit_categories(
             mask = selected[column].astype(str).isin(values)
             selected = selected.loc[~mask if exclude else mask].copy()
             notes.append(f"{column}{'排除' if exclude else '仅包含'}{'、'.join(values)}")
+    if whole_row_dedup_requested(query):
+        # Work only within the caller's visible and already filtered rows.
+        # Keep the source table unchanged, and never collapse an ambiguous merge.
+        require_unmerged_values(selected, list(selected.columns))
+        before = len(selected)
+        selected = selected.drop_duplicates(keep="first").copy()
+        notes.append(f"全部字段相同的记录只计一次，去除 {before - len(selected)} 条重复记录")
     if notes:
         # Multiple parser patterns can recognize the same natural-language
         # condition. Keep the provenance readable and deterministic instead of

@@ -20,7 +20,7 @@
  * aria-expanded / aria-controls；Esc 关闭（复用 ui/focus-trap.js 那一枚 shouldCloseOnKey，
  * 不在输入元素里抢「清空输入」的语义），关闭后焦点交回触发件。Tab 可达由原生 button 保证。
  *
- * 判据⑧：搜索那一格仍【没有】接——全站没有一枚诚实的全局检索端点，接了就是回到假控件。
+ * 搜索只查询当前账号的通知，不接全站检索。
  * 这里只接通知这一枚。
  *
  * R385 接上的是欠着的那半张脸：后端从 R366（a9762df）起在响应里带一台缺席台账（`sources`，
@@ -41,7 +41,6 @@ import {
   INBOX_PATH,
   INBOX_PAGE_LIMIT,
   MAX_COLLECTION_PAGES,
-  UNREAD_FILTER,
   bellLabel,
   badgeText,
   collectUnreadIds,
@@ -62,9 +61,8 @@ export default { name: 'NotificationBell' }
 
 export const PANEL_TITLE = '通知'
 /** 空态说的是「后端确实报了没有」，不是「我没读到」：两句话不许互相顶替。 */
-export const EMPTY_TITLE = '现在没有要看的通知'
-export const EMPTY_DESCRIPTION = '有待办、告警或文档入库时会收到通知。'
-  + '这里为空只说明现在没有可读回来的条目，不等于公司一切正常，也不等于这一格坏了。'
+export const EMPTY_TITLE = '暂无通知'
+export const EMPTY_DESCRIPTION = '有新的待办或资料更新时，会在这里提醒你。'
 
 /* ==========================================================================
  * R385 · 缺席台账：GET /notifications 那台 sources 的唯一读取处与唯一文案处
@@ -105,27 +103,27 @@ export const EMPTY_DESCRIPTION = '有待办、告警或文档入库时会收到�
 /** 每一格账本的人话名。键 = 后端 contracts.py::NOTIFICATION_SOURCES 的取值；枚数与取值集合由
  *  r385-ledger-contract.test.js 现读后端真源对账（多一格、少一格、名字漂了都当场红）。 */
 export const LEDGER_LEGS = {
-  approval: '审批账本',
-  alert: '告警账本',
-  document: '文档账本',
+  approval: '审批通知',
+  alert: '异常提醒',
+  document: '资料通知',
 }
 
 /** 契约里「这本账答上了」的那一枚取值：它不是缺席，屏上一格字都不许多。 */
 export const LEDGER_ANSWERED = 'ok'
 
 /** 第四格真来了而本件还不认识它：宁可说一句笼统的真话，也不把后端那枚键直插人话位。 */
-const LEG_UNKNOWN = '有一格账本'
+const LEG_UNKNOWN = '部分通知'
 
 /** 下面三句是「为什么没答」的人话，逐枚对应后端真会交出来的那一枚 reason（取证见甲组用例）。 */
-const CAUSE_STORE = '它要的数据表在这台机器上还没准备好，要管理员把数据库迁移跑过才会恢复'
-const CAUSE_DENIED = '这个账号没有看它的权限，要问企业管理员'
-const CAUSE_INACTIVE = '这个账号已经停用，那一格不认它'
+const CAUSE_STORE = '服务暂时不可用，请联系管理员'
+const CAUSE_DENIED = '当前账号无权查看，请联系管理员'
+const CAUSE_INACTIVE = '当前账号已停用，请联系管理员'
 /** 表里没登记的原因：说一句短的实话，既不猜它为什么，也不把状态名端给人看。 */
-const CAUSE_UNKNOWN = '它没说明原因'
+const CAUSE_UNKNOWN = '请稍后刷新'
 
 /** 句子的两头：头说「谁没答」，尾把那两脸的分界钉在句子里——不含它 ≠ 那一类真的没有。 */
-const LEDGER_HEAD = '这次没答上来：'
-const LEDGER_TAIL = '。现在这些通知里不含它那一类，不代表那一类事情真的没有。'
+const LEDGER_HEAD = '暂时无法读取，'
+const LEDGER_TAIL = '。当前列表不包含这类通知。'
 
 /** 后端 reason_code -> 人话。键的合法性由 __tests__/r385-ledger-contract.test.js 现读后端真源判：
  *  一枚都不许是本件自造的状态名，也不许漏掉后端今天真会交出来的那几枚。 */
@@ -213,7 +211,7 @@ export function absenceLines(cells) {
  * ======================================================================== */
 
 /** 生命周期那一格在屏上叫什么。它不进 LEDGER_LEGS：那张表的键集合钉给后端那三枚源。 */
-const STATE_LEG_NAME = '已读状态账本'
+const STATE_LEG_NAME = '已读状态'
 
 /** 尾巴换一句：这一格不供数丢的不是某一类事项，是「谁读过什么」这本账。 */
 const STATE_LEG_TAIL = '。暂时无法确认未读数，列表可能包含已读或已清除的通知。'
@@ -286,19 +284,22 @@ export function bellAriaLabel(base, lines) {
 /**
  * 一次读取 = 一个请求，交回两样东西：计数账（lib 算）与台账（本件解析）。见上方取证段。
  */
-export async function readInboxPage({ source = ALL_FILTER, state = ALL_FILTER, limit = INBOX_PAGE_LIMIT, offset = 0 } = {}) {
-  const params = { state, limit, offset }
+export async function readInboxPage({ source = ALL_FILTER, state = ALL_FILTER, limit = INBOX_PAGE_LIMIT, offset = 0, canManageAlerts = true, filters = {} } = {}) {
+  const params = { ...filters, state, limit, offset }
   if (source !== ALL_FILTER) params.source = source
   const response = await http.get(INBOX_PATH, { params })
   const payload = response && response.data
   const cells = ledgerCells(payload)
   const stateCell = stateLedgerCell(payload)
   // 状态那一格的话排在三格源账之后：本件不重排、不补格，只在末尾并上它自己那一句。
-  const lines = absenceLines(cells)
+  const lines = absenceLines(cells.filter(cell =>
+    canManageAlerts || cell.sourceType !== 'alert' || cell.reasonCode !== 'permission_denied'
+  ))
   const stateNote = stateLedgerCopy(stateCell)
   if (stateNote) lines.push(stateNote)
   return {
     page: normalizeInbox(payload),
+    matched: payload.matched,
     absence: lines,
     ledger: ledgerSums(cells),
     stateLedger: stateCell,
@@ -339,16 +340,30 @@ export function closeKeyAction(event) {
 </script>
 
 <script setup>
-import { computed, inject, nextTick, onMounted, shallowRef } from 'vue'
+import { Bell, FileText, ReceiptText, CircleAlert, ClipboardCheck } from 'lucide-vue-next'
+defineProps({ sidebarTarget: { type: Object, default: null } })
+function noticeIcon(row) {
+  if (row.resultArtifact || row.resultSession) return FileText
+  if (row.expenseRequestId || row.expenseResultId) return ReceiptText
+  if (row.documentReference) return FileText
+  if (row.sourceType === 'alert') return CircleAlert
+  if (row.sourceType === 'approval') return ClipboardCheck
+  return Bell
+}
+import { computed, inject, nextTick, onMounted, onBeforeUnmount, shallowRef, watch } from 'vue'
 import { routerKey } from 'vue-router'
+import { useApprovalUpdates } from '../composables/useApprovalUpdates'
+import { usePageReturn } from '../composables/usePageReturn'
+import { useVisibleAccessReview } from '../composables/useVisibleAccessReview'
 
-// 模板要用的原语必须在 <script setup> 里 import：普通 <script> 的绑定进不了 setupState，
-// 放在那里模板只会解析不到组件、静默画出一枚不认识的标签（本单实撞过一次，这条不是猜的）。
 import UiButton from './ui/UiButton.vue'
 import UiEmptyState from './ui/UiEmptyState.vue'
 import UiErrorState from './ui/UiErrorState.vue'
 import UiLoadingState from './ui/UiLoadingState.vue'
+import UiSearchSuggestions from './ui/UiSearchSuggestions.vue'
 
+import { useWorkspaceAccess } from '../composables/useWorkspaceAccess'
+const access = useWorkspaceAccess()
 const router = inject(routerKey, null)
 const inbox = shallowRef(null)
 const rows = shallowRef([])
@@ -362,12 +377,24 @@ const stateLedger = shallowRef(null)
 const loading = shallowRef(true)
 const failure = shallowRef(null)
 const writeFailure = shallowRef(null)
+const offlineSnapshot = shallowRef(false)
 const bulkResult = shallowRef('')
 const busy = shallowRef('')
 const dismissCandidates = shallowRef([])
 const open = shallowRef(false)
 const sourceFilter = shallowRef(ALL_FILTER)
-const unreadOnly = shallowRef(false)
+const readState = shallowRef(ALL_FILTER)
+const query = shallowRef('')
+const since = shallowRef('')
+const until = shallowRef('')
+const oldest = shallowRef(false)
+const listEl = shallowRef(null)
+const matched = shallowRef(null)
+const moreFilters = shallowRef(false)
+const invalidDates = computed(() => Boolean(since.value && until.value && since.value > until.value))
+const narrow = shallowRef(Boolean(globalThis.window?.matchMedia?.('(max-width: 760px)').matches))
+let searchTimer
+let listPosition = 0
 const offset = shallowRef(0)
 const pageSize = 20
 let readRevision = 0
@@ -377,75 +404,237 @@ const panelEl = shallowRef(null)
 
 const stateUnknown = computed(() => !stateWordsKnown(stateLedger.value))
 // 状态存储不可用时，后端返回的零只代表没有可确认的未读记录。
-const unread = computed(() => stateUnknown.value ? null : (inbox.value?.unread ?? null))
+const unread = computed(() => offlineSnapshot.value || stateUnknown.value ? null : (inbox.value?.unread ?? null))
 const isExact = computed(() => Boolean(inbox.value && inbox.value.isExact))
 const badge = computed(() => badgeText(unread.value, { isExact: isExact.value }))
 const ariaLabel = computed(() => bellAriaLabel(
   bellLabel(unread.value, { isExact: isExact.value, failed: Boolean(failure.value) }),
   absence.value,
 ))
-const summary = computed(() => inbox.value ? panelSummary({ ...inbox.value, unread: unread.value }) : '')
+const summary = computed(() => offlineSnapshot.value ? '断网前的记录' : inbox.value ? panelSummary({ ...inbox.value, unread: unread.value }) : '')
 const face = computed(() => inboxFace({ loading: loading.value, failure: failure.value, rowCount: rows.value.length }))
 const hasUnread = computed(() => unread.value !== null && unread.value > 0)
 const dismissCandidateCount = computed(() => dismissCandidates.value.length)
-const filtered = computed(() => sourceFilter.value !== ALL_FILTER || unreadOnly.value)
+const filtered = computed(() => sourceFilter.value !== ALL_FILTER || readState.value !== ALL_FILTER || query.value.trim() || since.value || until.value)
+const suggestions = computed(() => loading.value || failure.value || invalidDates.value ? [] :
+  rows.value.slice(0, 5).map(row => ({
+    label: row.title, detail: [row.detail, row.createdAt].filter(Boolean).join(' · '), row,
+  })))
+watch(query, () => {
+  readRevision++
+  loading.value = true
+  clearTimeout(searchTimer)
+  searchTimer = setTimeout(firstPage, 220)
+}, { flush: 'sync' })
+onMounted(() => {
+  window.addEventListener('online', reconnectInbox)
+  window.addEventListener('audit-review-changed', refresh)
+  window.addEventListener('inspection-changed', refresh)
+})
+onBeforeUnmount(() => {
+  clearTimeout(searchTimer)
+  window.removeEventListener('online', reconnectInbox)
+  window.removeEventListener('audit-review-changed', refresh)
+  window.removeEventListener('inspection-changed', refresh)
+})
+
+function clearFilters() {
+  query.value = since.value = until.value = ''
+  oldest.value = false
+  readState.value = sourceFilter.value = ALL_FILTER
+  firstPage()
+}
+
+async function visit(row) {
+  if (busy.value || loading.value || !rows.value.includes(row)) return
+  listPosition = listEl.value?.scrollTop || 0
+  if (!row.read && !stateUnknown.value && !await markOne(row, 'read')) return
+  if (row.reviewId && access.value.role === 'admin' && router) {
+    closePanel()
+    return router.push({ name:'audit-events', query:{ review:row.reviewId } })
+  }
+  if (row.expenseResultId && router) {
+    closePanel()
+    const same = router.currentRoute.value.name === 'expense-approval'
+      && router.currentRoute.value.query.request === row.expenseResultId
+    return router.push({ name: 'expense-approval', query: { request: row.expenseResultId }, force: same, replace: same })
+  }
+  if (row.expenseRequestId) return openExpenseReview(row)
+  if (row.documentReference) return openDocumentVersion(row.documentReference)
+  if (row.resultArtifact && router) {
+    closePanel()
+    return router.push({ name: 'artifacts', query: { artifact: row.resultArtifact } })
+  }
+  if (row.resultSession && router) {
+    closePanel()
+    return router.push({ name: 'chat', query: { session: row.resultSession } })
+  }
+  if (row.approvalId && row.sessionId) return openApproval(row)
+  if (row.sourceType === 'alert' && access.value.canManageAlerts) return openAlert(row)
+}
 const canDismissAll = computed(() => Boolean(inbox.value?.total || rows.value.length))
 
 function firstPage() {
+  listPosition = 0
   offset.value = 0
   return refresh()
 }
 
 function changePage(direction) {
+  listPosition = narrow.value ? (listEl.value?.scrollTop || 0) : 0
   offset.value = Math.max(0, offset.value + direction * pageSize)
   return refresh()
 }
 
-async function refresh() {
+function clearPage() {
+  offlineSnapshot.value = false
+  inbox.value = null
+  rows.value = []
+  matched.value = 0
+  absence.value = []
+  ledger.value = null
+  stateLedger.value = null
+}
+
+useApprovalUpdates(() => {
+  if (open.value && router) void loadBriefSummary()
+  return refresh()
+}, { local: true })
+let syncing = false
+function reconnectInbox() {
+  if (offlineSnapshot.value) return syncInbox()
+}
+
+function keepOfflineList() {
+  if (!open.value || !rows.value.length || globalThis.navigator?.onLine !== false) return false
+  offlineSnapshot.value = true
+  briefRead?.abort()
+  dailySummary.value = ''
+  dismissCandidates.value = []
+  writeFailure.value = null
+  return true
+}
+
+async function syncInbox() {
+  if (syncing || loading.value || busy.value || dismissCandidates.value.length || invalidDates.value || failure.value) return
+  if (keepOfflineList()) return
+  syncing = true
+  try {
+    await refresh(true)
+  } finally {
+    syncing = false
+  }
+}
+usePageReturn(syncInbox)
+useVisibleAccessReview(() => open.value, syncInbox)
+async function refresh(background = false) {
+  const silent = background === true
+  clearTimeout(searchTimer)
   const readId = ++readRevision
   dismissCandidates.value = []
-  loading.value = true
+  if (!silent) loading.value = true
   failure.value = null
+  if (invalidDates.value) {
+    loading.value = false
+    clearPage()
+    return
+  }
   try {
-    const read = await readInboxPage({
+    const request = {
       source: sourceFilter.value,
-      state: unreadOnly.value ? UNREAD_FILTER : ALL_FILTER,
-      limit: pageSize,
-      offset: offset.value,
-    })
+      canManageAlerts: access.value.canManageAlerts,
+      state: readState.value,
+      filters: {
+        full: true, search: query.value.trim() || undefined,
+        since: since.value || undefined, until: until.value || undefined, oldest: oldest.value || undefined,
+      },
+    }
+    // Re-read the full visible range after permissions or read status change.
+    const end = offset.value + pageSize
+    let cursor = narrow.value ? 0 : offset.value
+    const collected = new Map()
+    let read
+    do {
+      read = await readInboxPage({ ...request, limit: Math.min(100, end - cursor), offset: cursor })
+      if (readId !== readRevision || (silent && (busy.value || dismissCandidates.value.length))) return
+      for (const row of read.page.rows) collected.set(row.id, row)
+      cursor += read.page.rows.length
+    } while (cursor < end && read.page.hasMore && read.page.rows.length)
     if (readId !== readRevision) return
     const page = read.page
+    if (silent) listPosition = listEl.value?.scrollTop ?? listPosition
+    matched.value = read.matched
+    if (!page.rows.length && offset.value && Number.isInteger(read.matched) && read.matched <= offset.value) {
+      offset.value = Math.max(0, Math.floor((read.matched - 1) / pageSize) * pageSize)
+      listPosition = 0
+      return refresh()
+    }
+    if (silent && open.value && router && (offlineSnapshot.value || page.total !== inbox.value?.total ||
+        page.unread !== inbox.value?.unread || rows.value.some(row => !collected.has(row.id)))) {
+      void loadBriefSummary()
+    }
     inbox.value = page
-    rows.value = page.rows
+    offlineSnapshot.value = false
+    rows.value = [...collected.values()]
+    if (narrow.value) offset.value = Math.max(0, Math.floor((rows.value.length - 1) / pageSize) * pageSize)
     absence.value = read.absence
     ledger.value = read.ledger
     stateLedger.value = read.stateLedger === undefined ? null : read.stateLedger
   } catch (err) {
-    if (readId !== readRevision) return
+    if (readId !== readRevision || (silent && (busy.value || dismissCandidates.value.length))) return
+    if (silent && err?.code === 'ERR_NETWORK' && keepOfflineList()) return
     // 读不到就承认读不到：旧数字一律清掉，不许留着上一轮的读数冒充这一次。
-    inbox.value = null
-    rows.value = []
-    absence.value = []
-    ledger.value = null
-    stateLedger.value = null
+    clearPage()
     failure.value = readFailureCard(err)
   } finally {
-    if (readId === readRevision) loading.value = false
+    if (readId === readRevision) {
+      loading.value = false
+      await nextTick()
+      if (!silent && listEl.value) listEl.value.scrollTop = listPosition
+    }
   }
 }
 
-async function openPanel() {
+const dailySummary = shallowRef('')
+let briefRead
+async function loadBriefSummary() {
+  briefRead?.abort()
+  briefRead = new AbortController()
+  const {signal} = briefRead
+  dailySummary.value = ''
+  try {
+    const {data} = await http.get('/notifications/daily-brief', {signal, params:{summary:true}})
+    if (!signal.aborted && open.value && !data.partial && Number.isInteger(data.todo)) {
+      dailySummary.value = ' · 待办 ' + data.todo + ' · 逾期 ' + data.overdue + ' · 变化 ' + data.today
+    }
+  } catch { /* The full, permission-checked brief remains available on demand. */ }
+}
+onBeforeUnmount(()=>briefRead?.abort())
+let opener = null
+async function openPanel(origin = null) {
+  opener = origin || bellEl.value
   open.value = true
+  if (router) loadBriefSummary()
   writeFailure.value = null
   await nextTick()
   focusTarget(panelEl.value)
-  if (!loading.value) await firstPage()
+  const phone = Boolean(globalThis.window?.matchMedia?.('(max-width: 760px)').matches)
+  if (phone !== narrow.value) {
+    narrow.value = phone
+    offset.value = 0
+    listPosition = 0
+  }
+  if (!loading.value) await refresh()
 }
 
 function closePanel() {
   if (!open.value) return
+  if (listEl.value) listPosition = listEl.value.scrollTop
+  briefRead?.abort()
+  dailySummary.value = ''
   open.value = false
-  focusTarget(bellEl.value)
+  focusTarget(opener || bellEl.value)
+  opener = null
 }
 
 function openAlert(row) {
@@ -469,6 +658,19 @@ function openApproval(row) {
     query: { session: row.sessionId, approval: row.approvalId },
     force: sameApproval,
     replace: sameApproval,
+  })
+}
+
+function openExpenseReview(row) {
+  if (!router) return
+  closePanel()
+  const current = router.currentRoute.value
+  const sameRequest = current.name === 'approval' && current.query.expense === row.expenseRequestId
+  return router.push({
+    name: 'approval',
+    query: { tab: 'expense-review', expense: row.expenseRequestId },
+    force: sameRequest,
+    replace: sameRequest,
   })
 }
 
@@ -497,11 +699,13 @@ async function onKeydown(event) {
  * changed 为真为假都不在这里做减法（判据④：第 N 次点同一枚时后端回 changed=false，
  * 全集未读没动，重读回来的还是同一个数——用例把这条钉成红/绿两态）。
  */
-async function afterWrite() {
-  await firstPage()
+async function afterWrite(err) {
+  if ((!err || err.code === 'ERR_NETWORK') && keepOfflineList()) return
+  await refresh()
 }
 
 async function markOne(row, action) {
+  listPosition = listEl.value?.scrollTop || 0
   const id = row && row.id ? row.id : ''
   if (!id || busy.value) return null
   dismissCandidates.value = []
@@ -514,7 +718,7 @@ async function markOne(row, action) {
     return receipt
   } catch (err) {
     writeFailure.value = writeFailureView(err)
-    await afterWrite()
+    await afterWrite(err)
     return null
   } finally {
     busy.value = ''
@@ -528,12 +732,12 @@ async function markEverything() {
   writeFailure.value = null
   bulkResult.value = ''
   try {
-    const receipt = await markAllUnread()
+    const receipt = await markAllUnread(true)
     await afterWrite()
     return receipt
   } catch (err) {
     writeFailure.value = writeFailureView(err)
-    await afterWrite()
+    await afterWrite(err)
     return null
   } finally {
     busy.value = ''
@@ -559,7 +763,7 @@ async function prepareDismissAll() {
     let complete = false
     let expectedTotal = null
     for (let page = 0; page < MAX_COLLECTION_PAGES; page += 1) {
-      const result = await readInbox({ state: ALL_FILTER, offset })
+      const result = await readInbox({ state: ALL_FILTER, offset, full: true })
       if (!result.isExact) throw dismissPreparationError('通知列表不完整，请刷新后重试。')
       if (expectedTotal === null) expectedTotal = result.total
       if (result.total !== expectedTotal || (!result.rows.length && result.hasMore)) {
@@ -612,7 +816,7 @@ async function confirmDismissAll() {
     return receipt
   } catch (err) {
     writeFailure.value = writeFailureView(err)
-    await afterWrite()
+    await afterWrite(err)
     return null
   } finally {
     dismissCandidates.value = []
@@ -659,13 +863,14 @@ defineExpose({
 
 <template>
   <div class="notif" data-testid="notification-bell">
+    <Teleport :to="sidebarTarget || 'body'" :disabled="!sidebarTarget">
     <UiButton
       ref="bellEl"
       class="notif__bell"
       variant="ghost"
       size="sm"
       type="button"
-      :aria-label="ariaLabel"
+      :aria-label="sidebarTarget ? '通知中心，' + ariaLabel : ariaLabel"
       :title="ariaLabel"
       aria-haspopup="dialog"
       aria-controls="notification-panel"
@@ -680,9 +885,11 @@ defineExpose({
           <path d="M10 19a2 2 0 0 0 4 0" />
         </svg>
       </template>
+      <span v-if="sidebarTarget" class="nav-label">通知中心</span>
       <span v-if="badge" class="notif__badge" data-testid="notification-badge" aria-hidden="true">{{ badge }}</span>
       <span v-else-if="failure" class="notif__marker" aria-hidden="true">!</span>
     </UiButton>
+    </Teleport>
 
     <section
       v-if="open"
@@ -690,13 +897,15 @@ defineExpose({
       ref="panelEl"
       class="notif__panel"
       role="dialog"
-      :aria-label="ariaLabel"
+      :aria-label="sidebarTarget ? '通知中心，' + ariaLabel : ariaLabel"
       tabindex="-1"
       data-testid="notification-panel"
       @keydown="onKeydown"
     >
       <header class="notif__head">
-        <h2 class="notif__title">{{ PANEL_TITLE }}</h2>
+        <h2 class="notif__title">通知中心
+
+        </h2>
         <p class="notif__summary">{{ summary }}</p>
         <UiButton
           class="notif__close"
@@ -709,23 +918,49 @@ defineExpose({
         >×</UiButton>
       </header>
 
-      <div class="notif__filters">
+      <UiButton v-if="router && !offlineSnapshot" variant="secondary" size="sm" data-testid="notification-brief"
+        @click="closePanel(); router.push({name:'overview',query:{brief:'today'}})">今日简报{{dailySummary}}</UiButton>
+      <UiSearchSuggestions v-if="!offlineSnapshot" v-model="query" label="搜索通知" placeholder="搜索事项、姓名、文件或单号"
+        :maxlength="120" :items="suggestions" :limit="5" :more-available="rows.length > 5"
+        input-testid="notification-search" :disabled="Boolean(busy)"
+        :status="loading ? '正在查找…' : failure ? '暂时无法读取通知' : invalidDates ? '请检查日期范围' : ''"
+        @select="visit($event.row)" @submit="firstPage" />
+      <div v-if="!offlineSnapshot" class="notif__filters">
+        <div role="group" aria-label="阅读状态" class="notif__states">
+          <UiButton variant="ghost" size="sm" v-for="choice in [{id:'all',label:'全部'},{id:'unread',label:'未读'},{id:'read',label:'已读'}]" :key="choice.id"
+            :data-testid="'notification-'+choice.id+'-filter'" type="button" :aria-pressed="choice.id === readState"
+            :disabled="Boolean(busy)" @click="readState = choice.id; firstPage()">{{ choice.label }}</UiButton>
+        </div>
+        <UiButton variant="ghost" size="sm" :aria-expanded="moreFilters" @click="moreFilters = !moreFilters">
+          {{ moreFilters ? '收起筛选' : '更多筛选' }}
+        </UiButton>
+      </div>
+      <div v-if="!offlineSnapshot && moreFilters" class="notif__filters">
         <label>
           来源
           <select v-model="sourceFilter" data-testid="notification-source-filter" :disabled="Boolean(busy)" @change="firstPage">
             <option value="all">全部来源</option>
-            <option value="approval">待确认事项</option>
-            <option value="alert">告警</option>
+            <option value="approval">审批、确认和任务结果</option>
+            <option v-if="access.canManageAlerts" value="alert">异常提醒</option>
             <option value="document">文档</option>
           </select>
         </label>
-        <label>
-          <input v-model="unreadOnly" type="checkbox" data-testid="notification-unread-filter" :disabled="Boolean(busy)" @change="firstPage" />
-          仅未读
-        </label>
+        <select aria-label="时间顺序" v-model="oldest" @change="firstPage" :disabled="Boolean(busy)">
+          <option :value="false">最新在前</option><option :value="true">最早在前</option>
+        </select>
+        <label>从 <input aria-label="开始日期" type="date" v-model="since" @change="firstPage" :disabled="Boolean(busy)" /></label>
+        <label>至 <input aria-label="结束日期" type="date" v-model="until" @change="firstPage" :disabled="Boolean(busy)" /></label>
+      </div>
+      <div v-if="!offlineSnapshot && (filtered || oldest)" class="notif__filters">
+        <span role="status">{{ invalidDates ? '结束日期不能早于开始日期' : loading ? '查找中…' : failure ? '读取失败' : '找到 ' + (matched ?? rows.length) + ' 条通知' }}</span>
+        <UiButton variant="ghost" size="sm" :disabled="Boolean(busy)" @click="clearFilters">重置筛选</UiButton>
       </div>
 
-      <p v-if="writeFailure" class="notif__note" role="status" data-testid="notification-write-note">
+      <p v-if="offlineSnapshot" class="notif__note" role="status" data-testid="notification-write-note">
+        网络已断开，暂时无法核对通知状态。联网后会自动更新。
+        <UiButton variant="ghost" size="sm" label="重新核对" @click="reconnectInbox" />
+      </p>
+      <p v-else-if="writeFailure" class="notif__note" role="status" data-testid="notification-write-note">
         {{ writeFailure.title }}：{{ writeFailure.description }}
       </p>
       <p v-if="bulkResult" class="notif__note" role="status" data-testid="notification-bulk-result">{{ bulkResult }}</p>
@@ -752,7 +987,7 @@ defineExpose({
       </ul>
 
       <UiLoadingState
-        v-if="face === 'loading'"
+        v-if="!invalidDates && face === 'loading'"
         dense
         :rows="3"
         label="正在读取通知"
@@ -775,8 +1010,9 @@ defineExpose({
         :title="filtered ? '没有符合条件的通知' : EMPTY_TITLE"
         :description="filtered ? '可调整筛选条件。' : EMPTY_DESCRIPTION"
       />
-      <ul v-else class="notif__list" data-testid="notification-list">
+      <ul v-else ref="listEl" class="notif__list" data-testid="notification-list">
         <li v-for="row in rows" :key="row.id" class="notif__row" data-testid="notification-row">
+          <span class="notice-icon" :class="{ unread: !row.read && !stateUnknown }"><component :is="noticeIcon(row)" :size="18" /></span>
           <p class="notif__row-title">{{ row.title }}</p>
           <p v-if="row.detail" class="notif__row-detail">{{ row.detail }}</p>
           <p class="notif__row-meta">
@@ -784,27 +1020,34 @@ defineExpose({
             <!-- R388：状态那本账没答时，「未读」这两个字没有依据，宁可不画。 -->
             <span v-if="!row.read && !stateUnknown" class="notif__row-state">未读</span>
           </p>
-          <div class="notif__row-actions">
+          <div v-show="!offlineSnapshot" class="notif__row-actions">
+            <UiButton v-if="row.resultSession" variant="secondary" size="sm" label="查看原对话" @click="visit(row)" />
+            <UiButton v-if="row.resultArtifact" variant="secondary" size="sm" label="查看成果" @click="visit(row)" />
+            <UiButton v-if="row.reviewId && access.role==='admin'" variant="secondary" size="sm" label="查看待核实操作" @click="visit(row)" />
             <UiButton
-              v-if="row.sourceType === 'alert' && /^[1-9]\d{0,18}$/.test(row.sourceId)"
+              v-if="access.canManageAlerts && row.sourceType === 'alert' && /^[1-9]\d{0,18}$/.test(row.sourceId)"
               variant="secondary"
               size="sm"
               label="查看告警"
-              @click="openAlert(row)"
+              @click="visit(row)"
             />
             <UiButton
               v-if="row.sourceType === 'approval' && row.approvalId && row.sessionId"
               variant="secondary"
               size="sm"
               label="查看待确认操作"
-              @click="openApproval(row)"
+              @click="visit(row)"
+            />
+            <UiButton
+              v-if="row.expenseRequestId || row.expenseResultId" variant="secondary" size="sm" :label="row.expenseResultId ? '查看审批意见' : '打开费用单'"
+              @click="visit(row)"
             />
             <UiButton
               v-if="row.documentReference"
               variant="secondary"
               size="sm"
               :label="`查看文档版本 ${row.documentReference.version}`"
-              @click="openDocumentVersion(row.documentReference)"
+              @click="visit(row)"
             />
             <UiButton
               v-if="!row.read"
@@ -833,12 +1076,13 @@ defineExpose({
         </li>
       </ul>
 
-      <nav v-if="offset > 0 || inbox?.hasMore" class="notif__pages" aria-label="通知分页">
+      <UiButton v-if="!offlineSnapshot && narrow && inbox?.hasMore && !invalidDates" variant="secondary" :disabled="loading || Boolean(busy)" @click="changePage(1)">加载更多</UiButton>
+      <nav v-if="!offlineSnapshot && !narrow && !invalidDates && (offset > 0 || inbox?.hasMore)" class="notif__pages" aria-label="通知分页">
         <UiButton variant="secondary" size="sm" label="上一页" :disabled="offset === 0 || loading || Boolean(busy)" @click="changePage(-1)" />
         <span>第 {{ offset / pageSize + 1 }} 页</span>
         <UiButton variant="secondary" size="sm" label="下一页" :disabled="!inbox?.hasMore || loading || Boolean(busy)" @click="changePage(1)" />
       </nav>
-      <footer v-if="face === 'list' || face === 'empty'" class="notif__foot">
+      <footer v-if="!offlineSnapshot && !filtered && (face === 'list' || face === 'empty')" class="notif__foot">
         <UiButton
           variant="secondary"
           size="sm"
@@ -933,17 +1177,38 @@ defineExpose({
   display: flex;
   flex-direction: column;
   gap: var(--s-2);
-  width: 360px;
+  width: 420px;
   max-width: 90vw;
   max-height: min(680px, calc(100vh - 112px));
   max-height: min(680px, calc(100dvh - 112px));
   padding: var(--s-4);
-  background: var(--surface-2);
+  background: var(--surface-1);
   border: 1px solid var(--border-2);
   border-radius: var(--r-md);
-  box-shadow: var(--shadow-2);
+  box-shadow: var(--shadow-3);
+  overscroll-behavior: contain;
+  box-sizing: border-box;
 }
 
+.notif__panel:focus { outline: none; }
+.notif__panel > :not(.notif__list) { flex-shrink: 0; }
+.notif__panel .notif__list { min-height: 148px; }
+.notif__states { display: flex; padding: 3px; border-radius: 10px; background: var(--surface-3); }
+.notif__states button {
+  border: none; padding: 8px 14px; border-radius: 8px; background: none;
+  color: var(--text-2); font: inherit; font-weight: 600; cursor: pointer;
+}
+.notif__states button[aria-pressed="true"] { background: var(--surface-1); color: var(--accent); box-shadow: 0 1px 4px #14233f18; }
+.notif__filters input { font: inherit; color: var(--text); border: 1px solid var(--border-2); background: var(--surface-1); padding: 7px; border-radius: 8px; }
+.notif__panel :deep(.search-suggestions ul) { max-height: 180px; }
+.notif__panel :deep(.search-suggestions li small) { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+@media (max-width: 760px) {
+  .notif__panel { box-shadow: 0 10px 35px rgb(16 34 70 / 18%), 0 0 0 100vmax rgb(18 32 58 / 25%); }
+  .notif__panel .ui-button { min-height: 40px; }
+  .notif__panel .notif__title { font-size: 19px; }
+  .notif__panel .notif__row-title { font-size: 15px; }
+  .notif__panel .notif__row-detail { font-size: 14px; }
+}
 .notif__head {
   display: grid;
   grid-template-columns: 1fr auto;
@@ -954,7 +1219,7 @@ defineExpose({
 .notif__title {
   margin: 0;
   color: var(--text-1);
-  font-size: var(--t-md);
+  font-size: 18px;
   font-weight: 700;
 }
 
@@ -967,7 +1232,7 @@ defineExpose({
 
 .notif__close {
   grid-column: 2;
-  grid-row: span 2;
+  grid-row: 1 / span 2;
   width: var(--control-h-sm);
   min-height: var(--control-h-sm);
   padding: 0;
@@ -1014,16 +1279,16 @@ defineExpose({
 .notif__row {
   display: grid;
   gap: var(--s-1);
-  padding-bottom: var(--s-3);
-  border-bottom: 1px solid var(--border-1);
-}
-
-.notif__row:last-child {
-  padding-bottom: 0;
-  border-bottom: 0;
+  background: var(--surface-2);
+  padding: 12px;
+  border-radius: 10px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+  border: 1px solid var(--border-1);
 }
 
 .notif__row-title {
+  font-weight: 650;
   margin: 0;
   color: var(--text-1);
   font-size: var(--t-sm);
@@ -1049,6 +1314,8 @@ defineExpose({
 
 .notif__row-actions {
   display: flex;
+  flex-wrap: wrap;
+  margin-top: 6px;
   gap: var(--s-2);
 }
 
@@ -1062,6 +1329,7 @@ defineExpose({
   font-size: var(--t-sm);
 }
 
+.notif__filters { justify-content: space-between; margin-bottom: 6px; }
 .notif__filters select {
   padding: var(--s-1) var(--s-2);
   border: 1px solid var(--border-1);
@@ -1075,6 +1343,8 @@ defineExpose({
 }
 
 .notif__foot {
+  border-top: 1px solid var(--border-1);
+  padding-top: 12px;
   display: flex;
   justify-content: flex-end;
   flex-wrap: wrap;

@@ -1,7 +1,8 @@
 <script setup>
 import { computed, onBeforeUnmount, ref, shallowRef, watch } from 'vue'
 import { errorDetail, http } from '../lib/http'
-import { UiButton, UiDialog } from './ui'
+import RecordFinder from './ui/RecordFinder.vue'
+import { UiButton, UiDialog, UiSelect } from './ui'
 
 const props = defineProps({ filename: { type: String, default: '' } })
 const emit = defineEmits(['close', 'saved'])
@@ -26,6 +27,14 @@ const hiddenRows = computed(() => {
   return Math.max(0, snapshot.value.total_rows - mappedRows)
 })
 
+const departmentChoices = computed(() => [{ label: '不映射', value: '' },
+  ...(snapshot.value?.departments || []).map(row => ({ value: row.key, label: row.name }))])
+function describeMapping(row) {
+  const key = assignments.value.get(row.value)
+  const dept = departmentChoices.value.find(option => option.value === key)
+  return { id: row.value, label: row.value, category: key ? '已映射' : '未映射',
+    detail: [dept?.label, row.rows + ' 行'].filter(Boolean).join(' · ') }
+}
 function showConflict() {
   conflicted.value = true
   message.value = '文件版本或部门映射已更新。请重新读取后核对并发布。'
@@ -145,26 +154,20 @@ onBeforeUnmount(() => loadController?.abort())
       <UiButton v-if="message && !loading && (conflicted || !snapshot)" size="sm" label="重新读取"
         data-testid="reload-department-mapping" @click="loadMapping()" />
       <fieldset v-if="snapshot && !conflicted" class="mapping-fields" :disabled="loading || saving">
-        <label class="mapping-column">
-          <span>部门来源列</span>
-          <select :value="column" data-testid="mapping-column" @change="loadMapping($event.target.value)">
-            <option value="" disabled>选择含部门名称或代号的列</option>
-            <option v-for="name in snapshot.columns" :key="name" :value="name">{{ name }}</option>
-          </select>
-        </label>
+        <UiSelect searchable class="mapping-column" label="部门来源列" :model-value="column" data-testid="mapping-column"
+          :options="snapshot.columns" :disabled="loading || saving" placeholder="选择含部门名称或代号的列" @change="loadMapping" />
         <template v-if="column && !loading">
           <p>共 {{ snapshot.total_rows }} 行，{{ hiddenRows }} 行未映射。普通账号无法查看未映射的行。</p>
           <p v-if="!snapshot.departments.length">请先在账号管理中建立部门。</p>
-          <label v-for="row in snapshot.values" :key="row.value" class="mapping-row" :data-source-value="row.value">
-            <span><strong>{{ row.value }}</strong> · {{ row.rows }} 行</span>
-            <select :value="assignments.get(row.value) || ''" data-testid="mapping-department"
-              @change="assignDepartment(row.value, $event.target.value)">
-              <option value="">不映射</option>
-              <option v-for="department in snapshot.departments" :key="department.key" :value="department.key">
-                {{ department.name }}
-              </option>
-            </select>
-          </label>
+          <RecordFinder :key="column" v-slot="{ rows }" :items="snapshot.values" :describe="describeMapping"
+            label="查找部门映射" placeholder="搜索表内名称、代号或部门">
+            <div v-for="row in rows" :key="row.value" class="mapping-row" :data-source-value="row.value">
+              <span><strong>{{ row.value }}</strong> · {{ row.rows }} 行</span>
+              <UiSelect searchable :aria-label="row.value + '对应的部门'" :model-value="assignments.get(row.value) || ''"
+                :disabled="loading || saving" data-testid="mapping-department" :options="departmentChoices"
+                @change="assignDepartment(row.value, $event)" />
+            </div>
+          </RecordFinder>
           <label class="mapping-grant">
             <input v-model="grantAccess" type="checkbox" data-testid="mapping-grant-access" @change="published = false" />
             <span>向映射中的部门开放各自对应的行，仍受文件密级限制</span>
@@ -211,18 +214,6 @@ onBeforeUnmount(() => loadController?.abort())
   align-items: center;
   gap: var(--s-3, 12px);
   overflow-wrap: anywhere;
-}
-
-.mapping-editor select {
-  width: 100%;
-  min-width: 0;
-  min-height: var(--control-h-md, 40px);
-  padding-inline: var(--s-2, 8px);
-  border: 1px solid var(--border-2);
-  border-radius: var(--r-sm, 8px);
-  color: var(--text-1);
-  background: var(--surface-1);
-  font: inherit;
 }
 
 .mapping-grant {

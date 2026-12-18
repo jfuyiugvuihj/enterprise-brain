@@ -1,5 +1,5 @@
 /**
- * R316 判据④ · 「账号与角色」的入口可达性
+ * R316 判据④ · 「账号与组织」的入口可达性
  *
  * 这一屏今天的状态（R426 现读@ac84f1a 改口）：地址是真的，入口也已经接线了。
  *   · /admin 是一屏（meta.screen），深链直达渲染的就是 AdminPanel —— 与图谱同一类落点；
@@ -41,7 +41,7 @@ describe('R316④ · /admin 是一屏，而且是真落点', () => {
     expect(adminRoute.path).toBe('/admin')
     expect(adminRoute.component).toBe(AdminPanel)
     expect(adminRoute.meta.screen).toBe(true)
-    expect(adminRoute.meta.title).toBe('账号与角色')
+    expect(adminRoute.meta.title).toBe('账号与组织')
     expect(adminRoute.meta.administratorOnly).toBe(true)
     expect(adminRoute.meta.icon).toMatch(/^M/)
   })
@@ -53,7 +53,7 @@ describe('R316④ · /admin 是一屏，而且是真落点', () => {
     const resolved = router.resolve('/admin')
     const mounted = resolved.matched[resolved.matched.length - 1].components.default
     expect(mounted).toBe(AdminPanel)
-    expect(resolved.meta.title).toBe('账号与角色')
+    expect(resolved.meta.title).toBe('账号与组织')
     expect(await renderToString(h(mounted))).toBe(await renderToString(h(AdminPanel)))
   })
 
@@ -76,16 +76,16 @@ describe('R316④ · 入口该由谁派生', () => {
     expect(administratorNavigation).toHaveLength(6)
     expect(administratorNavigation.map(item => item.id)).toEqual(['admin', 'expense-approval-settings', 'traces', 'slo', 'evaluations', 'audit-events'])
     const item = administratorNavigation[0]
-    expect(item).toEqual({ id: 'admin', label: '账号与角色', icon: adminRoute.meta.icon })
+    expect(item).toEqual({ id: 'admin', label: '账号与组织', icon: adminRoute.meta.icon })
     expect(item.label, '入口没有可及名称').toBeTruthy()
     expect(item.icon).toMatch(/^M/)
     const traceRoute = routes.find(route => route.name === 'traces')
     expect(administratorNavigation.find(item => item.id === 'traces')).toEqual({ id: 'traces', label: '任务排查', icon: traceRoute.meta.icon })
   })
 
-  it('角色不对就一枚都不派生：员工、负责人和未识别角色拿到同一份 navigation', () => {
+  it('非管理员看不到管理入口，经理可以查看异常', () => {
     for (const role of ['staff', 'manager', '', undefined, null, 'Admin', 'ADMIN']) {
-      expect(navigationForRole(role), `角色 ${String(role)} 拿到了不该看见的入口`).toEqual(navigation)
+      expect(navigationForRole(role), `角色 ${String(role)} 拿到了不该看见的入口`).toEqual(role === 'manager' ? navigation : navigation.filter(item => item.id !== 'insights'))
       const ids = navigationForRole(role).map(item => item.id)
       expect(ids).not.toContain('admin')
       // R399：第二枚管理员屏走的是同一张嘴，员工侧同样派生不出来（不是「画出来再藏起来」）。

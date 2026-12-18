@@ -102,8 +102,10 @@ class TraceDatabase:
 
     # ------------------------------------------------------------------ primitives
 
-    def _rows(self, sql: str, params: tuple[Any, ...], table: str) -> list[dict[str, Any]]:
-        columns = declared_columns(table)
+    def _rows(
+        self, sql: str, params: tuple[Any, ...], table: str, *, columns: tuple[str, ...] | None = None
+    ) -> list[dict[str, Any]]:
+        columns = columns or declared_columns(table)
         connection = None
         try:
             connection = self.connection_factory()
@@ -157,6 +159,129 @@ class TraceDatabase:
             _select("trace_events", "trace_id = %s"), (trace_id,), "trace_events"
         )
         return [self._as_event(row) for row in rows]
+
+    def confirmation_wait(self, trace_id: str) -> dict[str, Any] | None:
+        return self._one(
+            """
+            WITH start_event AS (
+                SELECT request_id, trace_id, created_at FROM trace_events
+                WHERE trace_id = %s AND event_type = 'request.started' ORDER BY sequence LIMIT 1
+            )
+            SELECT jsonb_build_object(
+                'waiting', bool_or(p.status = 'awaiting' AND p.claimed_request_id IS NULL
+                                   AND p.expires_at > NOW()),
+                'elapsed', round(sum(EXTRACT(EPOCH FROM s.created_at - p.created_at) * 1000)
+                    FILTER (WHERE s.request_id = p.claimed_request_id AND s.created_at >= p.created_at))
+            ) FROM start_event s JOIN pending_approvals p ON p.trace_id = s.trace_id
+              OR (s.request_id <> '' AND p.claimed_request_id = s.request_id)
+            """, (trace_id,),
+        )
+
+    def activity_window(self, start: datetime, end: datetime) -> dict[str, Any]:
+        """Count all persisted runs. Only return the first five examples per list."""
+        return self._one(
+            """
+            WITH starts AS (
+                SELECT DISTINCT ON (trace_id) trace_id, owner_id, created_at,
+                  CASE WHEN payload->>'lane_source' = 'resumed' THEN 'resumed'
+                       ELSE payload->>'lane' END AS lane
+                FROM trace_events
+                WHERE event_type = 'request.started' AND created_at >= %s AND created_at < %s
+                ORDER BY trace_id, sequence
+            ), runs AS (
+                SELECT s.trace_id, s.created_at AS started_at,
+                       CASE WHEN s.lane IN ('qa','chat','analysis','report','resumed') THEN s.lane END AS lane,
+                       NULLIF(s.owner_id, '') AS actor,
+                       CASE WHEN t.status = 'rejected' THEN 'rejected'
+                            WHEN t.event_type = 'request.failed' AND
+                              (t.status = 'timeout' OR t.code IN ('timeout','task_timeout','queue_timeout','model_timeout'))
+                              THEN 'timeout'
+                            WHEN t.event_type = 'request.failed' THEN 'failed'
+                            WHEN t.event_type = 'request.completed' THEN 'completed'
+                            WHEN t.event_type = 'request.cancelled' THEN 'cancelled'
+                            ELSE 'pending' END AS outcome,
+                       CASE WHEN t.created_at >= s.created_at THEN
+                           ROUND(EXTRACT(EPOCH FROM t.created_at - s.created_at) * 1000)::bigint END AS elapsed
+                FROM starts s LEFT JOIN LATERAL (
+                    SELECT event_type, status, created_at, payload->>'error_code' AS code
+                    FROM trace_events WHERE trace_id = s.trace_id
+                    AND event_type IN ('request.completed','request.failed','request.cancelled')
+                    ORDER BY sequence DESC LIMIT 1
+                ) t ON true
+            )
+            SELECT jsonb_build_object(
+                'users', count(DISTINCT actor), 'total', count(*),
+                'completed', count(*) FILTER (WHERE outcome = 'completed'),
+                'failed', count(*) FILTER (WHERE outcome = 'failed'),
+                'timeout', count(*) FILTER (WHERE outcome = 'timeout'),
+                'cancelled', count(*) FILTER (WHERE outcome = 'cancelled'),
+                'rejected', count(*) FILTER (WHERE outcome = 'rejected'),
+                'pending', count(*) FILTER (WHERE outcome = 'pending'),
+                'timed', count(elapsed) FILTER (WHERE outcome = 'completed'),
+                'mean_ms', round(avg(elapsed) FILTER (WHERE outcome = 'completed')),
+                'issues', (SELECT jsonb_agg(to_jsonb(e)) FROM (
+                    SELECT trace_id, started_at, lane, outcome, elapsed FROM runs
+                    WHERE outcome IN ('failed','timeout') ORDER BY started_at DESC, trace_id DESC LIMIT 5
+                ) e),
+                'longest', (SELECT jsonb_agg(to_jsonb(l)) FROM (
+                    SELECT trace_id, started_at, lane, outcome, elapsed FROM runs
+                    WHERE elapsed IS NOT NULL AND outcome = 'completed'
+                    ORDER BY elapsed DESC, trace_id DESC LIMIT 5
+                ) l)
+            ) FROM runs
+            """, (start, end),
+        )
+
+    def recent_requests(self, limit: int, *, q="", state="", offset=0, oldest=False, tz=0) -> list[dict[str, Any]]:
+        """Read bounded request metadata without returning questions or replaying every trace."""
+        order = "ASC" if oldest else "DESC"
+        terms = q.lower().split()
+        filters = ["outcome = %s"] if state else []
+        params = [state] if state else []
+        if terms:
+            label = """lower(concat_ws(' ', trace_id, username,
+                to_char(started AT TIME ZONE 'UTC' + %s * interval '1 minute', 'YYYY-MM-DD HH24:MI'),
+                CASE lane WHEN 'resumed' THEN '确认后继续执行' WHEN 'analysis' THEN '数据分析'
+                     WHEN 'report' THEN '生成报告' WHEN 'qa' THEN '知识问答' WHEN 'chat' THEN '知识问答'
+                     ELSE '任务记录' END))"""
+            for word in terms:
+                filters.append(f"strpos({label}, %s) > 0")
+                params.extend((tz, word))
+        where = " WHERE " + " AND ".join(filters) if filters else ""
+        return self._rows(
+            f"""
+            WITH recent AS (
+                SELECT trace_id, owner_id, created_at,
+                       CASE WHEN payload->>'lane_source' = 'resumed' THEN 'resumed'
+                            ELSE payload->>'lane' END AS lane
+                FROM trace_events
+                WHERE event_type = 'request.started'
+            ), tasks AS (
+            SELECT r.trace_id, u.username, r.created_at AS started,
+                   CASE WHEN r.lane IN ('qa', 'chat', 'analysis', 'report', 'resumed') THEN r.lane END AS lane,
+                   CASE WHEN t.status = 'rejected' THEN 'rejected'
+                        WHEN t.event_type = 'request.failed' THEN 'failed'
+                        WHEN t.event_type = 'request.completed' THEN 'completed'
+                        WHEN t.event_type = 'request.cancelled' THEN 'cancelled'
+                        ELSE 'pending' END AS outcome,
+                   CASE WHEN t.created_at >= r.created_at
+                        THEN ROUND(EXTRACT(EPOCH FROM t.created_at - r.created_at) * 1000)::bigint END
+            FROM recent r
+            LEFT JOIN users u ON u.username = r.owner_id
+            LEFT JOIN LATERAL (
+                SELECT event_type, status, created_at FROM trace_events
+                WHERE trace_id = r.trace_id
+                  AND event_type IN ('request.completed', 'request.failed', 'request.cancelled')
+                ORDER BY sequence DESC LIMIT 1
+            ) t ON true
+            )
+            SELECT * FROM tasks{where}
+            ORDER BY started {order}, trace_id {order}
+            LIMIT %s OFFSET %s
+            """,
+            (*params, limit, offset), "trace_events",
+            columns=("trace_id", "initiator", "started_at", "lane", "outcome", "end_to_end_ms"),
+        )
 
     def fetch_table(self, table: str, where: str, value: str) -> list[dict[str, Any]]:
         return self._rows(_select(table, where), (value,), table)

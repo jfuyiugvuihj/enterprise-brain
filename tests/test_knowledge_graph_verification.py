@@ -76,6 +76,23 @@ def test_an_unknown_or_unreadable_relation_reads_as_nothing():
 # ------------------------------------------------------------------- 核对
 
 
+def test_old_review_cannot_replace_a_more_recent_decision(tmp_path):
+    graph = KnowledgeGraph(store_path=tmp_path / "relations.json")
+    relation_id = _relation(graph)
+    actor = _principal("u-9", approve=True)
+    opened = graph.get(relation_id, principal=actor)
+    checked = graph.record_verification(
+        relation_id, principal=actor, document=DOC, section=SECTION, expected_version=opened.version,
+    )
+    with pytest.raises(ValueError, match="relation_version_changed"):
+        graph.record_verification(
+            relation_id, principal=actor, outcome=REJECTED, expected_version=opened.version,
+        )
+    saved = graph.get(relation_id, principal=actor)
+    assert saved.version == checked.version
+    assert saved.verified and saved.verified_document == DOC
+
+
 def test_a_reviewer_records_the_document_and_section_behind_a_relation(tmp_path):
     graph = KnowledgeGraph(store_path=tmp_path / "relations.json")
     relation_id = _relation(graph)

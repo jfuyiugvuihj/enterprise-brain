@@ -181,12 +181,12 @@ const row = (over = {}) => ({
 
 // 六枚稳定原因码逐枚点名（app/documents/index_policy.py:44-48）。
 const REASON_CASES = [
-  ['no_text_content', '解析出来是空的'],
+  ['no_text_content', '没有读到可用文字'],
   ['below_minimum_size', '正文太短'],
-  ['placeholder_skeleton', '未填写的占位符'],
+  ['placeholder_skeleton', '尚未填写'],
   ['outline_only_shell', '只有小节标题'],
-  ['unchanged_content', '内容未变化'],
-  ['index_refused', '索引层拒绝'],
+  ['unchanged_content', '内容与已有版本相同'],
+  ['index_refused', '暂时无法使用这份资料'],
 ]
 
 describe('甲 · 判据②本体：excluded 行必须画出一张带原因的脸', () => {
@@ -196,14 +196,14 @@ describe('甲 · 判据②本体：excluded 行必须画出一张带原因的脸
 
     const flag = byTestId(html, 'doc-index-status')
     expect(flag, `${reason} 这一行没画出「未索引」`).toHaveLength(1)
-    expect(flag[0].text).toBe('未索引')
+    expect(flag[0].text).toBe('暂不能用于问答')
     expect(flag[0].attr('data-index-status')).toBe('excluded')
 
     const notice = byTestId(html, 'doc-index-reason')
     expect(notice, `${reason} 这一行没给出原因`).toHaveLength(1)
     expect(notice[0].text).toContain(needle)
     // 禁改边界：被排除不等于被丢弃 —— 屏上必须说文件与目录行都还在。
-    expect(notice[0].text).toContain('文件与目录记录均已保留')
+    expect(notice[0].text).toContain('文件已保留')
     expect(notice[0].attr('data-index-reason')).toBe(reason)
     // V6 同族：给人看的那一行里不许夹裸码名（码走 data-* 通道给测试与诊断用）。
     expect(notice[0].text).not.toContain(reason)
@@ -217,13 +217,13 @@ describe('甲 · 判据②本体：excluded 行必须画出一张带原因的脸
     await mountPanel([row({ index_status: 'excluded', index_reason: '' })])
     const html = await screen()
     expect(byTestId(html, 'doc-index-status')).toHaveLength(1)
-    expect(byTestId(html, 'doc-index-reason')[0].text).toContain('未进入检索索引')
+    expect(byTestId(html, 'doc-index-reason')[0].text).toContain('暂时无法使用这份资料进行问答')
   })
 
   it('原因码是字典里没有的新码：给人话兜底，不给 undefined', async () => {
     await mountPanel([row({ index_status: 'excluded', index_reason: 'a_reason_nobody_registered_yet' })])
     const text = byTestId(await screen(), 'doc-index-reason')[0].text
-    expect(text).toContain('未进入检索索引')
+    expect(text).toContain('暂时无法使用这份资料进行问答')
     expect(text).not.toContain('undefined')
   })
 
@@ -253,7 +253,7 @@ describe('乙 · 反向钉：这张脸只可能由数据驱动', () => {
   it('全是 indexed 的响应：屏上一个「未索引」都不许出现', async () => {
     await mountPanel([row({ filename: 'a.md' }), row({ filename: 'b.md' })])
     const html = await screen()
-    expect(html).not.toContain('未索引')
+    expect(html).not.toContain('暂不能用于问答')
     expect(byTestId(html, 'doc-index-status')).toHaveLength(0)
     expect(byTestId(html, 'document-excluded-count')).toHaveLength(0)
   })
@@ -267,14 +267,14 @@ describe('乙 · 反向钉：这张脸只可能由数据驱动', () => {
     const lines = byTestId(html, 'doc-row')
     expect(lines, '历史行不许从列表里消失（不得静默丢弃用户上传）').toHaveLength(1)
     expect(lines[0].attr('data-index-status')).toBe('unrecorded')
-    expect(html).not.toContain('未索引')
+    expect(html).not.toContain('暂不能用于问答')
   })
 
   it('indexed 行如实标 indexed，不蹭那张未索引的脸', async () => {
     await mountPanel([row({ filename: 'a.md', index_status: 'indexed' })])
     const html = await screen()
     expect(byTestId(html, 'doc-row')[0].attr('data-index-status')).toBe('indexed')
-    expect(html).not.toContain('未索引')
+    expect(html).not.toContain('暂不能用于问答')
   })
 
   it('上传那一格回 skipped 不等于库内未索引：两条路在源码里互不引用', () => {
@@ -339,7 +339,7 @@ describe('丁 · 首屏诚实：响应没回来之前不画任何索引状态', 
     app.mount(node('#root'))
     await nextTick()
     live = { app, state: instance.setupState }
-    expect(await screen()).not.toContain('未索引')
+    expect(await screen()).not.toContain('暂不能用于问答')
 
     release({ data: { documents: [row({ index_status: 'excluded', index_reason: 'no_text_content' })] } })
     await nextTick()
@@ -353,6 +353,6 @@ describe('丁 · 首屏诚实：响应没回来之前不画任何索引状态', 
     }))
     const html = await screen()
     expect(html).toContain('文档列表没加载出来')
-    expect(html).not.toContain('未索引')
+    expect(html).not.toContain('暂不能用于问答')
   })
 })

@@ -89,14 +89,23 @@ export function useGraphViewport(viewport) {
     return event.detail === 0 || event.pointerType === 'mouse' || (!dragging.value && performance.now() - lastTouchDragEnd > 220)
   }
 
+  let resizeFrame
   onMounted(() => {
     resizeObserver = new ResizeObserver(([entry]) => {
-      width.value = entry.contentRect.width
-      height.value = entry.contentRect.height
+      if (!entry.contentRect.width) return
+      // Compact mode changes the observed height. Apply the new layout next frame.
+      cancelAnimationFrame(resizeFrame)
+      resizeFrame = requestAnimationFrame(() => {
+        width.value = entry.contentRect.width
+        height.value = entry.contentRect.height
+      })
     })
     resizeObserver.observe(viewport.value)
   })
-  onBeforeUnmount(() => resizeObserver?.disconnect())
+  onBeforeUnmount(() => {
+    resizeObserver?.disconnect()
+    cancelAnimationFrame(resizeFrame)
+  })
 
   return {
     width, height, transform, percent, canZoomIn, canZoomOut, dragging,

@@ -1,5 +1,14 @@
 <script setup>
-import { computed, onMounted, ref } from 'vue'
+import { useWorkspaceAccess } from '../composables/useWorkspaceAccess'
+import DailyBrief from './DailyBrief.vue'
+import WorkspaceGuide from './WorkspaceGuide.vue'
+import { Calculator, TrendingUp, ChevronRight } from 'lucide-vue-next'
+const access = useWorkspaceAccess()
+function openShortcut(name) {
+  if (name === 'expense-selfcheck') return router.push({ name })
+  emit('goto', name)
+}
+import { computed, nextTick, onBeforeUnmount, onMounted, ref } from 'vue'
 import { useRouter } from 'vue-router'
 import { api } from '../lib/api'
 import {
@@ -22,7 +31,9 @@ import {
 import { errorDetail, isPermissionDenied } from '../lib/http'
 import { alertsNotOpenView, ALERTS_EMPTY_DESCRIPTION, fetchAlerts, mapAlertRow, readFailureView, shapeFailureView } from '../lib/alerts'
 import { readBackendSessionList, SESSION_READ } from '../lib/sessions'
-import { UiButton, UiEmptyState, UiErrorState, UiLoadingState, UiSelect } from './ui'
+import UiSearchSuggestions from './ui/UiSearchSuggestions.vue'
+import { expensePeriod, policyFiles, resolveMetric, selectPolicy, suggestionsFor } from '../lib/dashboard-policy'
+import { UiButton, UiDialog, UiEmptyState, UiErrorState, UiLoadingState, UiSelect } from './ui'
 
 // R267：这一屏的输入全部来自服务端。
 //   一、不再向 /dashboard 自备 rows：那条算法端点算的是客户端送上来的数，自造的 rows 送进去
@@ -30,7 +41,7 @@ import { UiButton, UiEmptyState, UiErrorState, UiLoadingState, UiSelect } from '
 //   二、「数据趋势」读服务端 R332 那条按期间汇总的序列：取到就摆数字，取不到就说取不到，
 //       那几期真的零新增就摆一串服务端说出来的 0 —— 三张脸谁也不许顶替谁，也不画假线。
 //   三、「异常与风险」读服务端告警账本，行本身不做二次加工，也不按等级自己造优先级。
-const emit = defineEmits(['goto'])
+const emit = defineEmits(['goto', 'ask'])
 const router = useRouter()
 const resuming = ref(false)
 const resumeMessage = ref('')
@@ -58,7 +69,7 @@ async function resumeLatestSession() {
 
 const myAlerts = computed(() => {
   const assignee = summary.value?.generatedFor?.trim()
-  return assignee && canReadAlerts(summary.value)
+  return access.value.canManageAlerts && assignee && canReadAlerts(summary.value)
     ? { name: 'insights', query: { assignee, unresolved: 'true' } }
     : null
 })
@@ -80,7 +91,8 @@ const alertRows = ref([])
 const alertFailure = ref(null)
 // R14-A1：总览四个数字的唯一来源。null 是「还没拿到」，拿到之后也不会再退回去数列表的行。
 const summary = ref(null)
-const metricQuery = ref('住宿费标准')
+const metricQuery = ref('')
+const lookingUp = ref(false)
 const metricContext = ref(null)
 // 口径的出处与核对状态读服务端回执顶层那两个字段（G02）：
 // 「每一篇都解析完了」「这条口径永远可信」这类写死的字串一律不许再出现在这一屏。
@@ -105,15 +117,8 @@ let trendToken = 0
 const RISK_ROW_LIMIT = 4
 const RISK_DENIED_TITLE = '这个账号看不到告警账本'
 const RISK_FAILED_TITLE = '异常与风险没加载出来'
-const EVIDENCE_HINT_IDLE = '输入一个指标词，看它的口径由谁登记、有没有和制度文件核对过。'
-const EVIDENCE_HINT_NO_MATCH = '这个问题没有匹配到已登记的指标口径，所以这里没有出处可显示。'
-
-const quickActions = [
-  { id: 'docs', icon: 'M12 4v11M7 9l5-5 5 5M5 20h14', label: '上传文档' },
-  { id: 'data', icon: 'M5 5h14v14H5zM8 16V9M12 16V7M16 16v-4', label: '数据分析' },
-  { id: 'insights', icon: 'M12 3a4 4 0 0 0-2 7.46V13H8v2h2v2h4v-2h2v-2h-2v-2.54A4 4 0 0 0 12 3Z', label: '查看异常提醒' },
-  { id: 'approval', icon: 'M6 4h12v16H6zM9 9h6M9 13h6M9 17h3M5 12l3 3 6-7', label: '查看待办' },
-]
+const EVIDENCE_HINT_IDLE = '输入费用或指标名称，查找计算方法和对应的制度。'
+const EVIDENCE_HINT_NO_MATCH = '没找到对应的计算规则，请换个名称。'
 
 const scopeNote = computed(() => summaryScopeNote(summary.value?.generatedFor))
 // 这一格有没有服务端回传的数字，决定上面那块诚实牌挂不挂；判据在 lib，面板不长第二处。
@@ -123,8 +128,8 @@ const trendLoading = computed(() => trendView.value.face === TREND_FACE_LOADING)
 // 卡头那一句跟着真实状态走：取到了就说服务端回的那几期，没取到就只说这一格要什么数，
 // 不替服务端预支一个窗口长度。
 const trendHeadNote = computed(() => (trendReal.value
-  ? `${trendView.value.windowLabel}按可见范围统计新增条目数`
-  : '按月或周统计可见范围内的新增条目数'))
+  ? `查看${trendView.value.windowLabel}新增的资料数量`
+  : '按月或按周查看新增资料数量'))
 // R14-A1：标签、数值、副文案与口径提示全部来自聚合响应，这里只补图标、配色与点击落点。
 // 原先每张卡还自带一条画死的迷你折线与柱状装饰：那不是数据，是假的趋势暗示，一并删掉。
 const tileLooks = {
@@ -134,6 +139,8 @@ const tileLooks = {
   alerts: { icon: 'M12 3a4 4 0 0 0-2 7.46V13H8v2h2v2h4v-2h2v-2h-2v-2.54A4 4 0 0 0 12 3Z', tone: 'violet', target: 'insights' },
 }
 const kpis = computed(() => summaryTiles(summary.value)
+  .sort((a, b) => Number(b.id === 'pendingApprovals') - Number(a.id === 'pendingApprovals'))
+  .filter(tile => tile.id !== 'alerts' || access.value.canManageAlerts)
   .map(tile => ({ ...tileLooks[tile.id], ...tile })))
 
 /** 后端状态键归一：只认那几个取值，认不下一律走「未知」那张脸，不替后端编一个取值。 */
@@ -162,11 +169,11 @@ function parseStatusText(row) {
 // index_status 是另一件事，而且契约允许整个键缺席（索引状态这一列落地之前入库的行根本没判过）。
 // 缺席只能读成「没记录过」：画成「未索引」就是替后端做了一个它没做过的决定。
 const INDEX_STATUS_TEXT = {
-  indexed: '已入检索索引', // 说的是这一篇能不能被检索到；屏上没有一格叫「知识库」（R423）
-  excluded: '未索引',
-  unknown: '索引状态未知',
+  indexed: '可在问答中查到', // 说的是这一篇能不能被检索到；屏上没有一格叫「知识库」（R423）
+  excluded: '暂不能用于问答',
+  unknown: '尚未确认能否用于问答',
 }
-const INDEX_STATUS_UNRECORDED_TEXT = '索引状态未记录'
+const INDEX_STATUS_UNRECORDED_TEXT = '尚未记录能否用于问答'
 
 function indexStatusText(row) {
   return INDEX_STATUS_TEXT[keyOf(row?.index_status)] || INDEX_STATUS_UNRECORDED_TEXT
@@ -174,8 +181,8 @@ function indexStatusText(row) {
 
 // 口径出处的两种取值：指标定义表的行、代码注册表的行。除此之外只说「未知」。
 const DEFINITION_SOURCE_TEXT = {
-  metric_definitions: '指标定义表',
-  code_registry: '代码语义注册表',
+  metric_definitions: '已登记的计算规则',
+  code_registry: '系统内置规则',
 }
 const DEFINITION_SOURCE_UNKNOWN_TEXT = '出处未知'
 const DEFINITION_UNKNOWN_VERDICT = '出处与核对状态未知'
@@ -184,7 +191,6 @@ const evidenceWarnings = computed(() => {
   const warnings = metricContext.value?.warnings
   return Array.isArray(warnings) ? warnings.filter(item => textOf(item)) : []
 })
-const evidenceWarningText = computed(() => evidenceWarnings.value.join('；'))
 // 「已核对」要同时满足两件事：服务端说这条定义与制度文件核对过，且没有留下任何警告。
 // 缺一就不给那颗绿标——绿在这里是「可以放心」的意思，不能白给。
 const evidenceVerified = computed(() => metricEvidence.value?.provenance?.verified_against_documents === true
@@ -210,6 +216,29 @@ function documentName(item) {
   return typeof item === 'string' ? item : item?.filename
 }
 
+const recentDocuments = ref(null)
+function openRecentDocument(item) {
+  const query = { document: documentName(item), via: 'overview' }
+  if (item.version) query.version = String(item.version)
+  router.push({ name: 'docs', query })
+}
+
+async function restoreDocumentFocus() {
+  // Vue Router keeps the entry we just left in forward, also on browser Back.
+  const forward = router.options?.history?.state?.forward
+  if (!forward) return
+  const { name, query } = router.resolve(forward)
+  if (name !== 'feed' || query.via !== 'overview' || !query.document) return
+  await nextTick()
+  const card = recentDocuments.value
+  if (!card || (document.activeElement !== document.body && !document.activeElement?.matches('.workspace'))) return
+  const index = documents.value.slice(0, 3).findIndex(item => documentName(item) === query.document)
+  const target = card.querySelectorAll('.reference-list-row')[index] || card.querySelector('header button')
+  target?.focus({ preventScroll: true })
+  target?.scrollIntoView({ block: 'center' })
+}
+
+const pageLifetime = new AbortController()
 async function loadDashboard() {
   loading.value = true
   error.value = ''
@@ -218,6 +247,7 @@ async function loadDashboard() {
   try {
     // 四个数字先落地：聚合取不到就整块报错，不拿列表长度补一个「看起来对」的数（R14）。
     const result = await loadDashboardSummary()
+    if (pageLifetime.signal.aborted) return
     if (!result.ok) {
       summary.value = null
       denied.value = result.denied
@@ -230,7 +260,7 @@ async function loadDashboard() {
   } catch (err) {
     denied.value = isPermissionDenied(err)
     errorTitle.value = denied.value ? SUMMARY_DENIED_TITLE : SUMMARY_FAILED_TITLE
-    error.value = errorDetail(err, '经营驾驶舱加载失败')
+    error.value = errorDetail(err, '暂时无法读取工作概况，请重新加载。')
   } finally {
     loading.value = false
   }
@@ -238,8 +268,7 @@ async function loadDashboard() {
 
 // 列表回来什么就摆什么：行本身只用于展示，不参与任何数字——页长一截断就静默变小的那种数是错的。
 async function loadOverviewCards() {
-  await loadDocumentRows()
-  await loadRiskRows()
+  await Promise.all([loadDocumentRows(), access.value.canManageAlerts && loadRiskRows()])
 }
 
 /**
@@ -253,7 +282,7 @@ async function loadDocumentRows() {
   documentsLoading.value = true
   documentsFailure.value = null
   try {
-    const docsResponse = await api.get('/documents/catalog')
+    const docsResponse = await api.get('/documents/catalog', { signal: pageLifetime.signal })
     const rows = docsResponse?.data?.documents
     const readable = Array.isArray(rows) ? rows.filter(item => textOf(documentName(item))) : []
     documents.value = readable
@@ -307,6 +336,7 @@ async function loadRiskRows() {
  * 于是「正在取下一份」与「上一份的结果」不可能同时在屏上。
  */
 async function loadTrend() {
+  if (pageLifetime.signal.aborted) return
   const mine = ++trendToken
   trendView.value = trendBlankView(TREND_FACE_LOADING)
   const next = await loadDashboardTrend({ period: trendPeriod.value, buckets: trendBuckets.value })
@@ -328,27 +358,189 @@ function setTrendBuckets(value) {
   loadTrend()
 }
 
-async function lookupMetric() {
-  // 这个 catch 原先把错误整个吞掉，于是「查失败了」和「还没查」都长成
-  // 「查询指标口径后显示证据」那一句空话——R1(c) 要拆的就是这种同脸。
-  evidenceError.value = ''
+const ruleCard = ref(null)
+const catalog = ref({ metrics: [], documents: [] })
+const choices = computed(() => suggestionsFor(metricQuery.value, catalog.value.metrics, catalog.value.documents))
+const tableNames = ref([])
+const policyMatch = ref(null)
+const policyNotice = ref('')
+const alternatives = ref([])
+const originalOpen = ref(false)
+const original = ref(null)
+const originalError = ref('')
+const policyPeriod = ref(null)
+let request, menuRequest, previewRequest
+
+function resetLookup() {
+  request?.abort()
+  lookingUp.value = false
+  metricQueried.value = false
+  metricContext.value = metricEvidence.value = policyMatch.value = null
+  tableNames.value = alternatives.value = []
+  evidenceError.value = policyNotice.value = ''
   evidenceDenied.value = false
+}
+
+onBeforeUnmount(() => {
+  pageLifetime.abort()
+  request?.abort()
+  previewRequest?.abort()
+  menuRequest?.abort()
+})
+
+function revealCard() {
+  const card = ruleCard.value
+  if (card?.open) card.scrollIntoView({ block: 'start' })
+}
+
+const menuStatus = ref('')
+
+async function catalogRows(path, field, signal) {
+  try {
+    const { data } = await api.get(path, { signal })
+    return Array.isArray(data[field]) ? data[field].filter(row => row?.filename || row?.metric_name) : null
+  } catch {
+    return null
+  }
+}
+
+async function loadSuggestions() {
+  menuRequest?.abort()
+  const { signal } = menuRequest = new AbortController()
+  catalog.value = { metrics: [], documents: [] }
+  const pending = new Set(['规则', '制度'])
+  const failed = []
+  menuStatus.value = '正在查找相关规则和制度…'
+  async function load(path, field, name) {
+    const rows = await catalogRows(path, field, signal)
+    if (signal.aborted) return
+    pending.delete(name)
+    if (rows) catalog.value[field] = rows
+    else failed.push(name)
+    menuStatus.value = pending.size ? '正在查找' + [...pending].join('和') + '…'
+      : failed.length ? failed.join('和') + '建议暂时不可用，可以直接输入查询。' : ''
+  }
+  await Promise.all([load('/semantics/metrics', 'metrics', '规则'), load('/documents/catalog', 'documents', '制度')])
+}
+
+function selectSuggestion(item) {
+  if (item.kind === 'ask') return prepareQuestion(item.label)
+  if (item.kind === 'document') return openOriginal(item.file)
+  metricQuery.value = item.label
+  lookupMetric(item.id)
+}
+
+function prepareQuestion(query) {
+  if (!query) return emit('goto', 'chat')
+  const doc = policyMatch.value
+  const documentFilenames = []
+  if (doc) {
+    const date = policyPeriod.value.label
+    query += '（按' + date + '，请核对第 ' + doc.version + ' 版的适用范围和原文。）'
+    if (doc.indexed) documentFilenames.push(doc.filename)
+    else query += '\n参考《' + doc.filename + '》' + doc.clause.date + '\n' + doc.clause.excerpt
+  }
+  emit('ask', { query, documentFilenames, prepare: true, newTask: true })
+}
+
+async function preview(item, signal) {
+  const { data } = await api.get('/documents/' + encodeURIComponent(item.filename) + '/preview', {
+    params: { expected_version: item.current || item.version, version_number: item.version }, signal,
+  })
+  return { ...item, text: data.text, truncated: data.truncated, kind: data.kind }
+}
+
+async function openOriginal(item) {
+  previewRequest?.abort()
+  const { signal } = previewRequest = new AbortController()
+  original.value = null
+  originalError.value = ''
+  originalOpen.value = true
+  try {
+    const result = await preview(item, signal)
+    if (!signal.aborted) original.value = result
+  } catch {
+    if (signal.aborted) return
+    resetLookup()
+    catalog.value = { metrics: [], documents: [] }
+    originalError.value = '暂时无法打开，文件或你的查看权限可能已改变。请返回重新查询。'
+  }
+}
+
+async function readPolicy(query, fresh, signal) {
+  const files = policyFiles(fresh.documents)
+  const period = expensePeriod(query)
+  policyPeriod.value = period
+  if (fresh.documentsFailed) return { notice: '暂时无法读取制度目录，请稍后重新查询。' }
+  if (!files.length) return { notice: '没有找到可查看的住宿制度，请确认是否已上传或共享。' }
+  if (!period) return { notice: '请补充一个明确的费用发生日期，例如某年某月某日。' }
+  if (files.length > 6) return { notice: '相关制度较多，请先选择一份原文核对。', files }
+  try {
+    const versions = (await Promise.all(files.map(async file => {
+      const { data } = await api.get('/documents/' + encodeURIComponent(file.filename) + '/versions', { signal })
+      if (!data.versions?.some(item => item.version === file.version)) throw Error('changed')
+      return data.versions.map(item => ({
+        filename: file.filename, version: item.version, current: file.version,
+        indexed: item.version === file.version && file.index_status === 'indexed',
+      }))
+    }))).flat()
+    if (versions.length > 12) return { notice: '相关版本较多，请先打开原文核对。', files }
+    const previews = await Promise.all(versions.map(item => preview(item, signal)))
+    const selection = selectPolicy(period, previews)
+    return { ...selection, files: versions.filter(item => item.filename !== selection.match?.filename) }
+  } catch {
+    return { notice: '暂时无法核对制度版本或原文。请稍后重新查询。' }
+  }
+}
+
+async function lookupMetric(selectedId) {
+  const query = metricQuery.value.trim()
+  if (lookingUp.value || !query) return
+  resetLookup()
+  menuRequest?.abort()
+  menuStatus.value = ''
+  const { signal } = request = new AbortController()
+  lookingUp.value = true
   metricQueried.value = true
   try {
-    const response = await api.post('/semantics/match', { question: metricQuery.value })
-    const payload = response.data && typeof response.data === 'object' ? response.data : {}
-    metricContext.value = payload.context || null
-    metricEvidence.value = {
-      definitionSource: typeof payload.definition_source === 'string' ? payload.definition_source : null,
-      provenance: payload.provenance && typeof payload.provenance === 'object' ? payload.provenance : null,
+    const [response, metrics] = await Promise.all([
+      api.post('/semantics/match', { question: query }, { signal }),
+      catalogRows('/semantics/metrics', 'metrics', signal),
+    ])
+    if (signal.aborted) return
+    catalog.value.metrics = metrics || []
+    const payload = resolveMetric(query, metrics || [], response.data || {}, selectedId)
+    const context = payload.context
+    if (context?.metric_id === 'expense.accommodation.standard') {
+      const docs = await catalogRows('/documents/catalog', 'documents', signal)
+      if (signal.aborted) return
+      catalog.value.documents = docs || []
+      const result = await readPolicy(query, { documents: docs || [], documentsFailed: !docs }, signal)
+      if (signal.aborted) return
+      policyMatch.value = result.match
+      policyNotice.value = result.notice
+      alternatives.value = result.files || []
     }
+    if (context?.source_scope?.length) {
+      const tables = await api.get('/data-files', { signal }).catch(() => null)
+      if (signal.aborted) return
+      tableNames.value = (tables?.data?.files || []).filter(file => context.source_scope.includes(file.filename)
+        || context.source_scope.includes(file.dataset_id)).map(file => file.filename)
+    }
+    metricContext.value = context || null
+    metricEvidence.value = { definitionSource: payload.definition_source, provenance: payload.provenance }
   } catch (err) {
-    metricContext.value = null
-    metricEvidence.value = null
+    if (signal.aborted) return
     evidenceDenied.value = isPermissionDenied(err)
     evidenceError.value = evidenceDenied.value
-      ? '当前账号没有查询指标口径的权限，请联系管理员开通。'
-      : errorDetail(err, '指标口径查询失败')
+      ? '当前账号没有查看计算规则的权限。'
+      : '暂时无法查询计算规则，请稍后重试。'
+  } finally {
+    if (!signal.aborted) {
+      lookingUp.value = false
+      await nextTick()
+      if (!signal.aborted) revealCard()
+    }
   }
 }
 
@@ -360,15 +552,23 @@ async function reloadScreen() {
 }
 
 onMounted(async () => {
-  await loadDashboard()
-  await lookupMetric()
-  await loadTrend()
+  if (!access.value.canAnalyze) {
+    loading.value = false
+    await loadDocumentRows()
+  } else {
+    await loadDashboard()
+  }
+  if (pageLifetime.signal.aborted) return
+  await restoreDocumentFocus()
+  if (access.value.canAnalyze && !error.value) await loadTrend()
 })
 </script>
 
 <template>
   <div class="dashboard-panel reference-dashboard" data-testid="dashboard-panel">
-    <UiLoadingState v-if="loading" label="正在加载经营数据" />
+    <DailyBrief />
+    <WorkspaceGuide :resuming="resuming" :resume-message="resumeMessage" @goto="openShortcut" @resume="resumeLatestSession" />
+    <UiLoadingState v-if="loading" label="正在加载工作概况" />
     <UiErrorState
       v-else-if="error"
       :title="errorTitle"
@@ -380,19 +580,12 @@ onMounted(async () => {
     />
 
     <template v-else>
-      <!-- 诚实牌：这一屏还有哪一格不是真数据，就用这一句说给员工听；实现细节不上屏（G13）。 -->
-      <!-- 诚实牌只在这一格还没有服务端数字时挂着：R332 已经把按期间汇总的序列交出来了，
-           再写「服务端还没提供」就是替服务端说谎；数字一上屏，这块牌自己收掉。 -->
-      <aside v-if="!trendReal && !trendLoading && !trendFailure" class="demo-flag-row" data-testid="dashboard-demo-flag">
-        <span class="demo-flag">暂无趋势数据</span>
-      </aside>
-
-      <div class="workbench-shortcuts">
-        <UiButton size="sm" variant="secondary" label="继续上次对话" data-testid="dashboard-resume" :loading="resuming" @click="resumeLatestSession" />
-        <UiButton v-if="myAlerts" size="sm" variant="secondary" label="待我处理" data-testid="dashboard-my-alerts" @click="router.push(myAlerts)" />
-        <span v-if="resumeMessage" class="demo-note" role="status">{{ resumeMessage }}</span>
+      <template v-if="access.canAnalyze">
+      <section class="activity-block">
+      <div class="activity-header">
+        <h2>工作概况</h2>
+        <UiButton v-if="myAlerts" size="sm" variant="ghost" label="分配给我的异常" data-testid="dashboard-my-alerts" @click="router.push(myAlerts)" />
       </div>
-
       <section class="kpi-grid" data-testid="dashboard-kpis" aria-describedby="dashboard-scope-note">
         <UiButton
           v-for="item in kpis"
@@ -417,95 +610,56 @@ onMounted(async () => {
         </UiButton>
       </section>
       <p id="dashboard-scope-note" class="demo-note kpi-scope" data-testid="dashboard-scope-note">{{ scopeNote }}</p>
+      </section>
 
-      <section class="dashboard-main-grid">
-        <article class="reference-card trend-card" data-testid="dashboard-trend-card">
+      </template>
+      <section class="dashboard-bottom-grid">
+        <article ref="recentDocuments" class="reference-card list-card">
           <header class="reference-card-head">
-            <div>
-              <h2 id="dashboard-trend-title">资料与告警趋势</h2>
-              <p>{{ trendHeadNote }}</p>
-            </div>
-            <UiButton size="sm" variant="ghost" label="去上传数据 ›" @click="emit('goto', 'data')" />
+            <h2>最新文档</h2>
+            <UiButton
+              type="button"
+              size="sm"
+              variant="ghost"
+              label="查看全部 ›"
+              data-testid="dashboard-goto-docs"
+              @click="emit('goto', 'docs')"
+            />
           </header>
-          <div class="trend-window-tools" data-testid="dashboard-trend-tools">
+          <UiLoadingState v-if="documentsLoading" label="正在加载最近文档…" size="sm" dense />
+          <UiErrorState
+            v-else-if="documentsFailure"
+            :title="documentsFailure.title"
+            :description="documentsFailure.description"
+            :retryable="!documentsFailure.denied"
+            retry-text="重新加载"
+            dense
+            @retry="loadDocumentRows"
+          />
+          <div v-if="documents.length" class="reference-list">
             <UiButton
-              size="sm"
-              variant="ghost"
-              label="按月"
-              :aria-pressed="trendPeriod === 'month' ? 'true' : 'false'"
-              @click="setTrendPeriod('month')"
-            />
-            <UiButton
-              size="sm"
-              variant="ghost"
-              label="按周"
-              :aria-pressed="trendPeriod === 'week' ? 'true' : 'false'"
-              @click="setTrendPeriod('week')"
-            />
-            <UiSelect
-              size="sm"
-              :block="false"
-              label="窗口"
-              :model-value="trendBuckets"
-              :options="TREND_BUCKET_OPTIONS"
-              @change="setTrendBuckets"
-            />
+              v-for="item in documents.slice(0, 3)"
+              :key="documentName(item)"
+              type="button"
+              variant="secondary"
+              class="reference-list-row"
+              data-testid="dashboard-doc-row"
+              @click="openRecentDocument(item)"
+            >
+              <span class="row-icon">
+                <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 3h8l4 4v14H6zM14 3v5h5M9 13h6M9 17h6" /></svg>
+              </span>
+              <span>
+                <strong>{{ documentName(item) }}</strong>
+                <small data-testid="dashboard-doc-index">{{ indexStatusText(item) }}</small>
+              </span>
+              <span class="chip" data-testid="dashboard-doc-parse">{{ parseStatusText(item) }}</span>
+            </UiButton>
           </div>
-          <UiLoadingState v-if="trendLoading" :label="trendView.text" size="sm" :rows="2" dense />
-          <div v-else-if="trendFailure" class="trend-failure" data-testid="dashboard-trend-failed">
-            <UiErrorState
-              :title="trendView.title"
-              :description="trendView.description"
-              :retryable="trendView.retryable"
-              retry-text="重新加载"
-              dense
-              @retry="loadTrend"
-            />
-          </div>
-          <p v-else-if="!trendReal" class="demo-note" data-testid="dashboard-trend-empty">{{ trendView.text }}</p>
-          <div v-else class="trend-body" data-testid="dashboard-trend-ready">
-            <div class="trend-scroll" role="region" aria-labelledby="dashboard-trend-title" tabindex="0">
-              <table class="trend-table" data-testid="dashboard-trend-table">
-                <caption class="trend-caption">
-                  新增数量 · {{ trendView.windowLabel }} · 时区 {{ trendView.timeZone }}
-                </caption>
-                <thead>
-                  <tr>
-                    <th scope="col">期间</th>
-                    <th scope="col">新增文档（条）</th>
-                    <th scope="col">其中已解析（条）</th>
-                    <th scope="col">新增数据集（个）</th>
-                    <th v-if="trendView.alertsColumn" scope="col">新增告警（条）</th>
-                    <th v-if="trendView.alertsColumn" scope="col">其中当时未闭环（条）</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  <tr v-for="row in trendView.rows" :key="row.bucket" data-testid="dashboard-trend-row">
-                    <th scope="row">{{ row.label }}</th>
-                    <td class="trend-cell-count">
-                      <span class="trend-bar" aria-hidden="true"><i :style="{ width: row.documentsWidth }"></i></span>
-                      <b data-testid="dashboard-trend-documents">{{ row.documents }}</b>
-                    </td>
-                    <td class="trend-cell-count" data-testid="dashboard-trend-ready-count">{{ row.documentsReady }}</td>
-                    <td class="trend-cell-count" data-testid="dashboard-trend-datasets">{{ row.datasets }}</td>
-                    <td v-if="trendView.alertsColumn" class="trend-cell-count" data-testid="dashboard-trend-alerts">{{ row.alerts }}</td>
-                    <td v-if="trendView.alertsColumn" class="trend-cell-count" data-testid="dashboard-trend-alerts-open">{{ row.alertsOpen }}</td>
-                  </tr>
-                </tbody>
-              </table>
-            </div>
-            <details class="trend-statistics">
-              <summary>统计说明</summary>
-            <p class="demo-note trend-alerts-note" data-testid="dashboard-trend-alerts-note">{{ trendView.alertsNote }}</p>
-            <p class="demo-note trend-undated-note" data-testid="dashboard-trend-undated-note">{{ trendView.undatedNote }}</p>
-            <ul class="trend-notes" data-testid="dashboard-trend-notes">
-              <li v-for="(note, index) in trendView.notes" :key="index">{{ note }}</li>
-            </ul>
-            </details>
-          </div>
+          <UiEmptyState v-else-if="!documentsFailure && !documentsLoading" :title="access.canUpload ? '上传制度或业务文档后显示在这里' : '暂无可查看的文档'" dense />
         </article>
 
-        <article class="reference-card risk-card" data-testid="dashboard-risk-card">
+        <article v-if="access.canManageAlerts" class="reference-card risk-card" data-testid="dashboard-risk-card">
           <header class="reference-card-head">
             <div><h2>最近告警</h2></div>
             <UiButton
@@ -542,7 +696,7 @@ onMounted(async () => {
                   <path d="m12 4 8 4v5c0 3.8-2.6 6.4-8 8-5.4-1.6-8-4.2-8-8V8zM12 9v4M12 16v.01" />
                 </svg>
               </span>
-              <span class="risk-copy"><strong>{{ item.message }}</strong></span>
+              <span class="risk-copy"><strong>{{ item.followup ? item.message.split(' · ')[0] + ' · ' + item.statusLabel : item.message }}</strong></span>
               <span class="risk-time">{{ item.createdAt }}</span>
             </UiButton>
             <p class="demo-note">显示最近 {{ alertRows.length }} 条。更多记录见「异常提醒」。</p>
@@ -550,128 +704,243 @@ onMounted(async () => {
           <UiEmptyState v-else title="当前没有异常线索" :description="ALERTS_EMPTY_DESCRIPTION" dense />
         </article>
       </section>
-
-      <section class="dashboard-bottom-grid">
-        <article class="reference-card list-card">
+      <section class="dashboard-tools">
+        <details ref="ruleCard" class="reference-card list-card evidence-card" @toggle="revealCard">
+          <summary><Calculator :size="20" aria-hidden="true" />查计算规则<ChevronRight :size="18" aria-hidden="true" /></summary>
           <header class="reference-card-head">
-            <h2>最新文档</h2>
-            <UiButton
-              type="button"
-              size="sm"
-              variant="ghost"
-              label="查看全部 ›"
-              data-testid="dashboard-goto-docs"
-              @click="emit('goto', 'docs')"
-            />
+            <p class="demo-note">{{ policyMatch?.indexed ? '可以带上这份制度继续问' : '可带着问题去问答里编辑' }}</p>
+            <UiButton type="button" size="sm" variant="ghost" label="去提问 ›" data-testid="dashboard-goto-chat"
+              :disabled="lookingUp" @click="prepareQuestion(metricQuery.trim())" />
           </header>
-          <UiLoadingState v-if="documentsLoading" label="正在加载最近文档…" size="sm" dense />
-          <UiErrorState
-            v-else-if="documentsFailure"
-            :title="documentsFailure.title"
-            :description="documentsFailure.description"
-            :retryable="!documentsFailure.denied"
-            retry-text="重新加载"
-            dense
-            @retry="loadDocumentRows"
-          />
-          <div v-if="documents.length" class="reference-list">
-            <UiButton
-              v-for="item in documents.slice(0, 3)"
-              :key="documentName(item)"
-              type="button"
-              variant="secondary"
-              class="reference-list-row"
-              data-testid="dashboard-doc-row"
-              @click="emit('goto', 'docs')"
-            >
-              <span class="row-icon">
-                <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 3h8l4 4v14H6zM14 3v5h5M9 13h6M9 17h6" /></svg>
-              </span>
-              <span>
-                <strong>{{ documentName(item) }}</strong>
-                <small data-testid="dashboard-doc-index">{{ indexStatusText(item) }}</small>
-              </span>
-              <span class="chip" data-testid="dashboard-doc-parse">{{ parseStatusText(item) }}</span>
-            </UiButton>
-          </div>
-          <UiEmptyState v-else-if="!documentsFailure && !documentsLoading" title="上传制度或业务文档后显示在这里" dense />
-        </article>
-
-        <article class="reference-card list-card evidence-card">
-          <header class="reference-card-head">
-            <h2>知识证据</h2>
-            <UiButton
-              type="button"
-              size="sm"
-              variant="ghost"
-              label="查看全部 ›"
-              data-testid="dashboard-goto-chat"
-              @click="emit('goto', 'chat')"
-            />
-          </header>
+          <UiSearchSuggestions
+            v-model="metricQuery" label="计算规则名称" placeholder="例如：住宿费标准"
+            class="evidence-query" :items="choices" :status="menuStatus" @open="loadSuggestions" @update:model-value="resetLookup"
+            @select="selectSuggestion" @submit="lookupMetric()"
+          >
+            <UiButton type="button" size="sm" variant="primary" label="查询"
+              data-testid="dashboard-metric-lookup" :disabled="!metricQuery.trim()" :loading="lookingUp"
+              @click="lookupMetric()" />
+          </UiSearchSuggestions>
           <UiErrorState
             v-if="evidenceError"
-            :title="evidenceDenied ? '没有权限查询指标口径' : '指标口径没查到'"
-            :description="evidenceError"
-            :retryable="!evidenceDenied"
-            retry-text="重新查询"
-            dense
-            @retry="lookupMetric"
+            :title="evidenceDenied ? '当前账号不能查询计算规则' : '暂时无法查询计算规则'"
+            :description="evidenceError" :retryable="!evidenceDenied" retry-text="重新查询" dense
+            @retry="lookupMetric()"
           />
-          <div v-else-if="metricContext" class="evidence-main" data-testid="dashboard-evidence">
-            <span class="row-icon">
-              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 3h8l4 4v14H6zM14 3v5h5M9 13h6M9 17h6" /></svg>
-            </span>
-            <div>
-              <strong>{{ metricContext.metric_name }}</strong>
-              <small data-testid="dashboard-evidence-source">{{ evidenceSourceText }}</small>
+          <div v-else-if="metricContext" class="rule-result" data-testid="dashboard-evidence" aria-live="polite">
+            <section v-if="policyMatch" class="rule-policy">
+              <div class="policy-head">
+                <strong>住宿费标准 <small>{{ policyPeriod.label }}</small></strong>
+                <UiButton variant="secondary" size="sm" data-testid="dashboard-policy-open" label="查看原文"
+                  @click="openOriginal(policyMatch)" />
+              </div>
+              <p class="policy-excerpt" data-testid="dashboard-policy-excerpt">{{ policyMatch.clause.excerpt }}</p>
+              <p>{{ policyMatch.filename }} · 第 {{ policyMatch.version }} 版</p>
+              <p>{{ policyMatch.clause.date }} 原文摘录，请核对适用条件。</p>
+              <p v-if="!policyMatch.indexed">去提问时只带入这段原文，不会选择同名的最新版。</p>
+            </section>
+            <p v-if="policyNotice">{{ policyNotice }}</p>
+            <div v-if="alternatives.length" class="policy-links">
+              <UiButton v-for="file in alternatives" :key="file.filename + file.version"
+                variant="ghost" size="sm" :label="file.filename + ' · 第 ' + file.version + ' 版'"
+                @click="openOriginal(file)" />
             </div>
-            <b v-if="evidenceVerified" data-testid="dashboard-evidence-verified">已按制度核对</b>
-            <span v-else class="demo-note" data-testid="dashboard-evidence-unverified" :title="evidenceWarningText || evidenceVerdictText">{{ evidenceVerdictText }}</span>
+            <component :is="policyMatch ? 'details' : 'div'" class="rule-details">
+              <summary v-if="policyMatch">系统如何计算</summary>
+              <strong v-else>{{ metricContext.metric_name }}</strong>
+              <p v-if="metricContext.definition">{{ metricContext.definition }}</p>
+              <p v-if="metricContext.formula">计算方法　{{ metricContext.formula }}</p>
+              <p v-if="metricContext.unit">单位　{{ metricContext.unit }}</p>
+              <p v-if="metricContext.source_scope?.length">适用表　{{ tableNames.join('、') || '暂时无法确认可用的数据表' }}</p>
+              <div class="rule-source">
+                <span data-testid="dashboard-evidence-source">{{ evidenceSourceText }}</span>
+                <b v-if="evidenceVerified" data-testid="dashboard-evidence-verified">已按制度核对</b>
+                <span v-else data-testid="dashboard-evidence-unverified">{{ evidenceVerdictText }}</span>
+              </div>
+            </component>
           </div>
-          <UiEmptyState v-else title="查询指标口径后显示证据" :description="evidenceHintText" dense />
-          <div class="evidence-query">
-            <input v-model="metricQuery" placeholder="查询指标口径" @keyup.enter="lookupMetric" />
+          <p v-else class="demo-note" role="status">{{ lookingUp ? '正在查找规则和相关制度…' : evidenceHintText }}</p>
+          <UiDialog v-model="originalOpen" title="制度原文" size="lg" @close="previewRequest?.abort()"
+            :description="original ? original.filename + ' · 第 ' + original.version + ' 版' : ''">
+            <p v-if="originalError" role="alert">{{ originalError }}</p>
+            <UiLoadingState v-else-if="!original" label="正在打开原文…" dense />
+            <template v-else>
+              <p v-if="original.text" class="policy-original">{{ original.text }}</p>
+              <p v-if="!original.text || original.truncated">这里无法展示全文，请到文档页查看。</p>
+              <UiButton v-if="!original.text || original.truncated" label="前往文档页"
+                @click="router.push({ name: 'docs', query: { document: original.filename, version: String(original.version) } })" />
+            </template>
+            <template #footer="{ close }">
+              <UiButton label="返回查询" data-testid="dashboard-policy-close" @click="close" />
+            </template>
+          </UiDialog>
+        </details>
+        <details v-if="access.canAnalyze" class="reference-card trend-card" data-testid="dashboard-trend-card">
+          <summary id="dashboard-trend-title"><TrendingUp :size="20" aria-hidden="true" />{{ access.canManageAlerts ? '资料与告警趋势' : '资料变化趋势' }}<ChevronRight :size="18" aria-hidden="true" /></summary>
+          <header class="reference-card-head">
+            <div>
+              <p>{{ trendHeadNote }}</p>
+            </div>
+            <UiButton size="sm" variant="ghost" label="去上传数据 ›" @click="emit('goto', 'data')" />
+          </header>
+          <div class="trend-window-tools" data-testid="dashboard-trend-tools">
             <UiButton
-              type="button"
               size="sm"
-              variant="primary"
-              label="查询"
-              data-testid="dashboard-metric-lookup"
-              @click="lookupMetric"
+              variant="ghost"
+              label="按月"
+              :aria-pressed="trendPeriod === 'month' ? 'true' : 'false'"
+              @click="setTrendPeriod('month')"
+            />
+            <UiButton
+              size="sm"
+              variant="ghost"
+              label="按周"
+              :aria-pressed="trendPeriod === 'week' ? 'true' : 'false'"
+              @click="setTrendPeriod('week')"
+            />
+            <UiSelect
+              size="sm"
+              :block="false"
+              label="统计范围"
+              :model-value="trendBuckets"
+              :options="TREND_BUCKET_OPTIONS"
+              @change="setTrendBuckets"
             />
           </div>
-        </article>
-
-        <article class="reference-card quick-card">
-          <header class="reference-card-head"><h2>快速操作</h2></header>
-          <div class="quick-grid">
-            <UiButton
-              v-for="item in quickActions"
-              :key="item.id"
-              type="button"
-              variant="secondary"
-              data-testid="dashboard-quick-action"
-              @click="emit('goto', item.id)"
-            >
-              <span>
-                <svg viewBox="0 0 24 24" aria-hidden="true"><path :d="item.icon" /></svg>
-              </span>{{ item.label }}
-            </UiButton>
+          <UiLoadingState v-if="trendLoading" :label="trendView.text" size="sm" :rows="2" dense />
+          <div v-else-if="trendFailure" class="trend-failure" data-testid="dashboard-trend-failed">
+            <UiErrorState
+              :title="trendView.title"
+              :description="trendView.description"
+              :retryable="trendView.retryable"
+              retry-text="重新加载"
+              dense
+              @retry="loadTrend"
+            />
           </div>
-        </article>
+          <p v-else-if="!trendReal" class="demo-note" data-testid="dashboard-trend-empty">{{ trendView.text }}</p>
+          <div v-else class="trend-body" data-testid="dashboard-trend-ready">
+            <div class="trend-scroll" role="region" aria-labelledby="dashboard-trend-title" tabindex="0">
+              <table class="trend-table" data-testid="dashboard-trend-table">
+                <caption class="trend-caption">
+                  新增数量 · {{ trendView.windowLabel }} · {{ trendView.timeZone === 'Asia/Shanghai' ? '北京时间' : trendView.timeZone }}
+                </caption>
+                <thead>
+                  <tr>
+                    <th scope="col">期间</th>
+                    <th scope="col">新增文档（条）</th>
+                    <th scope="col">其中已解析（条）</th>
+                    <th scope="col">新增数据表（个）</th>
+                    <th v-if="trendView.alertsColumn" scope="col">新增告警（条）</th>
+                    <th v-if="trendView.alertsColumn" scope="col">其中当时待确认（条）</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  <tr v-for="row in trendView.rows" :key="row.bucket" data-testid="dashboard-trend-row">
+                    <th scope="row">{{ row.label }}</th>
+                    <td class="trend-cell-count">
+                      <span class="trend-bar" aria-hidden="true"><i :style="{ width: row.documentsWidth }"></i></span>
+                      <b data-testid="dashboard-trend-documents">{{ row.documents }}</b>
+                    </td>
+                    <td class="trend-cell-count" data-testid="dashboard-trend-ready-count">{{ row.documentsReady }}</td>
+                    <td class="trend-cell-count" data-testid="dashboard-trend-datasets">{{ row.datasets }}</td>
+                    <td v-if="trendView.alertsColumn" class="trend-cell-count" data-testid="dashboard-trend-alerts">{{ row.alerts }}</td>
+                    <td v-if="trendView.alertsColumn" class="trend-cell-count" data-testid="dashboard-trend-alerts-open">{{ row.alertsOpen }}</td>
+                  </tr>
+                </tbody>
+              </table>
+            </div>
+            <details class="trend-statistics">
+              <summary>统计说明</summary>
+            <p class="demo-note trend-alerts-note" data-testid="dashboard-trend-alerts-note">{{ trendView.alertsNote }}</p>
+            <p class="demo-note trend-undated-note" data-testid="dashboard-trend-undated-note">{{ trendView.undatedNote }}</p>
+            <ul class="trend-notes" data-testid="dashboard-trend-notes">
+              <li v-for="(note, index) in trendView.notes" :key="index">{{ note }}</li>
+            </ul>
+            </details>
+          </div>
+        </details>
       </section>
     </template>
   </div>
 </template>
 
 <style scoped>
-.workbench-shortcuts {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 8px;
-  margin-bottom: 12px;
+.activity-block { background: var(--surface-1); border: 1px solid var(--border-1); border-radius: 12px; padding: 12px 20px; }
+.reference-dashboard .activity-header { margin-top: 0; padding-bottom: 10px; border-bottom: 1px solid var(--border-1); }
+.reference-dashboard .activity-block .kpi-grid { border: 0; padding: 10px 0; }
+.reference-dashboard .activity-block .kpi-copy strong { color: var(--text-1); font-size: 27px; font-variant-numeric: tabular-nums; }
+.reference-dashboard .activity-block .kpi-copy em { color: var(--text-2); }
+.reference-dashboard .activity-block .kpi-scope { margin: 0; color: var(--text-2); font-size: 12px; }
+.dashboard-tools { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); align-items: start; gap: 14px; }
+.dashboard-tools > .reference-card { display: block; }
+.dashboard-tools > details[open], .dashboard-tools > details:only-child { grid-column: 1 / -1; }
+.dashboard-tools > details > summary { list-style: none; display: flex; align-items: center; gap: 10px; font-size: 16px; font-weight: 650; color: var(--text-1); cursor: pointer; line-height: 1.8; }
+.dashboard-tools > details > summary svg { color: var(--accent); }
+.dashboard-tools > details > summary svg:last-child { margin-left: auto; }
+.dashboard-tools > details[open] > summary svg:last-child { transform: rotate(90deg); }
+@media (max-width: 760px) {
+  .activity-block { padding: 12px; }
+  .dashboard-tools { grid-template-columns: minmax(0,1fr); }
+}
+
+.reference-dashboard .evidence-card { min-width: 0; scroll-margin: 88px 0 120px; }
+.reference-dashboard .evidence-card[open] { padding-bottom: 20px; }
+.reference-dashboard .evidence-card .reference-card-head { gap: 8px; margin-top: 12px; }
+.reference-dashboard .evidence-card .reference-card-head .ui-button { flex: none; font-size: 14px; }
+.reference-dashboard .evidence-card .evidence-query { display: block; margin: 4px 0 12px; }
+.reference-dashboard .evidence-card .evidence-query :deep(input) { min-height: 44px; font-size: 16px; border-radius: 10px; }
+.reference-dashboard .evidence-card .evidence-query .ui-button { white-space: nowrap; min-width: 72px; min-height: 44px; font-size: 14px; border-radius: 10px; }
+.reference-dashboard .evidence-card .demo-note { margin: 0; line-height: 1.6; font-size: 14px; }
+.rule-result { display: grid; gap: 10px; color: var(--ink-soft); font-size: 14px; line-height: 1.65; overflow-wrap: anywhere; }
+.rule-result p { margin: 0; }
+.rule-result strong { font-size: 16px; color: var(--ink); }
+.rule-policy { background: var(--surface-3); border-radius: 12px; padding: 14px 16px; }
+.rule-policy p.policy-excerpt { font-size: 17px; margin: 8px 0; font-weight: 600; color: var(--ink); white-space: pre-line; }
+.policy-head, .policy-links, .rule-source { display: flex; align-items: center; gap: 4px 12px; flex-wrap: wrap; }
+.policy-head { justify-content: space-between; }
+.policy-head small { font-weight: 500; color: var(--ink-soft); }
+.policy-links .ui-button { white-space: normal; text-align: left; height: auto; min-height: 38px; padding: 4px; }
+.rule-details { padding-top: 10px; border-top: 1px solid var(--line); }
+.rule-details summary { cursor: pointer; font-weight: 600; padding: 6px 0; color: var(--ink); }
+.rule-source { margin-top: 4px; font-size: 13px; }
+.rule-source b { color: var(--green); }
+.policy-original { white-space: pre-wrap; overflow-wrap: anywhere; font-size: 16px; line-height: 1.8; color: var(--ink); }
+@media (max-width: 760px) {
+  .dashboard-tools { padding-bottom: calc(90px + env(safe-area-inset-bottom)); }
+  .policy-head small { display: block; }
+  .rule-policy { padding: 12px; }
+}
+.reference-dashboard details.trend-card { display: block; min-height: 0; }
+.reference-dashboard .trend-card > summary { font-size: 16px; font-weight: 650; color: var(--text-1); cursor: pointer; line-height: 1.8; }
+.reference-dashboard .trend-card[open] > summary { margin-bottom: 10px; }
+.reference-dashboard .trend-card .trend-window-tools { align-items: flex-end; }
+.reference-dashboard .trend-scroll { isolation: isolate; }
+.reference-dashboard .evidence-card .reference-card-head, .reference-dashboard .list-card .reference-card-head { margin-bottom: 8px; }
+
+.activity-header { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-top: 8px; }
+.activity-header h2 { margin: 0; font-size: 17px; }
+.reference-dashboard .kpi-grid { grid-template-columns: repeat(auto-fit, minmax(148px, 1fr)); gap: 0; background: var(--surface-1); padding: 8px; border: 1px solid var(--border-1); border-radius: 12px; }
+.reference-dashboard .kpi-grid .reference-kpi { border: none; box-shadow: none; background: transparent; white-space: normal; }
+.reference-dashboard .kpi-grid .reference-kpi:hover { background: var(--surface-3); }
+.reference-dashboard .kpi-grid .reference-kpi::after { content: none; }
+.reference-dashboard .kpi-copy small { font-size: 14px; }
+.reference-dashboard .kpi-copy em { font-size: 12px; }
+.reference-dashboard .dashboard-bottom-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.reference-dashboard .dashboard-main-grid:has(> :only-child), .reference-dashboard .dashboard-bottom-grid:has(> :only-child) { grid-template-columns: minmax(0, 1fr); }
+.reference-dashboard .reference-card { border-radius: 12px; box-shadow: none; min-width: 0; }
+.reference-dashboard .reference-card-head h2 { font-size: 16px; }
+.reference-dashboard .reference-card-head p, .reference-dashboard .reference-card-head button,
+.reference-dashboard .trend-table, .reference-dashboard .demo-note { font-size: 13px; }
+.reference-dashboard .reference-list-row strong, .reference-dashboard .risk-copy strong { font-size: 14px; }
+@media (max-width: 1020px) {
+  .reference-dashboard .dashboard-main-grid, .reference-dashboard .dashboard-bottom-grid { grid-template-columns: minmax(0, 1fr); }
+}
+@media (max-width: 760px) {
+  .reference-dashboard .kpi-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .reference-dashboard .kpi-grid .reference-kpi { padding: 10px; min-width: 0; gap: 8px; }
+  .reference-dashboard .kpi-grid .kpi-icon { display: none; }
+  .reference-dashboard .kpi-grid:has(> :nth-child(3):last-child) { grid-template-columns: repeat(3, minmax(0, 1fr)); }
 }
 
 /* 口径提示贴在数字下面：只看数字的人也要看得见它是按谁的范围算出来的。 */

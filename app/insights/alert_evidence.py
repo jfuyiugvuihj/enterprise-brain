@@ -52,9 +52,10 @@ def _comparison_contributions(selected, previous, metric, group):
             for label, totals in values.sort_values('delta', ascending=False, kind='stable').head(20).to_dict('index').items()]
 
 
-def _comparison(visible, selected, query, filename, metric, group, current, binding):
+def _comparison(visible, selected, query, filename, metric, group, current, binding, *, yearly=False):
     try:
-        previous = filter_explicit_categories(visible, query, source_filename=filename, previous_period=True)
+        previous = filter_explicit_categories(visible, query, source_filename=filename,
+                                              previous_period=not yearly, previous_year=yearly)
         if binding:
             from app.semantics.execution import calculate_metric
 
@@ -65,14 +66,14 @@ def _comparison(visible, selected, query, filename, metric, group, current, bind
         else:
             require_unmerged_values(previous, [metric])
             previous_values = previous[metric].dropna()
-            baseline = float(previous_values.sum()) if not previous_values.empty else None
+            baseline = float(previous_values.astype(float).sum()) if not previous_values.empty else None
             missing = len(previous) - len(previous_values)
     except ValueError as exc:
         return {'status': 'unavailable', 'reason': str(exc)}
     result = {
         'period': previous.attrs['requested_period'],
         'rows': len(previous), 'missing': missing,
-        'records': json.loads(previous.head(20).to_json(orient='records', date_format='iso')),
+        'records': json.loads(previous.head(100).to_json(orient='records', date_format='iso')),
     }
     if baseline is None:
         return {**result, 'status': 'no_prior_data' if previous.empty else 'no_prior_value'}
@@ -84,6 +85,54 @@ def _comparison(visible, selected, query, filename, metric, group, current, bind
     return {**result, 'status': status, 'current': baseline, 'delta': difference,
             'percent_change': rate if rate is not None and math.isfinite(rate) else None,
             'contributions': [] if binding else _comparison_contributions(selected, previous, metric, group)}
+
+
+def _check_units(selected, visible, metric, group, mode, rule, query, filename):
+    """Keep the threshold in its business unit. Never add unrelated order ages."""
+    if selected[metric].isna().any():
+        raise ValueError('部分记录缺少检查数值，请补齐后再检查，未判定恢复。')
+    if mode == 'row':
+        totals = selected[metric].astype(float).reset_index(drop=True)
+    else:
+        if not group or group not in selected or group == metric:
+            raise ValueError('请指定数据中实际存在的分组列，且不能与指标相同。')
+        def grouped(frame):
+            if frame[group].isna().any() or frame[group].astype(str).str.strip().eq('').any():
+                raise ValueError('分组列有空白，无法确认每组的结果。')
+            require_unmerged_values(frame, [metric])
+            if frame[metric].isna().any():
+                raise ValueError('比较期间有空缺数值，不能确认各组变化。')
+            return frame[metric].astype(float).groupby(frame[group], observed=True, sort=False).sum(min_count=1)
+        totals = grouped(selected)
+        if mode == 'change':
+            previous = filter_explicit_categories(visible, query, source_filename=filename, previous_period=True)
+            baseline = grouped(previous)
+            if not totals.index.symmetric_difference(baseline.index).empty or not baseline.map(math.isfinite).all():
+                raise ValueError('两期的分组或数值不完整，无法核对变化，请检查上期数据。')
+            now = totals
+            totals = now - baseline.reindex(now.index)
+    if not totals.map(math.isfinite).all():
+        raise ValueError('检查数值超出范围，未生成结论。')
+    op = rule['op']
+    hits = totals[getattr(totals, {'gt':'gt','gte':'ge','lt':'lt','lte':'le'}[op])(float(rule['threshold']))]
+    extreme = totals.max() if op in ('gt','gte') else totals.min()
+    if mode == 'row':
+        matched = selected.iloc[hits.index]
+    else:
+        matched = selected[selected[group].isin(hits.index)]
+    examples = []
+    if mode != 'row':
+        for label, value in hits.iloc[:100].items():
+            item = {'label': str(label), 'value': float(value)}
+            if mode == 'change':
+                item.update(previous=float(baseline.loc[label]), current=float(now.loc[label]))
+            examples.append(item)
+    return float(extreme), {
+        'check_mode': mode, 'checked_count': len(totals), 'hit_count': len(hits),
+        'hit_groups': examples, 'matched_rows': len(matched),
+        'records': json.loads(matched.head(100).to_json(orient='records', date_format='iso')),
+        **({'previous_period': previous.attrs['requested_period']} if mode == 'change' else {}),
+    }
 
 
 def calculate_finding(frame, rule, *, filename, dataset_id, version_id, sha256, principal, system_department='', dept_mapping=None):
@@ -100,6 +149,10 @@ def calculate_finding(frame, rule, *, filename, dataset_id, version_id, sha256, 
     dimensions = [c for c in selected if any(word in str(c) for word in ('部门', '产品', '项目', '类别'))]
     group = options.get('group_by') or ('' if binding else next(iter(dimensions), ''))
     contributions = []
+    mode = options.get('check_mode', 'total')
+    if mode not in ('total','row','group','change') or (mode != 'total' and (binding or options.get('compare_previous'))):
+        raise ValueError('检查方式与计算规则不匹配，请重新选择。')
+    extra = {}
     if binding:
         from app.semantics.execution import calculate_metric
 
@@ -115,7 +168,7 @@ def calculate_finding(frame, rule, *, filename, dataset_id, version_id, sha256, 
                              sorted(groups, key=lambda pair: pair[1], reverse=True)[:20]]
     else:
         require_unmerged_values(selected, [metric])
-        if not additive_metric(metric):
+        if mode != 'row' and not additive_metric(metric):
             raise ValueError('该指标不可直接求和，请改选可加指标或先准备正确聚合后的数据。')
         if metric not in selected or not pd.api.types.is_numeric_dtype(selected[metric]):
             raise ValueError('指标列不存在或不是数值列，未生成阈值结论。')
@@ -124,11 +177,22 @@ def calculate_finding(frame, rule, *, filename, dataset_id, version_id, sha256, 
             raise ValueError('指标含无穷值，未生成阈值结论。')
         if values.empty:
             raise ValueError('指标全部缺失，不能按零判断。')
-        current, non_null, unit = float(values.sum()), len(values), metric_unit(metric)
-        if group and group in selected:
+        non_null, unit = len(values), metric_unit(metric)
+        if mode == 'total':
+            current = float(values.astype(float).sum())
+        else:
+            group = '' if mode == 'row' else options.get('group_by')
+            current, extra = _check_units(selected, visible, metric, group, mode, rule, query, filename)
+        if mode == 'total' and group and group in selected:
             contributions = [{'label': str(label), 'value': float(value)} for label, value in
                 selected.groupby(group, dropna=False, observed=True)[metric].sum(min_count=1).dropna()
                 .sort_values(ascending=False).head(20).items()]
+    if options.get('weekly_trend') and mode == 'total' and not binding:
+        from app.agents.weekly_change import weekly_change
+        # The selected frame already carries the permission, period and category constraints.
+        trend = weekly_change(selected, metric, '按周汇总' + (group or ''))
+        if trend:
+            extra['trend'] = {k: trend[k] for k in ('summary', 'groups')}
     threshold = float(rule['threshold'])
     if not math.isfinite(current):
         raise ValueError('指标合计超出可计算范围。')
@@ -151,9 +215,12 @@ def calculate_finding(frame, rule, *, filename, dataset_id, version_id, sha256, 
         'unit': unit, 'period': period,
         'query': query, 'filter': selected.attrs.get('filter_note') or '未指定分类筛选',
         'dimension': group, 'contributions': contributions,
-        'records': json.loads(selected.head(20).to_json(orient='records', date_format='iso')),
+        'records': json.loads(selected.head(100 if options.get('compare_previous') or options.get('weekly_trend') else 20).to_json(orient='records', date_format='iso')),
+        **extra,
         **({'metric_definition': binding} if binding else {}),
-        **({'comparison': _comparison(visible, selected, query, filename, metric, group, current, binding)}
+        **({'comparison': {'yearly': bool(options.get('compare_year')),
+                            **_comparison(visible, selected, query, filename, metric, group, current, binding,
+                                          yearly=bool(options.get('compare_year')))}}
            if options.get('compare_previous') else {}),
         'observed_at': datetime.now(timezone.utc).isoformat()}
 
@@ -164,33 +231,50 @@ def explain_finding(evidence):
     result = [f"阈值提醒：{evidence['metric']}={evidence['current']:g}（{evidence['unit']}），"
               f"规则为{compare}{evidence['threshold']:g}；纳入{evidence['rows']}条记录。",
               f"期间：{evidence['period']}；筛选：{filter_summary}。"]
+    if evidence.get('check_mode'):
+        unit_name = '笔' if evidence['check_mode'] == 'row' else '组'
+        label = '每笔' if unit_name == '笔' else '按' + evidence['dimension'] + '分组'
+        if evidence['check_mode'] == 'change':
+            label += '与上期（' + evidence['previous_period'] + '）相比的增减额'
+        extreme = '最高' if evidence['op'].startswith('g') else '最低'
+        result[0] = (f"{label}检查{evidence['metric']}，条件为{compare}{evidence['threshold']:g}。"
+                     f"检查 {evidence['checked_count']} {unit_name}，符合条件 {evidence['hit_count']} {unit_name}，"
+                     f"{extreme}值 {evidence['current']:g}（{evidence['unit']}）。")
+        return '\n'.join(result)
     if evidence.get('missing'):
         result.append(f"其中{evidence['missing']}条记录缺失指标数值，构成只列出有数值的分组。")
     if evidence['contributions']:
         result.append('主要构成：' + '；'.join(f"{item['label']} {item['value']:g}" for item in evidence['contributions'][:5]) + '。构成不代表确定原因。')
     previous = evidence.get('comparison')
+    prior_label = '去年同期' if previous and previous.get('yearly') else '上期'
     if not previous:
         result.append('未提供可比上期、预算及业务原因证据，不判断异常增长或确定原因；请核对明细及业务材料。')
     elif 'delta' in previous:
         label = '指标值' if evidence.get('metric_definition') else '合计'
-        result.append(f"上期 {previous['period']}{label} {previous['current']:g}，本期比上期 {previous['delta']:+g} {evidence['unit']}。")
+        result.append(f"{prior_label} {previous['period']}{label} {previous['current']:g}，本期比{prior_label} {previous['delta']:+g} {evidence['unit']}。")
         leading = previous['contributions'][:1]
-        if len(previous['contributions']) > 1 and leading[0]['delta'] > 0:
+        accounted = math.fsum(item['delta'] for item in previous['contributions'])
+        if previous['contributions'] and not math.isclose(accounted, previous['delta'], abs_tol=1e-8):
+            result.append('所列分组不能解释全部差额，请核对新增、缺失或未列出的分组。')
+        elif len(previous['contributions']) > 1 and leading[0]['delta'] > 0:
             result.append(f"增量最多：{leading[0]['label']} {leading[0]['delta']:+g} {evidence['unit']}。请结合明细核查变动原因。")
     else:
-        result.append(previous.get('reason') or ('上期无符合筛选条件的记录，无法比较。' if previous['status'] == 'no_prior_data'
-                                                  else '上期记录没有可用的指标值，无法比较。'))
+        result.append(previous.get('reason') or (prior_label + '无符合筛选条件的记录，无法比较。' if previous['status'] == 'no_prior_data'
+                                                  else prior_label + '记录没有可用的指标值，无法比较。'))
     return '\n'.join(result)
 
 
 def observation_update(prior, evidence, now):
     history = list(prior.get('observations') or [prior.get('evidence') or {}])
     previous = history[-1] if history else {}
-    identity = ('version_id', 'sha256', 'current', 'threshold', 'rows', 'breached', 'comparison', 'metric_definition', 'department_mapping_revision')
+    identity = ('version_id', 'sha256', 'current', 'threshold', 'rows', 'breached', 'hit_count', 'hit_groups', 'comparison', 'trend', 'metric_definition', 'department_mapping_revision')
     if any(previous.get(key) != evidence.get(key) for key in identity):
         history.append(evidence)
     recovered = now if not evidence['breached'] and not prior.get('recovered_at') else prior.get('recovered_at', '')
-    return {**prior, 'evidence': evidence, 'observations': history,
+    # Rechecks replace the measurement only. Keep the handling journal out of snapshots.
+    saved = prior.get('evidence') or {}
+    metadata = {k: saved[k] for k in ('followup', 'previous_finding_id') if k in saved}
+    return {**prior, 'evidence': {**evidence, **metadata}, 'observations': history,
             'recovered_at': recovered, 'last_observed_at': now}
 
 
@@ -201,6 +285,8 @@ def source_allowed(principal, row):
     from app.common.policy import is_administrator, authorization_decision
     from app.common.permissions import ACTION_VIEW
     from app.storage.datasets import dataset_registry
+    if evidence.get('kind') == 'runtime':
+        return is_administrator(principal)
     # Disposal already authorizes department peers. Evidence can be shared only
     # under the identical calculation scope and current source permission below.
     if not is_administrator(principal):

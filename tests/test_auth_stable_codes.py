@@ -64,6 +64,24 @@ def _detail(response) -> str:
     return body["detail"]
 
 
+def test_login_store_outage_is_distinct_from_incorrect_credentials(client, monkeypatch):
+    from psycopg import OperationalError
+    from app.common import auth
+
+    def offline(_username, _password):
+        raise OperationalError("unavailable")
+
+    credentials = {"username": "sample", "password": "sample-input"}
+    monkeypatch.setattr(auth, "authenticate_user", offline)
+    unavailable = client.post("/api/v1/login", json=credentials)
+    assert unavailable.status_code == 503
+    assert _detail(unavailable) == "account_lookup_unavailable"
+
+    monkeypatch.setattr(auth, "authenticate_user", lambda *_: None)
+    denied = client.post("/api/v1/login", json=credentials)
+    assert denied.status_code == 401
+
+
 # ------------------------------------------ app/main.py:104 - missing or unverifiable token
 
 

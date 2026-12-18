@@ -8,6 +8,13 @@ def node_key(kind: str, resource_id: str, version: str = "") -> str:
     return json.dumps([kind, str(resource_id), str(version or "")], ensure_ascii=False, separators=(",", ":"))
 
 
+def matches_graph_text(terms: list[str], *values: str) -> bool:
+    if not terms:
+        return True
+    text = " ".join(values).casefold()
+    return all(term in text for term in terms)
+
+
 @dataclass(frozen=True)
 class Node:
     kind: str
@@ -16,6 +23,8 @@ class Node:
     label: str
     href: str | None = None
     owner: str = ""
+    search_terms: tuple[str, ...] = ()
+    margin_sources: tuple[tuple[str, str], ...] = ()
 
     @property
     def key(self) -> str:
@@ -26,6 +35,8 @@ class Node:
             "key": self.key, "kind": self.kind, "id": str(self.id),
             "version": str(self.version or ""), "label": self.label, "href": self.href,
             **({"owner": self.owner} if self.owner else {}),
+            **({"margin_sources": [{"name": name, "version": version} for name, version in self.margin_sources]}
+               if self.margin_sources else {}),
         }
 
 

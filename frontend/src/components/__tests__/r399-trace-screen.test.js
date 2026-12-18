@@ -137,7 +137,8 @@ describe('R399 丙 · 从清单选择或按运行编号查询', () => {
   it('手输编号沿用清单的查询入口', () => {
     const tpl = shellTemplate()
     expect(tpl).toContain('@submit.prevent="pickTask(traceInput)"')
-    expect(tpl).toContain('<UiField v-model="traceInput" label="任务编号"')
+    expect(tpl).toContain('<UiSearchSuggestions v-model="traceInput" label="任务编号"')
+    expect(tpl).toContain('@select="pickTask($event.id)"')
   })
 
   it('列表只加载服务器提供的任务编号，批量读取任务状态', () => {
@@ -165,7 +166,7 @@ describe('R399 丁 · 判据⑤ 三条硬约束的源码级那两条', () => {
 
   it('动作与展示全走 ui 原语，且在 <script setup> 里 import（R333 踩过的那把刀）', () => {
     const block = setupBlock()
-    for (const name of ['UiButton', 'UiTable', 'UiField', 'UiEmptyState', 'UiErrorState', 'UiLoadingState']) {
+    for (const name of ['UiButton', 'UiTable', 'UiSearchSuggestions', 'UiEmptyState', 'UiErrorState', 'UiLoadingState']) {
       expect(block, name + ' 没在 <script setup> 里 import').toContain(name)
     }
     expect(block).toMatch(/import \{[^}]*\bUiButton\b[^}]*\} from '\.\/ui'/)

@@ -1,4 +1,5 @@
 <script setup>
+import RecordFinder from './ui/RecordFinder.vue'
 import { computed, ref } from 'vue'
 import { http, errorDetail } from '../lib/http'
 import { UiButton, UiErrorState, UiField, UiLoadingState, UiSelect } from './ui'
@@ -11,12 +12,13 @@ const error = ref('')
 const receipt = ref('')
 const draft = ref('')
 const target = ref('')
-const sourceLabel = { default: '部署默认值', environment: '部署环境变量', publish: '已发布', rollback: '回滚发布' }
+const sourceLabel = { default: '系统默认', environment: '安装时设置', publish: '修改范围', rollback: '恢复旧设置' }
+const formatDate = value => new Date(value).toLocaleString('zh-CN', { hour12: false })
 const targets = computed(() => [
   ...((config.value?.history || [])
     .filter(row => row.revision !== config.value.active.revision)
-    .map(row => ({ value: String(row.revision), label: `修订 ${row.revision} · ${row.value}` }))),
-  ...(config.value?.active.revision ? [{ value: '0', label: '恢复首次发布前的值' }] : []),
+    .map(row => ({ value: String(row.revision), label: `第 ${row.revision} 版 · ${row.value} 条资料` }))),
+  ...(config.value?.active.revision ? [{ value: '0', label: '恢复最初的设置' }] : []),
 ])
 const validDraft = computed(() => {
   const number = Number(draft.value)
@@ -37,7 +39,7 @@ async function readConfig() {
     draft.value = String(data.active.value)
     target.value = ''
   } catch (err) {
-    error.value = errorDetail(err, '检索配置暂时无法读取')
+    error.value = errorDetail(err, '暂时无法读取搜索范围')
   } finally {
     reading.value = false
   }
@@ -53,7 +55,7 @@ async function save(action) {
   writing.value = true
   try {
     const { data } = await http.post(`${path}/${action}`, body)
-    receipt.value = `已生效，修订 ${data.revision}，当前值 ${data.value}。`
+    receipt.value = `已保存。新搜索会先比较 ${data.value} 条资料。`
     await readConfig()
   } catch (err) {
     receipt.value = ''
@@ -71,39 +73,54 @@ async function save(action) {
 function opened(event) {
   if (event.target.open && !config.value && !reading.value) void readConfig()
 }
+function describeRevision(row) {
+  return { id: row.revision, label: '第 ' + row.revision + ' 版 · ' + row.actor, category: sourceLabel[row.action],
+    detail: [row.previous_value + ' → ' + row.value, formatDate(row.created_at)].join(' · ') }
+}
 </script>
 
 <template>
-  <details class="panel-card" data-testid="retrieval-config" @toggle="opened">
-    <summary>检索运行配置</summary>
-    <p>HNSW 候选宽度对新开始的检索即时生效。部署环境的其他设置由部署配置控制。</p>
+  <details open class="panel-card accounts-workspace__retrieval" data-testid="retrieval-config" @toggle="opened">
+    <summary>资料搜索范围</summary>
+    <p>助手回答前会先从可见资料中挑选相关内容。范围越大，搜索可能越慢。修改会影响全公司的新搜索。</p>
     <UiLoadingState v-if="reading" label="正在读取当前配置" />
-    <UiErrorState v-if="error" title="检索配置" :description="error" :retryable="!config" @retry="readConfig" />
+    <UiErrorState v-if="error" title="资料搜索范围" :description="error" :retryable="!config" @retry="readConfig" />
     <p v-if="receipt" role="status">{{ receipt }}</p>
     <template v-if="config">
       <p data-testid="active-retrieval-config">
-        当前 {{ config.active.value }} · {{ sourceLabel[config.active.source] }} · 修订 {{ config.active.revision }}
+        目前先比较 <strong>{{ config.active.value }} 条资料</strong>，允许设置 {{ config.min }} 至 {{ config.max }} 条。
       </p>
       <form class="config-actions" @submit.prevent="save('publish')">
-        <UiField v-model="draft" type="number" label="候选宽度" :min="config.min" :max="config.max" required />
+        <UiField v-model="draft" type="number" label="先比较多少条资料" :min="config.min" :max="config.max" required />
         <span v-if="validDraft">{{ config.active.value }} → {{ draft }}</span>
-        <UiButton type="submit" label="发布修改" :loading="writing" :disabled="!validDraft" />
+        <UiButton type="submit" label="保存修改" variant="primary" :loading="writing" :disabled="!validDraft" />
       </form>
       <form v-if="targets.length" class="config-actions" @submit.prevent="save('rollback')">
-        <UiSelect v-model="target" label="回滚目标" :options="targets" />
-        <UiButton type="submit" label="发布回滚" :loading="writing" :disabled="target === ''" />
+        <UiSelect searchable v-model="target" label="恢复以前的设置" :options="targets" />
+        <UiButton type="submit" label="恢复设置" :loading="writing" :disabled="target === ''" />
       </form>
-      <ul v-if="config.history.length">
-        <li v-for="row in config.history" :key="row.revision">
-          修订 {{ row.revision }} · {{ sourceLabel[row.action] }} · {{ row.previous_value }} → {{ row.value }}
-          · {{ row.actor }} · {{ row.created_at }}
+      <h3 v-if="config.history.length">修改记录</h3>
+      <RecordFinder v-if="config.history.length" v-slot="{ rows }" :items="config.history" :describe="describeRevision"
+        chronological label="查找设置修改记录" placeholder="版本、修改人或日期">
+      <ul>
+        <li v-for="row in rows" :key="row.revision">
+          <strong>第 {{ row.revision }} 版 · {{ sourceLabel[row.action] }}</strong> {{ row.previous_value }} → {{ row.value }} 条
+          <span>{{ row.actor }} · {{ formatDate(row.created_at) }}</span>
         </li>
       </ul>
+      </RecordFinder>
     </template>
   </details>
 </template>
 
 <style scoped>
+.accounts-workspace__retrieval { line-height: 1.65; }
+.accounts-workspace__retrieval ul { padding: 0; list-style: none; }
+.accounts-workspace__retrieval li { display: flex; gap: .5rem; flex-wrap: wrap; border-top: 1px solid var(--line,#dbe3f0); padding: .85rem 0; }
+.accounts-workspace__retrieval li span { color: var(--text-2); font-size: .875rem; overflow-wrap: anywhere; }
+.accounts-workspace__retrieval h3 { margin-top: 2rem; font-size: 1rem; }
+.config-actions > :first-child { flex: 1 1 16rem; min-width: 0; max-width: 26rem; }
+
 .config-actions {
   display: flex;
   align-items: end;

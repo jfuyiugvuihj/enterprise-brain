@@ -82,7 +82,7 @@ const IDLE_COPY = '还没有去查这篇文档的关联。'
 const LOADING_COPY = '正在查这篇文档的关联...'
 const FAILED_TITLE = '这篇文档的关联没查到'
 const DENIED_TITLE = '这个账号看不到关联登记'
-const EMPTY_TITLE = '登记的关联里，没有文档名与这篇相同的'
+const EMPTY_TITLE = '暂无相关制度'
 
 // ==================== 甲 · 认文档 ====================
 
@@ -163,7 +163,7 @@ describe('甲 · 认文档（判据②）：只认同名，认不出就明说认
   it('状态词只翻后端在册四枚；翻不出就原样带出那个字，不替它编级别', () => {
     expect(relationStatusWord('candidate')).toBe('本人登记，还没核对')
     expect(relationStatusWord('confirmed')).toBe('登记者已确认')
-    expect(relationStatusWord('promoted')).toBe('已核实并提升为口径')
+    expect(relationStatusWord('promoted')).toBe('已核实并发布计算规则')
     expect(relationStatusWord('rejected')).toBe('已被驳回')
     expect(relationStatusWord('whatever_the_server_said')).toBe('whatever_the_server_said')
     expect(relationStatusWord('')).toBe('')
@@ -513,7 +513,7 @@ describe('丙 · 取数与不重算（判据①④，源码形状）', () => {
   })
 
   it('只盯两枚真源：预览正文的 loading 一变不许再发一发关系表（源码形状）', () => {
-    expect(MODAL).toContain('watch([() => props.open, () => props.filename]')
+    expect(MODAL).toContain('watch([() => props.open, () => props.filename, () => props.documentVersion]')
     // watch 一个每次新建的数组等于每次都算「变了」：预览的 loading / text 一换就重发，白白多打几发
     expect(MODAL).not.toMatch(/watch\(\s*\(\)\s*=>\s*\[/)
     // 叫这枚读法开口的只有三处：打开或换文档（watch）、挂载时已经开着、失败那张脸的重试按钮

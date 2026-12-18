@@ -20,10 +20,12 @@ export default { name: 'UiButton' }
 </script>
 
 <script setup>
-import { computed } from 'vue'
+import { computed, ref } from 'vue'
 import './UiButton.css'
 
 const props = defineProps({
+  // Lists, tabs and graph nodes supply a complete layout, including direct children.
+  customLayout: Boolean,
   variant: { type: String, default: 'secondary' },
   size: { type: String, default: 'md' },
   type: { type: String, default: 'button' },
@@ -34,6 +36,11 @@ const props = defineProps({
   title: { type: String, default: '' },
 })
 
+const element = ref(null)
+defineExpose({
+  focus: options => element.value?.focus(options),
+  scrollIntoView: options => element.value?.scrollIntoView(options),
+})
 const blocked = computed(() => props.disabled || props.loading)
 const variantClass = computed(() => (['primary', 'secondary', 'ghost', 'danger'].includes(props.variant) ? props.variant : 'secondary'))
 const sizeClass = computed(() => (props.size === 'sm' ? 'sm' : 'md'))
@@ -41,8 +48,9 @@ const sizeClass = computed(() => (props.size === 'sm' ? 'sm' : 'md'))
 
 <template>
   <button
+    ref="element"
     class="ui-button"
-    :class="[
+    :class="props.customLayout ? 'ui-button-custom' : [
       `ui-button--${variantClass}`,
       `ui-button--${sizeClass}`,
       { 'ui-button--block': block, 'ui-button--busy': loading },
@@ -55,6 +63,7 @@ const sizeClass = computed(() => (props.size === 'sm' ? 'sm' : 'md'))
   >
     <span v-if="loading" class="ui-button__busy" aria-hidden="true"></span>
     <span v-else-if="$slots.icon" class="ui-button__icon" aria-hidden="true"><slot name="icon" /></span>
-    <span class="ui-button__label"><slot>{{ label }}</slot></span>
+    <slot v-if="props.customLayout">{{ label }}</slot>
+    <span v-else class="ui-button__label"><slot>{{ label }}</slot></span>
   </button>
 </template>

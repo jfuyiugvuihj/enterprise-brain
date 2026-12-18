@@ -1,7 +1,9 @@
 <script setup>
+import RecordFinder from '../ui/RecordFinder.vue'
 import { computed, onMounted, reactive, shallowRef, watch } from 'vue'
 import { errorDetail, http, isPermissionDenied } from '../../lib/http'
-import { UiButton } from '../ui'
+import { UiButton, UiSelect } from '../ui'
+import { reviewerOptions, departmentChoices } from './reviewer-options'
 import ExpenseApprovalGrants from './ExpenseApprovalGrants.vue'
 import ExpenseBlockedRequests from './ExpenseBlockedRequests.vue'
 
@@ -18,6 +20,9 @@ const reviewer = reactive({ department: '', approver: '', expected_revision: 0 }
 const grants = computed(() => config.value?.grants || [])
 const accounts = computed(() => config.value?.eligible_accounts || [])
 const reviewers = computed(() => config.value?.department_reviewers || [])
+const departments = computed(() => departmentChoices(config.value?.departments))
+const financeOptions = computed(() => reviewerOptions(availableForFinance.value, config.value?.departments))
+const firstOptions = computed(() => reviewerOptions(availableForDepartment.value, config.value?.departments))
 const savedFinance = computed(() => config.value?.process?.mode === 'department' ? config.value.process.approver : '')
 const savedReviewer = computed(() => reviewers.value.find(row => row.department === reviewer.department))
 const availableForFinance = computed(() => {
@@ -31,6 +36,9 @@ const financeSelection = computed(() => availableForFinance.value.some(account =
 const reviewerSelection = computed(() => availableForDepartment.value.some(account => account.username === reviewer.approver))
 const savedFinanceEligible = computed(() => availableForFinance.value.some(account => account.username === savedFinance.value)
   && hasGrant('finance', savedFinance.value))
+const assignedFinance = computed(() => savedFinanceEligible.value ? savedFinance.value : '')
+const assignedReviewer = computed(() => availableForDepartment.value.some(person => person.username === savedReviewer.value?.approver)
+  && hasGrant('department', savedReviewer.value.approver, reviewer.department) ? savedReviewer.value.approver : '')
 const needsFinanceGrant = computed(() => financeSelection.value && !hasGrant('finance', process.approver))
 const needsDepartmentGrant = computed(() =>
   reviewerSelection.value && !hasGrant('department', reviewer.approver, reviewer.department))
@@ -54,8 +62,7 @@ function hasGrant(kind, username, department = '') {
 
 function loadReviewer() {
   const current = savedReviewer.value
-  reviewer.approver = availableForDepartment.value.some(person => person.username === current?.approver)
-    && hasGrant('department', current.approver, reviewer.department) ? current.approver : ''
+  reviewer.approver = assignedReviewer.value
   reviewer.expected_revision = current?.revision || 0
 }
 
@@ -72,7 +79,7 @@ async function reload() {
     denied.value = false
     config.value = data
     process.expected_revision = data.process?.revision || 0
-    process.approver = savedFinanceEligible.value ? savedFinance.value : ''
+    process.approver = assignedFinance.value
     loadReviewer()
     conflict.value = false
   } catch (failure) {
@@ -126,6 +133,10 @@ async function save(section) {
 
 watch(() => reviewer.department, loadReviewer)
 onMounted(reload)
+
+function describeAssignment(row) {
+  return { id: row.key, label: row.name, category: row.status, detail: row.approver || '尚未指派' }
+}
 </script>
 
 <template>
@@ -161,39 +172,30 @@ onMounted(reload)
             </header>
 
             <p v-if="!departmentAssignments.length" class="workflow-config__hint">
-              暂无部门。请先到 <RouterLink :to="{ name: 'admin' }">账号与角色</RouterLink> 建立部门。
+              暂无部门。请先到 <RouterLink :to="{ name: 'admin', query: { section: 'departments' } }">部门管理</RouterLink> 建立部门。
             </p>
             <form v-else class="workflow-config__form" @submit.prevent="save('department')">
               <fieldset class="workflow-config__fields" :disabled="loading || saving || conflict">
-                <label>申请部门
-                  <select v-model="reviewer.department" required data-testid="expense-dept-reviewer-department">
-                    <option value="" disabled>选择部门</option>
-                    <option v-for="department in config.departments" :key="department.key" :value="department.key">
-                      {{ department.name }}
-                    </option>
-                  </select>
-                </label>
-                <label>部门一审人
-                  <select v-model="reviewer.approver" required :disabled="!availableForDepartment.length"
-                    data-testid="expense-dept-reviewer-approver">
-                    <option value="" disabled>选择本部门人员</option>
-                    <option v-for="person in availableForDepartment" :key="person.username" :value="person.username">
-                      {{ person.username }}
-                    </option>
-                  </select>
-                </label>
+                <UiSelect v-model="reviewer.department" searchable label="申请部门" placeholder="选择部门"
+                  :options="departments" data-testid="expense-dept-reviewer-department" />
+                <UiSelect v-model="reviewer.approver" searchable label="部门一审人" placeholder="选择本部门人员"
+                  :options="firstOptions" :disabled="!availableForDepartment.length" data-testid="expense-dept-reviewer-approver" />
               </fieldset>
               <p v-if="!reviewer.department" class="workflow-config__hint">先选择部门，再指定该部门的一审人员。</p>
               <p v-else-if="!availableForDepartment.length" class="workflow-config__hint">
-                该部门暂无可选人员。请在 <RouterLink :to="{ name: 'admin' }">账号与角色</RouterLink> 核对部门归属和账号状态。
+                该部门暂无可选人员。请在 <RouterLink :to="{ name: 'admin' }">员工账号</RouterLink> 核对部门归属和账号状态。
               </p>
               <p v-else-if="needsDepartmentGrant" class="workflow-config__hint">保存时同时授予本部门的一审资格。</p>
               <p v-else-if="savedReviewer && !reviewer.approver" class="workflow-config__hint">
                 当前一审人 {{ savedReviewer.approver }} 已失去资格，请重新指派。
               </p>
-              <UiButton :label="needsDepartmentGrant ? '授权并设为部门一审人' : '保存部门一审人'" type="submit" variant="primary"
-                :disabled="!reviewerSelection || loading || conflict" :loading="saving"
-                data-testid="expense-dept-reviewer-save" />
+              <div class="workflow-config__form-actions">
+                <UiButton :label="needsDepartmentGrant ? '授权并设为部门一审人' : '保存部门一审人'" type="submit" variant="primary"
+                  :disabled="!reviewerSelection || loading || conflict" :loading="saving"
+                  data-testid="expense-dept-reviewer-save" />
+                <UiButton v-if="reviewer.approver !== assignedReviewer" type="button" label="取消修改" variant="ghost"
+                  :disabled="saving" data-testid="expense-dept-reviewer-cancel" @click="loadReviewer" />
+              </div>
             </form>
 
             <div v-if="departmentAssignments.length" class="workflow-config__coverage">
@@ -201,16 +203,19 @@ onMounted(reload)
                 <h4>各部门配置</h4>
                 <span>{{ configuredDepartments }} 个已配置<span v-if="unfinishedDepartments"> · {{ unfinishedDepartments }} 个需处理</span></span>
               </div>
-              <ul class="workflow-config__directory" aria-label="各部门一审配置">
-                <li v-for="department in departmentAssignments" :key="department.key">
-                  <button type="button" :aria-pressed="reviewer.department === department.key" :disabled="loading || saving || conflict"
-                    @click="reviewer.department = department.key">
-                    <strong>{{ department.name }}</strong>
-                    <span>{{ department.approver || '尚未指派' }}</span>
-                    <small class="workflow-config__badge" :data-ready="Boolean(department.ready)">{{ department.status }}</small>
-                  </button>
-                </li>
-              </ul>
+              <RecordFinder v-slot="{ rows }" :items="departmentAssignments" :describe="describeAssignment"
+                label="查找部门一审配置" placeholder="搜索部门或审批人">
+                <ul class="workflow-config__directory" aria-label="各部门一审配置">
+                  <li v-for="department in rows" :key="department.key">
+                    <UiButton custom-layout type="button" :aria-pressed="reviewer.department === department.key" :disabled="loading || saving || conflict"
+                      @click="reviewer.department = department.key">
+                      <strong>{{ department.name }}</strong>
+                      <span>{{ department.approver || '尚未指派' }}</span>
+                      <small class="workflow-config__badge" :data-ready="Boolean(department.ready)">{{ department.status }}</small>
+                    </UiButton>
+                  </li>
+                </ul>
+              </RecordFinder>
             </div>
           </section>
 
@@ -234,14 +239,8 @@ onMounted(reload)
 
             <form class="workflow-config__form" @submit.prevent="save('process')">
               <fieldset class="workflow-config__fields" :disabled="loading || saving || conflict">
-                <label>统一财务复核人
-                  <select v-model="process.approver" required :disabled="!availableForFinance.length" data-testid="expense-process-approver">
-                    <option value="" disabled>选择财务复核人</option>
-                    <option v-for="person in availableForFinance" :key="person.username" :value="person.username">
-                      {{ person.username }}
-                    </option>
-                  </select>
-                </label>
+                <UiSelect v-model="process.approver" searchable label="统一财务复核人" placeholder="选择财务复核人"
+                  :options="financeOptions" :disabled="!availableForFinance.length" data-testid="expense-process-approver" />
               </fieldset>
               <p v-if="!availableForFinance.length" class="workflow-config__hint">
                 暂无可选人员。财务复核人需有主部门，且未被设为部门一审人。
@@ -253,14 +252,18 @@ onMounted(reload)
               <p v-else-if="savedFinance && !process.approver" class="workflow-config__hint">
                 请选择有资格的人接手财务复核。
               </p>
-              <UiButton :label="needsFinanceGrant ? '授权并设为财务复核人' : '保存财务复核人'" type="submit" variant="primary"
-                :disabled="!financeSelection || loading || conflict" :loading="saving" data-testid="expense-process-save" />
+              <div class="workflow-config__form-actions">
+                <UiButton :label="needsFinanceGrant ? '授权并设为财务复核人' : '保存财务复核人'" type="submit" variant="primary"
+                  :disabled="!financeSelection || loading || conflict" :loading="saving" data-testid="expense-process-save" />
+                <UiButton v-if="process.approver !== assignedFinance" type="button" label="取消修改" variant="ghost"
+                  :disabled="saving" data-testid="expense-process-cancel" @click="process.approver = assignedFinance" />
+              </div>
             </form>
           </section>
         </div>
       </section>
 
-      <ExpenseBlockedRequests :grants="grants" />
+      <ExpenseBlockedRequests :grants="grants" :accounts="accounts" :departments="config.departments" />
       <details class="workflow-config__grants">
         <summary>管理审批资格</summary>
         <ExpenseApprovalGrants :departments="config.departments" :accounts="accounts" :grants="grants" @changed="reload" />
@@ -299,6 +302,7 @@ onMounted(reload)
   border-radius: var(--r-sm);
 }
 .workflow-config__form { display: grid; justify-items: start; gap: .75rem; }
+.workflow-config__form-actions { display: flex; flex-wrap: wrap; gap: .5rem; }
 .workflow-config__fields { display: grid; width: 100%; min-width: 0; grid-template-columns: repeat(auto-fit, minmax(min(100%, 12rem), 1fr)); gap: .7rem; border: 0; padding: 0; margin: 0; }
 .workflow-config label { display: grid; min-width: 0; gap: .35rem; color: var(--text-1); font-size: .84rem; font-weight: 600; }
 .workflow-config select { width: 100%; min-height: 2.6rem; padding: .4rem .65rem; border: 1px solid var(--border-2); border-radius: var(--r-sm); background: var(--surface-1); color: inherit; font: inherit; }

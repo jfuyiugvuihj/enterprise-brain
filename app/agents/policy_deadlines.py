@@ -17,7 +17,7 @@ _DEADLINE_CLAUSE = re.compile(
     r"个?\s*(自然日|工作日)\s*(?:内|以内)\s*(?:提交|提供)"
 )
 _DAY_NUMBERS = {**dict(zip("一二三四五六七八九十", range(1, 11))), "两": 2}
-_POLICY_DAY = r'(?<!\d)(\d{4})(?:[-/]|年\s*)(\d{1,2})(?:[-/]|月\s*)(\d{1,2})(?:日)?(?!\d)'
+_POLICY_DAY = r'(?<!\d)(\d{4})(?:[-/]|[ \t]*年[ \t]*)(\d{1,2})(?:[-/]|[ \t]*月[ \t]*)(\d{1,2})(?!\d)(?:[ \t]*日)?'
 _POLICY_RANGE = rf'{_POLICY_DAY}(?:\s*(?:至|到|~|～)\s*(?:{_POLICY_DAY}|(\d{{1,2}})日))?'
 _OCCURRENCE_PERIOD = re.compile(
     rf'(?:费用)?发生(?:日期|期间|时间)?\s*(?:是|在|于|为)?\s*[:：]?\s*(?P<period>{_POLICY_RANGE})'

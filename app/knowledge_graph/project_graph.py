@@ -3,7 +3,7 @@
 from collections import defaultdict, deque
 from collections.abc import Iterable
 
-from app.knowledge_graph.project_types import Edge, Node
+from app.knowledge_graph.project_types import Edge, Node, matches_graph_text
 
 
 class ProjectGraph:
@@ -22,17 +22,29 @@ class ProjectGraph:
             self._incoming[edge.target.key].append(edge)
             self._outgoing[edge.source.key].append(edge)
 
+    def visible_nodes(self) -> Iterable[Node]:
+        return self._nodes.values()
+
     def search(self, query: str, *, kind: str = "", offset: int = 0, limit: int = 30) -> dict:
         terms = query.casefold().split()
-        matches = [
-            node for node in self._nodes.values()
-            if (not kind or node.kind == kind)
-            and all(term in f"{node.label} {node.id} {node.version}".casefold() for term in terms)
-        ]
-        matches.sort(key=lambda node: (node.label.casefold(), node.kind, node.id, node.version))
+        matches = []
+        for node in self._nodes.values():
+            if kind and node.kind != kind:
+                continue
+            fields = (node.label, node.id, node.version)
+            direct = matches_graph_text(terms, *fields)
+            if direct or (node.search_terms and matches_graph_text(terms, *fields, *node.search_terms)):
+                matches.append((not direct, node))
+        # Resolve exact business codes before slicing, even among many similarly named projects.
+        exact = query.strip()
+        matches.sort(key=lambda match: (
+            not (match[1].kind in {"project", "customer"} and match[1].id == exact),
+            match[0], match[1].label.casefold(), match[1].kind, match[1].id, match[1].version,
+        ))
         end = offset + limit
         return {
-            "nodes": [node.as_dict() for node in matches[offset:end]],
+            "nodes": [dict(node.as_dict(), **({"matched_by_alias": True} if related else {}))
+                      for related, node in matches[offset:end]],
             "next_offset": end if end < len(matches) else None,
         }
 

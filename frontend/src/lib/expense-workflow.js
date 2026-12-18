@@ -15,6 +15,10 @@ export function expenseStepLabel(step) {
   return step ? Object.hasOwn(steps, step.scope) ? steps[step.scope] : `第 ${step.sequence} 级` : ''
 }
 
+export function handledStepLabel(step) {
+  return expenseStepLabel(step) + (step.status === 'approved' ? '已通过' : stateLabel(step.status))
+}
+
 export function expenseAmount(amount) {
   return amount != null && String(amount).trim() && Number.isFinite(Number(amount)) ? yuan.format(Number(amount)) : '—'
 }
@@ -34,7 +38,10 @@ export function decimalAmount(value, { allowZero = false } = {}) {
 export function expenseFormBody(form, idempotencyKey) {
   const amount = decimalAmount(form.amount)
   const expenseType = form.expense_type.trim()
-  const description = form.description.trim()
+  const city = form.city?.trim()
+  const purpose = form.description.trim()
+  const description = city && purpose ? '发生城市：' + city + '。' + purpose : purpose
+  if (description.length > 1000) return null
   if (!amount || !expenseType || !form.expense_date || !description) return null
   return { amount, expense_type: expenseType, expense_date: form.expense_date, description, idempotency_key: idempotencyKey }
 }

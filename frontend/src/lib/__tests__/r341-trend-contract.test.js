@@ -162,12 +162,12 @@ describe('R341②③ · 只搬回执里的数，单位是条目数', () => {
     expect(trendBucketLabel('month', '2026-Q3')).toBe('2026-Q3')
   })
 
-  it('口径句子只说条目数并显式否认金额，占位符仍复用总览那一枚', () => {
+  it('统计说明分别写出文档和数据表的计数单位，不显示金额刻度', () => {
     const view = parseTrendPayload(adminPayload())
     const joined = view.notes.join('')
-    expect(joined).toContain('这一期新增了几条')
-    expect(joined).toContain('文档按条')
-    expect(joined).toContain('不是金额')
+    expect(joined).toContain('新增数量')
+    expect(joined).toContain('文档按篇统计')
+    expect(joined).toContain('数据表按个统计')
     expect(joined).not.toMatch(/[¥￥]|万元|元\/|营收/)
     expect(view.windowLabel).toBe('最近 2 个月')
   })
@@ -205,15 +205,15 @@ describe('R341④ · 整键缺席不等于 0', () => {
 
   // R340 · 口径句子逐字钉：这一句是员工判断「上周那根柱子会不会自己变矮」的唯一依据。
   // 上一枚 it 拿常量名对常量名，证不了措辞有没有跟着服务端翻面，所以这里钉字面。
-  it('R340 · 未闭环那一列的句子说的是「每一档自己结束的那一刻」，不再承认当下投影', () => {
-    expect(TREND_ALERTS_OPEN_NOTE).toContain('每一档自己结束的那一刻')
-    expect(TREND_ALERTS_OPEN_NOTE).toContain('不会回头改写它')
+  it('R340 · 未闭环那一列的句子说的是「到期末仍未确认也未关闭」，不再承认当下投影', () => {
+    expect(TREND_ALERTS_OPEN_NOTE).toContain('到期末仍未确认也未关闭')
+    expect(TREND_ALERTS_OPEN_NOTE).toContain('后续处理不影响以前的统计')
     // 最新那一档没有「已经结束的那一刻」可回放，句子必须自己承认它按当下算。
-    expect(TREND_ALERTS_OPEN_NOTE).toContain('最新那一档还没结束')
+    expect(TREND_ALERTS_OPEN_NOTE).toContain('本期尚未结束时按当前状态统计')
     expect(TREND_ALERTS_OPEN_NOTE).not.toMatch(/这次请求时刻的处置状态计算|事后回看/)
     // 列名与那一格的口必须一致：标签改了句子没改（或反之）都算屏上留假话。
-    expect(TREND_ALERTS_DENIED_NOTE).toContain('其中当时未闭环')
-    expect(TREND_ALERTS_OPEN_NOTE).toContain('其中当时未闭环')
+    expect(TREND_ALERTS_DENIED_NOTE).toContain('只能查看文档和数据表')
+    expect(TREND_ALERTS_OPEN_NOTE).toContain('待确认数量')
   })
 
   it('键在位但读不出数：整列只画横杠，并按「读不出」说，不冒充 0', () => {
@@ -330,7 +330,7 @@ describe('R341⑧ · 形状读不出就是失败，不降级成空', () => {
     }))
     expect(view.rows[0].documents).toBe(4)
     expect(view.rows[0].documentsReady).toBe(1)
-    expect(view.notes.join('')).toContain('其中已解析')
+    expect(view.notes.join('')).toContain('已解析的实际数量可能更多')
   })
 })
 
@@ -340,8 +340,8 @@ describe('R341 · 八张脸互斥，读不到与没取过各归各', () => {
     const loading = trendBlankView(TREND_FACE_LOADING)
     expect(never.face).toBe(TREND_FACE_NEVER)
     expect(loading.face).toBe(TREND_FACE_LOADING)
-    expect(never.text).toContain('不画线')
-    expect(loading.text).toContain('正在向服务端取')
+    expect(never.text).toContain('还没有读取趋势数据')
+    expect(loading.text).toContain('正在加载趋势数据')
     expect(never.text).not.toContain('0')
     expect(trendHasNumbers(never)).toBe(false)
     expect(trendFailureFace(never)).toBe('')
@@ -397,8 +397,8 @@ describe("R342 · 「没有期间」那一格是回包的一部分，不是可�
     expect(trendUndatedNote(undatedOf({}))).toBe(TREND_UNDATED_CLEAR_NOTE)
     const note = trendUndatedNote(undatedOf({ documents: 2, datasets: 3, alerts: 1 }))
     expect(note).toContain("另有")
-    expect(note).toContain("没有时间")
-    expect(note).toContain("未计入上面任何一期")
+    expect(note).toContain("没有日期")
+    expect(note).toContain("未计入上表")
     expect(note).toContain("2 条文档")
     expect(note).toContain("3 个数据集")
     expect(note).toContain("1 条告警")

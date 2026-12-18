@@ -10,6 +10,7 @@ const answer = '净销售额合计：120 元，记录数：3。'
 const dataVersion = 'sales:v1'
 
 async function prepareWeeklyDraft(page) {
+  if (test.info().project.name === 'tablet-768') await page.setViewportSize({ width: 390, height: 844 })
   const requestId = 'original-request'
   const sessionId = 'original-task'
   const calculation = {
@@ -74,6 +75,8 @@ test('周报排序保留已选依据，制度更新时停发，重新核对后�
   test.skip(!distReady(), '先构建 frontend/dist')
   const { draft, pickPolicy, submitted, publishNewVersion } = await prepareWeeklyDraft(page)
   await pickPolicy('2')
+  await draft.scrollIntoViewIfNeeded()
+  if (process.env.ROLE_SCREENSHOTS) await page.screenshot({ path: process.env.ROLE_SCREENSHOTS + '/weekly-' + page.viewportSize().width + '.png' })
   const input = page.getByTestId('chat-input')
   await input.fill(question + sort)
   await expect(draft).toContainText('已选第 2 版', { timeout: 1500 })
@@ -104,7 +107,7 @@ test('周报范围修改要确认，数据模式和期间继续随报告提交',
   const input = page.getByTestId('chat-input')
   const changed = question.replace('按区域', '筛选华北，按区域')
   await input.fill(question + sort)
-  await expect(draft).toContainText('本次仅使用台账')
+  await expect(draft).toContainText('已选择只分析数据')
   await expect(page.getByTestId('chat-send')).toBeEnabled()
   await input.fill(changed.replace('11-09', '11-10'))
   await expect(draft).toContainText('问题中的日期与周报期间不一致')
@@ -113,7 +116,7 @@ test('周报范围修改要确认，数据模式和期间继续随报告提交',
   await expect(draft).toContainText('请核对修改后的统计条件', { timeout: 1500 })
   await input.press('Enter')
   expect(submitted).toHaveLength(0)
-  await expect(draft).toContainText('本次仅使用台账')
+  await expect(draft).toContainText('已选择只分析数据')
   await draft.getByRole('button', { name: '确认统计条件' }).click()
   await input.fill(changed + '仅统计已确认订单。')
   await expect(page.getByTestId('chat-send')).toBeDisabled()

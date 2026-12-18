@@ -52,3 +52,19 @@ def test_paginated_partitions_are_deduplicated_and_filter_direction():
     assert page_two["edges"] == [two.as_dict()]
     assert page_two["next_offset"] is None
     assert graph.neighborhood(dataset.key, direction="upstream")["edges"] == []
+
+
+def test_graph_can_find_builtin_travel_rule_by_reimbursement_without_exposing_aliases():
+    from app.knowledge_graph.project_sources import metric_node
+    from app.semantics.registry import _code_definitions
+
+    travel = next(rule for rule in _code_definitions() if rule.metric_id == "expense.travel.total")
+    direct = Node("document", "报销规定.txt", "1", "报销规定.txt")
+    graph = ProjectGraph([direct, metric_node(travel)], [])
+
+    result = graph.search("报销")["nodes"]
+    assert result[0] == direct.as_dict()
+    assert result[1]["label"] == "差旅费" and result[1]["matched_by_alias"]
+    assert "search_terms" not in result[1]
+    assert graph.search("报销", kind="document")["nodes"] == [direct.as_dict()]
+    assert "matched_by_alias" not in graph.search("差旅费", kind="metric")["nodes"][0]

@@ -1,4 +1,5 @@
 <script setup>
+import { UiButton } from './ui'
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import * as pdfjs from 'pdfjs-dist/legacy/build/pdf.mjs'
 import workerUrl from 'pdfjs-dist/legacy/build/pdf.worker.min.mjs?url'
@@ -139,10 +140,10 @@ onBeforeUnmount(() => {
 <template>
   <div class="pdf-pages" :class="{ 'is-zoomed': zoom > 1 }" data-testid="pdf-pages">
     <div class="pdf-toolbar" role="toolbar" aria-label="PDF 缩放">
-      <button type="button" aria-label="缩小" :disabled="zoom <= 1" @click="changeZoom(-0.25)">缩小</button>
+      <UiButton custom-layout type="button" aria-label="缩小" :disabled="zoom <= 1" @click="changeZoom(-0.25)">缩小</UiButton>
       <span class="pdf-zoom-level" aria-live="polite">{{ Math.round(zoom * 100) }}%</span>
-      <button type="button" aria-label="放大" :disabled="zoom >= 3" @click="changeZoom(0.25)">放大</button>
-      <button type="button" aria-label="适合宽度" @click="fitWidth">适合宽度</button>
+      <UiButton custom-layout type="button" aria-label="放大" :disabled="zoom >= 3" @click="changeZoom(0.25)">放大</UiButton>
+      <UiButton custom-layout type="button" aria-label="适合宽度" @click="fitWidth">适合宽度</UiButton>
       <span v-if="hasInitialPage && !loading && !error" class="pdf-zoom-level" role="status">
         {{ initialPageAvailable ? `引用位置：第 ${initialPage} 页` : '无法定位引用页，已打开原文件。' }}
       </span>

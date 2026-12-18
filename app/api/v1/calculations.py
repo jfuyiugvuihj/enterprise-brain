@@ -23,10 +23,10 @@ def _principal(request: Request, response: Response):
 
 @router.get("")
 async def list_calculations(request: Request, response: Response, trace_id: str | None = None,
-                            request_id: str | None = None, limit: int = 50):
+                            request_id: str | None = None, limit: int = 50, offset: int = 0):
     principal = _principal(request, response)
     try:
-        items = calculation_storage.list_for(principal, trace_id=trace_id, request_id=request_id, limit=limit)
+        items = calculation_storage.list_for(principal, trace_id=trace_id, request_id=request_id, limit=limit, offset=max(0, offset))
     except PersistenceWriteError as exc:
         raise HTTPException(status_code=503, detail="calculation_history_unavailable") from exc
     return {"items": items}

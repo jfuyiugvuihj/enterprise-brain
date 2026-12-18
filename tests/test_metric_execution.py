@@ -211,3 +211,16 @@ def test_real_pg_metric_binding_records_execution_and_rejects_changed_definition
     assert '口径已发生变化' in rejected, rejected
     assert not calc.list_for(owner, request_id='metric-changed')
     assert calc.get(row['calculation_run_id'])['parameters']['metric_binding'] == selected
+
+def test_net_sales_is_the_difference_of_known_amounts_in_the_same_unit():
+    from app.semantics.execution import metric_answer
+    data = pd.DataFrame({"销售额（元）": [0.3, 40], "退款（元）": [0.1, 0], "组": ["甲", "乙"]})
+    rule = binding(metric_name="净销售额", formula="SUM(销售额（元）) - SUM(退款（元）)", filters={})
+    _, result = calculate_metric(data, rule, "统计2026年11月的数据", dimension="组")
+    assert result["value"] == 40.2 and result["groups"] == [("乙", 40), ("甲", 0.2)]
+    assert "40.20" in metric_answer(result)
+    with pytest.raises(ValueError, match="单位"):
+        calculate_metric(data, dict(rule, unit="万元"), "净销售额")
+    data.loc[0, "退款（元）"] = None
+    with pytest.raises(ValueError, match="空值"):
+        calculate_metric(data, rule, "净销售额")

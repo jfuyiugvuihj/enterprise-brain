@@ -31,7 +31,7 @@ from app.common import department_directory
 from app.common.audit import record_audit
 from app.common.monitoring import ProductionReadOnlyProtection
 from app.common.authorization import principal_from_request, verify_department_self_report
-from app.common.permissions import ACTION_ANALYZE, ACTION_APPROVE, ACTION_UPLOAD, ACTION_VIEW
+from app.common.permissions import ACTION_ANALYZE, ACTION_APPROVE, ACTION_EXPORT, ACTION_UPLOAD, ACTION_VIEW
 from app.common.policy import authorization_decision, is_administrator
 from app.common.logger import logger
 from app.dashboard.service import build_dashboard
@@ -93,6 +93,8 @@ class ApprovalRequest(BaseModel):
     evidence: list[str] = Field(default_factory=list)
     standard_source: str = STANDARD_SOURCE_EXPLICIT
     expense_date: date | None = None
+    lodging_city: str = Field(default="", max_length=40)
+    amount_per_person_night: bool = False
     materials: list[ExpenseMaterial] | None = None
     retain_result: bool = False
 
@@ -106,12 +108,15 @@ class RelationRequest(BaseModel):
 
 class RelationVerificationRequest(BaseModel):
     outcome: str
+    expected_version: int | None = Field(default=None, ge=1)
     document: str = ""
     section: str = ""
     note: str = ""
 
 
 class RelationPublicationRequest(BaseModel):
+    definition_text: str = Field(default="", max_length=500)
+    aliases: list[str] = Field(default_factory=list, max_length=12)
     metric_id: str = Field(min_length=1, max_length=100)
     metric_name: str = Field(default="", max_length=200)
     definition_version: str = Field(min_length=1, max_length=100)
@@ -209,6 +214,10 @@ async def approval_precheck(data: ApprovalRequest, request: Request):
     asked answers 503 rather than continuing with a guess.
     """
     principal = _authorized(request, ACTION_VIEW, "approval_precheck")
+    return await _check_expense(data, principal)
+
+
+async def _check_expense(data: ApprovalRequest, principal, *, details=False, search=None):
     # R75: the judgment is made once, in app/approval/assistant.py. What this transport may
     # decide for itself is only what silence means, and it means the settled R40 default --
     # a client written before ``standard_source`` existed sends a number and expects it used.
@@ -227,8 +236,12 @@ async def approval_precheck(data: ApprovalRequest, request: Request):
         # be in the request.
         try:
             date_options = {"expense_date": data.expense_date} if data.expense_date is not None else {}
-            if data.retain_result:
+            if search is not None:
+                date_options["search"] = search
+            if data.retain_result or details:
                 date_options["include_details"] = True
+            if data.lodging_city or data.amount_per_person_night:
+                date_options.update(lodging_city=data.lodging_city, amount_per_person_night=data.amount_per_person_night)
             resolved = await run_in_threadpool(
                 resolve_standard_from_knowledge_base, data.expense_type, principal, **date_options
             )
@@ -266,17 +279,22 @@ async def approval_precheck(data: ApprovalRequest, request: Request):
     # in explicit mode because no retrieved passage stood behind that number.
     payload["standard_evidence"] = standard_evidence
     payload["matched_expense_type"] = match_expense_type(data.expense_type)
+    for key in ("lodging_city", "amount_per_person_night", "lodging_notice"):
+        if key in resolved:
+            payload[key] = resolved[key]
+    if resolved.get("lodging_notice"):
+        payload["recommendation"] = resolved["lodging_notice"]
     if data.expense_date is not None:
         payload["expense_date"] = data.expense_date.isoformat()
         payload["policy_date_status"] = policy_date_status
     if data.materials is not None:
         payload["missing_materials"] = [item for item in _EXPENSE_MATERIALS if item not in data.materials]
-    if data.retain_result:
-        from app.approval.precheck_history import PrecheckHistoryUnavailable, save_receipt
-
+    if data.retain_result or details:
         payload["policy_documents"] = resolved.get("policy_documents") or []
         payload["policy_reference_complete"] = resolved.get("policy_reference_complete", not standard_evidence)
         payload["policy_deadline"] = resolved.get("policy_deadline")
+    if data.retain_result:
+        from app.approval.precheck_history import PrecheckHistoryUnavailable, save_receipt
         try:
             snapshot = {**payload, "evidence": payload["standard_evidence"]}
             # History is indexed by the caller's assignment. The selected reporting
@@ -288,8 +306,70 @@ async def approval_precheck(data: ApprovalRequest, request: Request):
     return payload
 
 
+class ExpenseLine(BaseModel):
+    expense_type: str = Field(min_length=1, max_length=80)
+    expense_date: date
+    amount: Decimal = Field(gt=0, max_digits=14, decimal_places=2)
+    lodging_city: str = Field(default='', max_length=40)
+    amount_per_person_night: bool = False
+    materials: list[ExpenseMaterial] = Field(default_factory=list, max_length=3)
+
+
+class ExpenseBatch(BaseModel):
+    entries: list[ExpenseLine] = Field(min_length=1, max_length=10)
+    department_key: str | None = Field(default=None, max_length=100)
+    download_revision: str | None = Field(None, pattern=r'^[0-9a-f]{64}$')
+
+
+@router.post("/approval/check-batch")
+async def check_expenses(data: ExpenseBatch, request: Request, response: Response):
+    import hashlib
+    import json
+    from app.approval.batch import expense_workbook, reviewed_expense
+    from app.approval.assistant import retrieve_expense_hits
+    from app.common.auth import principal_current_reason
+    from app.common.no_store import NO_STORE_HEADERS
+
+    response.headers.update(NO_STORE_HEADERS)
+    principal = _authorized(request, ACTION_VIEW, "expense_batch")
+    if data.download_revision:
+        _authorized(request, ACTION_EXPORT, "expense_batch")
+    # Only share retrieval within this user's request. Dates, cities and access
+    # to historical editions are checked independently for each row.
+    results = {}
+
+    def search(query, caller, top_k):
+        key = (query, top_k)
+        if key not in results:
+            results[key] = retrieve_expense_hits(query, caller, top_k=top_k)
+        return results[key]
+
+    rows = []
+    for number, item in enumerate(data.entries, 1):
+        if await request.is_disconnected():
+            raise HTTPException(status_code=400, detail='已停止核对。')
+        if not item.expense_type.strip() or (match_expense_type(item.expense_type) == '住宿费'
+                and (not item.lodging_city.strip() or not item.amount_per_person_night)):
+            raise HTTPException(status_code=400, detail=f'请核对第 {number} 笔的费用类型、住宿城市和每人每晚的金额。')
+        check = ApprovalRequest(**item.model_dump(), standard_source=STANDARD_SOURCE_AUTO,
+                                department_key=data.department_key)
+        row = await _check_expense(check, principal, details=True, search=search)
+        rows.append(reviewed_expense(number, row))
+    reason = principal_current_reason(principal)
+    if reason:
+        raise HTTPException(status_code=503 if reason == 'storage_unavailable' else 403, detail=reason)
+    revision = hashlib.sha256(json.dumps(rows, ensure_ascii=False, sort_keys=True).encode()).hexdigest()
+    if data.download_revision:
+        if data.download_revision != revision:
+            raise HTTPException(status_code=409, detail='适用制度或可见范围已变化，请重新核对。')
+        content = await run_in_threadpool(expense_workbook, rows)
+        return Response(content, media_type='application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+                        headers={**NO_STORE_HEADERS, 'Content-Disposition': 'attachment; filename="expenses.xlsx"'})
+    return {'rows': rows, 'revision': revision}
+
+
 @router.get("/approval/prechecks")
-def expense_prechecks(request: Request):
+def expense_prechecks(request: Request, q: str = "", offset: int = 0, limit: int = 30, oldest: bool = False):
     from app.approval.precheck_history import PrecheckHistoryUnavailable, list_receipts
 
     principal = _authorized(request, ACTION_VIEW, "approval_precheck")
@@ -297,7 +377,10 @@ def expense_prechecks(request: Request):
         principal, "", action=ACTION_VIEW, resource_name="approval_precheck"
     )
     try:
-        return {"receipts": list_receipts(principal.user_id, department)}
+        if not 1 <= limit <= 30 or offset < 0 or len(q) > 160 or "\x00" in q:
+            raise HTTPException(400, detail="validation_error")
+        rows = list_receipts(principal.user_id, department, q=q, offset=offset, limit=limit + 1, oldest=oldest)
+        return {"receipts": rows[:limit], "next_offset": offset + limit if len(rows) > limit else None}
     except PrecheckHistoryUnavailable as exc:
         raise HTTPException(status_code=503, detail=str(exc)) from exc
 
@@ -328,6 +411,7 @@ def expense_precheck_receipt(receipt_id: str, request: Request):
             raise
         withheld = True
     if withheld:
+        result.pop("lodging_notice", None)
         result = {**result, "standard": None, "excess_amount": None, "excess_ratio": None,
                   "standard_evidence": [], "evidence": [], "policy_documents": [], "policy_deadline": None,
                   "status": "当前无法核对原制度", "risk_level": "unknown",
@@ -412,7 +496,10 @@ async def list_relations(
     order in the response contract is not decided by signature order.
     """
     principal = _authorized(request, ACTION_VIEW, "knowledge_graph_relation")
-    return {"relations": _graph.browse(source_entity, relation, document=document, principal=principal)}
+    rows = _graph.browse(source_entity, relation, document=document, principal=principal)
+    for row in rows:
+        row["owned_by_me"] = row.get("owner_id") == principal.user_id
+    return {"relations": rows}
 
 
 @router.get("/knowledge-graph/document-extraction")
@@ -464,6 +551,8 @@ def verify_relation(relation_id: str, data: RelationVerificationRequest, request
     except LookupError as exc:
         raise HTTPException(status_code=404, detail="resource_not_found") from exc
     except ValueError as exc:
+        if str(exc) == "relation_version_changed":
+            raise HTTPException(status_code=409, detail="relation_version_changed") from exc
         messages = {
             "relation_verification_evidence_required": "核实关系时请填写核实文档和章节或页码。",
             "relation_verification_outcome": "请选择核实或驳回。",
@@ -531,6 +620,11 @@ def publish_relation_definition(relation_id: str, data: RelationPublicationReque
             for key, value in fields["filters"].items()
         ):
             raise ValueError("invalid_metric_definition")
+        from app.semantics.examples import publication_terms
+        fields["definition_text"] = fields["definition_text"].strip()
+        aliases = fields.pop("aliases")
+        if aliases or fields["definition_text"]:
+            fields["match_terms"] = publication_terms(fields["metric_name"], aliases)
         fields["source_scope"] = [dataset.dataset_id]
         published = publish_reviewed_definition(
             _graph, relation_id, principal=principal, fields=fields,

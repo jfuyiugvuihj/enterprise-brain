@@ -68,6 +68,21 @@ def test_cross_encoder_fallback_keeps_top_k_behavior(monkeypatch):
     assert ranked == docs[:1]
 
 
+def test_selected_documents_keep_matching_table_rows_and_approval_details():
+    from app.rag import retrieval_pipeline
+
+    question = "核对 PO-1201 和 PO-1202 各自的采用承诺日、实际质检合格入库日及改期审批。"
+    rows = "| PO-1201 | 2026-11-21 | 30 套 |\n| PO-1202 | 2026-11-24 | 120 件 |"
+    approval = "PO-1201 行 10\n改期至 2026-11-21。\nPO-1202 行 20\n原承诺日 2026-11-20，改期没有批准。"
+    hits = [
+        {"source": "收货清册", "content": question * 5},
+        {"source": "收货清册", "content": rows},
+        {"source": "例外审批", "content": approval},
+    ]
+    passages = retrieval_pipeline._selection_passages(question, hits, ("收货清册", "例外审批"), 800)
+    assert [passage["content"] for passage in passages] == [rows, approval]
+
+
 class _BoomEncoder:
     """代表一次会失败的模型加载：容器里没有外网时就是这种结果。"""
 

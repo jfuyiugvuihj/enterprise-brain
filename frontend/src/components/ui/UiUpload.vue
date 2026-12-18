@@ -151,13 +151,13 @@ defineExpose({ openPicker, take, rejected })
         :disabled="blocked"
         tabindex="-1"
         data-testid="ui-upload-input"
-        @change="take($event.target.files)"
+        @change="take($event.target.files); $event.target.value = ''"
       />
     </div>
 
     <ul v-if="hasItems" class="ui-upload__list" data-testid="ui-upload-list">
       <li v-for="(item, index) in items" :key="`${item.name}-${index}`" class="ui-upload__item" data-testid="ui-upload-item">
-        <span class="ui-upload__name">{{ item.name }}</span>
+        <span class="ui-upload__name"><slot name="file" :item="item">{{ item.name }}</slot></span>
         <span v-if="item.size" class="ui-upload__size">{{ formatBytes(item.size) }}</span>
         <span class="ui-upload__status" :class="{ 'ui-upload__status--failed': Boolean(item.error) }">
           {{ item.error || statusText(item) }}
@@ -173,8 +173,8 @@ defineExpose({ openPicker, take, rejected })
           <span class="ui-upload__bar-fill" :style="{ width: `${progressOf(item)}%` }"></span>
         </span>
         <span class="ui-upload__item-actions">
-          <button v-if="item.error" class="ui-upload__action" type="button" data-testid="ui-upload-retry" @click="emit('retry', index)">重试</button>
-          <button class="ui-upload__action" type="button" data-testid="ui-upload-remove" @click="emit('remove', index)">移除</button>
+          <button v-if="item.error" :disabled="blocked" class="ui-upload__action" type="button" data-testid="ui-upload-retry" @click="emit('retry', index)">重试</button>
+          <button :disabled="blocked" class="ui-upload__action" type="button" data-testid="ui-upload-remove" @click="emit('remove', index)">移除</button>
         </span>
       </li>
     </ul>

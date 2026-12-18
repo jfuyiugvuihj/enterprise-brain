@@ -21,7 +21,13 @@ export function fileAccessLabel(row) {
   if (visibility === 'enterprise_shared') {
     return `${level === null ? '密级未登记' : classificationLabel(String(level))} · 企业内共享`
   }
-  const departments = Array.isArray(row?.department_ids) ? row.department_ids.filter(Boolean) : []
+  const departments = Array.isArray(row?.department_names) && row.department_names.length
+    ? row.department_names.filter(Boolean)
+    : row?.department_name ? [row.department_name]
+      : Array.isArray(row?.department_ids) ? row.department_ids.filter(Boolean) : []
   if (!departments.length && row?.department) departments.push(row.department)
+  if (departments.some(value => /^dept[-_]/i.test(value))) {
+    return (level === null ? '密级未登记' : classificationLabel(String(level))) + ' · 按部门限制查看'
+  }
   return `${level === null ? '密级未登记' : classificationLabel(String(level))} · ${departments.length ? '部门范围：' + departments.join('、') : '部门范围未登记'}`
 }

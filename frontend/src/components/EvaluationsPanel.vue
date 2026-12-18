@@ -3,6 +3,7 @@ export default { name: 'EvaluationsPanel' }
 </script>
 
 <script setup>
+import AnswerReview from './AnswerReview.vue'
 import EvaluationRuns from './EvaluationRuns.vue'
 import { ROLE_KEY } from '../lib/http'
 import { computed, onMounted, onUnmounted, reactive, ref } from 'vue'
@@ -89,6 +90,7 @@ function metricText(metrics) {
       <p>用带参考答案的题目，检查回答是否正确、有没有资料可核对。</p>
     </header>
 
+    <AnswerReview v-if="canRun" />
     <EvaluationRuns v-if="canRun" />
 
     <UiLoadingState v-if="loading" :label="EVAL_LOADING_TEXT" :rows="3" data-testid="evaluations-loading" />

@@ -1,17 +1,21 @@
 <script setup>
-import { computed, nextTick, onMounted, onUnmounted, shallowRef, watch } from 'vue'
+import { computed, nextTick, provide, onMounted, onUnmounted, shallowRef, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
+import { ChevronDown, UserRound, LogOut, Menu, X, ClipboardCheck, Folder, Layers, MessageCircle, MessagesSquare } from 'lucide-vue-next'
 import { DEFAULT_SCREEN, FEED_SCREEN, cachedScreens, navigationForRole, screenRouteIds } from './router'
 import { focusScreenMain, navItems, nextNavItem } from './router/nav-focus'
 import { resetSessions } from './lib/sessions'
+import { storeExpenseDraft } from './lib/expense-intake'
 import { clearPendingExpenseFields } from './lib/expense-workflow'
 import { resetReportActivity } from './lib/reportActivity'
 import { UiButton, UiLoadingState } from './components/ui'
+import { FOCUSABLE_SELECTOR, nextFocusableIndex } from './components/ui/focus-trap'
 import NotificationBell from './components/NotificationBell.vue'
 import InstallShortcut from './components/InstallShortcut.vue'
 import PasswordChangePanel from './components/PasswordChangePanel.vue'
 import BrandMark from './components/BrandMark.vue'
-import WorkspaceGuide from './components/WorkspaceGuide.vue'
+import { canVisit } from './router'
+import { provideWorkspaceAccess } from './composables/useWorkspaceAccess'
 import WorkspaceNavigation from './components/WorkspaceNavigation.vue'
 import ReportActivityBanner from './components/hitl/ReportActivityBanner.vue'
 import loginIllustration from './assets/login-knowledge.png'
@@ -25,6 +29,7 @@ import {
   saveSession,
   startExpiryWatch,
   subscribeAuth,
+  TOKEN_KEY,
   USER_KEY,
 } from './lib/http'
 
@@ -33,20 +38,71 @@ const router = useRouter()
 const navEl = shallowRef(null)
 const workspaceEl = shallowRef(null)
 const notificationBell = shallowRef(null)
+const sidebarInbox = shallowRef(null)
+const phoneLayout = globalThis.window?.matchMedia?.('(max-width: 760px)')
+const compactScreen = shallowRef(Boolean(phoneLayout?.matches))
+const accountMenu = shallowRef(null)
+function changeShell(event) {
+  compactScreen.value = event.matches
+  mobileMenuOpen.value = false
+  mobileProfileOpen.value = false
+  accountMenu.value?.hidePopover?.()
+  notificationBell.value?.closePanel()
+}
 const mobileMenuOpen = shallowRef(false)
 const mobileProfileOpen = shallowRef(false)
+const mobileMenuTrigger = shallowRef(null)
+const mobileProfileTrigger = shallowRef(null)
+let helpChannel
+function openWorkspaceHelp(event) {
+  mobileProfileOpen.value = false
+  if (event.ctrlKey || event.shiftKey || event.metaKey || event.altKey || !window.BroadcastChannel) return
+  event.preventDefault()
+  if (!helpChannel) {
+    const id = Array.from(window.crypto.getRandomValues(new Uint32Array(4))).join('-')
+    helpChannel = new BroadcastChannel('workspace-help-' + id)
+    helpChannel.onmessage = ({ data }) => {
+      if (data === 'return') helpChannel.postMessage('available')
+    }
+  }
+  window.open('/help?source=' + helpChannel.name, '_blank', 'noopener')
+}
 const isLoggedIn = shallowRef(false)
 const checkingSession = shallowRef(hasSession())
 const username = shallowRef('')
 const userRole = shallowRef('staff')
+const access = provideWorkspaceAccess(userRole)
+const briefReturn = shallowRef(null)
+provide('briefReturn', briefReturn)
+const inspectionDraft = shallowRef(null)
+provide('inspectionDraft', inspectionDraft)
+const assistantExpense = shallowRef(null)
+provide('assistantExpense', assistantExpense)
+const expenseCheckDraft = shallowRef(null)
+provide('expenseCheckDraft', expenseCheckDraft)
+const relationReviewDraft = shallowRef(null)
+provide('relationReviewDraft', relationReviewDraft)
+watch([username, userRole], () => {
+  briefReturn.value = null
+  inspectionDraft.value = null
+  assistantExpense.value = null
+  expenseCheckDraft.value = null
+  relationReviewDraft.value = null
+}, { flush: 'sync' })
+const pageAllowed = computed(() => canVisit(route.meta, userRole.value))
 const loginUser = shallowRef('')
 const loginPass = shallowRef('')
 const loginError = shallowRef('')
+const loginNotice = shallowRef('')
+let tabToken = getToken()
+let loginAttempt = 0
 const passwordChangeRequired = shallowRef(false)
 const rememberMe = shallowRef(false)
 const showPassword = shallowRef(false)
 const showForgotDialog = shallowRef(false)
 const forgotUsername = shallowRef('')
+const forgotDialog = shallowRef(null)
+let forgotTrigger = null
 
 const REMEMBER_KEY = 'eb_remember_username'
 
@@ -129,17 +185,25 @@ const logoutLabel = computed(() => (username.value
  * 跨屏跳转的唯一出口：目标是路由名（屏 id），不再是 tab 字符串。
  * 认不出的屏什么都不做 —— 面板可以随便加按钮，但按不动一张没有的地址。
  */
+let lastChatQuery = {}
+let askNavigation = 0
+watch(() => route.fullPath, () => {
+  if (route.name === 'chat') lastChatQuery = { ...route.query }
+}, { immediate: true, flush: 'sync' })
+
 function openScreen(screen) {
   const name = String(screen || '')
   mobileMenuOpen.value = false
   mobileProfileOpen.value = false
+  accountMenu.value?.hidePopover?.()
+  notificationBell.value?.closePanel()
   if (!screenRouteIds.includes(name) || route.name === name) return undefined
-  return router.push({ name })
+  return router.push(name === 'chat' ? { name, query: lastChatQuery } : { name })
 }
 
-function openMobileMessages() {
+function openMobileMessages(event) {
   mobileMenuOpen.value = false
-  notificationBell.value?.openPanel()
+  notificationBell.value?.openPanel(event.currentTarget)
 }
 
 async function handleAsk(query) {
@@ -147,8 +211,13 @@ async function handleAsk(query) {
   // 所以先等这一屏挂上，再把问题交给它。nextTick 的回调形状留着不要改写成 await：
   // tests/test_data_file_catalog.py::test_chat_request_forwards_selected_data_filename
   // 是按源码文本钉这条「切屏之后才派发」的顺序的，后端侧那份账不在本单写域里。
+  const navigation = ++askNavigation
   await openScreen('chat')
-  nextTick(() => window.dispatchEvent(new CustomEvent('chat-ask', { detail: query })))
+  nextTick(() => {
+    if (navigation === askNavigation && route.name === 'chat') {
+      window.dispatchEvent(new CustomEvent('chat-ask', { detail: query }))
+    }
+  })
 }
 
 function accountReadCanRetry(error) {
@@ -202,8 +271,7 @@ async function enterWorkspace() {
   resumeAfterLogin = null
   if (previous?.username === username.value) {
     const target = router.resolve(previous.path)
-    const allowed = (!target.meta.administratorOnly || userRole.value === 'admin')
-      && (!target.meta.navigationRoles || target.meta.navigationRoles.includes(userRole.value))
+    const allowed = canVisit(target.meta, userRole.value)
     if (allowed) await router.replace(target.fullPath)
     else showToast('当前账号已无法打开刚才的页面。', 'warn')
   }
@@ -276,38 +344,69 @@ function persistRememberedUsername() {
   }
 }
 
-async function doLogin() {
+async function doLogin(event) {
+  // Autofill can update the visible fields without firing Vue's input handlers.
+  const fields = new FormData(event.currentTarget)
+  loginUser.value = fields.get('username')
+  loginPass.value = fields.get('password')
+  const submittedUser = loginUser.value.trim()
+  const attempt = ++loginAttempt
   loginError.value = ''
+  loginNotice.value = ''
   persistRememberedUsername()
   try {
     const res = await http.post('/login', {
-      username: loginUser.value.trim(),
+      username: submittedUser,
       password: loginPass.value,
     })
+    if (attempt !== loginAttempt) return
     const data = res.data || {}
     if (!data.token) {
       loginError.value = '登录响应缺少令牌，请重试或联系管理员。'
       return
     }
+    if (getToken() && localStorage.getItem(USER_KEY) !== (data.username || submittedUser)) {
+      resetSessions()
+    }
     saveSession(data)
-    username.value = data.username || loginUser.value.trim()
+    clearTimeout(toastTimer)
+    toast.value = null
+    tabToken = getToken()
+    username.value = data.username || submittedUser
     userRole.value = data.role || 'staff'
     loginPass.value = ''
     passwordChangeRequired.value = data.must_change_password === true
     if (passwordChangeRequired.value) isLoggedIn.value = true
     else enterWorkspace()
   } catch (err) {
+    if (attempt !== loginAttempt) return
     loginError.value = errorDetail(err, '登录服务暂时不可用')
   }
 }
 
-function openForgotPassword() {
+function openForgotPassword(event) {
+  forgotTrigger = event?.currentTarget
   forgotUsername.value = loginUser.value.trim()
   showForgotDialog.value = true
+  nextTick(() => {
+    if (showForgotDialog.value && !forgotDialog.value?.open) forgotDialog.value?.showModal()
+  })
+}
+
+function cycleForgotFocus(event) {
+  if (event.isComposing) return
+  const nodes = Array.from(forgotDialog.value.querySelectorAll(FOCUSABLE_SELECTOR))
+  const next = nextFocusableIndex(nodes.indexOf(document.activeElement), nodes.length, event.shiftKey)
+  if (next < 0) return
+  event.preventDefault()
+  nodes[next].focus()
 }
 
 function closeForgotPassword() {
+  forgotDialog.value?.close()
   showForgotDialog.value = false
+  forgotTrigger?.focus()
+  forgotTrigger = null
 }
 
 /**
@@ -326,14 +425,19 @@ function closeForgotPassword() {
  *   它读的是 GET /sessions（服务端按归属过滤），并的是内存 store，本机一行都没有也建得出整张表
  *   （判据钉在 r278-logout-locality 的乙组，与 r268-session-pull 丙组那条同向）。
  */
-function goToLogin() {
+function goToLogin({ memoryOnly = false } = {}) {
+  loginAttempt += 1
+  tabToken = ''
+  lastChatQuery = {}
+  askNavigation += 1
   accountReadSequence += 1
   checkingSession.value = false
+  storeExpenseDraft(username.value, null)
   clearPendingExpenseFields(username.value)
-  resetSessions()
+  resetSessions({ memoryOnly })
   resetReportActivity()
   // 兜底：任何一枚 eb_* 都不许留给下一位使用者，只有「记住我」的账号名例外。
-  try {
+  if (!memoryOnly) try {
     const keys = []
     for (let index = 0; index < localStorage.length; index += 1) {
       const key = localStorage.key(index)
@@ -349,10 +453,28 @@ function goToLogin() {
   passwordChangeRequired.value = false
   username.value = ''
   userRole.value = 'staff'
+  mobileMenuOpen.value = false
+  mobileProfileOpen.value = false
   loginPass.value = ''
+  showPassword.value = false
+  loginNotice.value = ''
   if (route.name !== DEFAULT_SCREEN || Object.keys(route.query || {}).length || route.hash) {
     router.replace({ name: DEFAULT_SCREEN })
   }
+}
+
+function checkOtherTab(event) {
+  if (event.type === 'storage' && event.key !== TOKEN_KEY && event.key !== null) return
+  if (!tabToken || tabToken === getToken()) return
+  resumeAfterLogin = null
+  loginUser.value = ''
+  clearTimeout(toastTimer)
+  toast.value = null
+  goToLogin({ memoryOnly: true })
+  loginError.value = ''
+  loginNotice.value = getToken()
+    ? '其他页面已切换账号。请刷新页面使用当前账号，或重新登录。'
+    : '其他页面已退出登录，请重新登录。'
 }
 
 function doLogout() {
@@ -363,7 +485,7 @@ function doLogout() {
 
 function passwordChanged() {
   doLogout()
-  loginError.value = '密码已更新，请使用新密码重新登录。'
+  loginNotice.value = '密码已更新，请使用新密码重新登录。'
 }
 
 /**
@@ -377,8 +499,21 @@ function onNavKeydown(event) {
   target.focus()
 }
 
+function closeMobileMenu(event) {
+  if (event.key !== 'Escape' || event.defaultPrevented || event.isComposing) return
+  const trigger = mobileMenuOpen.value ? mobileMenuTrigger.value
+    : mobileProfileOpen.value ? mobileProfileTrigger.value : null
+  if (!trigger) return
+  event.preventDefault()
+  mobileMenuOpen.value = false
+  mobileProfileOpen.value = false
+  nextTick(() => trigger.focus())
+}
+
 // 切屏后把焦点交给新屏主区，否则焦点还留在侧栏，键盘与读屏用户不知道屏幕已经换了。
 watch(() => route.name, async () => {
+  mobileMenuOpen.value = false
+  mobileProfileOpen.value = false
   await nextTick()
   focusScreenMain(workspaceEl.value)
 })
@@ -391,14 +526,27 @@ function updateKeyboardOcclusion() {
 }
 
 onMounted(() => {
-  unsubscribeAuth = subscribeAuth(onAuthEvent)
+  unsubscribeAuth = subscribeAuth(onAuthEvent, () => tabToken)
+  phoneLayout?.addEventListener?.('change', changeShell)
+  window.addEventListener('storage', checkOtherTab)
+  window.addEventListener('keydown', closeMobileMenu)
+  window.addEventListener('pageshow', checkOtherTab)
+  window.addEventListener('focus', checkOtherTab)
+  document.addEventListener('visibilitychange', checkOtherTab)
   window.visualViewport?.addEventListener('resize', updateKeyboardOcclusion)
   updateKeyboardOcclusion()
   checkAuth()
 })
 
 onUnmounted(() => {
+  helpChannel?.close()
   unsubscribeAuth?.()
+  phoneLayout?.removeEventListener?.('change', changeShell)
+  window.removeEventListener('storage', checkOtherTab)
+  window.removeEventListener('keydown', closeMobileMenu)
+  window.removeEventListener('pageshow', checkOtherTab)
+  window.removeEventListener('focus', checkOtherTab)
+  document.removeEventListener('visibilitychange', checkOtherTab)
   window.visualViewport?.removeEventListener('resize', updateKeyboardOcclusion)
   stopExpiryWatch?.()
   clearTimeout(toastTimer)
@@ -448,6 +596,8 @@ onUnmounted(() => {
             </svg>
             <span>{{ loginError }}</span>
           </div>
+          <p v-else-if="loginNotice" class="login-alert login-notice" role="status"
+             data-testid="login-notice">{{ loginNotice }}</p>
 
           <form data-testid="login-form" autocomplete="on" @submit.prevent="doLogin">
             <label class="login-field">
@@ -456,7 +606,7 @@ onUnmounted(() => {
                 <span class="login-control__icon" aria-hidden="true">
                   <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M19 21v-2a4 4 0 0 0-4-4H9a4 4 0 0 0-4 4v2" /><circle cx="12" cy="7" r="4" /></svg>
                 </span>
-                <input v-model="loginUser" data-testid="login-username" type="text" placeholder="请输入用户名" autocomplete="username" required />
+                <input v-model="loginUser" name="username" data-testid="login-username" type="text" placeholder="请输入用户名" autocomplete="username" required />
               </span>
             </label>
 
@@ -466,7 +616,7 @@ onUnmounted(() => {
                 <span class="login-control__icon" aria-hidden="true">
                   <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><rect x="3.5" y="10.5" width="17" height="10.5" rx="2.5" /><path d="M7.5 10.5V7a4.5 4.5 0 0 1 9 0v3.5" /></svg>
                 </span>
-                <input v-model="loginPass" data-testid="login-password" :type="showPassword ? 'text' : 'password'" placeholder="请输入密码" autocomplete="current-password" required />
+                <input v-model="loginPass" name="password" data-testid="login-password" :type="showPassword ? 'text' : 'password'" placeholder="请输入密码" autocomplete="current-password" required />
                 <UiButton
                   class="login-control__ghost"
                   variant="ghost"
@@ -526,8 +676,9 @@ onUnmounted(() => {
         <span class="login-foot__signature">企业智脑 · 企业内部工作空间</span>
       </footer>
 
-      <div v-if="showForgotDialog" class="login-dialog-backdrop" data-testid="login-forgot-dialog">
-        <section class="login-dialog" role="dialog" aria-modal="true" aria-labelledby="forgot-title">
+      <dialog v-if="showForgotDialog" ref="forgotDialog" class="login-dialog" data-testid="login-forgot-dialog"
+        aria-labelledby="forgot-title" aria-describedby="forgot-note"
+        @cancel.prevent="closeForgotPassword" @keydown.tab="cycleForgotFocus">
           <UiButton
             class="login-dialog__close"
             variant="ghost"
@@ -543,17 +694,16 @@ onUnmounted(() => {
             <span>账号</span>
             <input v-model="forgotUsername" autocomplete="username" placeholder="请输入需要找回的账号" />
           </label>
-          <p class="login-dialog__note">请联系管理员在用户管理中重置该账号密码，重置后即可返回此页面登录。</p>
+          <p id="forgot-note" class="login-dialog__note">请联系管理员在用户管理中重置该账号密码，重置后即可返回此页面登录。</p>
           <UiButton
             class="login-dialog__action"
             variant="primary"
             type="button"
             @click="closeForgotPassword"
           >返回登录</UiButton>
-        </section>
-      </div>
+      </dialog>
     </main>
-    <div v-else class="workbench-shell reference-workbench" data-testid="workbench"
+    <div v-else class="workbench-shell reference-workbench enterprise-shell" :class="{ 'chat-screen': route.name === 'chat' }" data-testid="workbench"
       :data-keyboard-occlusion="keyboardOccludesViewport ? 'active' : undefined">
       <!-- R148 背景四层（L0 基底 / L1 美术 / L2 网格 / L3 遮罩）：纯装饰，aria-hidden +
            pointer-events: none，不放噪点层。参数全部在 theme.css 的 .app-bg* 里。 -->
@@ -565,56 +715,51 @@ onUnmounted(() => {
       </div>
       <aside class="sidebar" aria-label="工作区导航" data-testid="sidebar">
         <div class="sidebar-brand">
-          <BrandMark />
-          <span>
-            <strong>企业智脑</strong>
-            <small>企业内部工作空间</small>
-          </span>
-          <button class="mobile-menu-toggle" type="button" data-testid="mobile-menu-toggle"
-                  :aria-expanded="mobileMenuOpen" aria-controls="workspace-navigation"
-                  @click="mobileMenuOpen = !mobileMenuOpen">更多</button>
+          <svg class="shell-logo" viewBox="0 0 32 32" aria-hidden="true">
+            <path fill="#1464ee" d="M16 1 29 8.5v15L16 31 3 23.5v-15z"/>
+            <path fill="#5099ff" d="m16 1 13 7.5L16 16 3 8.5z"/>
+            <path fill="white" d="m7 9 9 5 9-5v12l-9 5-9-5zm3 5v5.3l4.5 2.6v-5.3zm12 0-4.5 2.6v5.3l4.5-2.6z" fill-rule="evenodd"/>
+          </svg>
+          <strong>企业智脑</strong>
+          <UiButton custom-layout ref="mobileMenuTrigger" class="mobile-menu-toggle" type="button" data-testid="mobile-menu-toggle"
+                  :aria-label="mobileMenuOpen ? '收起导航' : '打开导航'" :aria-expanded="mobileMenuOpen" aria-controls="workspace-navigation"
+                  @click="mobileProfileOpen = false; mobileMenuOpen = !mobileMenuOpen">
+            <component :is="mobileMenuOpen ? X : Menu" :size="21" />
+          </UiButton>
         </div>
         <nav ref="navEl" id="workspace-navigation" class="nav-list" :class="{ 'mobile-open': mobileMenuOpen }"
              data-testid="navigation" @keydown="onNavKeydown">
-          <WorkspaceNavigation :items="navigationForRole(userRole)" :active-screen="String(route.name || '')" @navigate="openScreen" />
+          <WorkspaceNavigation :items="navigationForRole(userRole)" :active-screen="String(route.name || '')" @navigate="openScreen">
+            <template #inbox><div ref="sidebarInbox" class="sidebar-inbox"></div></template>
+          </WorkspaceNavigation>
         </nav>
-        <p class="sidebar-note">本地部署 · 数据留在企业内部</p>
+        <UiButton custom-layout type="button" class="sidebar-account" popovertarget="account-menu" data-testid="sidebar-account"
+                :title="username" :aria-label="username + '，账号菜单'">
+          <span class="account-avatar"><UserRound :size="21" /></span>
+          <span class="account-lines"><strong>{{ username }}</strong><small>{{ roleLabel }}</small></span>
+          <ChevronDown :size="16" />
+        </UiButton>
+        <div ref="accountMenu" id="account-menu" class="sidebar-profile" popover="auto">
+          <strong>{{ username }}</strong>
+          <span>{{ roleLabel }} · 企业内部工作空间</span>
+          <UiButton custom-layout type="button" @click="openScreen('profile')"><UserRound :size="17" />我的账号</UiButton>
+          <UiButton custom-layout type="button" :aria-label="logoutLabel" @click="doLogout"><LogOut :size="17" />退出登录</UiButton>
+        </div>
       </aside>
 
       <main ref="workspaceEl" class="workspace" tabindex="-1" data-testid="workspace">
         <header class="workspace-head" data-testid="topbar">
-          <h1>{{ activeMeta.title }}</h1>
+          <h1>{{ route.name === 'chat' && !compactScreen ? '企业 AI 工作平台' : activeMeta.title }}</h1>
           <div class="workspace-tools">
-            <a class="workspace-help-link" href="/help">使用帮助</a>
-            <!-- R278 · G16①②：这里原先摆着两枚按了没反应的按钮（搜索、通知），一并摘掉。
-                 为什么不接半截、今天为什么没有一枚诚实的条数可摆，账记在上面 script 里那段；
-                 判据钉在 src 下的顶栏用例 r278-topbar 里。 -->
-<!-- R333 · 通知这一格接回来了：不是新增玩法，是把 R278 当年欠的那格补齐。
-     当年摘它的理由是「今天没有一句诚实的条数可摆」，R299 用 GET /notifications 的
-     全集未读口径（unread_total，另带 is_exact 说明是不是下界）把那句话推翻了；
-     搜索那一枚仍不接——它到今天也没有诚实出处，接了就是回到假控件（判据⑧）。
-     判据钉在 src/lib/notifications.js、src/components/NotificationBell.vue 与 r333 用例里。 -->
-<NotificationBell ref="notificationBell" />
-            <span class="user-avatar">{{ username.slice(0, 1).toUpperCase() || 'A' }}</span>
-            <RouterLink class="identity" :to="{ name: 'profile' }" aria-label="我的账号" title="我的账号">
-              <strong>{{ username }}</strong><span>{{ roleLabel }}</span>
-            </RouterLink>
-            <UiButton
-              class="logout-link"
-              variant="ghost"
-              size="sm"
-              type="button"
-              :aria-label="logoutLabel"
-              :title="logoutLabel"
-              @click="doLogout"
-            >退出</UiButton>
-            <button class="mobile-profile-trigger" type="button" data-testid="mobile-profile-trigger"
+            <a class="workspace-help-link" href="/help" target="_blank" rel="noopener" title="在新窗口打开使用帮助" @click="openWorkspaceHelp">使用帮助</a>
+            <NotificationBell ref="notificationBell" :sidebar-target="compactScreen ? null : sidebarInbox" />
+            <UiButton custom-layout ref="mobileProfileTrigger" class="mobile-profile-trigger" type="button" data-testid="mobile-profile-trigger"
                     :aria-expanded="mobileProfileOpen" aria-controls="mobile-profile-menu"
-                    @click="mobileProfileOpen = !mobileProfileOpen">我的</button>
+                    @click="mobileMenuOpen = false; mobileProfileOpen = !mobileProfileOpen">我的</UiButton>
             <div v-if="mobileProfileOpen" id="mobile-profile-menu" class="mobile-profile-menu" data-testid="mobile-profile-menu">
-              <button type="button" @click="openScreen('profile')">个人资料</button>
-              <a href="/help">使用帮助</a>
-              <button type="button" @click="doLogout">退出登录</button>
+              <UiButton custom-layout type="button" @click="openScreen('profile')">个人资料</UiButton>
+              <a href="/help" target="_blank" rel="noopener" @click="openWorkspaceHelp">使用帮助</a>
+              <UiButton custom-layout type="button" @click="doLogout">退出登录</UiButton>
               <InstallShortcut />
             </div>
           </div>
@@ -636,21 +781,25 @@ onUnmounted(() => {
 
         <section class="panel-slot" data-testid="panel-slot">
           <ReportActivityBanner />
-          <WorkspaceGuide v-if="route.name === 'overview'" />
+          <section v-if="!pageAllowed" class="page-unavailable" data-testid="page-unavailable">
+            <h2>当前账号不能查看「{{ activeMeta.title }}」</h2>
+            <p>如果需要使用这项功能，请联系管理员核对账号权限。</p>
+            <UiButton variant="primary" label="返回工作台" @click="openScreen(DEFAULT_SCREEN)" />
+          </section>
           <RouterView v-slot="{ Component }">
-            <!-- 对话面板切走不卸载：进行中的回答流、输入草稿与滚动位置都得留着（改造前靠 v-show）。
-                 其余六屏照旧每次进来重挂载重取数据，与改造前的 v-if 语义一致。 -->
+            <!-- 问答和费用申请各自保留草稿。按页面区分缓存，避免 v-if 为两屏生成同一个键。 -->
             <KeepAlive :include="cachedScreens">
-              <component :is="Component" v-bind="screenProps" @goto="openScreen" @ask="handleAsk" />
+              <component v-if="pageAllowed" :is="Component" :key="route.name" v-bind="screenProps" @goto="openScreen" @ask="handleAsk" />
             </KeepAlive>
           </RouterView>
         </section>
       </main>
       <nav class="mobile-bottom-nav" aria-label="手机主导航" data-testid="mobile-bottom-nav">
-        <button type="button" data-testid="mobile-nav-chat" :aria-current="route.name === 'chat' ? 'page' : undefined" @click="openScreen('chat')">问答</button>
-        <button type="button" data-testid="mobile-nav-feed" :aria-current="route.name === 'feed' ? 'page' : undefined" @click="openScreen('feed')">资料</button>
-        <button type="button" data-testid="mobile-nav-artifacts" :aria-current="route.name === 'artifacts' ? 'page' : undefined" @click="openScreen('artifacts')">成果</button>
-        <button type="button" data-testid="mobile-nav-messages" aria-controls="notification-panel" @click="openMobileMessages">消息</button>
+        <UiButton variant="ghost" size="sm" v-if="access.role === 'auditor'" type="button" data-testid="mobile-nav-audit-events" :aria-current="route.name === 'audit-events' ? 'page' : undefined" @click="openScreen('audit-events')"><ClipboardCheck :size="20" aria-hidden="true" />审计</UiButton>
+        <UiButton variant="ghost" size="sm" v-else type="button" data-testid="mobile-nav-chat" :aria-current="route.name === 'chat' ? 'page' : undefined" @click="openScreen('chat')"><MessageCircle :size="20" aria-hidden="true" />问答</UiButton>
+        <UiButton variant="ghost" size="sm" type="button" data-testid="mobile-nav-feed" :aria-current="route.name === 'feed' ? 'page' : undefined" @click="openScreen('feed')"><Folder :size="20" aria-hidden="true" />资料</UiButton>
+        <UiButton variant="ghost" size="sm" type="button" data-testid="mobile-nav-artifacts" :aria-current="route.name === 'artifacts' ? 'page' : undefined" @click="openScreen('artifacts')"><Layers :size="20" aria-hidden="true" />成果</UiButton>
+        <UiButton variant="ghost" size="sm" type="button" data-testid="mobile-nav-messages" aria-controls="notification-panel" @click="openMobileMessages"><MessagesSquare :size="20" aria-hidden="true" />消息</UiButton>
       </nav>
     </div>
 
@@ -817,6 +966,24 @@ onUnmounted(() => {
   background: var(--accent-hover);
 }
 
+.login-alert.login-notice {
+  color: var(--success);
+  border-color: color-mix(in srgb, var(--success) 40%, transparent);
+  background: color-mix(in srgb, var(--success) 8%, transparent);
+}
+
+dialog.login-dialog {
+  width: min(420px, calc(100% - 40px));
+  max-height: calc(100dvh - 40px);
+  margin: auto;
+  overscroll-behavior: contain;
+}
+
+dialog.login-dialog::backdrop {
+  background: var(--overlay-scrim);
+  backdrop-filter: blur(3px);
+}
+
 /* 弹窗右上角的 ×：28×28 的方块，改前是 display: block 加 UA 内距 —— 盒子大小不变，
    但 × 落点由这两格决定：原语的 flex 居中会把它从左上挪到正中。 */
 .login-dialog__close {
@@ -956,3 +1123,5 @@ onUnmounted(() => {
 }
 
 </style>
+
+<style src="./assets/enterprise-shell.css"></style>

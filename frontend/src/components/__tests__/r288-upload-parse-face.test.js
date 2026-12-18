@@ -362,9 +362,10 @@ describe('乙 · 上传后不刷新：状态只跟着服务端读数走', () => 
     catalogFailures = 1
     await vi.advanceTimersByTimeAsync(UPLOAD_POLL_INTERVAL_MS)
     await settle()
-    const failedRead = byTestId(await screen(), 'doc-retrieval')[0]
-    expect(failedRead.text).toBe('读不到')
-    expect(failedRead.attr('data-retrieval-face')).toBe('unreadable')
+    const failedRead = await screen()
+    expect(failedRead).toContain('文档列表没加载出来')
+    expect(byTestId(failedRead, 'doc-retrieval')).toHaveLength(0)
+    expect(failedRead).not.toContain('慢文件.pdf')
 
     catalogFailures = 0
     const rest = await runFullWindow()

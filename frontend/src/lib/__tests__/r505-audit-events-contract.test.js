@@ -52,6 +52,7 @@ import {
   auditBoolText,
   auditCountsView,
   auditEventRow,
+  auditOperationResult,
   auditFaceView,
   auditFilterPairs,
   auditFiltersNote,
@@ -179,10 +180,12 @@ describe('R505 甲 · 对账（读 git show ' + REPO_REF + ':app/**）', () => {
     expect(auditEventRow({ ...EVENT, outcome: 'maybe_allowed_but_we_hope_not' }).outcomeRaw).toBe('maybe_allowed_but_we_hope_not')
   })
 
-  it('order 那一格写死是 newest_first：别的值与缺席各自说一句自己那句', () => {
-    expect(handlerBody()).toContain('"order": "newest_first"')
+  it('默认最新在前，也能明确选择最早在前，未知值不猜排序', () => {
+    expect(handlerBody()).toContain('oldest: bool = False')
+    expect(handlerBody()).toContain('"order": "oldest_first" if oldest else "newest_first"')
     expect(AUDIT_ORDER_NEWEST_FIRST).toBe('newest_first')
-    expect(auditCountsView({ ...REPORT, order: 'oldest_first' }).orderText).toBe(AUDIT_ORDER_UNKNOWN)
+    expect(auditCountsView({ ...REPORT, order: 'oldest_first' }).orderText).toBe('最早记录排在最前面。')
+    expect(auditCountsView({ ...REPORT, order: 'unknown' }).orderText).toBe(AUDIT_ORDER_UNKNOWN)
     expect(auditCountsView({ ...REPORT, order: 'oldest_first' }).order).toBe('oldest_first')
     expect(auditCountsView({ ...REPORT, order: undefined }).orderText).toBe(AUDIT_ORDER_UNKNOWN)
     expect(auditCountsView(REPORT).orderText).toBe(AUDIT_ORDER_TEXT)
@@ -205,12 +208,32 @@ describe('R505 判据 C 之① · 空条件一枚都不许是界面自己造的'
     expect(Object.values(auditQuery({ username: 'a', outcome: 'denied' }))).toEqual(['a', 'denied'])
   })
 
+  it('引用、已读和清除分开显示，旧记录不借用其他对象的版本或确认编号', () => {
+    const approval_id = '1f1f9c5c-223b-6f56-8006-ae7394247c30'
+    const doc = { resource: '制度.txt', resource_scope: { resource_type: 'document', version_id: 2 } }
+    const source = auditEventRow({ ...doc, reason: 'operation_document_source' })
+    expect(source).toMatchObject({ document: '制度.txt', version: '2', confirmation: '' })
+    expect(auditOperationResult(source)).toBe('已列为依据')
+    const removed = auditEventRow({ ...doc, reason: 'document_notification',
+      after_summary: { notification_state: 'dismissed' } })
+    expect(auditOperationResult(removed)).toBe('已清除通知')
+    const read = auditEventRow({ reason: 'operation_notification', after_summary: { approval_id, notification_state: 'read' } })
+    expect(read.confirmation).toBe(approval_id)
+    expect(auditOperationResult(read)).toBe('已标为已读')
+    expect(auditEventRow({ resource: '制度.txt', after_summary: { approval_id } }))
+      .toMatchObject({ version: '', document: '', confirmation: '' })
+    expect(auditQuery({ document: source.document })).toEqual({ document: '制度.txt' })
+    expect(auditQuery({ confirmation: read.confirmation })).toEqual({ confirmation: approval_id })
+  })
+
   it('界面能发的过滤格就是那条出口的形参，一枚不许多一枚不许少', () => {
     const params = /\(\s*request: Request,\s*response: Response,\s*([\s\S]*?)\)\s*->\s*dict/.exec(handlerBody())
     expect(params, '读不到那条出口的形参').toBeTruthy()
     const names = [...params[1].matchAll(/^\s*(\w+):/gm)].map(match => match[1])
-    expect(names).toEqual(['username', 'action', 'outcome', 'limit', 'resource', 'from_time', 'to_time'])
-    expect(AUDIT_FILTER_FIELDS).toEqual(names.filter(name => !['limit', 'from_time', 'to_time'].includes(name)))
+    expect(names).toEqual(['username', 'action', 'outcome', 'limit', 'resource', 'from_time', 'to_time', 'department', 'keyword', 'alert_id', 'trace_id', 'confirmation', 'document', 'category', 'saved', 'offset', 'oldest'])
+    expect(auditQuery({ resource: 'same-session', trace_id: 'trace-current', offset: 5 }))
+      .toEqual({ resource: 'same-session', trace_id: 'trace-current', offset: 5 })
+    expect(AUDIT_FILTER_FIELDS).toEqual(names.filter(name => !['limit', 'from_time', 'to_time', 'saved', 'offset', 'oldest'].includes(name)))
     expect(params[1]).toContain('Query(alias="from")')
     expect(params[1]).toContain('Query(alias="to")')
   })

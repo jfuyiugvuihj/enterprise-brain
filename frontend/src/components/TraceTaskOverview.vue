@@ -14,6 +14,7 @@ defineProps({
       <strong>{{ task.title }}</strong>
       <span class="trace-overview__state" :data-state="task.state" data-testid="trace-task-outcome">{{ taskStates[task.state] }}</span>
     </div>
+    <p v-if="task.owner" class="trace-overview__meta">发起人 {{ task.owner }}</p>
     <p v-if="task.startedAt || elapsed !== null" class="trace-overview__meta">
       {{ [task.startedAt, elapsed === null ? '' : '用时 ' + durationText(elapsed)].filter(Boolean).join(' · ') }}
     </p>
@@ -25,7 +26,7 @@ defineProps({
       <h4>任务经过</h4>
       <ol v-if="task.timeline.length" class="trace-overview__timeline" data-testid="trace-task-timeline">
         <li v-for="(event, i) in task.timeline" :key="i" :data-state="event.statusRaw">
-          <span>{{ event.label }}<template v-if="event.statusRaw === 'failed' && event.eventRaw !== 'request.failed'">失败</template></span>
+          <span>{{ event.label }}<template v-if="event.statusRaw === 'failed' && event.eventRaw !== 'request.failed'">失败{{ task.state === 'completed' ? '，后续任务已完成' : '' }}</template></span>
           <time>{{ event.stampText || '时间未记录' }}</time>
         </li>
       </ol>

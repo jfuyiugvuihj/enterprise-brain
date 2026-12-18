@@ -1,4 +1,5 @@
 <script setup>
+import RecordFinder from './ui/RecordFinder.vue'
 import { computed, onBeforeUnmount, shallowRef, watch } from 'vue'
 import { http, isPermissionDenied } from '../lib/http'
 import { diagnosticTime } from '../lib/diagnostic-time'
@@ -79,10 +80,17 @@ async function load() {
   loading.value = Boolean(props.traceId)
   if (!props.traceId) return
   try {
-    const response = await http.get('/calculations', { params: { trace_id: props.traceId, limit: 50 }, signal: controller.signal })
-    if (controller.signal.aborted) return
-    if (!Array.isArray(response.data?.items)) throw new Error('计算记录返回格式不完整')
-    rows.value = response.data.items
+    const found = new Map()
+    for (let offset = 0; ; offset += 50) {
+      const { data } = await http.get('/calculations', { params: { trace_id: props.traceId, offset, limit: 50 }, signal: controller.signal })
+      if (controller.signal.aborted) return
+      if (!Array.isArray(data?.items)) throw new Error('计算记录返回格式不完整')
+      const previous = found.size
+      for (const row of data.items) found.set(row.calculation_run_id, row)
+      if (data.items.length < 50) break
+      if (found.size === previous) throw new Error('计算记录没有返回下一页')
+    }
+    rows.value = [...found.values()]
   } catch (error) {
     if (!controller.signal.aborted) loadError.value = error
   } finally {
@@ -132,6 +140,10 @@ async function download(artifact) {
 
 watch(() => props.traceId, load, { immediate: true })
 onBeforeUnmount(() => { listController?.abort(); detailController?.abort(); clearDownloads() })
+function describeCalculation(row) {
+  return { id: row.calculation_run_id, label: row.parameters?.filename || '未记录', category: statusLabel(row.status),
+    detail: timeLabel(row.created_at), keywords: row.parameters?.query }
+}
 </script>
 
 <template>
@@ -147,11 +159,13 @@ onBeforeUnmount(() => { listController?.abort(); detailController?.abort(); clea
       :retryable="!isPermissionDenied(loadError)" @retry="load" />
     <UiEmptyState v-else-if="!rows.length" title="这次任务没有可查看的计算记录" />
     <template v-else>
-      <UiTable :columns="listColumns" :rows="rows" row-key="calculation_run_id" aria-label="本次运行的计算记录" data-testid="calculations-table">
+      <RecordFinder v-slot="{ rows: found }" :items="rows" :describe="describeCalculation" chronological label="查找计算记录" placeholder="搜索文件名、问题或日期">
+      <UiTable :columns="listColumns" :rows="found" row-key="calculation_run_id" aria-label="本次运行的计算记录" data-testid="calculations-table">
         <template #cell-open="{ row }">
           <UiButton label="查看计算" size="sm" @click="open(row)" />
         </template>
       </UiTable>
+      </RecordFinder>
       <UiLoadingState v-if="detailLoading" label="正在读取计算详情…" />
       <UiErrorState v-else-if="detailError" title="计算详情暂时无法读取" description="请重新选择记录。" :retryable="false" />
       <div v-else-if="selected" class="calculation-detail" data-testid="calculation-detail" :data-calculation-id="selected.calculation_run_id">

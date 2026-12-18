@@ -18,7 +18,7 @@
  *     profileWriteBody 只从表单里取那两枚键，屏上也不给部门画任何输入框——它是只读的一格。
  *     这一条不靠「我们不会传」的自觉：夹具把 department 塞进表单，构造器也绝不带它出门。
  *  ② 三张失败脸分开留名（后端 R383 起前两张已经与「存储自报就绪却没写成」分开）：403 部门那一格
- *     不归你写 / 503 画像存储还没就绪 / 500 这一发没写成。各一张脸、各一句出处，不许塌成一句「保存失败」。
+ *     不归你写 / 503 个人设置暂时不可用 / 500 这一发没写成。各一张脸、各一句出处，不许塌成一句「保存失败」。
  *  ③ 档位拿不到就说拿不到：clearance 缺席时屏上明写「这台服务器没把档位告诉我」。不许用文案糊一枚 1
  *     上去——那枚 1 是 clearance_for 给「已知这人是 staff」准备的缺省，不是给「根本没读到」准备的答案。
  *  ④ 不乐观（与 lib/users.js 同一条）：写完由面板重新读一次画像，本层不把表单里的值当已生效的值。
@@ -87,26 +87,25 @@ export const PROFILE_TITLES = {
   [PROFILE_FACE_LOADING]: '正在读取这个账号',
   [PROFILE_FACE_READY]: '',
   [PROFILE_FACE_UNAUTHORIZED]: '登录状态已失效',
-  [PROFILE_FACE_DENIED]: '这一格不向你开放',
-  [PROFILE_FACE_STORAGE]: '画像存储还没就绪',
+  [PROFILE_FACE_DENIED]: '当前账号无权查看',
+  [PROFILE_FACE_STORAGE]: '个人设置暂时不可用',
   [PROFILE_FACE_MALFORMED]: '账号信息读取失败',
   [PROFILE_FACE_FAILED]: '账号信息没加载出来',
   [PROFILE_FACE_SAVED]: '已经存好了',
-  [PROFILE_FACE_DEPARTMENT_REFUSED]: '部门那一格不归你写',
+  [PROFILE_FACE_DEPARTMENT_REFUSED]: '部门由管理员设置',
   [PROFILE_FACE_SAVE_FAILED]: '个人设置未能保存',
   [PROFILE_FACE_INVALID]: '提交内容未通过校验',
 }
 
-export const PROFILE_LOADING_TEXT = '正在读取这个账号在这台服务器上的样子'
+export const PROFILE_LOADING_TEXT = '正在读取账号信息…'
 /** 写成一发之后的回执句：它只说「后端收下了」，不说「值已经是你要的了」——那一句由重读之后的四格来说。 */
 export const PROFILE_SAVED_NOTE = '个人设置已保存，账号信息已刷新。'
 /** 部门只读那一句人话：权威出处是后端 PUT /profile 的 R296 注释与 department 自助被拒那一枚码。 */
 export const DEPARTMENT_READ_ONLY_NOTE = '部门由企业管理员统一设置，如需调整请联系管理员。'
 
 /** 判据③：档位拿不到时屏上就是这两句，不许出现任何数字。 */
-export const CLEARANCE_UNKNOWN_TEXT = '这台服务器没把档位告诉我'
-export const CLEARANCE_UNKNOWN_NOTE = '这不是「你能读到第 1 级」，也不是「你什么都读不到」：'
-  + '后端这一发没把档位那一格交出来，通常是账号的角色那一列没填。这一格由管理员补，不由界面猜。'
+export const CLEARANCE_UNKNOWN_TEXT = '暂时无法确认'
+export const CLEARANCE_UNKNOWN_NOTE = '请联系管理员核对你的文档访问权限。'
 
 /** 一行一条：偏好是一个字符串数组，屏上用多行文本承载，换行是唯一的分隔符。 */
 export const PREFERENCE_LINE_SEPARATOR = '\n'
@@ -149,7 +148,8 @@ export function clearanceLevel(row) {
 }
 
 export function clearanceText(level) {
-  return `你能读到第 1–${level} 级`
+  if (level === 1) return '可查看 1 级文档'
+  return `可查看 1–${level} 级文档`
 }
 
 export function clearanceView(row) {

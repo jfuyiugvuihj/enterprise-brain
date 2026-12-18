@@ -43,11 +43,11 @@ export const DEEP_ID_SHAPE = DEEP_LINK_ID_RE
 export const DEEP_LINK_FACES = {
   'bad-session': {
     blocking: true, tone: 'warn', retry: false,
-    text: '这条链接没带会话号，或会话号的写法系统认不出来，所以这一屏不知道该打开哪一条 —— 就没有打开任何东西。',
+    text: '对话链接不完整，请重新复制链接。',
   },
   'bad-request': {
     blocking: false, tone: 'warn', retry: false,
-    text: '链接里的轮号写法系统认不出来（会话号是好的）：这一条会话照旧打开，但没有定位到某一轮。',
+    text: '已打开对话，链接中的问题编号无效。',
   },
   [SESSION_READ.notFound]: {
     blocking: true, tone: 'error', retry: false,
@@ -55,32 +55,31 @@ export const DEEP_LINK_FACES = {
   },
   [SESSION_READ.notYours]: {
     blocking: true, tone: 'error', retry: false,
-    text: '这一条不是你的：后端认出现在这个身份看不着它（没登录或没这份权限），所以正文没交出来。'
-      + '先登录对上的那个账号，或找管理员开权限 —— 反复点这条链接不会把它变出来。',
+    text: '当前账号无权查看这段对话。请切换账号或联系管理员。',
   },
   [SESSION_READ.unreachable]: {
     blocking: true, tone: 'error', retry: true,
-    text: '后端这会儿读不到（连接没建立，或服务回了 5xx）。这不代表那一轮不存在，也不代表这条会话没有：'
-      + '只是这一屏没拿到答案，等服务通了再问一次。',
+    text: '暂时无法读取对话，请稍后重试。',
   },
   [SESSION_READ.badBody]: {
     blocking: true, tone: 'error', retry: false,
-    text: '后端回话了，但这一格的形状系统不认识（读不到 messages 那一列）。系统没有把它当成「这条会话是空的」：'
-      + '那是两回事，认不出形状就说认不出。',
+    text: '收到的对话内容不完整，暂时无法显示。请联系管理员。',
   },
   noTurnIds: {
     blocking: false, tone: 'warn', retry: false,
-    text: '这一条会话的正文读到了，但正文里的每一轮都没带轮号，所以「是哪一轮」这件事在这一屏对不上号。'
-      + '这不是「没有这一轮」：会话就在下面，只是没法替你把那一轮挑出来 —— 缺的是后端那一格，已具名报总控。',
+    text: '这段对话缺少问题编号，请在下方查找原问题。',
   },
   turnMissing: {
     blocking: false, tone: 'error', retry: false,
-    text: '这一轮不存在：这一条会话里每一轮都带着轮号，其中没有链接上写的那个。'
-      + '可能是那一轮被删了，也可能是链接抄错了；下面打开的是这一条会话本身。',
+    text: '未找到链接中的问题，已打开整段对话。',
+  },
+  answerPending: {
+    blocking: false, tone: 'info', retry: true,
+    text: '这条问题暂时没有可显示的回答。可以重新查看处理结果。',
   },
   sessionOnly: {
     blocking: false, tone: 'info', retry: false,
-    text: '这条链接只指到会话、没指到某一轮，所以下面打开的是整条对话。',
+    text: '链接指向整段对话，已为你打开。',
   },
 }
 
@@ -138,6 +137,9 @@ export function deepLinkFaceOfRead(read) {
  */
 export function concludeDeepTurn(link, list, from) {
   const base = { face: '', session: link.session, request: link.request, turn: -1, from }
+  if (from === 'backend' && (!link.request || turnIdOf(list.at(-1)) === link.request) && awaitsAnswer(list)) {
+    return { ...base, state: 'session', face: 'answerPending' }
+  }
   if (!link.request) {
     // 轮号写坏了与会话号没问题：都不该假装定位到了某一轮，各说一句各的事。
     return { ...base, state: 'session', face: link.bad === 'bad-request' ? 'bad-request' : 'sessionOnly' }
@@ -178,6 +180,7 @@ export async function resolveDeepLinkWith(deps = {}) {
   const link = deepLinkFromQuery(deps.query)
   if (!link || link.bad === 'bad-session') return local
   const read = typeof deps.readSession === 'function' ? await deps.readSession(link.session) : null
+  if (deps.isCurrent && !deps.isCurrent()) return null
   const face = deepLinkFaceOfRead(read)
   if (face) return { state: 'face', face, session: link.session, request: link.request, turn: -1, from: 'backend' }
   if (!Array.isArray(read.messages)) {
@@ -220,10 +223,19 @@ export function revealDeepTurnIn(container, index) {
  * 否则「把向后端取正文那一腿摘掉」只会红在源码钉上，红不到跨机器回看那条行为。
  * 面板这一侧只是换个人来填同一张表，落点路径一字未改。
  */
+function awaitsAnswer(list) {
+  const last = list?.at(-1)
+  return last?.role === 'user' || (last?.role === 'assistant' && !last.terminalState && !last.queue
+    && (last.waitingForAnswer || !last.content))
+}
+
 export function buildDeepDeps(query) {
   return {
     query,
-    localMessages: id => hasCachedDocumentEvidence(id) ? null : localMessagesOf(id),
+    localMessages: id => {
+      const rows = localMessagesOf(id)
+      return hasCachedDocumentEvidence(id) || awaitsAnswer(rows) ? null : rows
+    },
     readSession: readBackendSession,
     adopt: adoptBackendSession,
     switchTo: switchSession,
@@ -237,22 +249,43 @@ let panelRuntimeRead = null
 </script>
 
 <script setup>
+import AssistantActions from './AssistantActions.vue'
+import { inject } from 'vue'
+import ProjectProgress from './ProjectProgress.vue'
+import WorkspaceSearch from './WorkspaceSearch.vue'
+import UiSearchSuggestions from './ui/UiSearchSuggestions.vue'
+import { projectIn, readCatalog } from '../lib/workspaceSearch'
+import { usePageReturn } from '../composables/usePageReturn'
+import { announceApprovalUpdate, useApprovalUpdates } from '../composables/useApprovalUpdates'
+import { useVisibleAccessReview } from '../composables/useVisibleAccessReview'
+import { metricWording } from '../lib/metricWording'
 import BrandMark from './BrandMark.vue'
+import AnalysisSourcePicker from './AnalysisSourcePicker.vue'
+import { CircleCheck, CircleX, Download, MessageSquareMore, Search, Sparkle, UserRound, ArrowLeft, ChevronRight, FileSpreadsheet, Info, Paperclip, RefreshCw, Send, X, ArrowUp, ChartNoAxesColumnIncreasing, Coins, FileText, History, Layers, Plus, ShieldAlert, SlidersHorizontal, Table2, TrendingUp, Users } from 'lucide-vue-next'
+import { useWorkspaceAccess } from '../composables/useWorkspaceAccess'
+const access = useWorkspaceAccess()
+const settingsOpen = ref(false)
+const templateIcons = {
+  report: FileText, overview: ChartNoAxesColumnIncreasing, breakdown: Users, trend: TrendingUp,
+  budget: Coins, anomaly: ShieldAlert, quality: Layers,
+}
 import AnalysisContext from './AnalysisContext.vue'
 import { computed, nextTick, onActivated, onDeactivated, onMounted, onUnmounted, reactive, ref, shallowRef, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { useChatArtifactDownload } from '../composables/useChatArtifactDownload'
 import { useCalculationContext } from '../composables/useCalculationContext'
-import { analysisReuseDraft, isWeeklyPresentationEdit, nextWeekPeriod, questionWeekRange, weeklyQuestion } from '../lib/analysis-reuse'
+import { analysisReuseDraft, datasetVersionLabel, isWeeklyPresentationEdit, nextWeekPeriod, questionWeekRange, weeklyQuestion } from '../lib/analysis-reuse'
 import { reportDownloadIds } from '../lib/artifacts'
-import { beginReportApproval, reportApprovalInProgress } from '../lib/reportActivity'
+import { beginReportApproval, dismissReportActivity, reportActivity, reportApprovalInProgress } from '../lib/reportActivity'
 import AnswerHeadlineCard from './AnswerHeadlineCard.vue'
 import CacheFace from './CacheFace.vue'
 import ChartViewer from './ChartViewer.vue'
 import DocumentPreviewModal from './DocumentPreviewModal.vue'
 import QueueFace from './QueueFace.vue'
 import ReportPreviewDialog from './ReportPreviewDialog.vue'
+import ReportTemplates from './ReportTemplates.vue'
 import SourceCard from './SourceCard.vue'
+import AnswerFeedback from './AnswerFeedback.vue'
 import { feedbackTurnKey } from '../lib/feedback.js'
 import { fetchRuntimeHealth, modelState, modelStatusText, runtimeFaces } from '../lib/health.js'
 // R268 · G15：删会话那一步不再问浏览器。状态机不新建第三套 —— 取的是产物列表里那份既有实现
@@ -283,6 +316,7 @@ import {
   pullBackendMessages,
   readBackendSessionList,
   reconcileAuthoritativeBody,
+  isLocalDraft,
   removeSession,
   restoreActive,
   sessionBodyMissing,
@@ -306,31 +340,256 @@ import {
   sourcesFace,
 } from '../lib/provenance'
 // R268 · G20：这一屏的按钮一律接自研原语，不再手写裸 button（原语早就在树里，缺的是接线）。
-import { UiButton, UiEmptyState, UiErrorState } from './ui'
+import { UiButton, UiEmptyState, UiErrorState, UiSelect } from './ui'
 import { LANE_CHOICES, LANE_UNDECLARED, laneFromQuery, queryWithLane } from '../router/lane-choice.js'
 import { ANALYSIS_TEMPLATES } from '../lib/analysis-templates'
-import { documentQuestion, normalizeDocumentNames } from '../lib/document-selection'
+import { documentNamesFromQuestion, documentQuestion, normalizeDocumentNames } from '../lib/document-selection'
 
 const input = ref('')
 const reportPreviewId = shallowRef('')
 const approvalCard = shallowRef(null)
-onDeactivated(() => { reportPreviewId.value = '' })
+onDeactivated(() => {
+  reportPreviewId.value = ''
+  sessionNavigation += 1
+  openingSession.value = ''
+})
 const analysisDraftOpen = ref(false)
 const analysisTemplateHeading = ref(null)
 const templatePickerOpen = ref(false)
 const analysisTemplate = shallowRef(null)
+const sourcePicker = ref('')
+onDeactivated(() => { sourcePicker.value = '' })
+function setTemplateDocuments(names) {
+  referenceDocuments.value = normalizeDocumentNames(names)
+  syncActive()
+}
 const templateDrafts = new Map()
+const questionDrafts = reactive(new Map())
+const preparedReturn = shallowRef(null)
+const openingSession = shallowRef('')
+let sessionNavigation = 0
+let openingHistoryId = ''
 let questionBeforeTemplate = null
-const showTemplateWelcome = computed(() => !messages.value.length && !analysisDraftOpen.value && !input.value.trim())
+const showTemplateWelcome = computed(() => !messages.value.length && !analysisTemplate.value && !activeWeeklyDraft.value)
+import { fromCalculation } from '../lib/inspectionDraft'
+const inspectionDraft = inject('inspectionDraft', null)
+const assistantExpense = inject('assistantExpense', null)
+const assistantActions = ref(null)
+function beginReport() {
+  prepareAnalysisTemplate({ id: 'report', label: '生成报告', description: '选好要分析的数据，核对要求后发送。导出前需要你确认。',
+    query: '请汇总关键数据，说明变化和需要进一步核对的地方，并导出 PDF 报告。' })
+}
 const { busy: reportDownloading, error: reportDownloadError, onClick: downloadReport } = useChatArtifactDownload()
 const chatEl = ref(null)
-const sidebarOpen = ref(false)
+const desktopChat = globalThis.window?.matchMedia?.('(min-width: 1060px)')
+const sidebarOpen = ref(Boolean(desktopChat?.matches))
+const evidenceOpen = ref(false)
+const historyQuery = ref('')
+const historySuggesting = ref(false)
+function historyDate(session) {
+  const date = new Date(session.updatedAt)
+  if (Number.isNaN(date.getTime())) return ''
+  return date.toLocaleDateString('sv-SE')
+}
+function historyTitle(row) {
+  if (row.title) return row.title
+  if (!isLocalDraft(row)) return '新对话'
+  const draft = row.id === activeId.value
+    ? (analysisTemplate.value ? questionBeforeTemplate?.input : input.value)
+    : questionDrafts.get(row.id)?.input
+  return draft?.trim() ? '草稿 · ' + draft.trim().slice(0, 40) : '新对话'
+}
+const historyChoices = computed(() => historyRows.value.flatMap(([group, rows]) =>
+  rows.map(row => ({ id: row.id, label: historyTitle(row), detail: group + ' · ' + historyDate(row) }))))
+const toolsOpen = ref(false)
+const historyRows = computed(() => {
+  const needle = historyQuery.value.trim().toLowerCase()
+  const today = new Date()
+  today.setHours(0, 0, 0, 0)
+  const monday = new Date(today)
+  monday.setDate(today.getDate() - (today.getDay() + 6) % 7)
+  const groups = new Map()
+  for (const session of sessions.value) {
+    const date = new Date(session.updatedAt)
+    const group = date >= today ? '今天' : date >= monday ? '本周' : '更早'
+    if (needle) {
+      const title = historyTitle(session).toLowerCase()
+      const terms = needle.split(/\s+/)
+      const stamp = historyDate(session)
+      if (!terms.every(term => title.includes(term) || group.includes(term) || stamp.includes(term))) continue
+    }
+    if (!groups.has(group)) groups.set(group, [])
+    groups.get(group).push(session)
+  }
+  return [...groups.entries()]
+})
+function updateChatWidth(event) {
+  sidebarOpen.value = event.matches
+  toolsOpen.value = false
+}
+onMounted(() => desktopChat?.addEventListener?.('change', updateChatWidth))
+onUnmounted(() => desktopChat?.removeEventListener?.('change', updateChatWidth))
+function closeChatTools() {
+  toolsOpen.value = false
+  evidenceOpen.value = false
+  if (!desktopChat?.matches) sidebarOpen.value = false
+}
+function turnTime(msg) {
+  const time = new Date(msg.sentAt || msg.created_at)
+  return Number.isNaN(time.getTime()) ? '' : time.toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit' })
+}
+function exportReceipt(msg) {
+  if (msg.role !== 'assistant' || msg.answer_withheld || msg.terminalState === 'failed') return null
+  const ids = reportDownloadIds(msg.content)
+  if (ids.length === 1) return { id: ids[0], title: '导出完成' }
+  if (!ids.length && msg.steps?.some(step => ['export', 'export_report'].includes(step.tool)
+    && ['rejected', 'refused'].includes(step.status))) return { title: '已拒绝，本次未导出' }
+  return null
+}
+function receiptSource(msg, index) {
+  const selected = msg.taskSelection?.dataFilename || msg.dataFilename
+  const actual = contextTurn.value?.index === index ? contextUsedData.value : ''
+  const file = msg.serverDataFilename || selected || actual
+  const version = file && file === selected && datasetVersionLabel(msg.taskSelection?.dataVersionId || msg.dataVersionId)
+  return version ? file + ' · ' + version : file
+}
+function reportCard(msg, index) {
+  if (msg.role !== 'assistant') return false
+  if (hitl.value && index === messages.value.length - 1) return reportConfirmation(hitl.value)
+  return Boolean(exportReceipt(msg))
+}
+const activeReportCard = computed(() => {
+  const index = messages.value.length - 1
+  return index >= 0 && reportCard(messages.value[index], index)
+})
+watch(activeDataFilename, value => {
+  if (!analysisTemplate.value) settingsOpen.value = Boolean(value) && !messages.value.length
+}, { immediate: true, flush: 'sync' })
 const taskOrigin = ref(null)
 const effectiveOrigin = computed(() => taskOrigin.value
   || messages.value.findLast(message => message.taskSelection?.origin)?.taskSelection.origin
   || messages.value.findLast(message => message.taskOrigin)?.taskOrigin || null)
 const metricBinding = shallowRef(null)
+const metricConflict = shallowRef(null)
+const choicePanel = ref(null)
+const finder = ref(null)
+const progressCode = ref('')
+onDeactivated(() => { progressCode.value = '' })
+watch(activeId, () => { progressCode.value = '' })
+function askAboutProject() {
+  const code = progressCode.value
+  progressCode.value = ''
+  nextTick(() => {
+    const field = document.querySelector('[data-testid="chat-input"]')
+    field?.focus()
+    const start = input.value.toUpperCase().indexOf(code) + code.length
+    field?.setSelectionRange(start, input.value.length)
+  })
+}
+const projectCode = computed(() => input.value.match(/《([^》]+\.(?:csv|xlsx?))》/i)?.[1] || projectIn(input.value))
+const searchSelection = shallowRef(null)
+const pickedDocs = new Map()
+let checkSelected
+const checkingSelection = ref(false)
+function cancelSelectionCheck() {
+  checkSelected?.abort()
+  checkingSelection.value = false
+}
+onDeactivated(cancelSelectionCheck)
+onUnmounted(cancelSelectionCheck)
 watch(activeId, () => {
+  cancelSelectionCheck()
+  pickedDocs.clear()
+})
+watch(referenceDocuments, names => {
+  for (const name of pickedDocs.keys()) if (!names.includes(name)) pickedDocs.delete(name)
+}, { flush: 'sync' })
+async function reconcilePicks() {
+  if (!searchSelection.value && !pickedDocs.size) return
+  cancelSelectionCheck()
+  checkSelected = new AbortController()
+  const { signal } = checkSelected
+  const current = searchSelection.value
+  const docs = Array.from(pickedDocs)
+  checkingSelection.value = true
+  try {
+    const [files, documents] = await Promise.all([
+      current ? readCatalog('数据表', signal) : null,
+      docs.length ? readCatalog('文档', signal) : null,
+    ])
+    if (signal.aborted) return
+    let changed = false
+    if (current && searchSelection.value === current) {
+      dataFiles.value = files.rows
+      if (!files.rows.some(r => r.filename === current.title && r.version_id === current.version)) {
+        chooseDataTable('')
+        changed = true
+      }
+    }
+    for (const [name, version] of docs) {
+      if (pickedDocs.get(name) === version && !documents.rows.some(r => r.filename === name && r.version === version && r.index_status === 'indexed')) {
+        removeReferenceDocument(name)
+        changed = true
+      }
+    }
+    if (changed) note('部分资料已更新或不再可见，已取消选用。请核对后再发送。', 'warn')
+  } catch {
+    if (signal.aborted) return
+    if (current && searchSelection.value === current) {
+      dataFiles.value = []
+      dataFilesState.value = 'idle'
+      chooseDataTable('')
+    }
+    for (const [name] of docs) if (pickedDocs.has(name)) removeReferenceDocument(name)
+    note('暂时无法核对所选资料，已保留问题。请重新选择资料。', 'warn')
+  } finally {
+    if (!signal.aborted) checkingSelection.value = false
+  }
+}
+usePageReturn(reconcilePicks)
+useVisibleAccessReview(() => !checkingSelection.value && !loading.value && (searchSelection.value || pickedDocs.size), reconcilePicks)
+onActivated(reconcilePicks)
+watch(activeId, () => { searchSelection.value = null })
+function clearSourceNotice() {
+  if (/^(?:部分资料已更新或不再可见|暂时无法核对所选资料|还没有选定原表|已带入原表、版本|已选用这次分析的表|问题里有新的范围|这次分析的筛选范围)/.test(streamNote.value)) note('')
+}
+function removePriorScope() {
+  searchSelection.value = { ...searchSelection.value, scope: '' }
+  clearSourceNotice()
+}
+function useSearchItem(row) {
+  if (loading.value || hitl.value || activeWeeklyDraft.value) return
+  if (row.kind === '数据表') {
+    if (!access.value.canAnalyze) return
+    chooseDataTable(row.title)
+    loadDataFiles({ force: true })
+    settingsOpen.value = false
+    searchSelection.value = row
+  } else {
+    setTemplateDocuments([...referenceDocuments.value, row.title])
+    pickedDocs.set(row.title, row.version)
+  }
+  clearSourceNotice()
+  nextTick(() => document.getElementById('analysis-input')?.focus())
+}
+watch(activeDataFilename, () => { searchSelection.value = null }, { flush: 'sync' })
+watch(metricConflict, value => {
+  if (value) nextTick(() => choicePanel.value?.scrollIntoView({ block: 'center' }))
+})
+watch([activeId, activeDataFilename, input], () => { metricConflict.value = null }, { flush: 'sync' })
+function chooseCalculationRule(row) {
+  const conflict = metricConflict.value
+  if (!conflict || conflict.session !== activeId.value || conflict.filename !== activeDataFilename.value) return
+  metricBinding.value = {
+    definition_id: row.definition_id, expected_sha256: row.digest, version_id: conflict.version,
+    label: row.metric_name + ' · ' + row.definition_version + ' · ' + metricWording(row.formula),
+    explicit: true, fromChoice: true, session_id: conflict.session, filename: conflict.filename,
+  }
+  metricConflict.value = null
+  settingsOpen.value = true
+}
+watch(activeId, () => {
+  note('')
   if (analysisTemplate.value) input.value = ''
   clearTemplateSelection()
   templateDrafts.clear()
@@ -352,6 +611,7 @@ watch([activeId, () => messages.value.findLast(message => message.taskSelection)
     } : null
   }, { immediate: true, flush: 'post' })
 const cancelPhase = ref('idle')
+watch(loading, active => { if (!active) cancelPhase.value = 'idle' }, { flush: 'sync' })
 const deciding = ref(false)
 const streamNote = ref('')
 const noteTone = ref('info')
@@ -387,8 +647,20 @@ const LANE_PROMISES = {
 const route = useRoute()
 const router = useRouter()
 
-const laneFromAddress = () => laneFromQuery(route?.query)
+const laneFromAddress = () => access.value.canAnalyze ? laneFromQuery(route?.query) : 'qa'
 const selectedLane = ref(laneFromAddress())
+function asksForPdf(question) {
+  const text = String(question || '').replace(/\s+/g, '')
+  if (/(?:不用|不必|不要|无需|不需要|不想|暂不|不|别)(?:再|直接|帮我)?(?:生成|制作|导出|提供|转成|输出|下载)?(?:一份)?PDF/i.test(text)) return false
+  return /(?:导出|生成|制作|转成|输出|另存为|保存为|给我)[^，。！？；]{0,20}PDF(?!文件中|中|里面|里的)|PDF(?:格式)?(?:报告|报表)?(?:导出|输出)/i.test(text)
+    && !/(?:怎么|如何|是否|能否|能不能|为什么|支持).{0,12}(?:导出|生成|制作|输出)/.test(text)
+}
+const pdfLaneMismatch = computed(() => access.value.canAnalyze && !loading.value && !hitl.value
+  && ['qa', 'analysis'].includes(selectedLane.value) && asksForPdf(input.value))
+function selectReportLane() {
+  chooseLane('report')
+  nextTick(focusQuestion)
+}
 // 地址是真相：从别的屏带 ?lane= 跳进来、或后退回这一屏时，选择框跟着地址走。
 watch(() => route?.query?.lane, () => {
   if (route?.name === 'chat') selectedLane.value = laneFromAddress()
@@ -428,7 +700,11 @@ const sessionId = activeId
 
 // ==================== R174 · 冷启动深链落到那一轮 ====================
 //
-const deepDeps = buildDeepDeps(route?.query)
+const deepDeps = {
+  ...buildDeepDeps(route?.query),
+  switchTo: id => changeQuestionSession(id),
+  adopt: (id, list) => changeQuestionSession(id, () => adoptBackendSession(id, list)),
+}
 
 /** 落点结论到手之后才谈得上滚动：nextTick 等 DOM 就位，交完活把结果原样带回去。 */
 async function revealDeepTurn(result) {
@@ -461,9 +737,20 @@ const deepLink = ref(deepOpening())
 
 /** 本地定不下来时才发那一枪；结论回来后换掉 'reading'，再滚到点中的那一行。 */
 async function applyDeepLink() {
+  if (route?.name && route.name !== 'chat') return
+  if (openingHistoryId && route?.query?.session === openingHistoryId && !route?.query?.request
+    && activeId.value === openingHistoryId) {
+    deepLink.value = null
+    openingHistoryId = ''
+    return
+  }
+  const navigation = ++sessionNavigation
+  openingSession.value = ''
+  const isCurrent = () => navigation === sessionNavigation
   deepLink.value = deepOpening()
   const opening = deepLink.value
-  const result = opening?.state === 'reading' ? await resolveDeepLinkWith(deepDeps) : opening
+  const result = opening?.state === 'reading' ? await resolveDeepLinkWith({ ...deepDeps, isCurrent }) : opening
+  if (!isCurrent()) return
   deepLink.value = result
   if ((result?.state === 'session' || result?.state === 'turn')
     && result.session === activeId.value && result.session === deepLinkFromQuery(route?.query)?.session) {
@@ -474,6 +761,7 @@ async function applyDeepLink() {
 
 const deepFace = computed(() => {
   const state = deepLink.value
+  if (state?.face === 'sessionOnly') return null
   return state && state.face ? DEEP_LINK_FACES[state.face] || null : null
 })
 // 这一屏下面还画不画会话：链接还没落到可看的东西之前一律先盖住 —— 拿另一条会话补位
@@ -489,8 +777,8 @@ const deepBadge = computed(() => {
   const state = deepLink.value
   if (!state || state.state !== 'turn') return ''
   return state.from === 'backend'
-    ? '就是这一轮 · 正文由后端读回'
-    : '就是这一轮 · 由链接定位'
+    ? '已找到原来的问题'
+    : '原问题 · 来自分享链接'
 })
 
 // 地址里那两枚参数变了就重新落一次点：站内点待办的「回到这一轮」、回退、转发都走这条路。
@@ -525,9 +813,150 @@ function formatTime(ts) {
 
 const pendingSessionDelete = ref('')
 const deletingSessionId = ref('')
+const historyNotice = ref(null)
+const decisionStage = ref('')
+const checkingDecision = ref(false)
+// Restoring the question alone never authorizes a decision. Check the exact
+// session and checkpoint before attaching controls to the last visible answer.
+const restoredDecisionNotice = ref('')
+const restoredApproval = computed(() => {
+  const last = messages.value.at(-1)
+  const question = messages.value.at(-2)
+  if (last?.role !== 'assistant' || last.answer_withheld || question?.role !== 'user' || question.answer_withheld) return ''
+  return question.pendingApprovalId || ''
+})
+watch([activeId, restoredApproval], async ([session, approval], _, onCleanup) => {
+  restoredDecisionNotice.value = ''
+  if (hitl.value?.restored && (hitl.value.session !== session || hitl.value.approvalId !== approval)) hitl.value = null
+  if (!session || !approval || hitl.value || loading.value) return
+  restoredDecisionNotice.value = '正在核对这次操作…'
+  const controller = new AbortController()
+  onCleanup(() => controller.abort())
+  try {
+    const { data } = await http.get('/hitl/pending', {
+      params: { session_id: session, approval_id: approval, limit: 1 }, signal: controller.signal,
+    })
+    if (controller.signal.aborted || activeId.value !== session || restoredApproval.value !== approval || hitl.value || loading.value) return
+    const row = data.items?.find(r => r.session_id === session && r.approval_id === approval)
+    restoredDecisionNotice.value = ''
+    if (row?.status !== 'awaiting' || !row.parked_steps?.length) {
+      if (row && ['refused', 'failed', 'resumed', 'abandoned'].includes(row.status)) {
+        await reconcileAuthoritativeBody()
+      } else if (row?.status === 'expired' || row?.status === 'stale') {
+        restoredDecisionNotice.value = '这次确认已失效。如仍需要，请重新发起。'
+      } else if (row?.status === 'processing') {
+        restoredDecisionNotice.value = '这次操作正在处理，请稍后查看结果。'
+      } else {
+        restoredDecisionNotice.value = '暂时无法核对这次操作，请到待办事项查看最新状态。'
+      }
+      return
+    }
+    hitl.value = { session, restored: true, approvalId: approval, pending: row.parked_steps, labels: row.labels || [] }
+    await nextTick()
+    if (hitl.value?.approvalId === approval) approvalCard.value?.scrollIntoView({ block: 'center' })
+  } catch {
+    if (!controller.signal.aborted) restoredDecisionNotice.value = '暂时无法核对这次操作，请到待办事项查看最新状态。'
+  }
+}, { immediate: true })
+const sessionLocked = computed(() => loading.value || deciding.value || Boolean(hitl.value && !hitl.value.restored))
+
+function rememberPendingAction(session, answer, pending, labels, approvalId) {
+  if (activeId.value !== session || messages.value.at(-1) !== answer) return
+  const question = messages.value.at(-2)
+  if (question?.role === 'user' && approvalId) question.pendingApprovalId = approvalId
+  hitl.value = { session, pending, labels, approvalId, interrupted: false }
+  syncActive()
+}
+let syncingDecision = false
+async function syncRemoteDecision(silent = true) {
+  if (syncingDecision || (silent && hitl.value?.decisionUnknown)) return
+  if (route?.name !== 'chat' || !hitl.value?.approvalId || deciding.value || checkingDecision.value) return
+  syncingDecision = true
+  if (!silent) checkingDecision.value = true
+  try {
+    await refreshPendingDecision({ recoverReport: true, fromOtherTab: true, silent })
+  } finally {
+    syncingDecision = false
+    if (!silent) checkingDecision.value = false
+  }
+}
+useApprovalUpdates(() => syncRemoteDecision(false))
+usePageReturn(syncRemoteDecision)
+useVisibleAccessReview(() => Boolean(hitl.value?.approvalId), syncRemoteDecision)
+async function checkDecision() {
+  if (checkingDecision.value || deciding.value || !hitl.value?.decisionUnknown) return
+  checkingDecision.value = true
+  try {
+    await refreshPendingDecision({ recoverReport: true })
+  } finally {
+    checkingDecision.value = false
+  }
+}
+const decisionTitle = computed(() => {
+  const card = hitl.value
+  if (!card) return ''
+  if (!card.approvalId) return '确认已失效'
+  if (decisionStage.value) return decisionStage.value
+  if (checkingDecision.value) return '正在核对操作结果'
+  if (card.decisionUnknown) return card.checkStatus === 'processing' ? '正在处理' : '需要核对操作结果'
+  if (reportApprovalInProgress(activeId.value)) return '正在导出报告'
+  if (card.interrupted) return '已中断，仍待操作确认'
+  return reportConfirmation(card) ? '确认导出报告' : chartOnlyNotice.value ? '确认生成图表' : '请确认操作'
+})
+const approvalSource = computed(() => {
+  const msg = messages.value.at(-1)
+  return msg?.dataFilename || msg?.taskSelection?.dataFilename || ''
+})
+const submittedScope = ref(null)
+const approvalScope = computed(() => {
+  const snapshot = submittedScope.value
+  if (snapshot && snapshot.session === activeId.value && snapshot.id === hitl.value?.approvalId) return snapshot.scope
+  const rows = contextCalculations.value
+  if (!rows.length || rows.some(row => row.status !== 'completed'
+    || row.parameters?.filename !== approvalSource.value
+    || row.request_id !== turnIdOf(contextAnalysisTurn.value?.msg))) return null
+  const version = rows[0].dataset_version_id
+  if (!version || rows.some(row => row.dataset_version_id !== version)) return null
+  const sentVersion = messages.value.at(-1)?.dataVersionId
+  if (sentVersion && version !== sentVersion) return null
+  const period = rows[0].result?.analysis_scope?.period
+  const samePeriod = period && rows.every(row => row.result?.analysis_scope?.period === period)
+  return { version, period: samePeriod ? period : '' }
+})
+const approvalVersion = computed(() => {
+  const message = messages.value.at(-1)
+  return datasetVersionLabel(approvalScope.value?.version || message?.dataVersionId || message?.taskSelection?.dataVersionId)
+})
+const approvalQuestion = computed(() => {
+  const question = messages.value.findLast(row => row.role === 'user')?.content || ''
+  if (!question.startsWith('请将以下已完成的分析原文排版导出')) return question
+  return question.match(/\n分析问题：([\s\S]*?)\n\n(?:实际使用的数据文件|数据文件)：/)?.[1] || '导出上一轮分析'
+})
+const chartOnlyNotice = computed(() => {
+  const steps = hitl.value?.pending
+  const chart = Array.isArray(steps) ? steps.includes('chart') : steps?.action === 'generate_chart'
+  return chart && !reportConfirmation(hitl.value) && asksForPdf(approvalQuestion.value)
+})
+const approvalBusy = computed(() => deciding.value || reportApprovalInProgress(activeId.value))
+const parkedText = /^本轮在「.+」前等待你确认，确认后才会执行，目前尚未产出回答内容。$/
+function approvalBody(msg, index) {
+  if ((hitl.value || restoredDecisionNotice.value) && index === messages.value.length - 1 && parkedText.test(msg.content)) return ''
+  return msg.content
+}
+function cancelSessionDelete() {
+  pendingSessionDelete.value = ''
+}
+watch([sidebarOpen, activeId, historyQuery], cancelSessionDelete, { flush: 'sync' })
+onDeactivated(cancelSessionDelete)
+let historyRead = 0
+onUnmounted(() => { historyRead += 1 })
 
 async function deleteSession(id) {
   const target = String(id ?? '')
+  const entry = sessions.value.find(s => s.id === target)
+  const current = target === activeId.value
+  if (!entry || deletingSessionId.value || (current && (loading.value || hitl.value))) return
+  historyNotice.value = null
   const step = advanceDelete(pendingSessionDelete.value, target)
   if (step !== 'execute') {
     pendingSessionDelete.value = target
@@ -535,16 +964,43 @@ async function deleteSession(id) {
   }
   pendingSessionDelete.value = ''
   deletingSessionId.value = target
+  const title = historyTitle(entry)
+  const draftOnly = isLocalDraft(entry)
+  historyRead += 1
+  serverPull.value = { phase: 'idle' }
+  if (sessionBodyFault.value?.id === target) sessionBodyFault.value = null
+  if (current || openingSession.value === target) {
+    sessionNavigation += 1
+    openingSession.value = ''
+  }
+  questionDrafts.delete(target)
+  if (preparedReturn.value?.sessionId === target) preparedReturn.value = null
   try {
-    await removeSession(target)
+    const deletion = removeSession(target)
+    if (current) {
+      input.value = ''
+      preparedReturn.value = null
+      reuseDraft.value = null
+      reuseStatus.value = ''
+      settingsOpen.value = false
+      searchSelection.value = null
+      showEarlierTurns.value = false
+      deepLink.value = null
+      selectedLane.value = LANE_UNDECLARED
+      router?.replace({ name: 'chat', query: {} })
+    }
+    await deletion
+    historyNotice.value = draftOnly ? { title: '', text: '草稿已清空。' } : { title, text: '已删除。' }
   } catch (err) {
-    // 本机那一份已经拿掉了，服务端那一份没删掉 —— 这两句话必须分开说，而且「服务端那份还在」
-    // 是真的能再拿回来的：下一句直接给出那件能做的事，不写「请稍后再试」。
-    note(`会话未能从服务端删除：${normalizeError(err).message}按「从服务器取回」可以把它再取回列表。`, 'error')
+    const status = err.response?.status ?? err.status
+    historyNotice.value = {
+      title, error: status !== 404,
+      text: status === 404 ? '找不到这条对话，已从本机列表移除。'
+        : '已从本机移除，暂时无法确认是否已彻底删除。' + normalizeError(err).message,
+    }
   } finally {
     deletingSessionId.value = ''
   }
-  await scrollBottom()
 }
 
 /** 这一行删除按钮此刻的三个名字：常态（一个叉）/ 待确认（问一句）/ 正在删。取自既有那枚函数。 */
@@ -575,47 +1031,41 @@ const sessionBodyFault = ref(null)
  * notFound / notYours 说的是后端给了确定回答，badBody 说的是接口换了形状。
  * 归属那一句走 normalizeError 那一份字典，面板不另立第二套话。
  */
-function outcomeFace(subject, outcome, error) {
-  const dict = error ? normalizeError(error).message : ''
-  if (outcome === SESSION_READ.notYours) {
-    return { tone: 'warn', text: `${subject}没取回来：${dict || '现在的登录身份看不着它。'}` }
-  }
-  if (outcome === SESSION_READ.notFound) {
-    return { tone: 'warn', text: `${subject}没取回来：${dict || '后端回话说找不到这一格。'}` }
-  }
-  if (outcome === SESSION_READ.unreachable) {
-    return {
-      tone: 'warn',
-      text: `${subject}这一次没读到：${dict || '连接没成，或服务没应答。'}服务端有没有这一格，界面不知道，列表一个字都没动。`,
-    }
-  }
-  return {
-    tone: 'warn',
-    text: `${subject}的形状不是界面认的那一种：多半是接口换了样子而前端还没跟上。列表一个字都没动。`,
-  }
+function outcomeFace(subject, outcome) {
+  const reason = {
+    [SESSION_READ.notYours]: '当前账号没有查看权限，请切换账号或联系管理员。',
+    [SESSION_READ.notFound]: '未找到这条记录，请核对后再试。',
+    [SESSION_READ.unreachable]: '暂时无法连接，请稍后重试。',
+    [SESSION_READ.badBody]: '收到的内容不完整，请联系管理员。',
+  }[outcome] || '暂时无法读取，请稍后重试。'
+  const title = subject === '历史对话列表' ? '没能找回对话。' : subject + '加载失败。'
+  return { tone: 'warn', text: title + reason }
 }
 
 function serverPullFace(state) {
   if (!state || state.phase === 'idle') return null
-  if (state.phase === 'sending') return { tone: 'info', text: '正在读服务器上的会话名单……' }
-  if (state.phase === 'failed') return outcomeFace('会话名单', state.outcome, state.error)
+  if (state.phase === 'sending') return { tone: 'info', text: '正在查找以前的对话…' }
+  if (state.phase === 'failed') return outcomeFace('历史对话列表', state.outcome)
   const summary = state.summary || { serverRows: 0, added: 0, total: 0 }
   if (!summary.serverRows) {
-    return { tone: 'info', text: '服务器上没有可取回的会话：这是后端读回来给的确定回答，不是「没读到」。' }
+    return { tone: 'info', text: '这个账号还没有保存过对话。' }
   }
-  const merged = summary.added
-    ? `新并入 ${summary.added} 条`
-    : `${summary.serverRows} 条本机都已有，没有新增`
   return {
     tone: 'info',
-    text: `读到 ${summary.serverRows} 条：${merged}。标着「正文还欠着」的那些行，点开才会把正文取回来。`,
+    text: summary.added
+      ? `找回了 ${summary.added} 条对话。` + (historyQuery.value.trim() ? '清空搜索可以查看全部。' : '点击标题就能查看。')
+      : historyQuery.value.trim() ? '没有更多对话了。清空搜索可以查看全部。' : '所有对话都在列表里了。',
   }
 }
 
 async function pullServerSessions() {
-  if (serverPull.value.phase === 'sending') return
+  if (deletingSessionId.value || serverPull.value.phase === 'sending') return
+  const readId = ++historyRead
+  historyNotice.value = null
+  cancelSessionDelete()
   serverPull.value = { phase: 'sending', outcome: '', summary: null, error: null }
   const read = await readBackendSessionList()
+  if (readId !== historyRead) return
   if (read.outcome !== SESSION_READ.found) {
     serverPull.value = { phase: 'failed', outcome: read.outcome, summary: null, error: read.error || null }
     return
@@ -631,17 +1081,47 @@ async function pullServerSessions() {
  * 而后端明明有。落哪一格就说哪一格的话（与上面那份分类同一出口）。
  */
 async function openSession(id) {
-  if (sessionBodyMissing(id) || hasCachedDocumentEvidence(id)) {
-    const read = await pullBackendMessages(id)
+  cancelSessionDelete()
+  const navigation = ++sessionNavigation
+  const isCurrent = () => navigation === sessionNavigation
+  sessionBodyFault.value = null
+  openingSession.value = ''
+  if (sessionLocked.value && id !== activeId.value) {
+    historyNotice.value = { title: '当前对话', text: hitl.value
+      ? '还有待确认的操作，请先处理。' : '正在生成回答，结束后可以切换。' }
+    return
+  }
+  if (sessionBodyMissing(id) || hasCachedDocumentEvidence(id) || awaitsAnswer(localMessagesOf(id))) {
+    openingSession.value = String(id)
+    const read = await pullBackendMessages(id, isCurrent)
+    if (!isCurrent()) return
+    openingSession.value = ''
+    if (sessionLocked.value && id !== activeId.value) return
     if (read.outcome !== SESSION_READ.found) {
       sessionBodyFault.value = { id: String(id ?? ''), ...outcomeFace('这条会话的正文', read.outcome, read.error) }
       return
     }
     sessionBodyFault.value = null
   }
-  if (id !== activeId.value && analysisTemplate.value) leaveAnalysisTemplate(false)
-  switchSession(id)
-  restoreQueuedTurns({ refresh: true })
+  openingSession.value = ''
+  closeChatTools()
+  changeQuestionSession(id)
+  deepLink.value = null
+  const next = { session: id }
+  if (selectedLane.value) next.lane = selectedLane.value
+  if (route?.query?.session !== id || route?.query?.request) {
+    openingHistoryId = id
+    try {
+      await router?.push({ name: 'chat', query: next })
+      await nextTick()
+    } finally {
+      if (openingHistoryId === id) openingHistoryId = ''
+    }
+  }
+  if (activeId.value === id) {
+    restoreQueuedTurns({ refresh: true })
+    await restoreScroll()
+  }
 }
 
 // ==================== R268 · G03：这一轮用的哪张表，看得见也能就地改 ====================
@@ -666,12 +1146,12 @@ const dataFilesState = ref('idle')  // idle 还没读 / loading 在读 / ready �
 const dataFilesError = ref(null)
 
 /** 选择框里的候选：清单里那些 + 当前选中的那一枚（清单没读回来时也不许把已选的说成不存在）。 */
-function dataTableChoices() {
+function dataTableChoices(includeCurrent = true) {
   const names = dataFiles.value
     .map((row) => (typeof row?.filename === 'string' ? row.filename.trim() : ''))
     .filter(Boolean)
   const chosen = String(activeDataFilename.value || '')
-  if (chosen && !names.includes(chosen)) names.unshift(chosen)
+  if (includeCurrent && chosen && !names.includes(chosen)) names.unshift(chosen)
   return names
 }
 
@@ -692,7 +1172,14 @@ async function loadDataFiles({ force = false } = {}) {
 }
 
 /** 就地改表：改的就是下一轮 send() 默认要发出去的那一枚，并随会话落盘（切回来还是这一张）。 */
+function changeTableInSettings(value) {
+  chooseDataTable(value)
+  settingsOpen.value = true
+  loadDataFiles()
+}
+
 function chooseDataTable(value) {
+  clearSourceNotice()
   const nextFilename = typeof value === 'string' ? value : ''
   if (metricBinding.value && metricBinding.value.filename !== nextFilename) metricBinding.value = null
   activeDataFilename.value = nextFilename
@@ -704,12 +1191,12 @@ function chooseDataTable(value) {
 
 function removeReferenceDocument(filename) {
   referenceDocuments.value = referenceDocuments.value.filter(name => name !== filename)
-  input.value = documentQuestion(input.value, referenceDocuments.value)
+  if (!analysisTemplate.value) input.value = documentQuestion(input.value, referenceDocuments.value)
   syncActive()
 }
 function clearReferenceDocuments() {
   referenceDocuments.value = []
-  input.value = documentQuestion(input.value, [])
+  if (!analysisTemplate.value) input.value = documentQuestion(input.value, [])
   syncActive()
 }
 
@@ -761,7 +1248,7 @@ function serverDataOf(msg, index) {
   const read = typeof live === 'string' ? live
     : (typeof msg.serverDataFilename === 'string' ? msg.serverDataFilename : null)
   if (read === null) return ''
-  if (read === '') return '这一轮说不准是哪张表：服务端没报出唯一的一张（可能没跑数据，也可能不止一份一起算了）'
+  if (read === '') return '未能确认唯一的数据表，可能未使用表格或使用了多份。'
   return `本轮数据来源：${read}`
 }
 
@@ -813,7 +1300,7 @@ function terminalReadFace(msg, index, key) {
   if (!bag || !Object.prototype.hasOwnProperty.call(bag, key)) return ''
   const shape = TERMINAL_READ_SHAPES[key]
   const value = bag[key]
-  if (value === '' || value === null) return shape.label + '：后端这一格交回的是空值（它开了口，但没给内容）'
+  if (value === '' || value === null) return shape.label + '：暂无记录'
   return shape.label + '：' + value + shape.unit
 }
 
@@ -859,6 +1346,75 @@ function parseCharts(content) {
   return charts
 }
 
+import { weeklyScope, conflictsWithScope } from '../lib/weekly-scope'
+
+function weeklyBreakdown(content) {
+  if (!content?.includes('纳入计算的明细：')) return null
+  const weekly = content.includes('| 周起始日（周一） |')
+  if (!weekly && !content.includes('暂不比较各周变化')) return null
+  const split = content.indexOf('\n\n期间：')
+  if (split < 0 || content.lastIndexOf('\n\n期间：') !== split) return null
+  const [basis, rows] = content.slice(split).split('\n\n纳入计算的明细：\n\n')
+  if (!rows) return null
+  return {
+    summary: stripChartMarkers(content.slice(0, split)).replace(/^图表已生成[：:]\s*$/gm, '').trim(),
+    weekly, basis: basis.trim(), rows: rows.replace(/\n\n未生成趋势图[^。]*。$/, ''),
+  }
+}
+
+function weeklyChartId(msg) {
+  const charts = parseCharts(msg.content)
+  return charts.length === 1 ? charts[0].src.match(/^\/api\/v1\/artifacts\/([\w-]+)\/content$/)?.[1] : ''
+}
+
+async function reuseWeeklySource(msg) {
+  if (checkingSelection.value || loading.value || hitl.value) return
+  const session = activeId.value
+  let request = turnIdOf(msg)
+  const prior = activeDataFilename.value
+  const controller = new AbortController()
+  checkSelected = controller
+  checkingSelection.value = true
+  try {
+    if (!request) {
+      // Older history rows may only retain the chart. Resolve its original request,
+      // never infer a table from the wording or the most recent file list.
+      const id = weeklyChartId(msg)
+      if (!id) throw new Error('missing_chart')
+      const response = await http.get('/artifacts', {
+        params: { artifact_id: id, limit: 1 }, signal: controller.signal,
+      })
+      const chart = response.data.artifacts.find(item => item.artifact_id === id
+        && String(item.session_id || '').split(':')[0] === session)
+      request = chart?.request_id
+      if (!request) throw new Error('missing_chart_request')
+    }
+    const { data } = await http.get('/calculations', {
+      params: { request_id: request, limit: 100 }, signal: controller.signal,
+    })
+    if (controller.signal.aborted || activeId.value !== session || prior !== activeDataFilename.value) return
+    const rows = data.items.filter(row => row.status === 'completed' && row.request_id === request
+      && String(row.parameters?.session_id || '').split(':')[0] === session)
+    const name = rows[0]?.parameters?.filename
+    const version = rows[0]?.dataset_version_id
+    if (!name || !version || rows.some(row => row.parameters?.filename !== name || row.dataset_version_id !== version)) {
+      note('无法确定原表及版本，请点“选择数据”核对后再提问。', 'warn')
+      return
+    }
+    const scope = weeklyScope(rows)
+    if (scope === null || rows.length === 100) {
+      note('这次分析的筛选范围无法完整还原。请重新选表并写明条件，原问题已保留。', 'warn')
+      return
+    }
+    useSearchItem({ kind: '数据表', title: name, version, meta: datasetVersionLabel(version), scope })
+    note(scope ? '已带入原表、版本和筛选条件。可取消原筛选再改问。' : '已选用这次分析的表和版本，原分析未限定范围。', 'info')
+  } catch {
+    if (!controller.signal.aborted) note('暂时无法核对原表，问题已保留。请稍后再试。', 'warn')
+  } finally {
+    if (!controller.signal.aborted) checkingSelection.value = false
+  }
+}
+
 function stripChartMarkers(content) {
   if (!content) return content
   return content.replace(new RegExp(CHART_IMAGE_PATTERN.source, 'g'), '')
@@ -867,7 +1423,13 @@ function stripChartMarkers(content) {
 // ==================== 聊天 ====================
 
 async function startNewTask() {
-  if (loading.value || hitl.value) return
+  if (sessionLocked.value) return
+  closeChatTools()
+  historyQuery.value = ''
+  sessionNavigation += 1
+  openingSession.value = ''
+  rememberQuestion()
+  preparedReturn.value = null
   newSession()
   input.value = ''
   reuseDraft.value = null
@@ -885,14 +1447,12 @@ async function onChatAsk(e) {
     note('请先完成当前回答或处理待确认操作，再调整资料。', 'warn')
     return
   }
-  if (detail?.newTask) {
-    if (loading.value || hitl.value) {
-      note('请先完成当前分析或处理待确认操作，再开始新的异常分析。', 'warn')
-      return
-    }
-    await startNewTask()
-  }
   if (analysisTemplate.value) leaveAnalysisTemplate(false)
+  const previous = detail?.prepare && (preparedReturn.value || {
+    sessionId: activeId.value, location: { ...route?.query }, draft: captureQuestion(),
+  })
+  if (detail?.newTask) await startNewTask()
+  if (previous) preparedReturn.value = previous
   templatePickerOpen.value = false
   taskOrigin.value = detail?.origin || null
   const previousFilename = activeDataFilename.value
@@ -924,7 +1484,7 @@ async function onChatAsk(e) {
   if (detail?.prepare) {
     chooseLane(activeDataFilename.value ? 'analysis' : referenceDocuments.value.length ? 'qa' : '')
     nextTick(() => {
-      const field = document.querySelector('[data-testid="chat-panel"] textarea')
+      const field = document.querySelector('[data-testid="chat-input"]')
       field?.focus()
       if (field) field.scrollTop = 0
     })
@@ -939,14 +1499,22 @@ function openAnalysisTemplates() {
 
 function captureQuestion() {
   return {
+    notice: streamNote.value,
+    tone: noteTone.value,
     input: input.value,
     filename: activeDataFilename.value,
     documents: [...referenceDocuments.value],
     lane: selectedLane.value,
     metric: metricBinding.value,
+    origin: taskOrigin.value,
     open: analysisDraftOpen.value,
+    settings: settingsOpen.value,
   }
 }
+
+watch([input, activeDataFilename], () => {
+  if (streamNote.value.startsWith('还没有选定原表')) note('')
+}, { flush: 'sync' })
 
 function restoreQuestion(question) {
   const selectionChanged = activeDataFilename.value !== question.filename
@@ -956,13 +1524,58 @@ function restoreQuestion(question) {
   activeDataFilename.value = question.filename
   referenceDocuments.value = [...question.documents]
   metricBinding.value = question.metric
+  taskOrigin.value = question.origin
   analysisDraftOpen.value = question.open
+  settingsOpen.value = question.settings
   if (selectedLane.value !== question.lane) chooseLane(question.lane)
+  note(question.notice || '', question.tone)
   if (selectionChanged) syncActive()
+}
+
+function rememberQuestion() {
+  const id = activeId.value
+  if (!id) return
+  if (preparedReturn.value?.sessionId === id) {
+    questionDrafts.set(id, preparedReturn.value.draft)
+    return
+  }
+  if (analysisTemplate.value) leaveAnalysisTemplate(false)
+  if (input.value) questionDrafts.set(id, captureQuestion())
+  else questionDrafts.delete(id)
+}
+
+function changeQuestionSession(id, change = () => switchSession(id)) {
+  if (id === activeId.value) {
+    change()
+    return
+  }
+  rememberQuestion()
+  preparedReturn.value = null
+  change()
+  input.value = ''
+  const draft = questionDrafts.get(id)
+  if (draft && !messages.value.some(row => row.answer_withheld)) restoreQuestion(draft)
+}
+
+async function returnToOriginalQuestion() {
+  const original = preparedReturn.value
+  if (!original) return
+  preparedReturn.value = null
+  if (original.sessionId !== activeId.value) changeQuestionSession(original.sessionId)
+  if (messages.value.some(row => row.answer_withheld)) {
+    input.value = original.draft.input
+    note('已恢复原问题。请重新选择当前可用的资料。', 'info')
+  } else {
+    restoreQuestion(original.draft)
+  }
+  await router?.replace({ name: 'chat', query: original.location })
+  await restoreScroll()
+  focusQuestion()
 }
 
 function clearTemplateSelection() {
   analysisTemplate.value = null
+  sourcePicker.value = ''
   questionBeforeTemplate = null
   templatePickerOpen.value = false
 }
@@ -983,11 +1596,11 @@ function prepareAnalysisTemplate(template) {
   analysisTemplate.value = template
   templatePickerOpen.value = false
   restoreQuestion(templateDrafts.get(template.id) || {
-    ...questionBeforeTemplate, input: template.query, lane: 'analysis', open: true,
+    ...current, notice: '', input: template.query, lane: template.id === 'report' ? 'report' : LANE_UNDECLARED, open: true, settings: false,
   })
   nextTick(() => {
     focusQuestion()
-    const field = document.querySelector('[data-testid="chat-panel"] textarea')
+    const field = document.querySelector('[data-testid="chat-input"]')
     if (field) field.scrollTop = 0
   })
 }
@@ -1101,6 +1714,7 @@ async function reuseAnalysis(record, weekly = false) {
     activeDataFilename.value = draft.filename
     input.value = draft.question
     reuseDraft.value = { ...draft, session_id: activeId.value }
+    if (draft.week) settingsOpen.value = false
     metricBinding.value = {
       session_id: activeId.value,
       filename: draft.filename,
@@ -1116,9 +1730,10 @@ async function reuseAnalysis(record, weekly = false) {
     taskOrigin.value = null
     referenceDocuments.value = []
     chooseLane(draft.week ? 'analysis' : '')
+    const versionLabel = datasetVersionLabel(draft.version_id) || '版本号未标注'
     reuseStatus.value = draft.week ? '已准备周报草稿。核对期间和资料后发送，计算完成后可生成报告。' : draft.metric_binding
-      ? `已准备新任务，当前资料版本 ${draft.version_id}。原指标口径已保留：${metricBinding.value.label}。原期间和条件保持不变；请检查问题后发送。文档依据请重新选择。`
-      : `已准备新任务，当前资料版本 ${draft.version_id}。原计算为普通分析，本次仍按普通分析准备；原期间和条件保持不变。请检查问题后发送。文档依据请重新选择。`
+      ? `已准备新任务，当前资料 ${versionLabel}。沿用原计算规则：${metricBinding.value.label}。请核对原有期间和条件，重新选择文档依据后发送。`
+      : `已按原条件准备新分析，当前资料 ${versionLabel}。请核对期间和筛选条件，重新选择文档依据后发送。`
     syncActive()
     await nextTick()
     if (draft.week) {
@@ -1235,16 +1850,16 @@ function healthSignature(read) {
 
 function runtimeRecheckFace(state) {
   if (!state || state.phase === 'idle') return null
-  if (state.phase === 'sending') return { tone: 'info', text: '正在再看一次这台机器此刻的状态……' }
+  if (state.phase === 'sending') return { tone: 'info', text: '正在刷新服务状态…' }
   if (state.outcome === 'unreachable') {
     return {
       tone: 'warn',
-      text: '这一刻没问到这台机器的状态：界面不猜它是好是坏，上面那行读数维持原样。过一会儿再看一次；一直读不到，请让管理员确认这台机器上的服务都起来了。',
+      text: '暂时无法刷新，仍显示上次的服务状态。请稍后重试，或联系管理员。',
     }
   }
   const now = modelStatusText(runtimeHealth.value)
-  if (state.outcome === 'same') return { tone: 'info', text: `再看一次，读到的还是那一份：${now}。` }
-  return { tone: 'info', text: `再看一次，这一台机器的状态是：${now}。` }
+  if (state.outcome === 'same') return { tone: 'info', text: `服务状态未变化：${now}。` }
+  return { tone: 'info', text: `最新服务状态：${now}。` }
 }
 
 async function recheckRuntimeHealth() {
@@ -1260,8 +1875,8 @@ async function recheckRuntimeHealth() {
 
 // 回到「问一句」这一屏：屏上的正文以服务端落库那一份为准（批准可能是在另一屏点的）。
 onActivated(async () => {
-  await reconcileAuthoritativeBody()
-  if (hitl.value) await refreshPendingDecision()
+  if (messages.value.length || hitl.value) await reconcileAuthoritativeBody()
+  if (hitl.value && !deciding.value) await refreshPendingDecision({ recoverReport: hitl.value.decisionUnknown })
   restoreQueuedTurns({ refresh: true })
 })
 
@@ -1293,6 +1908,7 @@ onMounted(() => {
 })
 
 onUnmounted(() => {
+  sessionNavigation += 1
   stopQueueWatches()
   // R458 · 判据②：伸手那一格留下的 timer 必须跟着面板一起收掉，不许在卸载后自己醒过来。
   clearRecheckFaceTimer()
@@ -1316,9 +1932,47 @@ function streamTick() {
   repaint()
 }
 
-async function send(dataFilename = activeDataFilename.value, refreshRecord = null, renderRequest = null) {
+async function send(dataFilename = activeDataFilename.value, refreshRecord = null, renderRequest = null, allowWithoutPdf = false) {
+  if (!access.value.canAnalyze) {
+    if (refreshRecord || renderRequest) return
+    dataFilename = ''
+    selectedLane.value = 'qa'
+  }
   const draft = renderRequest?.message || refreshRecord?.parameters?.query || input.value.trim()
   if (!draft || loading.value) return
+  if (!renderRequest && !refreshRecord && pdfLaneMismatch.value && !allowWithoutPdf) {
+    globalThis.document?.querySelector('.pdf-lane-hint button')?.focus()
+    return
+  }
+  if (!renderRequest && !refreshRecord && !analysisTemplate.value && !activeWeeklyDraft.value && !hitl.value
+      && access.value.canAnalyze && !dataFilename && !referenceDocuments.value.length && projectIn(draft)
+      && /未完成|没完成|项目进度|影响验收/.test(draft) && !/导出|报告|图表|对比|比较/.test(draft)
+      && !projectIn(draft.replace(projectIn(draft), ''))) {
+    progressCode.value = projectIn(draft).toUpperCase()
+    return
+  }
+  if (!refreshRecord && !renderRequest && !hitl.value && !analysisTemplate.value && !messages.value.length
+      && access.value.canUpload && assistantExpense?.value?.session === activeId.value
+      && assistantExpense.value.request && /^(?:帮我|请|查一下|看看|查询|查看|查|这笔|我的|刚才的|刚才提交的)*(?:费用申请|报销申请|报销|申请)(?:的)?(?:进度|状态|到哪了|审批到哪了)[？?。]*$/.test(draft)) {
+    if (!assistantActions.value) return
+    await assistantActions.value.check()
+    if (input.value.trim() === draft) input.value = ''
+    return
+  }
+  if (analysisTemplate.value?.id === 'report' && !dataFilename) {
+    sourcePicker.value = 'table'
+    return
+  }
+  if (!dataFilename && !refreshRecord && access.value.canAnalyze
+      && /(?:沿用|按|用|根据|基于)(?:刚才|上一轮|上次|之前|这|原来)(?:的|那张|张|份)?.{0,10}(?:表|台账|数据)/.test(draft)) {
+    settingsOpen.value = true
+    note('还没有选定原表。请在之前的回答里点“用这张表追问”，或从“选择数据”中选表。问题已保留。', 'warn')
+    return
+  }
+  if (checkingSelection.value) {
+    note('正在核对资料，请稍后再发送。', 'warn')
+    return
+  }
   if (weeklyReview.value) {
     weeklyDraftCard.value?.focus()
     return
@@ -1338,9 +1992,24 @@ async function send(dataFilename = activeDataFilename.value, refreshRecord = nul
   if (dataFilename) activeDataFilename.value = dataFilename
   const reusePin = !renderRequest && !refreshRecord && reuseDraft.value?.filename === dataFilename && reuseDraft.value?.session_id === activeId.value
     ? reuseDraft.value : null
+  const searchVersion = !renderRequest && !refreshRecord && searchSelection.value?.title === dataFilename
+    ? searchSelection.value.version : null
+  const priorScope = searchVersion && !reusePin && !analysisTemplate.value && searchSelection.value.scope
+  if (priorScope) {
+    if (conflictsWithScope(draft)) {
+      note('问题里有新的范围。请先取消原筛选，或删掉问题里的新条件。', 'warn')
+      return
+    }
+    text = priorScope + '。' + text
+  }
   const bindingForSend = metricBinding.value?.session_id === activeId.value
     && metricBinding.value?.filename === dataFilename
     ? metricBinding.value : null
+  const reportVersion = (lane === 'report' || (lane === 'analysis' && asksForPdf(draft))) && dataFilename && !renderRequest && !refreshRecord
+    && effectiveOrigin.value?.kind !== 'alert' && !draft.startsWith('请将以下已完成的分析原文排版导出')
+    ? dataFiles.value.find(row => row.filename === dataFilename)?.version_id : ''
+  const expectedVersion = reusePin?.version_id || searchVersion
+    || (bindingForSend?.explicit && bindingForSend.version_id) || reportVersion
   const documentVersions = reusePin?.week?.documentVersions ?? reusePin?.documentVersions
   const selectedDocuments = renderRequest ? (renderRequest.documents || []) : refreshRecord ? []
     : documentVersions ? Object.keys(documentVersions) : [...referenceDocuments.value]
@@ -1354,10 +2023,15 @@ async function send(dataFilename = activeDataFilename.value, refreshRecord = nul
     text += '\n核对所选制度中适用于本期的条款与适用条件，引用原文。依据不足时请说明。'
   }
   reuseDraft.value = null
+  if (priorScope) searchSelection.value = { ...searchSelection.value, scope: '' }
 
-  messages.value.push({ role: 'user', content: text, sources: null, taskOrigin: effectiveOrigin.value })
+  closeChatTools()
+  if (serverPull.value.phase === 'done') serverPull.value = { phase: 'idle' }
+  settingsOpen.value = false
+  messages.value.push({ role: 'user', sentAt: Date.now(), content: text, sources: null, taskOrigin: effectiveOrigin.value })
   if (analysisTemplate.value && !renderRequest && !refreshRecord) {
     templateDrafts.delete(analysisTemplate.value.id)
+    settingsOpen.value = false
     clearTemplateSelection()
   }
   input.value = ''
@@ -1367,7 +2041,9 @@ async function send(dataFilename = activeDataFilename.value, refreshRecord = nul
   // R268 · G03：把这一轮发出去的表一起记进这条回答 —— 落盘之后刷新与换屏都还说得出「那一次
   // 问的是哪张表」。这是界面的发依据，不是后端的用表读数（那枚字段今天线上没有）。
   messages.value.push({
-    role: 'assistant', content: '', steps: [], sources: null, mid: genId(), dataFilename: dataFilename || '',
+    role: 'assistant', sentAt: Date.now(), content: '', steps: [], sources: null, mid: genId(), dataFilename: dataFilename || '',
+    waitingForAnswer: true,
+    ...(expectedVersion ? { dataVersionId: expectedVersion } : {}),
     documentFilenames: selectedDocuments,
     ...(renderRequest || canReplay || canRefreshPolicy ? { renderRequest: {
       message: text, data_filename: dataFilename, lane, documents: selectedDocuments,
@@ -1386,6 +2062,7 @@ async function send(dataFilename = activeDataFilename.value, refreshRecord = nul
   const signal = beginStream()
   await scrollBottom()
 
+  let receivedResponse = false
   try {
     const response = await authedFetch('/ask', {
       method: 'POST',
@@ -1400,9 +2077,7 @@ async function send(dataFilename = activeDataFilename.value, refreshRecord = nul
         } : renderRequest ? { regenerate_calculation_id: renderRequest.calculationId, document_filenames: [] }
           : refreshRecord ? { refresh_calculation_id: refreshRecord.calculation_run_id } : {
           data_filename: dataFilename,
-          ...((reusePin?.version_id || (bindingForSend?.explicit && bindingForSend?.version_id)) ? {
-            expected_data_version_id: reusePin?.version_id || bindingForSend.version_id,
-          } : {}),
+          ...(expectedVersion ? { expected_data_version_id: expectedVersion } : {}),
           ...(bindingForSend?.explicit && !bindingForSend.auto ? { metric_definition_id: bindingForSend.definition_id || '' } : {}),
           ...(bindingForSend?.explicit && bindingForSend.definition_id && bindingForSend.expected_sha256
             ? { expected_metric_binding_sha256: bindingForSend.expected_sha256 } : {}),
@@ -1417,6 +2092,7 @@ async function send(dataFilename = activeDataFilename.value, refreshRecord = nul
         lane,
       }),
     })
+    receivedResponse = true
 
     if (reusePin?.week && [403, 404, 409].includes(response.status)) {
       const problem = await response.clone().json().catch(() => ({}))
@@ -1435,16 +2111,20 @@ async function send(dataFilename = activeDataFilename.value, refreshRecord = nul
         return
       }
     }
-    if ((reusePin || bindingForSend?.explicit) && [400, 409].includes(response.status)) {
+    if ((reusePin || expectedVersion || bindingForSend?.explicit) && [400, 409].includes(response.status)) {
       const problem = await response.clone().json().catch(() => ({}))
       const detail = problem?.detail
       const code = typeof detail === 'string' ? detail : detail?.code
       const metricRefused = ['metric_context_required', 'metric_binding_invalid', 'metric_binding_changed'].includes(code)
         || (bindingForSend?.expected_sha256 && typeof detail === 'string' && /指标|口径/.test(detail))
       if (code === 'dataset_version_changed' || metricRefused) {
+        if (code === 'dataset_version_changed' && (searchVersion || reportVersion) && activeDataFilename.value === dataFilename) {
+          chooseDataTable('')
+          void loadDataFiles({ force: true })
+        }
         const detailMessage = metricRefused && typeof detail?.message === 'string' ? detail.message : detail
         aiMsg.content = metricRefused
-          ? `${errorDetail({ status: response.status, detail: detailMessage })} 本轮未开始计算。请重新选择口径，或取消口径后检查问题再发送。`
+          ? `${errorDetail({ status: response.status, detail: detailMessage })} 本轮未开始计算。请重新选择计算规则，或改为按问题直接计算。`
           : '资料在准备问题后又有更新，本轮未开始计算。请核对当前版本和字段，再发起分析。'
         input.value = reusePin?.week ? draft : text
         if (reusePin?.week) {
@@ -1465,7 +2145,14 @@ async function send(dataFilename = activeDataFilename.value, refreshRecord = nul
       if (problem.detail?.code === 'metric_example_ambiguous') {
         aiMsg.content = problem.detail.message
         aiMsg.terminalState = 'failed'
-        input.value = draft
+        if (sessionId === activeId.value && dataFilename === activeDataFilename.value && !input.value) {
+          input.value = draft
+          if (problem.detail.choices?.length && problem.detail.version_id) {
+            settingsOpen.value = false
+            metricConflict.value = { session: sessionId, filename: dataFilename, version: problem.detail.version_id,
+              choices: problem.detail.choices }
+          }
+        }
         repaint()
         syncActive()
         return
@@ -1482,8 +2169,9 @@ async function send(dataFilename = activeDataFilename.value, refreshRecord = nul
       },
       onHitl: ({ pending, labels, approvalId }) => {
         // 挂起期间仍可中断，所以先结束 loading 再展示待确认卡。
-        hitl.value = { pending, labels, approvalId, interrupted: false }
+        rememberPendingAction(sessionId, aiMsg, pending, labels, approvalId)
         endStream(signal)
+        announceApprovalUpdate()
       },
       onText: streamTick,
       onBatch: streamTick,
@@ -1500,6 +2188,10 @@ async function send(dataFilename = activeDataFilename.value, refreshRecord = nul
       },
       onQueued: (queue) => {
         // 回执里只有 request_id：位次与结果必须另读 GET /queue/status/{id}（判据④）。
+        aiMsg.queuedReport = lane === 'report'
+        cancelPhase.value = 'idle'
+        turnStatus.value = storeBag(turnStatus, turn, null)
+        repaint()
         watchQueueTurn(turn, queue?.requestId, { freshReport: lane === 'report' })
       },
       onUnknownEvent: (event) => {
@@ -1531,22 +2223,25 @@ async function send(dataFilename = activeDataFilename.value, refreshRecord = nul
         rejectedReads.value = { ...rejectedReads.value, [turn]: result.normalized }
       }
     } else if (result.state.terminal === 'failed') {
-      const text2 = friendlyErrorText(result.state)
-      aiMsg.content = aiMsg.content ? `${aiMsg.content}\n${text2}` : text2
-      note('本轮未能完成，服务已返回失败状态。', 'error')
+      if (!hasCalculationError(aiMsg)) {
+        const text2 = friendlyErrorText(result.state)
+        aiMsg.content = aiMsg.content ? `${aiMsg.content}\n${text2}` : text2
+        note('这次回答未完成，请查看上方提示。', 'error')
+      }
     } else if (result.state.terminal === 'cancelled') {
       if (!aiMsg.content) aiMsg.content = '本次回答已中断。'
       for (const step of aiMsg.steps || []) {
         if (!['completed', 'success', 'rejected'].includes(step.status)) step.status = 'cancelled'
       }
     } else if (result.stopped !== 'hitl' && !aiMsg.content) {
-      aiMsg.content = aiMsg.queue ? '任务已提交，进度见下方提示。' : '暂未收到回答内容。'
+      if (!aiMsg.queue) aiMsg.content = '暂未收到回答内容。'
     }
     // R415：终态帧里服务端报的那一份表，跟在流之后抄 —— 它在最后一帧才到场。
     adoptServerDataRead(turn, aiMsg, result)
     adoptTerminalReads(turn, aiMsg, result)
     settleReportStepFromContent(aiMsg)
-    await reconcileAuthoritativeBody({
+    // 已入队的本轮还没有终答，不能拿上次对话的结论填补。
+    if (!aiMsg.queue) await reconcileAuthoritativeBody({
       ok: result.ok,
       stopped: result.stopped,
       terminal: result.state && result.state.terminal,
@@ -1558,11 +2253,23 @@ async function send(dataFilename = activeDataFilename.value, refreshRecord = nul
     await scrollBottom()
   } catch (err) {
     if (err?.name !== 'AbortError' && !signal.aborted) {
-      aiMsg.content = `[网络错误] ${err.message}`
-      note('与服务器的连接中断，未能完成本轮回答。', 'error')
+      const sameSession = activeId.value === sessionId
+      const restoreDraft = sameSession && !receivedResponse && !refreshRecord && !renderRequest
+        && lane !== 'report' && !input.value
+      if (restoreDraft) {
+        input.value = draft
+        reuseDraft.value = reusePin
+      }
+      aiMsg.terminalState = 'failed'
+      const message = restoreDraft
+        ? '连接中断，问题已保留。重新联网后，请先查看历史确认是否已有结果，再决定是否发送。'
+        : '连接中断，暂时无法确认本次处理结果。重新联网后，可在历史对话里查看。'
+      aiMsg.content = `[网络错误] ${message}`
+      if (sameSession) note(message, 'error')
     }
     syncActive()
   } finally {
+    aiMsg.waitingForAnswer = false
     turnStatus.value = storeBag(turnStatus, turn, null)
     endStream(signal)
     persist()
@@ -1570,15 +2277,18 @@ async function send(dataFilename = activeDataFilename.value, refreshRecord = nul
 }
 
 function requestCancel() {
-  if (cancelPhase.value === 'confirm') return
+  if (cancelPhase.value !== 'idle') return
   cancelPhase.value = 'confirm'
 }
 
 async function confirmCancel() {
-  cancelPhase.value = 'idle'
+  if (cancelPhase.value === 'sending') return
+  cancelPhase.value = 'sending'
   const sessionId = activeId.value
   const signal = getStreamSignal()
-  const isCurrentTurn = () => activeId.value === sessionId && (!getStreamSignal() || getStreamSignal() === signal)
+  const target = messages.value.at(-1)
+  const isCurrentTurn = () => activeId.value === sessionId && messages.value.at(-1) === target
+    && (!getStreamSignal() || getStreamSignal() === signal)
   const awaitingHitl = !!hitl.value
   const executingApproval = awaitingHitl && deciding.value && loading.value
 
@@ -1601,8 +2311,11 @@ async function confirmCancel() {
   } catch (err) {
     if (!isCurrentTurn()) return
     note(`中断请求未能送达：${err.message || err}`, 'error')
+  } finally {
+    if (isCurrentTurn()) cancelPhase.value = 'idle'
   }
   if (!isCurrentTurn()) return
+  if (signal && !getStreamSignal() && !awaitingHitl && target?.terminalState !== 'cancelled') return
 
   // The approval stream carries the server's terminal decision. Keep it open until it settles.
   if (executingApproval) {
@@ -1610,7 +2323,7 @@ async function confirmCancel() {
     else if (deciding.value && status) note('暂未确认取消结果，请查看本次操作的状态。', 'warn')
     return
   }
-  if (ok && typeof cancelled === 'boolean') {
+  if (ok && cancelled === true) {
     abortStream()
     endStream()
   }
@@ -1618,12 +2331,17 @@ async function confirmCancel() {
   if (ok && cancelled === true) {
     note('取消请求已登记，界面已停止接收后续内容；已完成的动作不会撤销。', 'info')
     const last = messages.value[messages.value.length - 1]
-    if (last?.role === 'assistant' && !last.content) {
-      last.content = '本次回答已中断，未产出结论。'
+    if (last?.role === 'assistant') {
+      last.terminalState = 'cancelled'
+      if (!last.content) last.content = '本次回答已中断，未产出结论。'
+      else if (!last.content.startsWith('本次回答已中断')) {
+        last.content = '本次回答已中断。以下是停止前收到的内容。\n\n' + last.content
+      }
+      repaint()
     }
   } else if (ok && cancelled === false) {
     // HTTP 200 只说明请求被受理，不代表真的停掉了什么。
-    note('当前没有在飞的回答；取消标记已留给下一轮处理，不能据此认定待确认动作已拒绝。', 'warn')
+    note('暂未确认停止。如果回答已经完成，结果会保留。如有待确认操作，请打开待办核对。', 'warn')
   } else if (ok) {
     note('服务未返回中断结果，无法确认本轮回答是否已停止产出。', 'warn')
   } else if (status) {
@@ -1650,7 +2368,7 @@ async function confirmCancel() {
   persist()
 }
 
-async function refreshPendingDecision() {
+async function refreshPendingDecision({ recoverReport = false, fromOtherTab = false, silent = false } = {}) {
   const pending = hitl.value
   const sessionId = activeId.value
   if (!pending) return ''
@@ -1660,39 +2378,79 @@ async function refreshPendingDecision() {
     })
     if (activeId.value !== sessionId || hitl.value !== pending) return ''
     const status = response.data?.ledger_status || ''
-    if (status === 'awaiting') hitl.value = { ...pending, decisionUnknown: false }
-    else if (['refused', 'resumed', 'failed', 'abandoned', 'stale', 'expired', 'absent'].includes(status)) {
+    if (silent && (deciding.value || checkingDecision.value || status === 'awaiting')) return status
+    if (fromOtherTab && ['refused', 'failed', 'abandoned', 'resumed'].includes(status)) {
+      await reconcileAuthoritativeBody()
+      if (activeId.value !== sessionId || hitl.value !== pending || (silent && deciding.value)) return ''
+    }
+    if (status === 'awaiting') {
+      hitl.value = { ...pending, decisionUnknown: false }
+      if (pending.decisionUnknown || recoverReport) {
+        note('')
+        if (reportActivity.value?.sessionId === sessionId && reportActivity.value.phase === 'unknown') {
+          dismissReportActivity()
+        }
+      }
+    } else if (status === 'resumed' && recoverReport && reportConfirmation(pending)) {
+      if (!fromOtherTab) await reconcileAuthoritativeBody()
+      if (activeId.value !== sessionId || hitl.value !== pending) return ''
+      const latest = messages.value.at(-1)
+      const reportIds = latest?.answer_withheld ? [] : reportDownloadIds(latest?.content)
+      if (reportIds.some(id => !pending.existingReportIds?.includes(id))) {
+        hitl.value = null
+        note('')
+        if (reportActivity.value?.sessionId === sessionId && reportActivity.value.phase === 'unknown') {
+          dismissReportActivity()
+        }
+      } else {
+        hitl.value = { ...pending, decisionUnknown: true, checkStatus: 'resumed' }
+        note('')
+      }
+    } else if (['refused', 'resumed', 'failed', 'abandoned', 'stale', 'expired', 'absent'].includes(status)) {
       hitl.value = null
       if (status === 'refused') {
         const aiMsg = messages.value[messages.value.length - 1]
         if (aiMsg?.role === 'assistant' && aiMsg.content === '拒绝请求已发送，正在核实决定。') {
           aiMsg.content = '已拒绝该动作。'
         }
-        const step = aiMsg?.steps?.find(step => step.tool === 'export')
+        const step = aiMsg?.steps?.find(step => ['export', 'export_report'].includes(step.tool))
         if (step && !['completed', 'success'].includes(step.status)) step.status = 'rejected'
+        if (!step && aiMsg?.role === 'assistant' && !aiMsg.answer_withheld && reportConfirmation(pending)) {
+          aiMsg.steps = [...(aiMsg.steps || []), { tool: 'export', status: 'rejected' }]
+        }
         messages.value = [...messages.value]
-        note('服务端已记录拒绝，该动作不会执行。', 'info')
+        if (aiMsg && exportReceipt(aiMsg)) note('')
+        else note(reportConfirmation(pending) ? '已拒绝，本次未导出。' : '服务端已记录拒绝，该动作不会执行。', 'info')
       } else if (['stale', 'expired', 'absent'].includes(status)) {
         note('这张确认卡已失效。请刷新待办或重新发起任务。', 'warn')
+      } else if (status === 'resumed' && (parseCharts(messages.value.at(-1)?.content).length || messages.value.at(-1)?.content?.includes('未生成趋势图'))) {
+        note('')
       } else if (status !== 'resumed' || !reportDownloadIds(messages.value.at(-1)?.content).length) {
-        note('服务端已结束本次待确认状态，请查看对话中的实际结果。', 'info')
+        note('这次操作已处理，请查看上方的结果。', 'info')
       }
-    } else hitl.value = { ...pending, decisionUnknown: true }
+    } else {
+      hitl.value = { ...pending, decisionUnknown: true, checkStatus: status }
+      if (reportConfirmation(pending)) note('')
+    }
     syncActive()
     persist()
     return status
   } catch (_) {
-    if (activeId.value !== sessionId || hitl.value !== pending) return ''
-    hitl.value = { ...pending, decisionUnknown: true }
-    note('确认决定暂时无法核实，请重新读取后再操作。', 'warn')
+    if (silent || activeId.value !== sessionId || hitl.value !== pending) return ''
+    hitl.value = { ...pending, decisionUnknown: true, checkStatus: '' }
+    note(reportConfirmation(pending) ? '' : '暂时无法确认操作结果，请稍后再试。', 'warn')
     return ''
   }
+}
+
+function reportConfirmation(pending) {
+  return Array.isArray(pending.pending) ? pending.pending.some(step => ['export', 'export_report'].includes(step)) : pending.pending?.action === 'export_report'
 }
 
 async function approve(approved) {
   const pending = hitl.value
   const sessionId = activeId.value
-  if (!pending?.approvalId || deciding.value || pending.decisionUnknown || reportApprovalInProgress(sessionId)) return
+  if (!pending?.approvalId || deciding.value || checkingDecision.value || pending.decisionUnknown || reportApprovalInProgress(sessionId)) return
   note('')
 
   const aiMsg = messages.value[messages.value.length - 1]
@@ -1702,14 +2460,28 @@ async function approve(approved) {
     return
   }
 
+  submittedScope.value = { session: sessionId, id: pending.approvalId, scope: approvalScope.value }
   deciding.value = true
   loading.value = true
-  const isReport = Array.isArray(pending.pending) ? pending.pending.includes('export') : pending.pending?.action === 'export_report'
+  const isReport = reportConfirmation(pending)
+  decisionStage.value = !approved ? '正在提交拒绝决定' : isReport ? '正在提交导出请求' : '正在提交确认'
   const activity = approved && isReport ? beginReportApproval(sessionId) : null
   const beforeApproval = String(aiMsg.content || '')
   let result
   const turn = turnKey(aiMsg, messages.value.length - 1)
   const signal = beginStream()
+  let recoveredReport = ''
+  let checkedStatus = ''
+  async function recoverDecision() {
+    endStream(signal)
+    if (hitl.value !== pending || activeId.value !== sessionId) return
+    if (isReport) hitl.value = { ...pending, existingReportIds: reportDownloadIds(beforeApproval) }
+    checkedStatus = await refreshPendingDecision({ recoverReport: isReport })
+    if (isReport && checkedStatus === 'resumed' && !hitl.value && activeId.value === sessionId) {
+      recoveredReport = messages.value.at(-1)?.content || ''
+      result = { ...result, state: { ...result?.state, terminal: 'completed' } }
+    }
+  }
   try {
     const response = await authedFetch('/approve', {
       method: 'POST',
@@ -1718,31 +2490,34 @@ async function approve(approved) {
       body: JSON.stringify({ session_id: sessionId, approval_id: pending.approvalId, approved }),
     })
 
+    if (activeId.value !== sessionId || hitl.value !== pending) return
+    if (response?.ok) decisionStage.value = !approved ? '正在核对拒绝结果' : isReport ? '正在导出报告' : '正在执行'
     // 批准后这一轮的读数是第四态（resumed）：确认门把原始声明落在了门外面，界面照着说。
     readLaneHeaders(turn, aiMsg, response)
     result = await consumeSseStream(response, aiMsg, {
       signal,
+      onQueued: () => { decisionStage.value = '已排队，等待处理' },
       onStatus: (status) => {
         turnStatus.value = { ...turnStatus.value, [turn]: status }
       },
       onHitl: ({ pending: nextPending, labels, approvalId }) => {
-        hitl.value = { pending: nextPending, labels, approvalId, interrupted: false }
+        rememberPendingAction(sessionId, aiMsg, nextPending, labels, approvalId)
         endStream(signal)
       },
       onText: streamTick,
       onBatch: streamTick,
     })
 
-    if (!result.ok && result.status === 409) {
-      const status = await refreshPendingDecision()
-      if (status === 'awaiting' || status === 'processing') {
-        note('确认状态没有更新，请重新读取后再操作。', 'warn')
-      }
+    if (activeId.value !== sessionId || signal.aborted) return
+    const unfinishedReport = isReport && (result.stopped === 'no_body'
+      || (result.ok && !result.state.terminal && !result.state.awaitingHitl && result.stopped !== 'hitl'))
+    if (unfinishedReport || (!result.ok && (result.status === 409 || (isReport && result.status === 503)))) {
+      await recoverDecision()
     } else if (!result.ok) {
       aiMsg.content = aiMsg.content
         ? `${aiMsg.content}\n[请求错误] ${result.error}`
         : `[请求错误] ${result.error}`
-      note(`确认结果未被受理（HTTP ${result.status}）。`, 'error')
+      note('未能确认是否受理。' + result.error, 'error')
     } else if (result.state.terminal === 'failed') {
       const failure = friendlyErrorText(result.state, approved ? '待确认动作执行失败' : '拒绝请求后的回答收尾失败')
       aiMsg.content = aiMsg.content ? `${aiMsg.content}\n${failure}` : failure
@@ -1757,7 +2532,8 @@ async function approve(approved) {
       aiMsg.content = approved ? '已确认，但本轮没有返回内容。' : '拒绝请求已发送，正在核实决定。'
     }
     if (hitl.value === pending) {
-      await refreshPendingDecision()
+      decisionStage.value = '正在核对操作结果'
+      checkedStatus = await refreshPendingDecision()
     }
     // R415：批准续跑的那一轮与 /ask 同一格读数（R414 两条腿各一处），同一个抄法。
     adoptServerDataRead(turn, aiMsg, result)
@@ -1777,7 +2553,7 @@ async function approve(approved) {
         messages.value = [...messages.value]
       }
     }
-    await reconcileAuthoritativeBody({
+    if (!unfinishedReport) await reconcileAuthoritativeBody({
       ok: result.ok,
       stopped: result.stopped,
       terminal: result.state && result.state.terminal,
@@ -1785,18 +2561,25 @@ async function approve(approved) {
     syncActive()
     await scrollBottom()
   } catch (err) {
+    if (activeId.value !== sessionId) return
     if (err?.name !== 'AbortError' && !signal.aborted) {
-      const message = '连接已中断，暂时无法确认执行结果。请刷新查看本次任务。'
-      aiMsg.content = [aiMsg.content, message].filter(Boolean).join('\n\n')
-      note(message, 'error')
+      decisionStage.value = '连接已中断，正在核对进度'
+      note('连接已中断，正在核对本次操作的结果。', 'warn')
+      await recoverDecision()
     }
-    if (hitl.value === pending) await refreshPendingDecision()
     syncActive()
   } finally {
     // 无论走到哪条分支都必须复位，否则界面会永远停在「处理中」。
     endStream(signal)
-    const answer = String(aiMsg.content || '')
+    const answer = String(recoveredReport || aiMsg.content || '')
     activity?.finish(result, answer.startsWith(beforeApproval) ? answer.slice(beforeApproval.length) : answer)
+    if (checkedStatus || result?.ok) announceApprovalUpdate()
+    if (activity && ['awaiting', 'refused', 'stale', 'expired', 'absent'].includes(checkedStatus)
+        && reportActivity.value?.sessionId === sessionId && reportActivity.value.phase === 'unknown') {
+      dismissReportActivity()
+    }
+    decisionStage.value = ''
+    submittedScope.value = null
     deciding.value = false
     cancelPhase.value = 'idle'
     persist()
@@ -1804,7 +2587,7 @@ async function approve(approved) {
 }
 
 function handleKeydown(e) {
-  if (e.key === 'Enter' && !e.shiftKey) {
+  if (e.key === 'Enter' && !e.shiftKey && !e.isComposing && e.keyCode !== 229) {
     e.preventDefault()
     send()
   }
@@ -1831,7 +2614,7 @@ const queueReads = ref({})    // GET /queue/status/{id} 的最近一次读数
 const turnStatus = ref({})    // 当前流的排队或运行提示，按轮显示且不写入历史
 const activeTurnStatus = computed(() => {
   const last = messages.value.at(-1)
-  if (!loading.value || last?.role !== 'assistant' || last.content) return ''
+  if (!loading.value || cancelPhase.value === 'sending' || last?.role !== 'assistant' || last.queue || last.content) return ''
   return turnStatus.value[turnKey(last, messages.value.length - 1)] || ''
 })
 const queuePieces = ref({})   // R558 · 队列道增量片段：上一发的游标 + 已经画上屏的那一截字
@@ -1950,15 +2733,15 @@ function laneFaceText(read) {
   if (!read || !read.source) return ''
   const named = LANE_NAMES[read.lane] || ''
   const declaredName = LANE_NAMES[read.declared] || ''
-  if (read.source === 'explicit') return `本轮档位：${named}（你选的）`
-  if (read.source === 'r42') return `本轮档位：${named || '系统判断'}（系统按问题内容判的，你没选）`
+  if (read.source === 'explicit') return `处理方式：${named}（手动选择）`
+  if (read.source === 'r42') return `处理方式：${named || '系统判断'}（系统自动选择）`
   if (read.source === 'not_routed') {
     return declaredName
-      ? `本轮没有走进分析图（缓存命中或已排队），档位「${declaredName}」没参与这一轮的路径`
-      : '本轮没有走进分析图（缓存命中或已排队），不涉及档位'
+      ? `本次已排队或沿用之前的结果，未使用你选择的「${declaredName}」`
+      : '本次已排队或沿用之前的结果，未单独选择处理方式。'
   }
-  if (read.source === 'resumed') return '批准后续跑的这一轮：原始档位声明没有跟着跨过确认门，本轮按系统默认路径走'
-  return `本轮档位读数（未认识）：${read.source}`
+  if (read.source === 'resumed') return '确认后已继续处理，使用系统默认设置。'
+  return '暂时无法确认处理方式。'
 }
 
 /**
@@ -1979,20 +2762,27 @@ const stepLabels = new Map([
   ['doc', '检索资料'], ['data', '分析数据'], ['chart', '生成图表'],
   ['export', '导出报告'], ['approval', '制度核查'],
 ])
+function visibleSteps(msg) {
+  if (!msg.content?.includes('未生成趋势图') || parseCharts(msg.content).length) return msg.steps
+  return msg.steps.map(step => displayStepLabel(step) === '生成图表'
+    ? { ...step, status: 'skipped', noChart: true } : step)
+}
 function displayStepLabel(step) {
   const label = step.label?.trim()
   return label && label !== step.tool ? label : stepLabels.get(step.tool) || '处理任务'
 }
 const contextHasAnswer = computed(() => {
   const msg = contextTurn.value?.msg
-  if (!msg?.content || msg.answer_withheld || msg.terminalState === 'failed' || loading.value || hitl.value) return false
-  if (/^\[(?:请求错误|网络错误|错误)\]|^(?:任务已提交，|暂未收到回答内容。|本次回答已中断。)/.test(msg.content)) return false
+  if (parkedText.test(msg?.content || '')) return false
+  if (!msg?.content || msg.answer_withheld || contextIncomplete.value || loading.value || hitl.value) return false
+  if (calculationFailed.value || contextCalculationStatus.value === 'loading') return false
+  if (/^(?:任务已提交，|暂未收到回答内容。)/.test(msg.content)) return false
   if (msg.queue && !['done', 'completed', 'succeeded'].includes(msg.queue.status)) return false
-  return !(msg.steps || []).some(step => ['failed', 'error', 'rejected', 'cancelled', 'interrupted'].includes(step.status))
+  return true
 })
 const contextIncomplete = computed(() => {
   const msg = contextTurn.value?.msg
-  return !!msg && (msg.terminalState === 'failed'
+  return !!msg && (['failed', 'cancelled', 'interrupted'].includes(msg.terminalState)
     || (msg.steps || []).some(step => ['failed', 'error', 'rejected', 'cancelled', 'interrupted'].includes(step.status))
     || ['failed', 'cancelled'].includes(msg.queue?.status)
     || /^\[(?:请求错误|网络错误|错误)\]|^本次回答已中断/.test(msg.content || ''))
@@ -2012,6 +2802,36 @@ const contextSources = computed(() => contextSourceFace.value?.rows || [])
 const { records: contextCalculations, status: contextCalculationStatus } = useCalculationContext(computed(() => ({
   session: activeId.value, request: turnIdOf(contextAnalysisTurn.value?.msg), loading: loading.value,
 })))
+function hasCalculationError(msg) {
+  const content = msg?.content || ''
+  return /^\s*(筛选条件无法执行|查询未完成)[：:]/.test(content)
+    || /^\s*查询失败：LLM 生成的代码在沙箱中多次执行未通过/.test(content)
+}
+const calculationFailed = computed(() => {
+  const rows = contextCalculations.value
+  // Older histories may have only the user-facing failure text, without a request ID.
+  if (hasCalculationError(contextAnalysisTurn.value?.msg)) return true
+  return rows.length > 0 && rows.every(row => ['failed', 'cancelled', 'rejected'].includes(row.status))
+})
+const reportSource = computed(() => {
+  if (!access.value.canAnalyze || activeReportCard.value || contextAnalysisTurn.value?.index !== contextTurn.value?.index) return null
+  const verified = fromCalculation(contextCalculations.value)
+  if (!verified) return null
+  const scope = contextCalculations.value[0].result.analysis_scope
+  const range = scope.period?.match(/^(\d{4}-\d\d-\d\d) 至 (\d{4}-\d\d-\d\d)（([^（）]+)）$/)
+  if (!range || scope.sheet !== '单表' || scope.period_kind !== 'requested'
+      || !scope.filter?.startsWith('实际筛选：' + scope.period + '；筛选前 ')) return null
+  return { filename: verified.form.dataFilename, version: verified.version, metric: verified.form.metric,
+    start: range[1], end: range[2], date_column: range[3] }
+})
+const inspectionSource = computed(() => inspectionDraft && access.value.canManageAlerts
+  && contextAnalysisTurn.value?.index === contextTurn.value?.index && !activeReportCard.value
+  ? fromCalculation(contextCalculations.value) : null)
+async function startInspection() {
+  if (!inspectionSource.value || !contextHasAnswer.value) return
+  inspectionDraft.value = { ...inspectionSource.value, origin:route.fullPath }
+  if (await router.push({name:'insights', query:{from:'answer'}})) inspectionDraft.value = null
+}
 const refreshableCalculation = computed(() => {
   if (contextCalculations.value.length !== 1) return null
   const [row] = contextCalculations.value
@@ -2052,7 +2872,7 @@ const showEarlierTurns = ref(false)
 const latestQuestionIndex = computed(() => messages.value.findLastIndex(msg => msg.role === 'user'))
 const contextOrigin = computed(() => messages.value[latestQuestionIndex.value]?.taskOrigin || effectiveOrigin.value)
 function questionText(msg) {
-  const content = String(msg?.content || '')
+  const content = documentQuestion(msg?.content, [])
   if (content.startsWith('请将以下已完成的分析原文排版导出')) {
     const original = content.match(/分析问题：([\s\S]*?)\n\n(?:实际使用的数据文件|数据文件)：/)
     return original ? `生成本次报告：${original[1]}` : '将已完成的分析导出为报告'
@@ -2071,12 +2891,22 @@ function jumpToAnswerPart(index, part) {
   const target = part === 'source'
     ? row?.querySelector('[data-testid="source-card"]') || document.querySelector('[data-testid="analysis-evidence"]')
     : number || body
-  target?.scrollIntoView({ behavior: window.matchMedia('(prefers-reduced-motion: reduce)').matches ? 'instant' : 'smooth', block: 'start' })
+  if (!target) return
+  const behavior = window.matchMedia('(prefers-reduced-motion: reduce)').matches ? 'instant' : 'smooth'
+  const pane = chatEl.value
+  if (pane?.contains(target)) {
+    // 只在回答区定位，避免把手机上的标题和输入栏一起卷走。
+    const top = pane.scrollTop + target.getBoundingClientRect().top - pane.getBoundingClientRect().top - 12
+    pane.scrollTo({ top, behavior })
+  } else {
+    target.scrollIntoView({ behavior, block: 'nearest' })
+  }
 }
 function hasCalculatedFigure(msg) {
   return /(?:合计|总计|记录数)[：:]|\d+\s*条记录/.test(String(msg?.content || ''))
 }
-const taskTitle = computed(() => /费用|报销/.test(questionText(messages.value[latestQuestionIndex.value])) ? '费用分析与制度核查' : '资料分析与依据核查')
+const hasChatEvidence = computed(() => Boolean(messages.value.length || (!analysisTemplate.value &&
+  (activeDataFilename.value || referenceDocuments.value.length || contextOrigin.value))))
 const reportAwaitingConfirmation = computed(() => {
   if (hitl.value) return true
   const turn = contextTurn.value
@@ -2084,14 +2914,24 @@ const reportAwaitingConfirmation = computed(() => {
     && queueFaceOf(turn.msg, turn.index)?.kind === 'parked-approval'
 })
 const taskStatus = computed(() => {
+  if (cancelPhase.value === 'sending') return { label: '正在停止', tone: 'working' }
   if (deciding.value) return { label: '正在处理确认结果', tone: 'working' }
+  if (hitl.value?.decisionUnknown) return { label: '待核对操作结果', tone: 'attention' }
   if (reportAwaitingConfirmation.value) return { label: '等待操作确认', tone: 'attention' }
+  if (restoredDecisionNotice.value && !loading.value) return { label: restoredDecisionNotice.value, tone: 'attention' }
+  if (contextTurn.value?.msg.terminalState === 'cancelled') return { label: '本轮已停止', tone: 'attention' }
   if (contextHasReport.value) return { label: '报告已生成', tone: 'ready' }
   const queue = contextTurn.value?.msg.queue?.status
+  if (queue === 'cancelled') return { label: '任务已取消', tone: 'idle' }
+  if (['failed', 'expired', 'dead'].includes(queue)) return { label: '任务未完成', tone: 'attention' }
   if (queue === 'queued') return { label: '已排队', tone: 'working' }
   if (queue === 'cancel_requested') return { label: '正在取消', tone: 'working' }
   if (loading.value || queue === 'processing') return { label: '正在处理', tone: 'working' }
+  if (calculationFailed.value) return { label: '计算未完成，请核对筛选条件后重新提问', tone: 'attention' }
+  if (metricConflict.value) return { label: '请选择计算规则', tone: 'attention' }
+  if (metricBinding.value?.fromChoice && metricBinding.value.explicit && metricBinding.value.definition_id) return { label: '已选规则，请确认后发送', tone: 'ready' }
   if (contextIncomplete.value) return { label: '本轮未完成', tone: 'attention' }
+  if (contextCalculationStatus.value === 'loading') return { label: '正在核对处理结果', tone: 'working' }
   if (contextHasAnswer.value) return { label: '回答已就绪', tone: 'ready' }
   return { label: '等待提问', tone: 'idle' }
 })
@@ -2126,7 +2966,7 @@ const contextRecordedData = computed(() => {
   return content.match(/^文件[：:]\s*[《「]([^》」\n]+)[》」]/m)?.[1] || ''
 })
 function focusQuestion() {
-  document.querySelector('[data-testid="chat-panel"] textarea')?.focus()
+  document.querySelector('[data-testid="chat-input"]')?.focus()
 }
 function keepMobileInputVisible() {
   if (!window.matchMedia('(max-width: 760px)').matches) return
@@ -2176,13 +3016,44 @@ async function requestContextReport() {
   }
 }
 
+const feedbackReceipts = ref({})
+const feedbackError = ref(false)
+let feedbackRead = 0
+async function loadFeedback(turn = '') {
+  const id = activeId.value
+  const serial = ++feedbackRead
+  if (!id) return
+  if (turn) feedbackReceipts.value[turn] = { state: 'pending' }
+  try {
+    const { data } = await http.get('/feedback/answers', { params: { session_id: id } })
+    if (id !== activeId.value || serial !== feedbackRead) return
+    feedbackReceipts.value = Object.fromEntries(data.items.map(item => [item.turn_id, item]))
+    feedbackError.value = false
+  } catch {
+    if (id === activeId.value && serial === feedbackRead) {
+      feedbackReceipts.value = {}
+      feedbackError.value = true
+    }
+  }
+}
+watch(activeId, () => {
+  ++feedbackRead
+  feedbackReceipts.value = {}
+  feedbackError.value = false
+})
+watch(() => [activeId.value, !loading.value && messages.value.some((m, i) =>
+  turnIdOf(m) && sourceFaceOf(m, i)?.kind === 'visible')], ([id, ready], previous) => {
+  if (id && ready && (previous?.[0] !== id || !previous?.[1])) loadFeedback()
+}, { immediate: true, flush: 'post' })
+onActivated(() => { if (Object.keys(feedbackReceipts.value).length) loadFeedback() })
 function sourceFaceOf(msg, index) {
   if (msg.answer_withheld) return null
   const face = sourcesFace(readTurn(sourceReads, msg, index) || msg.sources,
     { answerFailed: msg.terminalState === 'failed' })
+  if (face?.kind === 'none' && hasCalculationError(msg)) return null
   const filename = readTurn(serverDataReads, msg, index) || msg.serverDataFilename
   if (face?.kind === 'none' && typeof filename === 'string' && filename) {
-    return { ...face, headline: '本轮依据数据表', reason: `统计来自「${filename}」，可到“数据”页面核对原始内容。` }
+    return { ...face, headline: '本轮依据数据表', reason: `统计来自「${filename}」，可到“资料中心”的“经营数据”页面核对原始内容。` }
   }
   if (face?.kind === 'none' && parseCharts(msg.content).length) {
     return { ...face, headline: '本轮图表没有文档引用', reason: '图表已附在回答中，可打开核对，也可到“成果”查看和下载。' }
@@ -2218,8 +3089,8 @@ function queuePollStoppedFace(error) {
   const result = normalizeError(error)
   return {
     kind: 'unreadable-stopped',
-    headline: '这一轮排队状态读不回来了，界面已停止继续查询',
-    detail: `${result.message}停止查询后不会再有新读数；要看结果请把这一轮的问题原样再问一次。`,
+    headline: '无法获取任务进度，已停止自动查询',
+    detail: `${result.message}请先核对原对话或成果中心，再决定是否重新提问。`,
     codeLabel: errorCodeLabel(result),
     tone: 'warn',
     retryable: result.retryable,
@@ -2242,8 +3113,8 @@ function queuePollStoppedFace(error) {
 function queuePollWaitFace() {
   return {
     kind: 'waited-background',
-    headline: '这一轮前台已盯到上限：已转后台，稍后可查回',
-    detail: '界面只是不再当场盯着，没有对这一轮下任何结论：任务仍在后台排队或运行，结果跑完会补进这条回答。刷新这一屏会自动再查一次。',
+    headline: '任务仍在后台处理',
+    detail: '可以先离开，稍后回到这条对话查看结果。刷新页面会重新查询进度。',
     codeLabel: '',
     tone: 'info',
     retryable: false,
@@ -2308,7 +3179,7 @@ function dictionarySentence(result) {
 
 /**
  * 取消没办成：原因那一句取服务端那一格的码（normalizeError 那一份字典），面板不另编。
- * 「这一轮没能取消」是这一格才有的事实，字典里没有第二份会替它说；两句话各说各的，
+ * 「暂时无法确认任务是否已取消」是这一格才有的事实，字典里没有第二份会替它说；两句话各说各的，
  * 合成一句就变成「不知道哪儿坏了」那一类敷衍。retryable 写死 true 是有意与字典脱钩：
  * 这一层的重试对象是「取消」这个动作本身，不是那一轮问答。
  */
@@ -2317,7 +3188,7 @@ function queueCancelFailedFace(error) {
   return {
     kind: 'cancel-failed',
     headline: '这一轮没能取消',
-    detail: `${dictionarySentence(result)}这一轮还在原来的位置上，界面没有停表，也没有替后端宣布它已经取消。`,
+    detail: `${dictionarySentence(result)}系统会继续查询进度，请先核对任务状态。`,
     codeLabel: errorCodeLabel(result),
     tone: 'warn',
     retryable: true,
@@ -2378,7 +3249,7 @@ function applyQueuedPiece(key, text) {
   const index = messages.value.findIndex((msg, at) => turnKey(msg, at) === key)
   if (index < 0) return
   const msg = messages.value[index]
-  if (msg.role !== 'assistant' || msg.pieceSettled) return
+  if (msg.role !== 'assistant' || msg.pieceSettled || msg.queuedReport) return
   msg.content = text
   msg.pieceDraft = true
   syncActive()
@@ -2395,6 +3266,7 @@ function applyQueuedAnswer(key, answer) {
   msg.content = answer
   msg.pieceDraft = false
   msg.pieceSettled = true
+  repaint()
   syncActive()
 }
 
@@ -2473,6 +3345,7 @@ function watchQueueTurn(key, requestId, { freshReport = false } = {}) {
           attempt,
           truncated: Number(piece.truncated) > 0,
         })
+        // 报告在批准前的片段可能只是任务分派说明，等待正式结果。
         applyQueuedPiece(key, merged)
       }
       const read = {
@@ -2496,6 +3369,11 @@ function watchQueueTurn(key, requestId, { freshReport = false } = {}) {
       const turn = messages.value.find((msg, at) => turnKey(msg, at) === key)
       if (turn?.queue && turn.queue.status !== read.status) {
         turn.queue = { ...turn.queue, status: read.status }
+        if (turn.pieceDraft && QUEUE_SETTLED.includes(read.status) && !read.result) {
+          turn.content = ''
+          turn.pieceDraft = false
+        }
+        repaint()
         syncActive()
       }
       queueFaults.value = storeBag(queueFaults, key, null)
@@ -2564,7 +3442,9 @@ function stopQueueWatches() {
 function restoreQueuedTurns({ refresh = false } = {}) {
   messages.value.forEach((msg, index) => {
     if (msg?.role !== 'assistant' || !msg.queue?.requestId) return
-    if (!refresh) { if (msg.content) return }
+    // 旧版本会把排队提示写进正文。恢复这类记录时仍需读取实际结果。
+    if (msg.content === '任务已提交，进度见下方提示。') msg.content = ''
+    if (!refresh && msg.content && !msg.pieceDraft) return
     if (refresh && ['done', 'cancelled', 'failed', 'expired', 'dead'].includes(msg.queue.status)) return
     watchQueueTurn(turnKey(msg, index), msg.queue.requestId)
   })
@@ -2856,20 +3736,40 @@ function renderMdTables(html) {
     }
     index -= 1
     out.push(
-      '<table class="md-table"><thead><tr>'
+      '<div class="md-table-scroll" tabindex="0" role="region" aria-label="分析数据表"><table class="md-table"><thead><tr>'
       + cells(head).map((cell) => `<th>${cell}</th>`).join('')
       + '</tr></thead><tbody>'
       + body.map((row) => `<tr>${row.map((cell) => `<td>${cell}</td>`).join('')}</tr>`).join('')
-      + '</tbody></table>',
+      + '</tbody></table></div>',
     )
   }
   return out.join('\n')
 }
 
 
+// Only reformat generated calculation metadata. Keep the stored answer, identifiers
+// used for audit/downloads and quoted code intact.
+function readableCalculation(raw) {
+  if (!raw.includes('；版本：') && !raw.includes('；口径ID：')) return raw
+  return raw.split('```').map((part, i) => {
+    if (i % 2) return part
+    return part
+      .replace(/^(来源：.+；工作表：.+)；版本：[a-f0-9]{32}:v(\d+)。$/gmi, '$1；第 $2 版。')
+      .replace(/^计算公式：(.+?)；口径版本：([^\n；]+)；口径ID：md:[a-f0-9]{32}。(?:\n\n定义：\1(?=\n|$))?/gmi,
+        (_, formula, version) => {
+          const label = metricWording(formula)
+          return '计算方法：' + label + '（规则版本 ' + version + '）'
+        })
+      .replace(/^登记的核对依据：(.+?)#version=(\d+) · /gm, '核对依据：$1（第 $2 版） · ')
+  }).join('```')
+}
+
 function renderMd(raw) {
   if (!raw) return ''
-  let html = raw
+  let html = readableCalculation(raw.replace(
+    /^查询失败：LLM 生成的代码在沙箱中多次执行未通过，请换个问法。$/m,
+    '查询未完成：这次无法计算。请检查所选表格和计算条件，也可以换一种方式描述。',
+  ))
     .replace(/[（(]error_code=[a-zA-Z0-9_:-]+[）)]/g, '')
     .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
 
@@ -2896,36 +3796,25 @@ function renderMd(raw) {
 }
 </script>
 <template>
-  <section class="assistant-task">
-  <header class="assistant-task__head">
-    <h2>{{ taskTitle }}</h2>
-    <div class="assistant-task__tools">
-      <span class="assistant-model-status" :data-state="modelStateValue" data-testid="model-status">{{ modelStateText }}</span>
-      <UiButton variant="ghost" size="sm" data-testid="sidebar-toggle" @click="sidebarOpen = !sidebarOpen">历史任务</UiButton>
-      <UiButton variant="primary" data-testid="new-session" :disabled="loading || !!hitl" @click="startNewTask">＋ 新建任务</UiButton>
-    </div>
-  </header>
-  <div class="assistant-task__status" :data-state="taskStatus.tone" data-testid="task-workflow">
-    <span role="status">{{ taskStatus.label }}</span>
-    <UiButton v-if="hitl && !deciding" variant="secondary" size="sm" data-testid="workflow-confirm" @click="focusApproval">去确认</UiButton>
-    <UiButton v-else-if="contextReportIds.length === 1 && taskStatus.tone === 'ready'" variant="primary" size="sm"
-              data-testid="workflow-open-report" @click="reportPreviewId = contextReportIds[0]">打开报告</UiButton>
-    <UiButton v-else-if="contextReportIds.length > 1 && taskStatus.tone === 'ready'" variant="secondary" size="sm"
-              @click="router?.push({ name: 'artifacts' })">查看成果</UiButton>
-  </div>
+  <section class="assistant-task chat-studio" :class="{ 'assistant-task--start': !messages.length && !deepBlocked,
+    'has-conversation': messages.length, 'with-history': sidebarOpen, 'with-evidence': evidenceOpen && hasChatEvidence,
+    'report-focus': activeReportCard, 'tools-open': toolsOpen }" @keydown.esc="toolsOpen = false">
   <div class="assistant-workspace">
   <div class="chat-layout" data-testid="chat-panel">
     <!-- ===== 会话侧边栏 ===== -->
     <aside v-if="sidebarOpen" class="session-sidebar">
       <div class="sidebar-hd">
-        <span v-if="sidebarOpen" class="sidebar-title">💬 会话</span>
-        <UiButton
-          class="sidebar-toggle"
-          variant="ghost"
-          size="sm"
-          :title="sidebarOpen ? '收起' : '展开'"
-          @click="sidebarOpen = !sidebarOpen"
-        >{{ sidebarOpen ? '◀' : '▶' }}</UiButton>
+        <strong>历史对话</strong>
+        <UiButton variant="secondary" size="sm" data-testid="new-session" :disabled="sessionLocked" @click="startNewTask">
+          <Plus :size="16" />新对话
+        </UiButton>
+        <UiButton variant="ghost" size="sm" class="close-history" aria-label="关闭历史" @click="sidebarOpen = false"><X :size="18" /></UiButton>
+      </div>
+      <div class="history-search">
+        <Search :size="16" aria-hidden="true" />
+        <UiSearchSuggestions v-model="historyQuery" label="搜索历史对话" placeholder="搜索标题或日期"
+          :items="historyChoices.slice(0, 5)" :more-available="historyChoices.length > 5"
+          @toggle="historySuggesting = $event" empty-hint="没找到这段对话？试试下方的“找回历史对话”。" @select="openSession($event.id)" />
       </div>
 
       <template v-if="sidebarOpen">
@@ -2933,38 +3822,25 @@ function renderMd(raw) {
              发 GET /sessions（面板挂载时一枚请求都不发），把名单并进来：本机有正文的一条不动，
              本机没有的那些行先只带标题 / 问数 / 时间，正文要点开才取。
              读回来是空的与读不回来是两句话，下面那行逐格说（见 serverPullFace）。 -->
-        <UiButton
-          class="new-session-btn"
-          size="sm"
-          data-testid="session-pull"
-          :loading="serverPull.phase === 'sending'"
-          @click="pullServerSessions"
-        >从服务器取回</UiButton>
-        <p
-          v-if="serverPullFace(serverPull)"
-          class="session-meta"
-          role="status"
-          :data-tone="serverPullFace(serverPull).tone"
-          :data-phase="serverPull.phase"
-          data-testid="session-pull-face"
-        >{{ serverPullFace(serverPull).text }}</p>
-
-        <div class="session-list">
+        <div v-if="historyNotice" class="history-notice" role="status" data-testid="history-notice" :class="{ 'has-error': historyNotice.error }">
+          <span><template v-if="historyNotice.title">“{{ historyNotice.title }}”</template>{{ historyNotice.text }}</span>
+          <UiButton variant="ghost" size="sm" aria-label="关闭历史消息" @click="historyNotice = null"><X :size="16" /></UiButton>
+        </div>
+        <div v-show="!historySuggesting || !historyQuery.trim()" class="session-list">
           <!-- 这一列本地那份今天还在读（lib/sessions.js），但 R268 之后它不再唯一：上面那枚
-               「从服务器取回」会打一次 GET /sessions 并把名单并进来，于是「看不着这一格」今天
+               「找回历史对话」会打一次 GET /sessions 并把名单并进来，于是「看不着这一格」今天
                有了第三种落法（不是你的 / 读不到 / 形状不对），那几张脸在列表下面逐格说。 -->
-          <UiEmptyState v-if="sessions.length === 0" title="暂无历史会话" dense />
-          <div v-for="s in sessions" :key="s.id"
-               :class="['session-item', { active: s.id === sessionId }]"
+          <p v-if="!historyRows.length" class="history-empty">{{ historyQuery ? '没有匹配的对话' : '还没有历史对话' }}</p>
+          <template v-for="[group, rows] in historyRows" :key="group">
+          <h3 class="history-group">{{ group }}</h3>
+          <div v-for="s in rows" :key="s.id"
+               :class="['session-item', { active: s.id === sessionId, 'confirm-delete': pendingSessionDelete === String(s.id) }]"
                @click="openSession(s.id)">
-            <div class="session-info">
-              <div class="session-title">{{ s.title || '新会话' }}</div>
-              <div class="session-meta">
-                <span>{{ s.msgCount || 0 }} 问</span>
-                <span>·</span>
-                <span>{{ formatTime(s.updatedAt) }}</span>
-                <span v-if="sessionBodyMissing(s.id)">· 正文还欠着</span>
-              </div>
+            <MessageSquareMore :size="16" aria-hidden="true" />
+            <div class="session-info" role="button" tabindex="0" @keydown.enter.prevent="openSession(s.id)" @keydown.space.prevent="openSession(s.id)">
+              <div class="session-title" :title="historyTitle(s) + ' · ' + formatTime(s.updatedAt)">{{ historyTitle(s) }}</div>
+              <span v-if="openingSession === s.id" role="status">正在打开…</span>
+              <span v-else-if="sessionBodyFault?.id === String(s.id)" class="session-fault">暂时无法打开</span>
             </div>
             <!-- R268 · G15：第一次点击只把这一行改成「确认删除？」，同一行第二次点击才发 DELETE。
                  待确认态记的是【哪一行】，换一行点只会把确认挪过去（状态机取自产物列表那份）。 -->
@@ -2973,11 +3849,17 @@ function renderMd(raw) {
               variant="ghost"
               size="sm"
               data-testid="session-del"
+              :aria-label="(pendingSessionDelete === String(s.id) ? '确认删除' : '删除') + '“' + historyTitle(s) + '”'"
+              :disabled="!!deletingSessionId || (s.id === activeId && (loading || !!hitl))"
               :loading="deletingSessionId === String(s.id)"
               :title="sessionDeleteLabel(s.id)"
+              @keydown.esc.stop="cancelSessionDelete"
               @click.stop="deleteSession(s.id)"
             >{{ sessionDeleteLabel(s.id) }}</UiButton>
+            <UiButton v-if="pendingSessionDelete === String(s.id)" variant="ghost" size="sm"
+              data-testid="session-delete-cancel" @click.stop="cancelSessionDelete">取消</UiButton>
           </div>
+          </template>
           <p
             v-if="sessionBodyFault"
             class="session-meta"
@@ -2987,23 +3869,46 @@ function renderMd(raw) {
             data-testid="session-body-fault"
           >{{ sessionBodyFault.text }}</p>
         </div>
+        <div class="history-restore">
+          <p v-if="deletingSessionId" role="status">正在删除对话…</p>
+          <p v-if="serverPullFace(serverPull)" id="history-restore-hint" role="status"
+             :data-tone="serverPullFace(serverPull).tone" :data-phase="serverPull.phase"
+             data-testid="session-pull-face">{{ serverPullFace(serverPull).text }}</p>
+          <p v-else id="history-restore-hint">换了设备，或少了几条对话？</p>
+          <UiButton variant="secondary" size="sm" data-testid="session-pull" aria-describedby="history-restore-hint"
+            :disabled="!!deletingSessionId" :loading="serverPull.phase === 'sending'" @click="pullServerSessions">
+            <template #icon><History :size="16" aria-hidden="true" /></template>
+            {{ serverPull.phase === 'sending' ? '正在查找…' : serverPull.phase === 'failed' ? '重新查找' : '找回历史对话' }}
+          </UiButton>
+        </div>
       </template>
     </aside>
 
     <!-- ===== 主聊天区 ===== -->
     <div class="chat-panel">
-      <!-- 顶栏 -->
-      <div v-if="sidebarOpen" class="chat-topbar">
-        <div class="chat-topbar-left">
-          <span class="chat-dot" :class="`chat-dot--${modelStateValue}`" data-testid="model-dot"></span>
-          <!-- R268 · G17：屏名与路由名统一成同一句（meta.title 那一处是真源，本单不改 router）。
-               改前这一屏自己写着另一个叫法，同一屏两个名字，员工读到的是两份词汇表。 -->
-          <span class="chat-title" data-testid="chat-screen-name">智能助手</span>
-        </div>
-        <span class="model-status" :class="`model-status--${modelStateValue}`" data-testid="model-status">
-          🖥️ {{ modelStateText }}
-        </span>
-      </div>
+  <header v-if="!analysisTemplate || messages.length || sidebarOpen || modelStateValue !== 'ready'" class="assistant-task__head">
+    <h2><Sparkle :size="20" fill="currentColor" /><span data-testid="chat-screen-name">智能助手</span></h2>
+    <div class="assistant-task__tools">
+      <span v-if="modelStateValue !== 'ready'" class="assistant-model-status" :data-state="modelStateValue" data-testid="model-status">{{ modelStateText }}</span>
+      <UiButton v-if="hasChatEvidence" variant="ghost" size="sm" :aria-expanded="evidenceOpen" @click="evidenceOpen = !evidenceOpen; sidebarOpen = !evidenceOpen && Boolean(desktopChat?.matches)">{{ evidenceOpen ? '收起依据' : '依据' }}</UiButton>
+      <ProjectProgress v-if="progressCode && access.canAnalyze" :code="progressCode" @close="progressCode=''" @ask="askAboutProject" />
+      <WorkspaceSearch ref="finder" :seed="projectCode" :can-analyze="access.canAnalyze" :disabled="loading || !!hitl || !!activeWeeklyDraft" @select="useSearchItem" />
+      <UiButton variant="ghost" size="sm" data-testid="sidebar-toggle" :aria-expanded="sidebarOpen" @click="sidebarOpen = !sidebarOpen; evidenceOpen = false">
+        <History :size="17" aria-hidden="true" />{{ sidebarOpen ? '收起历史' : '历史对话' }}
+      </UiButton>
+      <UiButton v-if="!sidebarOpen" variant="primary" data-testid="new-session" :disabled="sessionLocked" @click="startNewTask"><Plus :size="18" aria-hidden="true" />新对话</UiButton>
+    </div>
+  </header>
+  <div v-if="!activeReportCard && taskStatus.tone !== 'idle'" class="assistant-task__status" :data-state="taskStatus.tone" data-testid="task-workflow">
+    <span role="status">{{ taskStatus.label }}</span>
+    <UiButton v-if="hitl && !deciding" variant="secondary" size="sm" data-testid="workflow-confirm" @click="focusApproval">
+      {{ hitl.decisionUnknown ? '去核对结果' : '去确认' }}
+    </UiButton>
+    <UiButton v-else-if="contextReportIds.length === 1 && taskStatus.tone === 'ready'" variant="primary" size="sm"
+              data-testid="workflow-open-report" @click="reportPreviewId = contextReportIds[0]">打开报告</UiButton>
+    <UiButton v-else-if="contextReportIds.length > 1 && taskStatus.tone === 'ready'" variant="secondary" size="sm"
+              @click="router?.push({ name: 'artifacts' })">查看成果</UiButton>
+  </div>
 
       <div v-if="modelStateValue === 'down'" class="model-degraded-notice" role="status" data-testid="model-degraded-notice">
         本地聊天模型暂不可用。问答可能只显示原文片段。请联系管理员检查模型服务。
@@ -3062,49 +3967,107 @@ function renderMd(raw) {
         <div v-if="!deepBlocked && (showTemplateWelcome || templatePickerOpen)" class="welcome-screen">
           <div class="welcome-glow"></div>
           <div class="welcome-card">
-            <h1 ref="analysisTemplateHeading" tabindex="-1">{{ templatePickerOpen ? '选择分析模板' : '想查什么？' }}</h1>
-            <p v-if="!templatePickerOpen" class="wc-sub">直接提问，或先选资料和分析模板。</p>
-            <div v-if="!templatePickerOpen" class="analysis-start-links">
-              <UiButton variant="secondary" @click="router?.push({ name: 'feed', query: { tab: 'docs' } })">选择文档</UiButton>
-              <UiButton variant="secondary" @click="router?.push({ name: 'feed', query: { tab: 'data' } })">选择数据</UiButton>
-            </div>
-            <div class="analysis-template-grid" aria-label="常用分析模板">
-              <UiButton v-for="template in ANALYSIS_TEMPLATES" :key="template.id" variant="secondary"
+            <AssistantActions v-if="showTemplateWelcome" ref="assistantActions" :session="activeId" :text="input" :busy="loading || !!hitl"
+              @search="finder?.start(input.trim())" @templates="templatePickerOpen ? templatePickerOpen = false : openAnalysisTemplates()"
+              @analyze="prepareAnalysisTemplate" @business="templatePickerOpen = false" @report="beginReport" @clear="input = ''" />
+            <h3 v-if="access.canAnalyze && templatePickerOpen" ref="analysisTemplateHeading" tabindex="-1">选择分析模板</h3>
+            <div v-if="access.canAnalyze && templatePickerOpen" class="analysis-template-grid" aria-label="常用分析模板">
+              <UiButton v-for="template in ANALYSIS_TEMPLATES" :key="template.id" variant="secondary" :title="template.description"
                 :disabled="loading || !!hitl" :data-testid="`assistant-template-${template.id}`" @click="prepareAnalysisTemplate(template)">
-                <strong>{{ template.label }}</strong><span>{{ template.description }}</span>
+                <component :is="templateIcons[template.id]" :size="24" aria-hidden="true" /><strong>{{ template.label }}</strong>
               </UiButton>
             </div>
-            <UiButton v-if="!templatePickerOpen" variant="secondary" data-testid="expense-selfcheck-entry"
-              @click="router?.push({ name: 'expense-selfcheck' })">费用制度自查</UiButton>
           </div>
         </div>
 
         <!-- 链接落不到可看的东西之前，这一条会话整段先不画：拿另一条补位就是「静默落到最新一轮」。 -->
-        <TransitionGroup v-if="!deepBlocked" name="msg">
+        <TransitionGroup v-if="!deepBlocked" :key="sessionId" name="msg">
           <div v-for="(msg, i) in messages" :key="i"
                v-show="showEarlierTurns || i >= latestQuestionIndex || i === deepTurn"
                :data-turn="i"
                :data-deep-target="i === deepTurn ? '1' : null"
                :class="['msg-row', msg.role, { 'is-deep-target': i === deepTurn }]">
-            <div class="msg-bubble-wrap">
+            <div class="turn-heading">
+              <span class="turn-icon"><UserRound v-if="msg.role === 'user'" :size="18" /><Sparkle v-else :size="17" fill="currentColor" /></span>
+              {{ msg.role === 'user' ? '我' : '智能助手' }} <time v-if="turnTime(msg)">{{ turnTime(msg) }}</time>
+            </div>
+            <div v-if="reportCard(msg, i) && !(hitl && i === messages.length - 1)" class="export-receipt">
+              <div v-for="receipt in [exportReceipt(msg)]" :key="receipt.id || 'refused'" class="receipt-card">
+                <CircleCheck v-if="receipt.id" :size="27" color="#008453" />
+                <CircleX v-else :size="27" color="#c82b36" />
+                <div role="status"><strong>{{ receipt.title }}</strong>
+                  <p>{{ receipt.id ? '报告已生成，可预览或下载。' : '本次没有生成 PDF 报告。' }}</p>
+                </div>
+                <div v-if="receiptSource(msg, i)" class="decision-file"><FileSpreadsheet :size="17" />{{ receiptSource(msg, i) }}<small>PDF</small></div>
+                <div v-if="receipt.id" class="hitl-actions">
+                  <UiButton variant="secondary" size="sm" data-testid="result-open-report" @click="reportPreviewId = receipt.id">预览报告</UiButton>
+                  <a class="receipt-download" :href="'/api/v1/artifacts/' + receipt.id + '/download'" @click="downloadReport($event, turnKey(msg, i))">
+                    <Download :size="16" />下载 PDF
+                  </a>
+                </div>
+                <p v-if="reportDownloading === turnKey(msg, i)" role="status">正在下载报告…</p>
+                <p v-if="reportDownloadError?.turn === turnKey(msg, i)" role="alert">下载失败，请检查权限或重试。</p>
+              </div>
+            </div>
+            <!-- HITL 确认弹窗 -->
+            <div v-if="hitl && i === messages.length - 1" class="hitl-bar">
+              <div :ref="element => approvalCard = element" :class="['hitl-card', { interrupted: hitl.interrupted }]">
+                <div class="hitl-icon" aria-hidden="true">
+                  <RefreshCw v-if="approvalBusy || checkingDecision" class="decision-spin" :size="22" />
+                  <FileText v-else :size="32" />
+                </div>
+                <div class="hitl-text" role="status" aria-live="polite">
+                  <b>{{ decisionTitle }}</b>
+                  <span v-if="hitl.interrupted && !approvalBusy" class="hitl-note">已停止接收回答。已完成的动作不会撤销。</span>
+                  <span v-if="!hitl.approvalId" class="hitl-note">这张确认卡已失效。请刷新待办或重新发起任务。</span>
+                  <span v-if="checkingDecision">正在查看这次操作的进度，请稍候…</span>
+                  <span v-else-if="hitl.decisionUnknown && !approvalBusy" class="hitl-note">
+                    {{ hitl.checkStatus === 'processing' ? '已收到你的决定，请稍后查看结果。'
+                      : hitl.checkStatus === 'resumed' ? '已收到确认，报告还没显示。请稍后再查看。'
+                      : '暂时没收到结果。请恢复连接后再查看，无需重复提交。' }}
+                  </span>
+                  <span v-else-if="approvalBusy">{{ decisionStage === '正在导出报告' ? '正在生成 PDF 报告，请稍候…' : '请稍候，可以稍后回到这条对话查看结果。' }}</span>
+                  <span v-else-if="reportConfirmation(hitl) && hitl.approvalId">{{ approvalSource ? '将基于以下文件导出为 PDF' : '将本轮分析导出为 PDF' }}</span>
+                  <span v-else v-for="(lbl, li) in hitl.labels" :key="li">{{ lbl }}</span>
+                  <span v-if="chartOnlyNotice && !approvalBusy && !hitl.decisionUnknown" class="hitl-note">这一步只生成图表。导出 PDF 需要另行确认。如果之后没有出现导出提示，可点「生成本次报告」。</span>
+                  <small v-if="hitl.approvalId && (reportConfirmation(hitl) || chartOnlyNotice)" class="decision-meta">
+                    <span v-if="approvalScope?.period" class="decision-period">统计期间　{{ approvalScope.period }}</span>
+                    <template v-if="approvalSource">{{ approvalVersion || (contextCalculationStatus === 'loading' ? '正在核对版本' : '版本未标注') }} · </template>确认编号尾号 {{ hitl.approvalId.slice(-8) }}
+                  </small>
+                </div>
+                <div v-if="approvalSource" class="decision-file"><FileSpreadsheet :size="17" />{{ approvalSource }}<small v-if="reportConfirmation(hitl)">PDF</small></div>
+                <details :key="hitl.approvalId" v-if="approvalQuestion && (reportConfirmation(hitl) || chartOnlyNotice) && !approvalBusy" class="decision-scope">
+                  <summary>核对原问题和统计范围</summary>
+                  <p>{{ approvalQuestion }}</p>
+                </details>
+                <div v-if="!approvalBusy && !checkingDecision && hitl.approvalId" class="hitl-actions">
+                  <UiButton v-if="!hitl.decisionUnknown" class="hitl-btn cancel" variant="secondary" data-testid="hitl-reject" @click="approve(false)">拒绝</UiButton>
+                  <UiButton v-if="!hitl.decisionUnknown" class="hitl-btn approve" variant="primary" data-testid="hitl-approve-chat" @click="approve(true)">{{ reportConfirmation(hitl) ? '确认导出' : chartOnlyNotice ? '生成图表' : '确认执行' }}</UiButton>
+                  <UiButton v-if="hitl.decisionUnknown" variant="secondary" :loading="checkingDecision" :disabled="deciding || checkingDecision" @click="checkDecision">重新查看结果</UiButton>
+                </div>
+              </div>
+            </div>
+
+            <component :is="reportCard(msg, i) ? 'details' : 'div'" class="msg-bubble-wrap">
+              <summary v-if="reportCard(msg, i)">查看分析明细与依据</summary>
               <!-- 可视标记：链接点中的那一轮，一眼看得出就是这条。 -->
               <p v-if="i === deepTurn" class="deep-link-badge" role="status"
                  data-testid="deep-link-badge" :data-request="msg.requestId || null">{{ deepBadge }}</p>
               <div :class="['msg-bubble', msg.role]">
-                <h3 class="analysis-card-title">{{ msg.role === 'user' ? '你的问题' : '分析结果' }}</h3>
-                <nav v-if="msg.role === 'assistant' && i === contextTurn?.index && contextHasAnswer"
+
+                <nav v-if="msg.role === 'assistant' && i === contextTurn?.index && contextHasAnswer && (hasCalculatedFigure(msg) || contextSources.length || msg.content.length > 240)"
                      class="mobile-answer-jumps" aria-label="本次回答快捷定位" data-testid="mobile-answer-jumps">
-                  <button v-if="hasCalculatedFigure(msg)" type="button" @click="jumpToAnswerPart(i, 'result')">看计算</button>
-                  <button v-if="contextSources.length" type="button" @click="jumpToAnswerPart(i, 'source')">核对依据</button>
-                  <button type="button" @click="jumpToAnswerPart(i, 'followup')">继续提问</button>
+                  <UiButton v-if="hasCalculatedFigure(msg)" variant="secondary" @click="jumpToAnswerPart(i, 'result')">看计算</UiButton>
+                  <UiButton v-if="contextSources.length" variant="secondary" @click="jumpToAnswerPart(i, 'source')">核对依据</UiButton>
+                  <UiButton variant="secondary" @click="jumpToAnswerPart(i, 'followup')">继续提问</UiButton>
                 </nav>
                 <!-- 进度卡片 -->
                 <div v-if="msg.steps && msg.steps.length" class="steps-bar">
-                  <div v-for="(st, si) in msg.steps" :key="si"
+                  <div v-for="(st, si) in visibleSteps(msg)" :key="si"
                        :class="['step-card', st.status]">
-                    <span class="step-icon" aria-hidden="true">{{ stepOutcomeFace(st).icon }}</span>
+                    <span class="step-icon" aria-hidden="true">{{ st.noChart ? '—' : stepOutcomeFace(st).icon }}</span>
                     <span class="step-label">{{ displayStepLabel(st) }}</span>
-                    <span class="step-outcome">{{ stepOutcomeFace(st).text }}</span>
+                    <span class="step-outcome">{{ st.noChart ? '未生成' : stepOutcomeFace(st).text }}</span>
                     <span v-if="st.elapsed != null" class="step-time">{{ st.elapsed }}s</span>
                     <span v-else-if="st.status === 'running'" class="step-time pulse">…</span>
                   </div>
@@ -3118,26 +4081,49 @@ function renderMd(raw) {
                   :key="`headline-${turnKey(msg, i)}`"
                   :headline="headlineOf(msg, i)"
                   :has-answer="Boolean(msg.content)"
+                  :has-source-list="Boolean(sourceFaceOf(msg, i)?.searchable)"
                   :answer-failed="msg.terminalState === 'failed'"
                   :streaming="Boolean(loading && i === messages.length - 1)"
                 />
                 <!-- 本轮的图表卡片排在正文之前：R725 把图片地址贴在终答末尾，于是图永远站在
                      整面文字墙的最下面（10-07 现读：卡片顶在 4965 px 处，正文墙 4500 px），
                      客户不滚到底就以为「图没画出来」。图先上屏，正文跟在后面。 -->
-                <ChartViewer v-for="(ch, ci) in parseCharts(msg.content)"
-                             :key="`chart-${ci}`" :src="ch.src" :caption="ch.caption" />
-                <div v-if="msg.role === 'assistant' && loading && i === messages.length - 1 && !msg.content && !msg.steps?.length"
+                <template v-if="msg.role === 'assistant'">
+                  <ChartViewer v-for="(ch, ci) in parseCharts(msg.content)"
+                               :key="`chart-${ci}`" :src="ch.src" :caption="ch.caption" />
+                </template>
+                <div v-if="msg.role === 'assistant' && loading && i === messages.length - 1 && !msg.content && !msg.queue && !msg.steps?.length"
                      class="typing-dots">
                   <span></span><span></span><span></span>
                 </div>
+                <template v-else-if="msg.role === 'assistant' && !msg.answer_withheld && weeklyBreakdown(msg.content)">
+                  <section v-for="change in [weeklyBreakdown(msg.content)]" :key="i" class="weekly-change">
+                    <div class="msg-content" v-html="renderMd(change.summary)" />
+                    <p v-if="!change.weekly && msg.content.includes('未生成趋势图')">未生成趋势图。可选取完整的周一到周日再比较。</p>
+                    <details>
+                      <summary>{{ change.weekly ? '查看每周合计与分组变化' : '查看统计期间与筛选条件' }}</summary>
+                      <div class="msg-content" v-html="renderMd(change.basis)" />
+                    </details>
+                    <details>
+                      <summary>查看原始明细与数据来源</summary>
+                      <div class="msg-content" v-html="renderMd(change.rows)" />
+                    </details>
+                    <UiButton v-if="access.canAnalyze && (turnIdOf(msg) || weeklyChartId(msg))" size="sm" variant="secondary"
+                      :disabled="loading || !!hitl || checkingSelection || !!activeWeeklyDraft"
+                      @click="reuseWeeklySource(msg)">用这张表追问</UiButton>
+                  </section>
+                </template>
                 <div v-else-if="msg.role === 'assistant'"
-                     class="msg-content" @click="downloadReport($event, turnKey(msg, i))" v-html="renderMd(stripChartMarkers(msg.content))" />
+                     class="msg-content" @click="downloadReport($event, turnKey(msg, i))" v-html="renderMd(stripChartMarkers(approvalBody(msg, i)))" />
                 <template v-if="msg.role === 'user'">
-                  <div class="msg-content mobile-question-full" :class="{ 'mobile-question-full--collapsible': contextHasAnswer && i === latestQuestionIndex }">{{ questionText(msg) }}</div>
-                  <details v-if="contextHasAnswer && i === latestQuestionIndex" class="mobile-question-details" data-testid="mobile-question-details">
+                  <div class="msg-content mobile-question-full" :class="{ 'mobile-question-full--collapsible': contextHasAnswer && i === latestQuestionIndex && questionText(msg).length > 100 }">{{ questionText(msg) }}</div>
+                  <details v-if="contextHasAnswer && i === latestQuestionIndex && questionText(msg).length > 100" class="mobile-question-details" data-testid="mobile-question-details">
                     <summary><strong>查看本次问题</strong><span>{{ questionText(msg) }}</span></summary>
                     <div class="msg-content">{{ questionText(msg) }}</div>
                   </details>
+                  <p v-if="documentNamesFromQuestion(msg.content).length" class="question-scope">
+                    本次限定资料 · {{ documentNamesFromQuestion(msg.content).join('、') }}
+                  </p>
                 </template>
                 <p v-if="reportDownloading === turnKey(msg, i)" role="status">正在下载报告…</p>
                 <UiErrorState v-if="reportDownloadError?.turn === turnKey(msg, i)"
@@ -3161,6 +4147,10 @@ function renderMd(raw) {
                     :thread-id="feedbackTurnKey(activeId, turnIdOf(msg), i)"
                     @preview="openSourcePreview"
                   />
+                  <AnswerFeedback v-if="activeId && turnIdOf(msg) && !msg.answer_withheld && !loading"
+                    :key="activeId + turnIdOf(msg)" :session="activeId" :turn="turnIdOf(msg)"
+                    :face="sourceFaceOf(msg, i)" :receipt="feedbackReceipts[turnIdOf(msg)]"
+                    :unavailable="feedbackError" @refresh="loadFeedback" />
                   <!-- 「实时算」也是必须说出口的一态（不是留白），但它只对当场看到的轮次说。 -->
                   <QueueFace
                     v-if="queueFaceOf(msg, i)"
@@ -3197,72 +4187,91 @@ function renderMd(raw) {
                   <!-- 界面没认领的后端事件：画成系统自陈，而不是静默丢进 unknownEvents 当没看见。
                        这行的「技术信息」四个字同时是 V6 裸码闸门认得的诊断区标记。 -->
                   <p v-if="unseenOf(msg, i).length" class="face-unseen" role="status" data-testid="face-unseen">
-                    本轮后端还发出过界面尚未认领的事件（技术信息）：{{ unseenOf(msg, i).join('、') }}。
-                    答案正文照旧，但这几格的读数今天画不出来，请当成缺陷报给前端。
+                    部分处理记录无法显示，仍可查看回答正文。
                   </p>
                   </details>
                 </div>
               </div>
-            </div>
-
-            <!-- HITL 确认弹窗 -->
-            <div v-if="hitl && i === messages.length - 1" class="hitl-bar">
-              <div :ref="element => approvalCard = element" :class="['hitl-card', { interrupted: hitl.interrupted }]">
-                <div class="hitl-icon">⏸️</div>
-                <div class="hitl-text">
-                  <b>{{ hitl.interrupted ? '已中断，仍待操作确认' : '请确认操作' }}</b>
-                  <span v-if="hitl.interrupted" class="hitl-note">已停止接收回答并请求取消后续处理；这不等于拒绝，也不会撤销已完成动作。</span>
-                  <span v-if="!hitl.approvalId" class="hitl-note">这张确认卡已失效。请刷新待办或重新发起任务。</span>
-                  <span v-if="hitl.decisionUnknown" class="hitl-note">决定结果未知，请先重新读取，避免重复操作。</span>
-                  <span v-for="(lbl, li) in hitl.labels" :key="li">{{ lbl }}</span>
-                </div>
-                <div class="hitl-actions">
-                  <UiButton class="hitl-btn approve" variant="primary" :disabled="!hitl.approvalId || deciding || hitl.decisionUnknown || reportApprovalInProgress(activeId)" data-testid="hitl-approve-chat" @click="approve(true)">✅ 确认执行</UiButton>
-                  <UiButton class="hitl-btn cancel" variant="danger" :disabled="!hitl.approvalId || deciding || hitl.decisionUnknown || reportApprovalInProgress(activeId)" data-testid="hitl-reject" @click="approve(false)">✕ 拒绝这个动作</UiButton>
-                  <UiButton v-if="hitl.decisionUnknown" variant="ghost" :disabled="deciding" @click="refreshPendingDecision">重新读取决定</UiButton>
-                </div>
-              </div>
-            </div>
+            </component>
 
           </div>
         </TransitionGroup>
-        <footer v-if="contextHasAnswer" class="analysis-result-actions">
-          <p v-if="!contextHasReport">报告将保留本次分析内容、计算结果与引用依据。</p>
-          <UiButton v-if="refreshableCalculation" variant="secondary" size="sm" data-testid="context-refresh-data"
+        <footer v-if="contextHasAnswer && (!activeReportCard || replayableRender || refreshableCalculation)" class="analysis-result-actions">
+          <p v-if="access.canAnalyze && !contextHasReport">报告将保留本次分析内容、计算结果与引用依据。</p>
+          <UiButton v-if="access.canAnalyze && refreshableCalculation" variant="secondary" size="sm" data-testid="context-refresh-data"
             :disabled="Boolean(hitl) || Boolean(input.trim())" @click="refreshResult">刷新数据</UiButton>
-          <UiButton v-if="replayableRender" variant="secondary" size="sm" data-testid="context-regenerate-render"
+          <UiButton v-if="access.canAnalyze && replayableRender" variant="secondary" size="sm" data-testid="context-regenerate-render"
             :disabled="Boolean(hitl) || Boolean(input.trim())" @click="regenerateRender">{{ replayableRender.documents?.length ? '重新查询' : contextHasReport ? '重新生成报告' : '重新生成' }}</UiButton>
-          <UiButton variant="secondary" size="sm" @click="focusQuestion">继续追问</UiButton>
-          <UiButton v-if="!contextHasReport" variant="primary" size="sm" data-testid="context-generate-report" @click="requestContextReport">生成本次报告</UiButton>
-          <UiButton v-if="contextReportIds.length === 1" variant="primary" size="sm" data-testid="result-open-report"
+          <ReportTemplates v-if="reportSource" :key="activeId" :seed="reportSource" />
+          <UiButton v-if="inspectionSource" variant="secondary" size="sm" @click="startInspection">设为巡检</UiButton>
+          <UiButton v-if="!activeReportCard" variant="secondary" size="sm" @click="focusQuestion">继续追问</UiButton>
+          <UiButton v-if="access.canAnalyze && !contextHasReport" variant="primary" size="sm" data-testid="context-generate-report" @click="requestContextReport">生成本次报告</UiButton>
+          <UiButton v-if="!activeReportCard && contextReportIds.length === 1" variant="primary" size="sm" data-testid="result-open-report"
                     @click="reportPreviewId = contextReportIds[0]">打开报告</UiButton>
         </footer>
         <ReportPreviewDialog v-if="reportPreviewId" :artifact-id="reportPreviewId" @close="reportPreviewId = ''" />
       </div>
 
       <!-- 输入区 -->
-      <div class="chat-input-bar">
-        <div v-if="!deepBlocked && !showTemplateWelcome && !activeWeeklyDraft" class="analysis-template-actions">
-          <span v-if="analysisTemplate">{{ analysisTemplate.label }}</span>
+      <div class="chat-input-bar" :class="{ 'analysis-draft': analysisTemplate, 'analysis-draft--compact': messages.length && analysisTemplate }">
+        <div v-if="!messages.length && !deepBlocked && !analysisTemplate && !activeWeeklyDraft" class="ask-heading">
+          <svg viewBox="0 0 40 40" width="38" height="38" aria-hidden="true"><path fill="currentColor" d="M20 1Q23 16 39 20Q23 23 20 39Q16 23 1 20Q16 16 20 1Z" /></svg>
+          <h2>今天想做什么？</h2>
+        </div>
+          <UiButton v-if="preparedReturn && !analysisTemplate && !deepBlocked && !activeWeeklyDraft" variant="secondary" size="sm"
+            :disabled="loading || !!hitl" @click="returnToOriginalQuestion">返回原问题</UiButton>
+        <div v-if="access.canAnalyze && !loading && !hitl && !deepBlocked && !showTemplateWelcome && !activeWeeklyDraft" class="analysis-template-actions">
+          <UiButton v-if="analysisTemplate" variant="ghost" @click="leaveAnalysisTemplate()">
+            <template #icon><ArrowLeft :size="18" /></template>返回原对话
+          </UiButton>
           <UiButton v-if="templatePickerOpen" variant="ghost" size="sm"
             @click="templatePickerOpen = false; focusQuestion()">关闭模板选择</UiButton>
           <UiButton v-else variant="ghost" size="sm" :disabled="loading || !!hitl" @click="openAnalysisTemplates">
+            <template v-if="analysisTemplate" #icon><RefreshCw :size="16" /></template>
             {{ analysisTemplate ? '更换模板' : '选择分析模板' }}
           </UiButton>
-          <UiButton v-if="analysisTemplate" variant="secondary" size="sm" @click="leaveAnalysisTemplate()">
-            返回原对话
-          </UiButton>
         </div>
-        <section v-if="activeWeeklyDraft" ref="weeklyDraftCard" class="analysis-input-settings"
+        <div class="question-task">
+        <template v-if="analysisTemplate">
+          <header class="question-task__head">
+            <component :is="templateIcons[analysisTemplate.id]" class="question-task__icon" aria-hidden="true" />
+            <div><h2>{{ analysisTemplate.label }}</h2><p>{{ analysisTemplate.description }}</p></div>
+            <svg v-if="!messages.length" aria-hidden="true" class="question-task__wave" viewBox="0 0 240 74" fill="none">
+              <defs><linearGradient id="analysis-wash" x2="0" y2="1"><stop stop-color="currentColor" stop-opacity=".18"/><stop offset="1" stop-color="currentColor" stop-opacity="0"/></linearGradient></defs>
+              <path d="M0 70 Q44 35 69 44 T119 34 T172 24 T232 9 V74 H0Z" fill="url(#analysis-wash)" />
+              <path d="M0 70 Q44 35 69 44 T119 34 T172 24 T232 9" stroke="currentColor" stroke-width="1.6" />
+              <circle cx="232" cy="9" r="4" fill="currentColor" />
+            </svg>
+          </header>
+          <h3>分析数据</h3>
+          <div class="question-task__source">
+            <FileSpreadsheet :size="21" aria-hidden="true" />
+            <span>{{ activeDataFilename || '尚未选择数据表' }}</span>
+            <UiButton variant="ghost" @click="sourcePicker = 'table'" data-testid="template-pick-data">
+              {{ activeDataFilename ? '更换数据' : '选择数据' }} <ChevronRight :size="16" aria-hidden="true" />
+            </UiButton>
+            <UiButton v-if="activeDataFilename" variant="ghost" aria-label="取消选择数据" @click="chooseDataTable('')"><X :size="16" aria-hidden="true" /></UiButton>
+          </div>
+          <div v-if="referenceDocuments.length" class="question-task__references">
+            <UiButton v-for="name in referenceDocuments" :key="name" variant="secondary" :aria-label="'移除文档 ' + name"
+              @click="removeReferenceDocument(name)">{{ name }} <X :size="14" aria-hidden="true" /></UiButton>
+          </div>
+          <AnalysisSourcePicker :kind="sourcePicker" :tables="dataTableChoices(false)" :current="activeDataFilename"
+            :tables-state="dataFilesState" :documents="referenceDocuments"
+            @reload="loadDataFiles({ force: true })" @select-table="chooseDataTable" @select-documents="setTemplateDocuments" @close="sourcePicker = ''" />
+          <h3><label for="analysis-input">想分析什么？</label></h3>
+        </template>
+        <section v-if="activeWeeklyDraft" ref="weeklyDraftCard" class="analysis-input-settings weekly-settings"
           aria-label="周报设置" tabindex="-1" data-testid="weekly-draft">
+          <h3>本周报告</h3>
           <label for="weekly-start">周开始日期</label>
           <input id="weekly-start" type="date" :value="activeWeeklyDraft.start" required
             :disabled="loading" @change="selectReportWeek" />
           <p>统计 {{ activeWeeklyDraft.start }} 至 {{ activeWeeklyDraft.end }}。</p>
-          <p>使用 {{ activeDataFilename }} · {{ reuseDraft.version_id }}
-            <span v-if="activeWeeklyDraft.oldVersion !== reuseDraft.version_id">（原周报版本 {{ activeWeeklyDraft.oldVersion }}）</span>
+          <p>数据表　{{ activeDataFilename }} · {{ datasetVersionLabel(reuseDraft.version_id) || '版本号未标注' }}
+            <span v-if="activeWeeklyDraft.oldVersion !== reuseDraft.version_id">（原周报使用 {{ datasetVersionLabel(activeWeeklyDraft.oldVersion) || '未标注版本的数据' }}）</span>
           </p>
-          <p>指标口径 {{ metricBinding?.label || '沿用原问题中的计算口径' }}</p>
+          <p>计算方式　{{ metricBinding?.label || '沿用上次的计算方式' }}</p>
           <template v-if="weeklyReview === 'period'">
             <p role="status">问题中的日期与周报期间不一致。请用上方日期选择器调整期间，或恢复本周原问题。</p>
             <UiButton variant="secondary" size="sm" @click="input = activeWeeklyDraft.question">恢复本周原问题</UiButton>
@@ -3272,7 +4281,7 @@ function renderMd(raw) {
             <UiButton variant="secondary" size="sm" @click="reviewWeeklyQuestion">确认统计条件</UiButton>
           </template>
           <div v-if="activeWeeklyDraft.documents.length">
-            <p v-if="activeWeeklyDraft.documentVersions === null">请选择本周依据。</p>
+            <p v-if="activeWeeklyDraft.documentVersions === null">请先查看并选择本周适用的制度，也可以只分析数据。</p>
             <ul>
               <li v-for="document in activeWeeklyDraft.documents" :key="document.filename">
                 {{ document.filename }} · {{ activeWeeklyDraft.documentVersions?.[document.filename]
@@ -3283,11 +4292,32 @@ function renderMd(raw) {
             </ul>
             <UiButton variant="secondary" size="sm" data-testid="weekly-data-only"
               @click="chooseWeeklyDocuments({})">本次只分析数据</UiButton>
-            <span v-if="activeWeeklyDraft.documentVersions && !Object.keys(activeWeeklyDraft.documentVersions).length"> 本次仅使用台账</span>
+            <span v-if="activeWeeklyDraft.documentVersions && !Object.keys(activeWeeklyDraft.documentVersions).length"> 已选择只分析数据</span>
           </div>
         </section>
-        <details class="analysis-input-settings" :open="!messages.length">
-          <summary>任务设置 <span>{{ activeDataFilename || '未指定经营数据' }}</span></summary>
+        <div v-if="!analysisTemplate && !activeWeeklyDraft && !loading && !hitl && (projectCode || searchSelection || referenceDocuments.length)" class="search-picks">
+          <template v-if="searchSelection">
+            <span>{{ searchSelection.title }} · {{ searchSelection.meta }}</span>
+            <template v-if="searchSelection.scope">
+              <strong>沿用筛选 · {{ searchSelection.scope }}</strong>
+              <UiButton variant="secondary" size="sm" @click="removePriorScope">取消原筛选</UiButton>
+            </template>
+            <UiButton variant="ghost" size="sm" @click="finder.start(projectCode)">更换数据表</UiButton>
+            <UiButton variant="ghost" size="sm" @click="chooseDataTable('')">取消选表</UiButton>
+          </template>
+          <UiButton v-else-if="projectCode" variant="ghost" size="sm" @click="finder.start(projectCode)">查找 {{ projectCode }} 的资料</UiButton>
+          <UiButton v-if="access.canAnalyze && projectIn(input)" variant="ghost" size="sm" @click="progressCode=projectIn(input).toUpperCase()">查看项目进度</UiButton>
+          <UiButton v-for="name in referenceDocuments" :key="name" variant="secondary" size="sm" :aria-label="'取消选用 ' + name" @click="removeReferenceDocument(name)">
+            {{ name }} <X :size="16" aria-hidden="true" />
+          </UiButton>
+        </div>
+        <UiButton custom-layout v-if="access.canAnalyze && activeDataFilename && !analysisTemplate && !activeWeeklyDraft && !searchSelection && !loading && !hitl && !settingsOpen"
+          class="current-table" type="button" aria-controls="question-settings" :title="activeDataFilename"
+          @click="settingsOpen = true">
+          <FileSpreadsheet :size="16" aria-hidden="true" /><span>{{ activeDataFilename }}</span>更换数据<ChevronRight :size="15" aria-hidden="true" />
+        </UiButton>
+        <section v-if="access.canAnalyze" v-show="settingsOpen && !loading && !hitl" id="question-settings" class="analysis-input-settings" aria-label="任务设置">
+          <UiButton v-if="messages.length" size="sm" variant="ghost" class="close-task-settings" @click="settingsOpen = false">完成设置 <X :size="16" aria-hidden="true" /></UiButton>
         <!-- R141 · 档位选择器。三件事在这一屏上闭环，缺一件就不许上屏：
              ① 选中项写进地址（?lane=），刷新与转发都留得住；
              ② 发出去真的带这一格（send 的 body 里那一行 lane）；
@@ -3305,21 +4335,11 @@ function renderMd(raw) {
         </div>
         <!-- R268 · G03 · 数据表这一格与上面那枚档位控件同一条规矩：选择框说的是「下一轮发出去
              带哪张表」，气泡里那句说的是「那一轮发出去带了哪张表」，两格各管一头，都不冒充
-             后端的用表读数。清单是 lazy 的：伸手（focus / 改选 / 点重读）才发那一枪。 -->
-        <div class="lane-bar" data-testid="chat-data-table-picker">
-          <label class="lane-label" for="chat-data-table-select">使用的经营数据</label>
-          <select
-            id="chat-data-table-select"
-            class="lane-picker"
-            data-testid="chat-data-table-select"
-            :value="activeDataFilename"
-            :disabled="Boolean(activeWeeklyDraft)"
-            @focus="loadDataFiles()"
-            @change="chooseDataTable($event.target.value); loadDataFiles()"
-          >
-            <option value="">不指定</option>
-            <option v-for="name in dataTableChoices()" :key="name" :value="name">{{ name }}</option>
-          </select>
+             后端的用表读数。打开、改选或刷新时才读取清单。 -->
+        <div v-if="!analysisTemplate && !activeWeeklyDraft" class="lane-bar" data-testid="chat-data-table-picker">
+          <UiSelect searchable label="使用的经营数据" data-testid="chat-data-table-select" :model-value="activeDataFilename"
+            :disabled="Boolean(activeWeeklyDraft)" :options="[{ value: '', label: '不指定' }, ...dataTableChoices()]"
+            @open="loadDataFiles()" @change="changeTableInSettings" />
           <UiButton
             class="face-pill"
             variant="ghost"
@@ -3335,64 +4355,94 @@ function renderMd(raw) {
           class="metric-binding-setting"
           data-testid="chat-metric-binding"
         >
-          <span v-if="metricBinding.definition_id">本任务指标口径：{{ metricBinding.label }}</span>
-          <span v-else>{{ metricBinding.cancelled ? '本轮将清除指标口径，按普通分析继续。' : '本轮使用普通分析，不绑定指标口径。' }}</span>
+          <span v-if="metricBinding.definition_id">本次使用的计算规则为{{ metricBinding.label }}</span>
+          <span v-else>{{ metricBinding.cancelled ? '本次改为按问题直接计算。' : '本次按问题直接计算。' }}</span>
           <UiButton
             v-if="metricBinding.definition_id"
             variant="ghost"
             size="sm"
             data-testid="chat-metric-cancel"
             @click="cancelMetricBinding"
-          >取消指标口径</UiButton>
+          >按问题直接计算</UiButton>
         </div>
         <!-- 失败提示原先只是换行色的 <p role="status">：读屏不会打断，等于把错误当通知。
              这些句子都是一次性结果，不是一条能重试的面板加载，所以 retryable=false。 -->
-        </details>
+        </section>
+        <div v-if="pdfLaneMismatch" class="pdf-lane-hint" role="status">
+          <span>当前选的是「{{ LANE_NAMES[selectedLane] }}」，发送后不会导出 PDF。</span>
+          <UiButton variant="secondary" size="sm" @click="selectReportLane">改为生成报告</UiButton>
+          <UiButton variant="ghost" size="sm" @click="send(activeDataFilename, null, null, true)">仍按原方式发送</UiButton>
+        </div>
         <UiErrorState v-if="streamNote && noteTone === 'error'" :title="streamNote" :retryable="false" dense />
         <p v-else-if="streamNote" :class="['stream-note', noteTone]" role="status" data-testid="chat-note">{{ streamNote }}</p>
+        <aside ref="choicePanel" v-if="metricConflict" class="metric-choice" aria-label="选择计算规则">
+          <strong>要用哪条规则计算？</strong>
+          <UiButton class="metric-option" v-for="row in metricConflict.choices" :key="row.definition_id" type="button" @click="chooseCalculationRule(row)">
+            <b>{{ row.metric_name }} · 第 {{ row.definition_version }} 版</b>
+            <span>{{ row.definition }} · {{ metricWording(row.formula) }}（{{ row.unit }}）</span>
+            <span v-for="(value, field) in row.filters" :key="field">仅统计{{ field }}为{{ value }}的记录</span>
+            <small>依据 {{ row.source.replace(/#version=(\d+)$/, '（第 $1 版）') }} · {{ row.section }}</small>
+          </UiButton>
+          <UiButton label="暂不选择" variant="ghost" @click="metricConflict = null" />
+        </aside>
         <div class="input-wrapper">
+          <UiButton v-if="messages.length && !loading && !hitl" variant="ghost" class="composer-more"
+            :aria-expanded="toolsOpen" :aria-label="toolsOpen ? '收起提问工具' : '展开提问工具'" @click="toolsOpen = !toolsOpen">
+            <Plus :size="20" />
+          </UiButton>
         <textarea
-            data-testid="chat-input"
+            id="analysis-input" data-testid="chat-input"
             v-model="input"
-            placeholder="输入您的问题… (Enter 发送, Shift+Enter 换行)"
+            aria-label="输入问题" :placeholder="hitl ? '处理上方确认后可继续提问' : '请输入你的问题…'"
             @keydown="handleKeydown"
             @input="analysisDraftOpen = true"
             :disabled="loading || !!hitl"
             :rows="input.length > 100 || input.includes('\n') ? 6 : 1"
           />
+          <div v-if="!loading && !hitl" class="ask-tools">
+            <UiButton v-if="analysisTemplate" variant="ghost" data-testid="template-pick-documents" @click="sourcePicker = 'documents'">
+              <Paperclip :size="18" aria-hidden="true" /><span>选择文档</span>
+            </UiButton>
+            <UiButton v-else-if="!activeWeeklyDraft" variant="ghost" type="button" aria-label="选择文档" title="选择文档" @click="router?.push({ name: 'feed', query: { tab: 'docs' } })">
+              <FileText :size="18" aria-hidden="true" /><span>选择文档</span>
+            </UiButton>
+            <UiButton variant="ghost" aria-label="选择数据" title="选择数据" v-if="access.canAnalyze && !analysisTemplate && !activeWeeklyDraft" type="button" @click="router?.push({ name: 'feed', query: { tab: 'data' } })">
+              <Table2 :size="18" aria-hidden="true" /><span>选择数据</span>
+            </UiButton>
+            <UiButton variant="ghost" v-if="access.canAnalyze" type="button" aria-controls="question-settings" :aria-label="settingsOpen ? '收起设置' : '设置'" title="任务设置"
+              :aria-expanded="settingsOpen" @click="settingsOpen = !settingsOpen">
+              <SlidersHorizontal :size="18" aria-hidden="true" /><span>{{ settingsOpen ? '收起设置' : '设置' }}</span>
+            </UiButton>
+          </div>
           <div v-if="cancelPhase === 'confirm'" class="cancel-confirm" data-testid="chat-cancel-confirm">
-            <span class="cancel-confirm-text">中断会停止接收回答，并请求取消后续处理。已完成的动作不会撤销；待确认动作没有因此被拒绝，取消标记可能影响下一轮续跑。</span>
+            <span class="cancel-confirm-text">中断后将停止接收回答，并请求取消后续处理。已完成的操作不会撤销。待确认的操作仍需单独处理。</span>
             <UiButton class="send-pill danger" variant="danger" data-testid="chat-cancel-confirm-yes" @click="confirmCancel">确认中断</UiButton>
             <UiButton class="send-pill ghost" variant="ghost" data-testid="chat-cancel-confirm-no" @click="cancelPhase = 'idle'">返回</UiButton>
           </div>
           <UiButton
-            v-else-if="loading || hitl"
+            v-else-if="loading && !hitl && !contextTurn?.msg.queue"
             class="send-pill cancel-generation"
             variant="danger"
             data-testid="chat-cancel"
+            :loading="cancelPhase === 'sending'"
             @click="requestCancel"
-          >中断本次回答</UiButton>
+          >{{ cancelPhase === 'sending' ? '正在停止' : '中断本次回答' }}</UiButton>
           <!-- 忙碌态由原语处理；周报改动在通过核对后才可发送。 -->
           <UiButton
             v-else
             class="send-pill"
             variant="primary"
-            data-testid="chat-send"
-            :disabled="!input.trim() || Boolean(weeklyReview)"
+            data-testid="chat-send" aria-label="发送"
+            :disabled="!!hitl || !input.trim() || Boolean(weeklyReview) || pdfLaneMismatch"
             :loading="loading"
             @click="send()"
           >
-            <template #icon>
-              <svg width="18" height="18" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
-                <path d="M2 21l21-9L2 3v7l15 2-15 2v7z"/>
-              </svg>
-            </template>
+            <component :is="analysisTemplate || messages.length ? Send : ArrowUp" :size="18" aria-hidden="true" /><span>发送</span>
           </UiButton>
         </div>
+        <p v-if="analysisTemplate && !messages.length" class="question-task__hint"><Info :size="16" aria-hidden="true" />返回后，原对话中的草稿会保留。</p>
+        </div>
         <p v-if="activeTurnStatus" class="input-footer turn-status" role="status" data-testid="ask-turn-status">{{ activeTurnStatus }}</p>
-        <p v-else class="input-footer">
-          本地模型推理 · 数据完全不出机器
-        </p>
       </div>
     </div>
     <DocumentPreviewModal
@@ -3417,7 +4467,7 @@ function renderMd(raw) {
       </template>
     </DocumentPreviewModal>
   </div>
-  <AnalysisContext :selected-data="activeDataFilename" :reference-documents="referenceDocuments"
+  <AnalysisContext v-if="hasChatEvidence" v-show="evidenceOpen" :selected-data="activeDataFilename" :reference-documents="referenceDocuments"
     :calculations="contextCalculations" :calculation-status="contextCalculationStatus"
     :has-recorded-request="Boolean(turnIdOf(contextAnalysisTurn?.msg))"
     :reuse-disabled="Boolean(hitl) || reuseBusy || Boolean(input.trim())" :reuse-status="reuseStatus"
@@ -3491,24 +4541,15 @@ function renderMd(raw) {
 }
 .sidebar-toggle:hover { color: #409eff; background: rgba(64,158,255,0.08); }
 
-.new-session-btn {
-  margin: 4px 8px 8px;
-  padding: 7px 0;
-  border: 1px dashed #d0d5dd;
-  border-radius: 8px;
-  background: none;
-  cursor: pointer;
-  font-size: 12px;
-  color: #606266;
-  font-family: inherit;
-  transition: all 0.2s;
-  white-space: nowrap;
+.history-restore {
+  flex: none;
+  padding: 10px 14px max(12px, env(safe-area-inset-bottom));
+  border-top: 1px solid #e0e8f4;
 }
-.new-session-btn:hover {
-  border-color: #409eff;
-  color: #409eff;
-  background: rgba(64,158,255,0.04);
-}
+.history-restore p { margin: 0 0 7px; color: #526583; font-size: 13px; line-height: 1.5; }
+.history-restore p[data-tone="warn"] { color: #a1391e; }
+.history-restore .ui-button { width: 100%; min-height: 38px; color: #2054b8; }
+@media (max-width: 620px) { .history-restore .ui-button { min-height: 44px; } }
 
 .session-list {
   flex: 1;
@@ -3540,11 +4581,21 @@ function renderMd(raw) {
   flex: 1;
   min-width: 0;
 }
+.question-scope {
+  font-size: var(--t-sm);
+  color: var(--text-2);
+  margin: 8px 0 0;
+  overflow-wrap: anywhere;
+}
 .session-title {
   font-size: 12px;
   font-weight: 500;
   color: #303133;
-  white-space: nowrap;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
   overflow: hidden;
   text-overflow: ellipsis;
 }
@@ -3870,14 +4921,32 @@ function renderMd(raw) {
   /* 字色跟着气泡走：这一屏是深色底，写死深色字＝标题直接看不见（16:0x 现读那张屏）。 */
   margin: 12px 0 6px; font-weight: 700; color: inherit; line-height: 1.5;
 }
+.msg-content :deep(.md-table-scroll) {
+  max-width: 100%;
+  overflow-x: auto;
+  margin: 8px 0;
+}
+.msg-content :deep(.md-table-scroll:focus-visible) {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
 .msg-content :deep(.md-table) {
-  border-collapse: collapse; width: 100%; margin: 8px 0; font-size: 13px;
+  border-collapse: collapse; width: 100%; font-size: 13px;
 }
 .msg-content :deep(.md-table th), .msg-content :deep(.md-table td) {
   border: 1px solid #e2e8f0; padding: 6px 10px; text-align: left; vertical-align: top;
 }
 .msg-content :deep(.md-table th) {
   background: rgba(127, 127, 127, 0.18); font-weight: 600; color: inherit;
+}
+@media (max-width: 600px) {
+  .msg-content :deep(.md-table th), .msg-content :deep(.md-table td) {
+    white-space: nowrap;
+  }
+  .msg-content :deep(.md-table td:last-child) {
+    max-width: 12rem;
+    white-space: normal;
+  }
 }
 .msg-content :deep(b) { font-weight: 600; color: #1a1a2e; }
 
@@ -3966,56 +5035,46 @@ function renderMd(raw) {
   justify-content: flex-start;
   padding: 0 0 12px 46px;
 }
+.history-notice {
+  display: flex;
+  align-items: flex-start;
+  gap: 4px;
+  margin: 8px 12px;
+  padding: 10px;
+  font-size: 13px;
+  line-height: 1.6;
+  overflow-wrap: anywhere;
+  color: var(--text);
+  background: var(--surface-1);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+}
+.history-notice.has-error { border-inline-start: 3px solid var(--warning); }
+.history-notice span { flex: 1; min-width: 0; }
 .hitl-card {
-  display: flex;
-  align-items: center;
-  gap: 14px;
-  padding: 14px 20px;
-  background: #fff;
-  border: 2px solid #e6a23c;
+  box-sizing: border-box;
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  align-items: start;
+  gap: 12px;
+  width: min(100%, 600px);
+  min-width: 0;
+  padding: 18px;
+  border: 1px solid var(--line);
   border-radius: 14px;
-  box-shadow: 0 4px 20px rgba(230,162,60,0.15);
-  animation: hitlIn 0.3s ease;
+  background: color-mix(in srgb, var(--primary, #3169f2) 8%, transparent);
 }
-@keyframes hitlIn {
-  from { opacity: 0; transform: translateY(-8px); }
-  to { opacity: 1; transform: translateY(0); }
+.hitl-icon { color: var(--primary, #3169f2); }
+.hitl-text { display: grid; gap: 6px; font-size: 14px; line-height: 1.5; overflow-wrap: anywhere; color: var(--ink-soft); }
+.hitl-text b { font-size: 16px; color: var(--text); }
+.decision-file { display: flex; gap: 8px; align-items: center; padding: 8px 10px; border-radius: 8px; background: var(--surface-1); }
+.decision-file svg { flex-shrink: 0; }
+.hitl-actions { display: flex; grid-column: 1 / -1; justify-content: flex-end; gap: 10px; }
+.hitl-actions .hitl-btn { min-width: 88px; }
+@keyframes decisionRotate { to { transform: rotate(360deg); } }
+@media (prefers-reduced-motion: no-preference) {
+  .decision-spin { animation: decisionRotate 1.4s linear infinite; }
 }
-.hitl-icon { font-size: 28px; flex-shrink: 0; }
-.hitl-text {
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-  font-size: 13px;
-  color: #606266;
-}
-.hitl-text b { color: #303133; font-size: 14px; }
-.hitl-actions {
-  display: flex;
-  gap: 8px;
-  flex-shrink: 0;
-}
-.hitl-btn {
-  padding: 8px 18px;
-  border: none;
-  border-radius: 8px;
-  cursor: pointer;
-  font-size: 13px;
-  font-weight: 600;
-  font-family: inherit;
-  transition: all 0.2s;
-}
-.hitl-btn.approve {
-  background: linear-gradient(135deg, #67c23a, #5daf34);
-  color: #fff;
-}
-.hitl-btn.approve:hover { box-shadow: 0 4px 12px rgba(103,194,58,0.3); transform: translateY(-1px); }
-.hitl-btn.cancel {
-  background: #f5f7fa;
-  color: #909399;
-  border: 1px solid #e4e7ed;
-}
-.hitl-btn.cancel:hover { background: #fef0f0; color: #f56c6c; border-color: #f56c6c; }
 
 @media (max-width: 760px) {
   .hitl-bar { padding: 0 0 12px; }
@@ -4073,12 +5132,6 @@ function renderMd(raw) {
   background: rgba(53, 211, 200, .08);
 }
 
-.new-session-btn {
-  border-color: rgba(53, 211, 200, .28);
-  color: var(--ink-soft);
-}
-
-.new-session-btn:hover,
 .session-item.active {
   border-color: rgba(53, 211, 200, .36);
   color: var(--cyan);
@@ -4179,27 +5232,27 @@ function renderMd(raw) {
   background: rgba(157, 178, 207, .2);
 }
 
-.hitl-card {
-  background: #172238;
-  border-color: var(--amber);
-  box-shadow: 0 12px 34px rgba(228, 162, 74, .12);
-}
-
-.hitl-text {
-  color: var(--ink-soft);
-}
-
-.hitl-text b {
-  color: var(--text);
-}
-
-.hitl-btn.cancel {
-  background: rgba(255, 255, 255, .04);
-  color: var(--muted);
-  border-color: var(--line);
-}
-
 /* 中断本次回答的二次确认与结果提示：文字按钮不能沿用 40x40 图标胶囊 */
+.pdf-lane-hint {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 12px;
+  padding: 10px 12px;
+  margin-bottom: 8px;
+  background: #fff8ec;
+  color: #804500;
+  border: 1px solid #f5d9ac;
+  border-radius: 8px;
+  font-size: 14px;
+  line-height: 1.5;
+}
+.pdf-lane-hint > span { flex: 1 1 210px; }
+@media (max-width: 600px) {
+  .pdf-lane-hint { gap: 6px; }
+  .pdf-lane-hint > span { flex-basis: 100%; }
+  .pdf-lane-hint .ui-button { flex: 1; min-height: 40px; padding-inline: 6px; }
+}
 .stream-note {
   margin: 0 0 6px;
   font-size: 12px;
@@ -4317,3 +5370,23 @@ function renderMd(raw) {
   color: var(--text-3);
 }
 </style>
+
+<style scoped>
+.search-picks { display:flex; flex-wrap:wrap; align-items:center; gap:6px; padding:8px; background:#eff5ff; border-radius:10px; overflow-wrap:anywhere; }
+.search-picks :deep(.ui-button) { max-width:100%; white-space:normal; }
+.current-table { display:flex; width:100%; align-items:center; gap:6px; border:0; border-radius:8px; padding:9px 10px; background:var(--surface-3); color:var(--accent); font:inherit; font-size:.85rem; cursor:pointer; }
+.current-table span { flex:1; color:var(--text-1); text-align:start; overflow:hidden; white-space:nowrap; text-overflow:ellipsis; }
+.close-task-settings { margin-inline-start:auto; }
+.metric-choice { display: grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,18rem),1fr)); gap: .55rem; padding: .6rem; }
+.metric-choice > strong,.metric-choice > :last-child { grid-column:1/-1; }
+@media(max-width:600px) {
+  .metric-choice { padding: .25rem; font-size: .88rem; gap: .35rem; }
+  .metric-choice .metric-option { padding: .55rem; }
+}
+.metric-choice .metric-option { display: grid; gap: .3rem; padding: .8rem; color: var(--text-1); text-align: left; font: inherit; cursor: pointer; overflow-wrap: anywhere; border: 1px solid var(--line,#dae5f4); border-radius: .7rem; background: var(--surface-1); }
+.metric-choice .metric-option :deep(.ui-button__label) { display: grid; gap: .3rem; white-space: normal; }
+.metric-choice button:hover { border-color: var(--accent); }
+.metric-choice small { color: var(--text-2); }
+</style>
+
+<style src="./chat-studio.css"></style>

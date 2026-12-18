@@ -247,8 +247,9 @@ describe('R104 判据 3 · 深链直达解析并渲染同一屏', () => {
     expect(router.currentRoute.value.name).toBe('graph')
     expect(navigation.map(item => item.id)).not.toContain('graph')
     const listed = workspaceNav.match(/nav-\$\{item\.id\}/g) || []
-    // 业务模块与管理员系统模块各一枚派生循环，两处都从 props.items 来。
-    expect(listed.length, '侧栏还是按自己的清单渲染，没用派生出来的导航').toBe(2)
+    expect(listed).toHaveLength(1)
+    expect(workspaceNav).toContain('v-for="item in group.items"')
+    expect(workspaceNav).toContain('props.items')
   })
 })
 
@@ -279,10 +280,10 @@ describe('R104 判据 2 · 面板 @goto 目标可达，且 App.vue 不留第二�
     expect(app).toMatch(/@goto="openScreen"/)
     expect(app).toMatch(/@ask="handleAsk"/)
     expect(app).toMatch(/function openScreen\(screen\)/)
-    expect(app).toMatch(/router\.push\(\{ name \}\)/)
+    expect(app).toContain("router.push(name === 'chat' ? { name, query: lastChatQuery } : { name })")
     // 数据面板的「就这个问题去对话」仍然要落到对话屏，并且等面板挂上才发事件。
     // nextTick 用回调形式：后端 tests/test_data_file_catalog.py 按源码文本钉这条顺序。
-    expect(app).toMatch(/await openScreen\('chat'\)\s*\n\s*nextTick\(\(\) => window\.dispatchEvent\(new CustomEvent\('chat-ask'/)
+    expect(app).toMatch(/await openScreen\('chat'\)\s*nextTick\(\(\) => \{\s*if \(navigation === askNavigation && route\.name === 'chat'\) \{\s*window\.dispatchEvent\(new CustomEvent\('chat-ask', \{ detail: query \}\)\)/)
   })
 
   it('没有任何第二套真源：activeTab / workspaceMap / 手写导航数组都不在 App.vue 里', () => {
@@ -311,10 +312,10 @@ describe('R104 判据 2 · 面板 @goto 目标可达，且 App.vue 不留第二�
 })
 
 describe('R104 判据 3 · 切屏不丢会话，也不改别人家的重挂载语义', () => {
-  it('只有对话屏切走不卸载，keep-alive 名单对得上组件自己的名字', () => {
+  it('对话及申请草稿切走不卸载，keep-alive 名单对得上组件自己的名字', () => {
     const alive = routes.filter(route => route.meta?.screen && route.meta.keepAlive)
-    expect(alive.map(route => String(route.name))).toEqual(['chat'])
-    expect(cachedScreens).toEqual(['ChatPanel'])
+    expect(alive.map(route => String(route.name))).toEqual(['chat', 'expense-approval'])
+    expect(cachedScreens).toEqual(['ChatPanel', 'ExpenseRequestPage'])
     // keep-alive 的 include 匹配的是组件名；<script setup> 的名字由文件名推断成 __name，
     // 名单必须真能从 ChatPanel 身上取到，否则 :include 静默失效、会话照丢。
     expect(ChatPanel.name || ChatPanel.__name).toBe('ChatPanel')
@@ -328,7 +329,7 @@ describe('R104 判据 3 · 切屏不丢会话，也不改别人家的重挂载�
     // 壳改名、多一枚、少一枚，这条都会红（顺序 = 路由表顺序）。
     // R505 再往这枚定长名单里加三项（顺序 = 路由表顺序），仍然逐字相等，没降成包含式。
     expect(names).toEqual(['DashboardPanel', 'FeedPanel', 'ChatPanel', 'ProjectGraphPanel', 'InsightPanel', 'ApprovalPanel', 'ExpenseRequestPage', 'ArtifactsPanel', 'ProfilePanel', 'GraphPanel', 'AdminPanel', 'ExpenseWorkflowConfig', 'TracePanel', 'SloPanel', 'EvaluationsPanel', 'AuditEventsPanel'])
-    expect(names.filter(name => cachedScreens.includes(name))).toEqual(['ChatPanel'])
+    expect(names.filter(name => cachedScreens.includes(name))).toEqual(['ChatPanel', 'ExpenseRequestPage'])
   })
 })
 

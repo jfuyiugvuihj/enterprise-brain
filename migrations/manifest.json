@@ -40,5 +40,10 @@
   "0039_expense_approval_grants.sql": "c8a060b281071345de53f7fb980985ac7ef9690b6d24ba9275e4f6e29c60b0cc",
   "0040_project_graph_report_inputs.sql": "21c9b9f90cc2dc4f17bc8aea07f9f44b6d3f2eaa72cb69e7c5b007479f01c645",
   "0041_project_graph_business_edges.sql": "677657d56554366f550e5cd5d58bc99f81b4ad7f3b90c724275594e0beeeb4ef",
-  "0042_project_graph_document_links.sql": "b8ab8dc35c9f9ffc9930a8674abd590e6bab0e45e115c0e9a33b6494202b03d5"
+  "0042_project_graph_document_links.sql": "b8ab8dc35c9f9ffc9930a8674abd590e6bab0e45e115c0e9a33b6494202b03d5",
+  "0043_expense_attachments.sql": "55f44cb799a2149385dd441ff31edde741b807f8895ed5991bad314a8ac7c39f",
+  "0044_job_role_description.sql": "0a9093d145cc533a19c894095d4bb267702d65574dc183916f2f777c76a3cc36",
+  "0045_answer_corrections.sql": "ae216401e8cca92dff3ac4feff951c03acc4d0e6f1c6d618bfefb4cd718dfde9",
+  "0046_report_templates.sql": "6967cf0ef018a377391af970513abe573f21a671840fcdc79879ce18a81eee5b",
+  "0047_work_preferences.sql": "faaf63e9be6c8b1eeb49ae56769736cf79ebe2b7aef4c4af4790f28d37b071fa"
 }

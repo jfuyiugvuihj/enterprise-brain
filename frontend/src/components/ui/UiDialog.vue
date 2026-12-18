@@ -29,6 +29,7 @@ const props = defineProps({
   title: { type: String, default: '' },
   description: { type: String, default: '' },
   size: { type: String, default: 'md' },
+  layout: String,
   closeOnBackdrop: { type: Boolean, default: true },
   closeOnEsc: { type: Boolean, default: true },
   busy: { type: Boolean, default: false },
@@ -57,7 +58,7 @@ function focusables() {
 }
 
 function onKeydown(event) {
-  if (!props.modelValue) return
+  if (!props.modelValue || event.defaultPrevented || event.isComposing) return
   if (props.closeOnEsc && shouldCloseOnKey(event.key, event.target?.tagName)) {
     event.preventDefault()
     openNext(false)
@@ -87,9 +88,9 @@ watch(
         const nodes = focusables()
         ;(nodes[0] || panel.value)?.focus?.()
       })
-      document.addEventListener('keydown', onKeydown, true)
+      document.addEventListener('keydown', onKeydown)
     } else {
-      document.removeEventListener('keydown', onKeydown, true)
+      document.removeEventListener('keydown', onKeydown)
       if (restoreFocusTo?.focus) restoreFocusTo.focus()
       restoreFocusTo = null
     }
@@ -97,7 +98,7 @@ watch(
 )
 
 onBeforeUnmount(() => {
-  if (typeof document !== 'undefined') document.removeEventListener('keydown', onKeydown, true)
+  if (typeof document !== 'undefined') document.removeEventListener('keydown', onKeydown)
 })
 
 function close() {
@@ -116,6 +117,7 @@ defineExpose({ close, panel })
     <div
       v-if="modelValue"
       class="ui-dialog"
+      :data-layout="layout"
       data-testid="ui-dialog"
       @click.self="closeOnBackdrop && close()"
     >
@@ -132,7 +134,7 @@ defineExpose({ close, panel })
       >
         <header class="ui-dialog__head">
           <div class="ui-dialog__titles">
-            <h2 v-if="title" :id="titleId" class="ui-dialog__title">{{ title }}</h2>
+            <h2 v-if="title" :id="titleId" class="ui-dialog__title"><slot name="icon" />{{ title }}</h2>
             <p v-if="description" :id="descId" class="ui-dialog__desc">{{ description }}</p>
             <slot name="description" />
           </div>

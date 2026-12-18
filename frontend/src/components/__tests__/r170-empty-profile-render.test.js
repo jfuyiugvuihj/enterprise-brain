@@ -14,7 +14,8 @@
  * 🔴 不放宽断言、不 skip：①② 是改前就红的两枚真钉。
  */
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import { defineComponent, h } from 'vue'
+import { createSSRApp, defineComponent } from 'vue'
+import { createRouter, createMemoryHistory } from 'vue-router'
 import { readFileSync } from 'node:fs'
 import { renderToString } from '@vue/server-renderer'
 
@@ -47,12 +48,16 @@ async function renderPreview(payload) {
       return () => null
     },
   })
-  await renderToString(h(Capture))
+  const render = component => renderToString(createSSRApp(component).use(createRouter({
+    history: createMemoryHistory(), routes: [],
+  })))
+  await render(Capture)
+  bindings.dataFiles.value = [{ filename: payload.filename }]
   await bindings.selectDataFile(payload.filename)
   expect(bindings.profile.value, '假 http 的 profile 应原样落到组件状态里').toBeTruthy()
 
   const Probe = defineComponent({ ...DataPanel, __name: 'R170DataPanelProbe', setup: () => bindings })
-  return await renderToString(h(Probe))
+  return await render(Probe)
 }
 
 /** 改之前后端对「只有表头」的那张表真实回的东西，一字不改。 */
@@ -116,7 +121,7 @@ describe('R170 · 有列无行是一张合法的空表画像', () => {
       profile: EMPTY_TABLE_PROFILE,
     })
     expect(html).toContain('class="profile-card"')
-    expect(html).toContain('📋 数据画像')
+    expect(html).toContain('已选表格 · 全年预算.csv')
     expect(html).toMatch(/0 行 × 1 列/)
     expect(html).toContain('月份')
     expect(html).not.toContain('undefined')

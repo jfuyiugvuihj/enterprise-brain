@@ -143,7 +143,7 @@ describe('乙 · 判据② 屏上那句归属话必须出自字典（零第二�
   it('这条判据不瞎：组件里把归属句硬写成一句新话，当场点名（夹具）', () => {
     const real = stoppedFaceBlock(panel)
     const fixture = real.replace(
-      "headline: '这一轮排队状态读不回来了，界面已停止继续查询',",
+      "headline: '无法获取任务进度，已停止自动查询',",
       "headline: '这一轮读不回来：暂时确认不了你的数据权限范围，请联系管理员补齐授权',",
     )
     expect(fixture).not.toBe(real)

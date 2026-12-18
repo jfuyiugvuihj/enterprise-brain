@@ -134,7 +134,7 @@ describe('R316 判据⑤ · 追加的那一枚屏不改计划书那笔账，也�
     expect(screenIds).toEqual(['overview', 'feed', 'chat', 'project-graph', 'insights', 'approval', 'expense-approval', 'artifacts'])
     expect(PLAN_TITLES).not.toHaveProperty('admin')
     const admin = routes.find(route => route.name === 'admin')
-    expect(admin.meta.title).toBe('账号与角色')
+    expect(admin.meta.title).toBe('账号与组织')
     const titles = screenRoutes.map(route => route.meta.title)
     expect(new Set(titles).size, '两屏共用了同一个屏名').toBe(titles.length)
   })

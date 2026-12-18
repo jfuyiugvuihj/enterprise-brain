@@ -1,0 +1,209 @@
+.enterprise-shell {
+  --rail-width: clamp(178px, 13.6vw, 208px);
+  --shell-edge: #dbe3f0;
+  --shell-wash: linear-gradient(110deg,#f5f7fb,#eef2f9);
+}
+.enterprise-shell .shell-logo { width: 27px; height: 27px; flex: none; }
+.enterprise-shell .sidebar-account, .enterprise-shell .sidebar-inbox { display: none; }
+.enterprise-shell .sidebar-profile {
+  inset: auto auto 82px 12px;
+  width: min(268px, calc(100vw - 24px));
+  margin: 0;
+  padding: 16px;
+  border: 1px solid var(--shell-edge);
+  border-radius: 12px;
+  background: white;
+  box-shadow: 0 8px 36px #1f365e22;
+  color: #142847;
+  overflow-wrap: anywhere;
+}
+.sidebar-profile:popover-open { display: grid; gap: 6px; }
+.sidebar-profile > span { font-size: 13px; color: #566686; margin-bottom: 8px; }
+.sidebar-profile button, .sidebar-account {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  text-align: left;
+  font: inherit;
+  color: inherit;
+  cursor: pointer;
+  background: none;
+  border: 0;
+  border-radius: 8px;
+  padding: 10px;
+}
+.sidebar-profile button:hover, .sidebar-account:hover { background: #eaf1ff; }
+.app-root .enterprise-shell .notif__panel { padding: 14px 16px; gap: 10px; }
+.enterprise-shell .notif__head { display: flex; align-items: center; gap: 10px; }
+.enterprise-shell .notif__close { margin-left: auto; font-size: 20px; }
+.enterprise-shell .notif__panel .notif__list { gap: 0; }
+.enterprise-shell .notif__list .notif__row {
+  display: grid;
+  grid-template-columns: 34px minmax(0,1fr);
+  gap: 4px 10px;
+  padding: 14px 4px;
+  border: 0;
+  border-radius: 0;
+  border-top: 1px solid #e4ebf5;
+  background: white;
+}
+.notif__row .notice-icon {
+  width: 34px;
+  height: 34px;
+  background: #f1f4f9;
+  color: #566783;
+  border-radius: 50%;
+  display: grid;
+  place-items: center;
+  grid-row: 1 / span 2;
+}
+.notif__row .notice-icon.unread { background: #e8f1ff; color: #1464df; }
+.enterprise-shell .notif__row > :not(.notice-icon) { grid-column: 2; }
+.enterprise-shell .notif__row .notif__row-actions { margin: 2px 0 0; gap: 4px; }
+.enterprise-shell .notif__row .notif__row-actions .ui-button { padding-inline: 8px; }
+.enterprise-shell .notif__row .notif__row-detail { font-size: 13px; line-height: 1.55; }
+@media (min-width:761px) {
+  .app-root .reference-workbench.enterprise-shell { grid-template-columns: var(--rail-width) minmax(0,1fr); }
+  .app-root .reference-workbench.enterprise-shell > .sidebar {
+    position: sticky;
+    top: 0;
+    display: flex;
+    width: var(--rail-width);
+    height: 100dvh;
+    min-height: 0;
+    align-self: start;
+    padding: 0;
+    border-right: 1px solid var(--shell-edge);
+    background: linear-gradient(180deg,#f8faff,#f4f7fc);
+    box-shadow: none;
+    overflow: hidden;
+  }
+  .app-root .reference-workbench.enterprise-shell .sidebar-brand,
+  .app-root .reference-workbench.enterprise-shell .workspace-head {
+    flex: none;
+    box-sizing: border-box;
+    height: 48px;
+    min-height: 48px;
+    padding: 0 20px;
+    gap: 8px;
+    background: var(--shell-wash);
+    border-bottom: 1px solid var(--shell-edge);
+  }
+  .app-root .enterprise-shell .sidebar-brand strong { font-size: 18px; letter-spacing: 0; }
+  .app-root .reference-workbench.enterprise-shell .workspace-head h1 { font-size: 15px; font-weight: 650; }
+  .app-root .enterprise-shell .workspace-tools .workspace-help-link { color: #516582; font-size: 13px; }
+  .app-root .reference-workbench.enterprise-shell .nav-list {
+    display: block;
+    flex: 1;
+    min-height: 0;
+    padding: 14px 10px 14px 0;
+    overflow-y: auto;
+    scrollbar-width: thin;
+  }
+  .enterprise-shell .workspace-navigation, .enterprise-shell .navigation-module { grid-template-columns: minmax(0,1fr); gap: 4px; }
+  .enterprise-shell .navigation-module:not(.navigation-module--system) .navigation-module__title { display: none; }
+  .enterprise-shell .navigation-module--system { margin: 8px 0 0 10px; padding-top: 8px; }
+  .enterprise-shell .navigation-module--system .navigation-module__title { margin: 4px 0 6px 12px; }
+  .app-root .reference-workbench.enterprise-shell .navigation-module .nav-item,
+  .app-root .reference-workbench.enterprise-shell .sidebar-inbox .notif__bell {
+    display: flex;
+    justify-content: flex-start;
+    align-items: center;
+    gap: 11px;
+    width: 100%;
+    min-height: 40px;
+    height: auto;
+    padding: 8px 8px 8px 21px;
+    border: 0;
+    border-radius: 0 7px 7px 0;
+    background: transparent;
+    color: #20324e;
+    box-shadow: none;
+  }
+  .app-root .enterprise-shell .workspace-navigation .navigation-module--system .nav-item { padding-inline-start: 11px; }
+  .app-root .reference-workbench.enterprise-shell .workspace-navigation .nav-label { display: inline; font-size: 14px; font-weight: 500; line-height: 1.4; white-space: normal; }
+  .app-root .enterprise-shell .workspace-navigation .nav-icon, .enterprise-shell .sidebar-inbox .notif__icon { width: 18px; height: 18px; }
+  .app-root .reference-workbench.enterprise-shell .workspace-navigation :is(.nav-item,.notif__bell):hover { background: #eaf0fa; }
+  .app-root .reference-workbench.enterprise-shell .workspace-navigation .nav-item.active,
+  .app-root .reference-workbench.enterprise-shell .sidebar-inbox .notif__bell[aria-expanded=true] {
+    background: linear-gradient(95deg,#eaf2ff,#dceaff);
+    color: #105ae0;
+    box-shadow: inset 3px 0 #1964f5;
+  }
+  .app-root .enterprise-shell .workspace-navigation .nav-item.active .nav-label { font-weight: 650; }
+  .enterprise-shell .sidebar-inbox { display: block; }
+  .enterprise-shell .sidebar-inbox .ui-button__label { display: flex; align-items: center; gap: 7px; }
+  .enterprise-shell .sidebar-inbox .notif__badge {
+    position: static;
+    width: 7px;
+    height: 7px;
+    min-width: 7px;
+    padding: 0;
+    transform: none;
+    overflow: hidden;
+    border-radius: 50%;
+    background: #ee404a;
+    font-size: 0;
+  }
+  .app-root .enterprise-shell .notif__panel {
+    position: fixed;
+    inset: 54px auto auto calc(var(--rail-width) + 8px);
+    width: min(420px, calc(100vw - var(--rail-width) - 22px));
+    max-height: calc(100dvh - 70px);
+    border-radius: 12px;
+    box-shadow: 0 12px 40px #23375d24;
+  }
+  .enterprise-shell .sidebar-account {
+    display: flex;
+    margin: 8px 6px 12px;
+    padding: 10px 8px;
+    color: #172943;
+    flex: none;
+    gap: 8px;
+  }
+  .sidebar-account .account-avatar {
+    display: grid;
+    place-items: center;
+    width: 34px;
+    height: 34px;
+    border-radius: 50%;
+    color: white;
+    background: linear-gradient(155deg,#bbd7ff,#5791ff);
+    flex: none;
+  }
+  .account-lines { flex: 1; display: grid; text-align: left; min-width: 0; gap: 4px; }
+  .account-lines strong { font-size: 14px; white-space: nowrap; text-overflow: ellipsis; overflow: hidden; }
+  .account-lines small { color: #56657c; font-size: 12px; }
+}
+@media (max-width:760px) {
+  .app-root .reference-workbench.enterprise-shell .sidebar-brand { gap: 7px; }
+  .app-root .reference-workbench.enterprise-shell.chat-screen .sidebar:not(:has(.mobile-open)) {
+    position: absolute;
+    inset: 0 auto auto 6px;
+    width: 44px;
+    min-height: 0;
+    padding: 4px 0;
+    border: 0;
+    background: transparent;
+    z-index: 3;
+  }
+  .app-root .enterprise-shell.chat-screen .sidebar:not(:has(.mobile-open)) .sidebar-brand { padding: 0; }
+  .enterprise-shell.chat-screen .sidebar:not(:has(.mobile-open)) .sidebar-brand :is(strong,.shell-logo) { display: none; }
+  .app-root .enterprise-shell.chat-screen .sidebar-brand .mobile-menu-toggle { width: 44px; min-width: 44px; }
+  .app-root .reference-workbench.enterprise-shell.chat-screen .workspace-head { padding-inline: 60px 12px; }
+  .app-root .reference-workbench.enterprise-shell.chat-screen .workspace-head h1 { flex: 1; text-align: center; }
+  .app-root .enterprise-shell .sidebar-brand strong { font-size: 17px; }
+  .app-root .enterprise-shell .sidebar-brand .mobile-menu-toggle { order: -1; margin: 0; padding: 0; display: grid; place-items: center; }
+  .app-root .enterprise-shell .mobile-menu-toggle[aria-expanded=true] { color: var(--accent); background: #e5eeff; }
+  .app-root .reference-workbench.enterprise-shell .notif__panel {
+    inset: 0;
+    width: 100%;
+    max-width: none;
+    height: 100dvh;
+    max-height: 100dvh;
+    border: 0;
+    border-radius: 0;
+    padding: max(12px,env(safe-area-inset-top)) 16px max(14px,env(safe-area-inset-bottom));
+  }
+  .enterprise-shell:has(.notif__panel) .mobile-bottom-nav { display: none; }
+}

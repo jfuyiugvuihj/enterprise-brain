@@ -93,7 +93,7 @@ function ledgerApproval(ledger) {
 }
 
 const LEDGER_OPEN_CASES = ['awaiting', 'unavailable', 'quitting', '', MISSING]
-const LEDGER_CLOSED_CASES = ['resumed', 'refused', 'abandoned', 'stale', 'failed', 'absent', 'no_session', 'owner_mismatch']
+const LEDGER_CLOSED_CASES = ['resumed', 'refused', 'abandoned', 'stale', 'expired', 'processing', 'failed', 'absent', 'no_session', 'owner_mismatch']
 const LEDGER_ALL = [...LEDGER_OPEN_CASES, ...LEDGER_CLOSED_CASES]
 
 const awaitingReply = (approval = APPROVAL_HANDLE) => ({
@@ -388,7 +388,9 @@ describe('乙 · 判据② 挂起那一轮的读数三句假话都不许说（�
       expect(`${face.headline}${face.detail}`, `台账读数 ${String(ledger)} 那一张脸许了「等一会儿它自己好」`).not.toMatch(/稍后|稍候|会自动|自己(就好|动|往下走)|再等一会儿|过一会儿/)
     }
     const { face } = await mountAwaiting('r260-voice-truth', ledgerApproval('awaiting'))
-    expect(face.headline, '挂起这一轮的真相：不确认它就不会再动，这句必须写在脸上').toMatch(/不确认它就不会再动/)
+    expect(face.headline).toContain('等待你确认')
+    expect(face.detail).toContain('确认前不会继续')
+    expect(face.detail).toContain('无需重发问题')
   })
 
   it('乙4 措辞出自 lib/provenance 那一份口径：面板不另立第三套判断', async () => {
@@ -403,7 +405,9 @@ describe('乙 · 判据② 挂起那一轮的读数三句假话都不许说（�
     const { face } = await mountAwaiting('r260-voice-ssr')
     const html = await renderToString(h(QueueFace, { face, stats: null }))
     expect(html).toContain('data-testid="queue-face"')
-    expect(html).toContain('这一轮停在等你确认的那一步')
+    expect(html).toContain('任务已暂停，等待你确认')
+    expect(html).toContain('「待办事项」的「待确认操作」')
+    expect(html).not.toMatch(/审批与待办|把手|后端|台账/)
     expect(html, '给人看的句子里不许夹 snake_case 码名（V6 闸门同一条口径）')
       .not.toMatch(/[\u4e00-\u9fff][^<>]*\b[a-z][a-z0-9]*(_[a-z0-9]+)+/)
   })
@@ -445,7 +449,22 @@ describe('丙 · 判据③ 挂起这一轮能从聊天面板走到既有的待�
     expect(panelCode.match(/authedFetch\(['"]\/approve/g) || [], '同步道那张卡那一处原样保留').toHaveLength(1)
   })
 
-  it('丙5 台账说这一步已经闭合的那几枚：不给按钮，而且八句话各说各的（不许并格）', async () => {
+  it('待办无法定位时不给假入口或重发按钮，未知操作不露出内部名称', async () => {
+    for (const approval of [null, { approval_id: 'a' }, { session_id: 'b' }, { session_id: 'b', approval_id: ' ' }]) {
+      const face = queueFace({ status: 'awaiting_approval', approval })
+      const html = await renderToString(h(QueueFace, { face, stats: { headline: '无关排队人数' } }))
+      expect(html).toContain('无法定位这条待办')
+      expect(html).not.toMatch(/queue-action|queue-cancel|queue-retry|无关排队人数|已批准|已驳回|失败/)
+    }
+    const face = queueFace({
+      status: 'awaiting_approval',
+      approval: { ...APPROVAL_HANDLE, labels: ['internal_id'], pending_steps: ['export', 'chart', 'internal_id'] },
+    })
+    expect(face.detail).toContain('导出报告、生成图表')
+    expect(face.detail).not.toContain('internal_id')
+  })
+
+  it('丙5 台账说这一步已经闭合的那几枚：不给按钮，而且各自说明原因（不许并格）', async () => {
     const details = []
     for (const ledger of LEDGER_CLOSED_CASES) {
       const { face } = await mountAwaiting(`r260-closed-${ledger}`, ledgerApproval(ledger))
@@ -462,13 +481,17 @@ describe('丙 · 判据③ 挂起这一轮能从聊天面板走到既有的待�
       const { face } = await mountAwaiting(`r260-open-${String(ledger)}`, ledgerApproval(ledger))
       expect(face.action, `${String(ledger)} 不等于「已经闭合」，不能把出路藏起来`).toBeTruthy()
       expect(face.kind).toBe('parked-approval')
+      if (ledger !== 'awaiting') {
+        expect(face.action.label).toBe('核对待办状态')
+        expect(face.headline + face.detail).not.toMatch(/批准|驳回|已通过|等待你确认/)
+      }
     }
     const unknown = await mountAwaiting('r260-open-unknown', ledgerApproval('quitting'))
     expect(`${unknown.face.headline}${unknown.face.detail}`, '词表之外的读数必须明说不认识，不许静默并回上面任何一格')
-      .toMatch(/还不认识/)
+      .toContain('状态未知')
     const unread = await mountAwaiting('r260-open-unavailable', ledgerApproval('unavailable'))
     expect(`${unread.face.headline}${unread.face.detail}`, '读不出来不等于「没有」这一格已经被谁办完')
-      .toMatch(/读不出来/)
+      .toContain('暂时查不到确认进度')
   })
 })
 
@@ -534,7 +557,7 @@ describe('戊 · 判据⑥ R198 / R202 / R221 那三族的语义一枚都不许�
     await vi.advanceTimersByTimeAsync(QUEUE_MS * (MAX_POLLS + 1))
     const face = faceOfTurn(turn)
     expect(face.kind).toMatch(/wait|background/)
-    expect(face.headline, 'R221 判据②那句话是本单的反面：它只对「没读到」的轮次说，不许被推广到挂起').toContain('已转后台，稍后可查回')
+    expect(face.headline, 'R221 判据②那句话是本单的反面：它只对「没读到」的轮次说，不许被推广到挂起').toContain('任务仍在后台处理')
   })
 
   it('戊2 queued 不是终态：到上限之前每一发都该打（新名单没顺手停掉排队中）', async () => {

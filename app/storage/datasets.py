@@ -22,6 +22,8 @@ import hashlib
 import json
 import os
 import uuid
+from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import asdict, dataclass, field, fields as dataclass_fields, replace
 from datetime import date, datetime, timezone
 from pathlib import Path
@@ -475,6 +477,22 @@ class InMemoryDatasetTableStore(DatasetTableStore):
 DEFAULT_CONNECT_TIMEOUT_SECONDS = 2
 
 
+_READ_CONNECTIONS: ContextVar[dict | None] = ContextVar("dataset_read_connections", default=None)
+
+
+@contextmanager
+def dataset_read_scope():
+    """Reuse connections only for reads in one synchronous graph lookup."""
+    opened = {}
+    token = _READ_CONNECTIONS.set(opened)
+    try:
+        yield
+    finally:
+        _READ_CONNECTIONS.reset(token)
+        for connection in opened.values():
+            connection.close()
+
+
 def _with_connect_timeout(url: str, seconds: int = DEFAULT_CONNECT_TIMEOUT_SECONDS) -> str:
     """Pin a connect timeout into the conninfo, leaving an operator's own number alone."""
     if "connect_timeout=" in url:
@@ -486,7 +504,7 @@ class PostgresDatasetTableStore(DatasetTableStore):
     """The two lineage tables in PostgreSQL -- the production source of truth.
 
     Deterministic, single-statement SQL with explicit casts (``::jsonb`` / ``::timestamptz`` /
-    ``::date``), one connection per call, one commit per ``apply``. Write failures surface as
+    ``::date``), one connection per call or read scope, one commit per ``apply``. Write failures surface as
     :class:`~app.storage.persistence.PersistenceWriteError` instead of silently falling back
     to another backend, which is the same rule ``app/storage/persistence.py`` already plays.
 
@@ -510,11 +528,18 @@ class PostgresDatasetTableStore(DatasetTableStore):
     def resolve_database_url(self) -> str:
         return (self.database_url or os.getenv("DATABASE_URL", "")).strip()
 
-    def _connect(self) -> Any:
+    def _connect(self, *, read=False) -> Any:
         if self.connection is not None:
             return self.connection
         if self.connection_factory is not None:
             return self.connection_factory()
+        reads = _READ_CONNECTIONS.get() if read else None
+        if reads is not None:
+            if self not in reads:
+                reads[self] = self._connect()
+                # Do not retain a transaction between permissions checks.
+                reads[self].autocommit = True
+            return reads[self]
         from app.db.connection import open_connection, parse_database_settings
 
         url = self.resolve_database_url()
@@ -549,7 +574,7 @@ class PostgresDatasetTableStore(DatasetTableStore):
         sql = f"{sql} ORDER BY {order_column} DESC" if descending else f"{sql} ORDER BY {order_column}"
         connection = None
         try:
-            connection = self._connect()
+            connection = self._connect(read=True)
             rows = connection.execute(sql, tuple(params)).fetchall()
             return [_decode_row(columns, row) for row in rows]
         except Exception as exc:
@@ -593,6 +618,9 @@ class PostgresDatasetTableStore(DatasetTableStore):
             self._close(connection)
 
     def _close(self, connection: Any) -> None:
+        reads = _READ_CONNECTIONS.get()
+        if reads is not None and reads.get(self) is connection:
+            return
         if self.connection is None and connection is not None and hasattr(connection, "close"):
             connection.close()
 
@@ -1080,6 +1108,17 @@ class DatasetRegistry:
         if not include_retired:
             records = [record for record in records if record.status == STATUS_ACTIVE]
         return records
+
+    def current_with_scopes(self):
+        """Read live version and parent scopes in bulk, applying the same rule as scope_for_version."""
+        with self._lock:
+            parents = self.list()
+            versions = {str(row["dataset_version_id"]): row for row in self.store.select(
+                DATASET_VERSION_TABLE, where={"status": STATUS_ACTIVE})}
+        for parent in parents:
+            row = versions.get(parent.current_version_id)
+            if row and str(row["dataset_id"]) == parent.dataset_id:
+                yield parent, _no_wider_scope(_version_from_row(row), parent)
 
     def get_active_by_filename(self, filename: str) -> DatasetRecord | None:
         candidates = [

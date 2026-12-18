@@ -397,6 +397,8 @@ def _items_with_status(
     approval_id: str | None = None,
     limit: int | None = None,
     offset: int = 0,
+    q: str = "",
+    oldest: bool = False,
 ) -> list[PendingApprovalRecord]:
     """按状态取还在行动窗口内的行，页边界下推 SQL。WHERE 只有一份。
 
@@ -406,6 +408,14 @@ def _items_with_status(
     """
     bounded = None if limit is None else max(0, int(limit))
     start = max(0, int(offset))
+    words = q.casefold().split()
+    labels = {"export": "导出报告", "chart": "生成图表"}
+
+    def matches(row):
+        text = " ".join([row.session_id, row.approval_id, row.request_id or "", row.task_id or "",
+                         row.trace_id or "", str(row.created_at)[:10],
+                         *(labels.get(step, "") for step in row.parked_steps)]).casefold()
+        return all(word in text for word in words)
 
     if not _database_available():
         now = _NOW()
@@ -422,7 +432,9 @@ def _items_with_status(
                 and (session_id is None or record.session_id == str(session_id))
                 and (approval_id is None or record.approval_id == approval_id)
             ]
-        ordered = sorted(records, key=lambda record: record.created_at, reverse=True)
+        if words:
+            records = [row for row in records if matches(row)]
+        ordered = sorted(records, key=lambda record: (record.created_at, record.approval_id), reverse=not oldest)
         return ordered[start : (start + bounded) if bounded is not None else None]
 
     sql = (
@@ -441,7 +453,13 @@ def _items_with_status(
     if session_id is not None:
         sql += " AND session_id = %s"
         params.append(str(session_id))
-    sql += " ORDER BY created_at DESC"
+    for word in words:
+        sql += """ AND strpos(lower(concat_ws(' ', session_id, approval_id, request_id, task_id, trace_id,
+            to_char(created_at AT TIME ZONE 'Asia/Shanghai', 'YYYY-MM-DD'),
+            CASE WHEN parked_steps ? 'export' THEN '导出报告' END,
+            CASE WHEN parked_steps ? 'chart' THEN '生成图表' END)), %s) > 0"""
+        params.append(word)
+    sql += " ORDER BY created_at ASC, approval_id ASC" if oldest else " ORDER BY created_at DESC, approval_id DESC"
     if bounded is not None:
         sql += " LIMIT %s"
         params.append(bounded)
@@ -464,6 +482,8 @@ def open_items(
     approval_id: str | None = None,
     limit: int | None = None,
     offset: int = 0,
+    q: str = "",
+    oldest: bool = False,
 ) -> list[PendingApprovalRecord]:
     """未闭合（awaiting 且未过期）的行，按挂起时间从新到旧。
 
@@ -479,6 +499,8 @@ def open_items(
         approval_id=approval_id,
         limit=limit,
         offset=offset,
+        q=q,
+        oldest=oldest,
     )
 
 
@@ -488,6 +510,8 @@ def failed_items(
     session_id: str | None = None,
     limit: int | None = None,
     offset: int = 0,
+    q: str = "",
+    oldest: bool = False,
 ) -> list[PendingApprovalRecord]:
     """R175：闭合为 ``failed`` 的那一轮 —— 员工批过板，而系统没把那轮跑完。
 
@@ -511,6 +535,8 @@ def failed_items(
         session_id=session_id,
         limit=limit,
         offset=offset,
+        q=q,
+        oldest=oldest,
     )
 
 

@@ -26,6 +26,7 @@ const props = defineProps({
   items: { type: Array, default: () => [] },
   orientation: { type: String, default: 'horizontal' },
   ariaLabel: { type: String, default: '' },
+  hideSingle: Boolean,
   emptyText: { type: String, default: '没有可切换的内容' },
 })
 
@@ -51,6 +52,7 @@ const activeIndex = computed(() => (currentIndex.value >= 0 ? currentIndex.value
 const isDisabledTab = (index) => Boolean(tabList.value[index]?.disabled)
 const selected = computed(() => tabList.value[activeIndex.value])
 const hasItems = computed(() => tabList.value.length > 0)
+const showTabs = computed(() => !props.hideSingle || tabList.value.length > 1)
 const panels = ref(null)
 
 function tabId(index) {
@@ -92,7 +94,7 @@ defineExpose({ select, activeIndex, tabList })
 <template>
   <div class="ui-tabs" :class="`ui-tabs--${orientation}`" data-testid="ui-tabs">
     <div
-      v-if="hasItems"
+      v-if="hasItems && showTabs"
       class="ui-tabs__list"
       role="tablist"
       :aria-label="ariaLabel || undefined"
@@ -120,7 +122,7 @@ defineExpose({ select, activeIndex, tabList })
         <span v-if="item.badge !== null && item.badge !== ''" class="ui-tabs__badge">{{ item.badge }}</span>
       </button>
     </div>
-    <p v-else class="ui-tabs__empty" data-testid="ui-tabs-empty">{{ emptyText }}</p>
+    <p v-else-if="!hasItems" class="ui-tabs__empty" data-testid="ui-tabs-empty">{{ emptyText }}</p>
 
     <div ref="panels" class="ui-tabs__panels">
       <template v-for="(item, index) in tabList" :key="`panel-${item.id}-${index}`">
@@ -128,9 +130,9 @@ defineExpose({ select, activeIndex, tabList })
           v-show="index === activeIndex"
           class="ui-tabs__panel"
           :id="panelId(index)"
-          role="tabpanel"
-          :aria-labelledby="tabId(index)"
-          :tabindex="0"
+          :role="showTabs ? 'tabpanel' : undefined"
+          :aria-labelledby="showTabs ? tabId(index) : undefined"
+          :tabindex="showTabs ? 0 : undefined"
         >
           <slot :name="`panel-${item.id}`" :item="item" :active="index === activeIndex" />
         </div>

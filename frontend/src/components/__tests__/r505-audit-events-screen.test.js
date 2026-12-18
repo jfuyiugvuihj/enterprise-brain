@@ -118,15 +118,22 @@ describe('R505 判据 C · 六枚计数逐格说，一枚都不许合并', () =>
     expect(cellText(html, 'audit-event-count')).toBe('2 条')
     expect(cellText(html, 'audit-events-total')).toBe('9 条')
     expect(cellText(html, 'audit-recorded-total')).toBe('124 条')
-    expect(html).toContain('可以缩小时间范围或增加显示条数')
+    expect(html).toContain('可翻页查看其余记录。')
   })
 
   it('结果未显示完时提供下一步，查询范围不显示内部配置和来源', async () => {
     const { html } = await renderWith(SPLIT)
-    expect(html).toContain('可以缩小时间范围或增加显示条数')
+    expect(html).toContain('可翻页查看其余记录。')
     expect(html).not.toMatch(/app\.common\.audit|这一次没带 limit|被后端夹过|请求的显示上限/)
     const plain = await renderWith(report())
     expect(count(plain.html, 'audit-truncated')).toBe(0)
+  })
+
+  it('保存记录超过一页时，查询范围仍说明本页条数', async () => {
+    const { html } = await renderWith({ ...SPLIT, window: { saved: true } })
+    expect(count(html, 'audit-truncated')).toBe(0)
+    expect(cellText(html, 'audit-event-count')).toBe('2 条')
+    expect(html).toContain('第 1 页，共 5 页')
   })
 
   it('屏上没有第二本账：改回执里的数字，屏面逐格跟着改', async () => {
@@ -139,15 +146,17 @@ describe('R505 判据 C · 六枚计数逐格说，一枚都不许合并', () =>
   it('排序只认回执那一格：newest_first 就说「从最近往回列」，没交代就说没交代', async () => {
     const stated = await renderWith(report())
     expect(cellText(stated.html, 'audit-order')).toBe('最新记录排在最前面。')
+    const oldest = await renderWith(report({ order: 'oldest_first' }))
+    expect(cellText(oldest.html, 'audit-order')).toBe('最早记录排在最前面。')
     const silent = await renderWith(report({ order: null }))
     expect(cellText(silent.html, 'audit-order')).toBe('未提供排序信息。')
     expect(silent.html).not.toContain('最新记录排在最前面。')
   })
 
-  it('首屏一枚查询参数都不带：表单空着就是没筛，屏侧不给自己造空条件', async () => {
+  it('首屏查保存记录的前 20 条，不附加空条件', async () => {
     const { html } = await renderWith(report())
     expect(http.get).toHaveBeenCalledTimes(1)
-    expect(http.get).toHaveBeenCalledWith(AUDIT_EVENTS_PATH, undefined)
+    expect(http.get).toHaveBeenCalledWith(AUDIT_EVENTS_PATH, { params: { saved: true, limit: 20 } })
     expect(html).toContain('本次未使用筛选条件。')
   })
 
@@ -160,10 +169,10 @@ describe('R505 判据 C · 六枚计数逐格说，一枚都不许合并', () =>
       bindings.form.limit = '  '
       await bindings.loadIntoView()
     })
-    expect(http.get).toHaveBeenCalledWith(AUDIT_EVENTS_PATH, { params: { username: 'lishan', outcome: 'denied' } })
+    expect(http.get).toHaveBeenCalledWith(AUDIT_EVENTS_PATH, { params: { username: 'lishan', outcome: 'denied', saved: true, limit: 20 } })
   })
 
-  it('「清空条件」是一次真重读：第二发不带条件，屏上也不留着上一次那份回执', async () => {
+  it('「清空条件」是一次真重读：第二发恢复默认分页，屏上也不留着上一次那份回执', async () => {
     const { html } = await renderAfter(async bindings => {
       http.get.mockResolvedValueOnce({ data: SPLIT })
       await bindings.loadIntoView()
@@ -173,7 +182,7 @@ describe('R505 判据 C · 六枚计数逐格说，一枚都不许合并', () =>
       await settle()
     })
     expect(http.get).toHaveBeenCalledTimes(2)
-    expect(http.get).toHaveBeenLastCalledWith(AUDIT_EVENTS_PATH, undefined)
+    expect(http.get).toHaveBeenLastCalledWith(AUDIT_EVENTS_PATH, { params: { saved: true, limit: 20 } })
     expect(cellText(html, 'audit-event-count')).toBe('1 条')
     expect(cellText(html, 'audit-recorded-total')).toBe('12 条')
     expect(html).toContain('未使用筛选条件')
@@ -240,7 +249,9 @@ describe('R505 判据 C 的另一半 · 三种「空」各自一张脸，谁也�
     expect(html).toContain('aud-9f2c')
     expect(html).not.toMatch(/document:upload|clearance_insufficient|原因代码|原始结果/)
     expect(html).toContain('访问被拒绝')
-    expect(html).toContain('查看详情')
+    expect(count(html, 'audit-record')).toBe(1)
+    expect(count(html, 'audit-detail')).toBe(1)
+    expect(html).toContain('返回操作记录')
     expect(html).not.toContain('未登记的处置结果')
   })
 })
@@ -304,16 +315,19 @@ describe('R505 交付卫生 · 这一屏不自造第二套真源', () => {
   it('时间和结果筛选只发起查询，输入筛选条件后可以提交表单', () => {
     const source = panelSource()
     expect(countNativeButtons(source)).toBe(0)
-    expect(buttonLabels(source)).toEqual(['option.label', '查找操作', '重置筛选', '刷新记录'])
+    expect(buttonLabels(source)).toEqual(['返回上一页', '快速选择时间范围', '更多条件', '查找', '导出本页',
+      '应用条件', '重置筛选', "oldest ? '最早在前 ↑' : '最新在前 ↓'", '刷新记录', '上一页', '下一页', '跳转'])
+    expect(source).toContain('@click="exportAudit(pageRows)"')
     for (const label of buttonLabels(source)) expect(label).not.toMatch(/运行|执行|跑一轮|开始|触发|提交|写入|补记/)
     expect(source).toContain('<form @submit.prevent="loadIntoView">')
   })
 
   it('这一屏只有读腿：壳里零枚写方法，取数也不在壳里', () => {
     const code = panelSource().replace(/<!--[\s\S]*?-->/g, '').replace(/\/\*[\s\S]*?\*\//g, '')
-    for (const needle of ['axios', 'fetch(', "from '../lib/http'", '/api/v1/', "'" + AUDIT_EVENTS_PATH + "'"]) {
+    for (const needle of ['axios', 'fetch(', 'http.', '/api/v1/', "'" + AUDIT_EVENTS_PATH + "'"]) {
       expect(code, '屏壳里出现了取数件：' + needle).not.toContain(needle)
     }
+    expect(code).toContain("import { USER_KEY } from '../lib/http'")
     expect(code).toMatch(/from '\.\.\/lib\/auditEvents'/)
     expect(code).not.toMatch(/\b(post|put|patch|delete)\s*\(/)
     const libSource = read(LIB)
@@ -339,7 +353,7 @@ describe('R505 交付卫生 · 这一屏不自造第二套真源', () => {
     const source = panelSource()
     expect(source).not.toMatch(/<header\b[^>]*class="[^"]*\bpanel-head\b[^>]*>[\s\S]*?<h3\b/)
     expect(source).not.toMatch(/class="panel-hd"[\s\S]*?<strong>/)
-    expect(auditRoute.meta.title).toBe('操作审计')
+    expect(auditRoute.meta.title).toBe('操作记录与风险管理')
     expect(source, '这一屏自己起了第二枚页级屏名').not.toContain('chat-screen-name')
   })
 })

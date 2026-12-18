@@ -232,7 +232,7 @@ describe('E · 排队那张脸：三态与失败态各说各的', () => {
   it('位次读不到就明说读不到：不补 0，也不按等待人数编一个位次', () => {
     const face = queueFace({ status: 'queued', position: null })
     expect(face.ahead).toBe(null)
-    expect(face.headline).toContain('读不到')
+    expect(face.headline).toContain('看不到排队位置')
     expect(face.headline).not.toMatch(/[0-9]/)
   })
 
@@ -259,8 +259,16 @@ describe('E · 排队那张脸：三态与失败态各说各的', () => {
 
   it('done 但 result 是空的：单独一态，不许借 done 宣布界面上有答案', () => {
     expect(queueFace({ status: 'done', result: '' }).kind).toBe('done-no-result')
-    expect(queueFace({ status: 'done', result: null }).headline).toContain('没带回答案')
-    expect(queueFace({ status: 'done', result: '正文' }).headline).toContain('读数')
+    expect(queueFace({ status: 'done', result: null }).headline).toContain('没有可显示的回答')
+    expect(queueFace({ status: 'done', result: '正文' }).headline).toContain('回答已生成')
+  })
+
+  it('未知进度不宣告成败，不让用户重发或取消', () => {
+    const face = queueFace({ status: 'unrecognized' })
+    expect(face.kind).toBe('unknown')
+    expect(face.headline + face.detail).not.toMatch(/通过|成功|失败|已完成/)
+    expect(face.retryable).toBe(false)
+    expect(face.cancellable).toBeFalsy()
   })
 
   it('failed 带尝试次数与归类后的原因，不带一句空泛的失败', () => {
@@ -270,7 +278,7 @@ describe('E · 排队那张脸：三态与失败态各说各的', () => {
     expect(face.tone).toBe('danger')
   })
 
-  it('过期那句把「worker 没起来」这条下一步说给管理员，不只是让用户重问', () => {
+  it('记录过期后不推断服务故障，给出求助方式', () => {
     const face = queueFace({ status: 'expired' })
     expect(face.detail).toContain('管理员')
   })
@@ -309,7 +317,7 @@ describe('F · 入队被拒与轮询失败：两句都是人话，且都不叫�
   it('轮询失败是「这次没读到」，既不宣布排队中也不宣布失败', () => {
     const face = queuePollFailedFace({ status: 500, detail: 'internal_error' })
     expect(face.kind).toBe('unreadable')
-    expect(face.headline).toContain('没读到')
+    expect(face.headline).toContain('暂时无法查看进度')
     expect(face.headline).not.toContain('前面还有')
     expect(face.detail).toContain('3 秒')
     expect(face.retryable).toBe(false)

@@ -57,6 +57,8 @@ async function loadedPanel(options = {}) {
   }
   await renderToString(h(Host))
   await bindings.loadDashboard()
+  expect(bindings.metricQuery.value).toBe('')
+  bindings.metricQuery.value = options.match?.context?.metric_name || '住宿费标准'
   await bindings.lookupMetric()
   return { bindings, html: await renderToString(h({ ...DashboardPanel, setup: () => bindings })) }
 }
@@ -118,9 +120,9 @@ describe('R267③-a · 最新文档的解析与索引状态读后端字段', () 
       { filename: 'u.pdf', parse_status: 'ready', index_status: 'unknown' },
     ]
     const { html } = await loadedPanel({ catalogRows: rows })
-    expect(docRows(html).map(row => row.index)).toEqual(['已入检索索引', '未索引', '索引状态未知'])
+    expect(docRows(html).map(row => row.index)).toEqual(['可在问答中查到', '暂不能用于问答', '尚未确认能否用于问答'])
     const { html: legacyHtml } = await loadedPanel({ catalogRows: [{ filename: 'old.pdf', parse_status: 'ready' }] })
-    expect(docRows(legacyHtml)[0].index).toBe('索引状态未记录')
+    expect(docRows(legacyHtml)[0].index).toBe('尚未记录能否用于问答')
   })
 })
 
@@ -142,7 +144,7 @@ describe('R267③-b · 指标口径那一格不再永远「高可信」', () => 
       },
     })
     expect(html).toContain('住宿费标准')
-    expect(html).toContain('出处：代码语义注册表')
+    expect(html).toContain('出处：系统内置规则')
     expect(html).toContain('未与制度文件核对')
     expect(html).not.toContain('已按制度核对')
     expect(html).not.toContain('高可信')
@@ -195,7 +197,7 @@ describe('R267③-b · 指标口径那一格不再永远「高可信」', () => 
 
   it('查过但没匹配到口径：说的是「没匹配到」，不再挂着那句「查询后显示证据」装没查过', async () => {
     const { html } = await loadedPanel({ match: { context: null, definition_source: null, provenance: null } })
-    expect(html).toContain('这个问题没有匹配到已登记的指标口径')
-    expect(html).toContain('查询指标口径后显示证据')
+    expect(html).toContain('没找到对应的计算规则，请换个名称。')
+    expect(html).toContain('查计算规则')
   })
 })

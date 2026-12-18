@@ -1,9 +1,19 @@
 <script setup>
+import { UiButton } from './ui'
 import { computed, ref, shallowRef, watch } from 'vue'
+import { useRouter } from 'vue-router'
+import { usePageReturn } from '../composables/usePageReturn'
+import { useVisibleAccessReview } from '../composables/useVisibleAccessReview'
+import { projectGraphVersionLabel } from '../lib/project-graph'
 import { http } from '../lib/http'
-import { rowScopeVisibleNote } from './DocumentPreviewModal.vue'
+import { rowScopeVisibleNote, tableCellLabel } from './DocumentPreviewModal.vue'
 import { UiErrorState, UiLoadingState } from './ui'
 
+const router = useRouter()
+const fromGraph = computed(() => {
+  const back = router?.options?.history?.state?.back
+  return Boolean(back && router.resolve(back).name === 'project-graph')
+})
 const props = defineProps({
   filename: { type: String, required: true },
   version: { type: String, required: true },
@@ -12,6 +22,10 @@ const props = defineProps({
 const preview = shallowRef(null)
 const failure = shallowRef('')
 const retry = ref(0)
+const background = ref(0)
+let checking = false
+useVisibleAccessReview(() => preview.value && !checking, () => { background.value++ })
+usePageReturn(() => { retry.value++ })
 const visibleNote = computed(() => rowScopeVisibleNote(preview.value?.row_scope))
 const emptyMessage = computed(() => preview.value?.row_scope?.message || '此版本没有可预览的数据行。')
 const currentFile = computed(() => ({ path: '/data', query: props.filename ? { filename: props.filename } : {} }))
@@ -31,13 +45,15 @@ function previewFailure(error) {
   }
 }
 
-watch([() => props.filename, () => props.version, retry], async ([filename, version], _, onCleanup) => {
-  preview.value = null
+watch([() => props.filename, () => props.version, retry, background], async ([filename, version, attempt, tick], old, onCleanup) => {
+  const quiet = old && filename === old[0] && version === old[1] && attempt === old[2] && tick !== old[3]
+  if (!quiet) preview.value = null
   failure.value = ''
   if (!filename || !version) {
     failure.value = '此链接缺少文件名或版本编号。'
     return
   }
+  checking = true
   const controller = new AbortController()
   onCleanup(() => controller.abort())
   try {
@@ -48,24 +64,31 @@ watch([() => props.filename, () => props.version, retry], async ([filename, vers
     if (controller.signal.aborted) return
     if (data?.filename !== filename || data.version_id !== version
         || !Array.isArray(data.columns) || !Array.isArray(data.rows)) {
+      preview.value = null
       failure.value = '服务返回的内容与链接指定的版本不一致。'
       return
     }
     preview.value = data
   } catch (error) {
-    if (!controller.signal.aborted) failure.value = previewFailure(error)
+    if (!controller.signal.aborted) {
+      preview.value = null
+      failure.value = previewFailure(error)
+    }
+  } finally {
+    if (!controller.signal.aborted) checking = false
   }
 }, { immediate: true })
 </script>
 
 <template>
   <section class="dataset-evidence" aria-labelledby="dataset-evidence-title">
+    <UiButton custom-layout v-if="fromGraph" class="back-to-graph" type="button" @click="router.back()">← 返回关系探索</UiButton>
     <header class="dataset-evidence__header">
       <div>
-        <h2 id="dataset-evidence-title">{{ filename || '数据版本' }}</h2>
-        <p v-if="version">证据版本 {{ version }}</p>
+        <h2 id="dataset-evidence-title">{{ preview ? filename : '数据版本' }}</h2>
+        <p v-if="version && preview">{{ projectGraphVersionLabel({ kind: 'dataset', version }) }}</p>
       </div>
-      <RouterLink :to="currentFile">{{ filename ? '查看当前文件' : '返回数据列表' }}</RouterLink>
+      <RouterLink :to="preview ? currentFile : { name: 'feed', query: { tab: 'data' } }">{{ preview ? '查看当前文件' : '返回数据列表' }}</RouterLink>
     </header>
     <UiErrorState
       v-if="failure"
@@ -89,7 +112,7 @@ watch([() => props.filename, () => props.version, retry], async ([filename, vers
           </thead>
           <tbody>
             <tr v-for="(row, index) in preview.rows" :key="index">
-              <td v-for="column in preview.columns" :key="column">{{ row[column] }}</td>
+              <td v-for="column in preview.columns" :key="column" :data-label="column">{{ tableCellLabel(row[column]) }}</td>
             </tr>
           </tbody>
         </table>
@@ -99,6 +122,9 @@ watch([() => props.filename, () => props.version, retry], async ([filename, vers
 </template>
 
 <style scoped>
+.back-to-graph { background:none; color:var(--accent); border:0; padding:0 4px; min-height:44px; font-weight:600; cursor:pointer }
+.dataset-evidence__header h2 { margin:4px 0; font-size:clamp(18px, 3vw, 22px) }
+.dataset-evidence__header p { margin:0 }
 .dataset-evidence {
   min-width: 0;
   padding: clamp(16px, 4vw, 32px);
@@ -142,5 +168,14 @@ th {
   position: sticky;
   top: 0;
   background: var(--surface-2);
+}
+@media (max-width:600px) {
+  .dataset-evidence__table { max-height:none; overflow:visible; }
+  table,tbody,tr { display:block; }
+  thead { position:absolute; width:1px; height:1px; clip-path:inset(50%); overflow:hidden; }
+  tr { padding:8px 10px; border:1px solid var(--line); border-radius:12px; margin:0 0 12px; }
+  td { display:grid; grid-template-columns:minmax(6em,42%) minmax(0,1fr); gap:8px; min-width:0; padding:8px 0; overflow-wrap:anywhere; }
+  td:last-child { border-bottom:0; }
+  td::before { content:attr(data-label); color:var(--text-2); }
 }
 </style>

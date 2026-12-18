@@ -1,38 +1,11 @@
 /**
- * R399 · 「运行留痕」这一屏的唯一取数点与判脸点
- *
- * V2 那条硬要求（docs/version-roadmap-and-next-week-plan-2026-09-22.md:264「管理员可以查看
- * 一次运行的关键 Trace」）欠的不是后端：两条读腿早就在树，屏上零脸（开工现读：
- * git grep -n traces -- frontend/src 零命中）。本文件把它们接上，一个端点都不新增。
- *
- * 三枚读腿与它们的闸口（取证 = 基点 49489c3 现读）：
- *   事件回放  app/api/v1/observability.py:600  GET /traces/{trace_id}；app/api/v1/observability.py:603 过 ACTION_AUDIT；
- *             app/api/v1/observability.py:630 那一格在「记到的事件为零」时答 404 resource_not_found 而不是 200 空数组
- *             —— 所以「这一条运行没留下痕迹」是服务端说出来的话，前端不许替它说，也不许把
- *             自己那一次问不出翻译成这句。回包里的计数（app/api/v1/observability.py:640 / :641 / app/api/v1/observability.py:642）原样读，不重算。
- *   运行清单  app/api/v1/observability.py:684  GET /stage-latency，不带 trace_id 时 app/api/v1/observability.py:714 把
- *             scope 写成 process：这一格答的是「这台服务进程今天的分段账」。清单不来自前端数
- *             样本，而来自服务端自己折好的 coverage.per_request（app/common/stage_timing.py:674
- *             逐枚运行一条账，app/common/stage_timing.py:685 的 coverage.requests 就是它的枚数）；这里只读它，顺序也照
- *             它给的那串键，不重排、不排序。
- *   分段耗时  同一条出口带 trace_id 时走 app/api/v1/observability.py:710（scope 写成 trace），
- *             数由 app/api/v1/observability.py:655 那一格从已记录的事件里折出来 —— 它不重跑请求，昨天的运行也读得回来。
- *   开关      进程账本自己带一枚 enabled（app/common/stage_timing.py:956，读的是 app/common/stage_timing.py:755 那个环境
- *             变量）：它是 false 时这一格叫「不供数」，绝不叫「今天没有运行」。
- *   闸口      app/common/permissions.py:15（admin）与 app/common/permissions.py:16（auditor）名下有 audit:read，
- *             app/common/permissions.py:13（staff）与 app/common/permissions.py:14（manager）没有 ⇒ 员工打这三枚出口拿回来的是 403，不是空列表。
- *
- * 三条不变量（逐枚有钉：src/lib/__tests__/r399-traces-contract.test.js）：
- *  ① 数只从服务端来：屏上每一个数字都是回包里那一格的读数。前端不数事件、不加和、不算百分位、
- *     不排序；唯一的加工是把浮点收成可读位数（格式化），以及把 true / false 说成中文（对账文案）。
- *  ② 三张脸两两不等：真没有（空态）／不供数（关着、读不出形状、坏了）／不向你开放（403），
- *     另加 401 与「还没点选」。任何一张都不许塌进另一张，尤其不许把「问不出」画成 0。
- *  ③ 词表是封闭的：事件名与分段名都对照后端字面量（对账钉直接读 app/** 的源码），词表外的值
- *     只说「未登记」，既不回显后端原串，也不猜一个中文 —— 与 lib/users.js::userRoleLabel 同一口径。
+ * 任务排查。管理员读取近期记录，单条经过与分步用时分别按编号读取。
+ * 仅使用记录中已知的业务状态，无法读取与确实没有记录要分开显示。
  */
 import { faceOf, failureRetryable, formatStamp, listRows, UNRECORDED } from './alerts'
 import { ERROR_CODES, errorCodeLabel, errorCodeOf, errorText } from './errcodes'
 import { http } from './http'
+import { recentTaskSummary } from './trace-task'
 
 /**
  * 「未记录」这一句全仓只有一份（lib/alerts.js:213）：本模块 re-export 给屏壳用，
@@ -42,7 +15,7 @@ export { UNRECORDED } from './alerts'
 
 // ==================== 出口地址（全站只此一处） ====================
 
-/** 分段账本与运行清单共用这一条出口：app/api/v1/observability.py:684。 */
+export const RECENT_TRACES_PATH = '/traces'
 export const STAGE_LATENCY_PATH = '/stage-latency'
 /** 一次运行的事件回放：app/api/v1/observability.py:600。 */
 export const TRACE_EVENTS_PREFIX = '/traces/'
@@ -217,6 +190,7 @@ export function traceStatusLabel(status) {
 export function durationText(value) {
   const num = numberOrNull(value)
   if (num === null) return UNRECORDED
+  if (num >= 1000) return String(Math.round(num / 10) / 100) + ' 秒'
   return String(Math.round(num * 100) / 100) + ' 毫秒'
 }
 
@@ -272,23 +246,37 @@ export function mapTraceEvent(event) {
   const source = isRecord(event) ? event : {}
   const payload = isRecord(source.payload) ? source.payload : {}
   const failed = source.status === 'failed'
-  const toolLabel = Object.hasOwn(failedTraceTools, payload.tool_name) ? failedTraceTools[payload.tool_name] : ''
-  const failureReason = Object.hasOwn(ERROR_CODES, payload.error_code) ? errorText(payload.error_code) : ''
+  const summary = source.event_type === 'step.finished' ? payload.summary
+    : source.event_type === 'request.failed' ? payload.agent_result : null
+  const worker = payload.worker || summary?.worker
+  const toolLabel = Object.hasOwn(failedTraceTools, payload.tool_name) ? failedTraceTools[payload.tool_name]
+    : source.event_type === 'step.finished' && Object.hasOwn(workerSteps, worker) ? workerSteps[worker] : ''
+  const code = payload.error_code || summary?.error_code
+  const failureReason = code === 'validation_error' && (worker === 'data' || payload.tool_name === 'analyze_data')
+    ? '无法按指定条件计算。记录里没有具体字段和取值，请核对数据表、字段和筛选条件后再试。'
+    : code === 'validation_error' ? '请核对本次任务填写的内容和所选资料。'
+    : Object.hasOwn(ERROR_CODES, code) ? errorText(code) : ''
   return {
     sequence: textOf(source.sequence),
     stampText: /^\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}/.test(source.timestamp) ? formatStamp(source.timestamp) : '',
     eventLabel: traceEventLabel(source.event_type),
     statusLabel: traceStatusLabel(source.status),
     eventRaw: textOf(source.event_type),
+    elapsedMs: numberOrNull(payload.duration_ms),
+    queuedMs: numberOrNull(payload.queue_wait_ms),
+    operation: textOf(payload.tool_name),
     statusRaw: textOf(source.status),
     timestampMs: Date.parse(source.timestamp),
-    lane: textOf(payload.lane),
+    lane: payload.lane_source === 'resumed' ? 'resumed' : textOf(payload.lane),
+    owner: source.event_type === 'request.started' ? textOf(payload.owner_id) : '',
     sessionId: source.event_type === 'request.started' ? textOf(payload.session_id) : '',
     toolLabel,
     failureReason,
     failureDetail: failed ? [toolLabel, failureReason].filter(Boolean).join(' · ') : '',
   }
 }
+
+const workerSteps = { data: '分析数据', chart: '生成图表', export: '导出报告', doc: '查找资料' }
 
 const failedTraceTools = {
   search_docs: '检索资料',
@@ -389,11 +377,20 @@ export function runsMalformedView() {
 }
 
 /**
- * 进程账本的回包 -> 清单那一格。每一步都只读服务端给的那一格；任何一处对不上都归
- * 「读不出形状」，绝不退成空态 —— 空态是服务端亲口说「有这本账，里面是零枚」。
+ * PostgreSQL 站点提供持久记录。仅本地日志的站点仍使用当前进程统计。
  */
 export function runsViewFromReport(report) {
   if (!isRecord(report)) return runsMalformedView()
+  if (report.scope === 'persisted') {
+    const tasks = listRows(report, 'tasks')
+    if (!tasks || tasks.some(task => !isRecord(task) || !textOf(task.trace_id) || !Number.isFinite(Date.parse(task.started_at)))) return runsMalformedView()
+    return {
+      face: tasks.length ? RUNS_FACE_READY : RUNS_FACE_EMPTY,
+      title: tasks.length ? '' : RUNS_EMPTY_TITLE, description: tasks.length ? '' : RUNS_EMPTY_MESSAGE,
+      codeLabel: '', retryable: false, scope: report.scope, limit: numberOrNull(report.limit), next: report.next_offset ?? null,
+      rows: tasks.map(task => ({ ...mapRunRow(task.trace_id, task), summary: recentTaskSummary(task) })),
+    }
+  }
   if (report.scope !== SCOPE_PROCESS) return runsMalformedView()
   if (typeof report.enabled !== 'boolean') return runsMalformedView()
   if (!report.enabled) return runsOffView()
@@ -563,10 +560,10 @@ export function ledgerViewFromResponse(data) {
 
 // ==================== 三枚读腿（面板只调它们） ====================
 
-/** 清单那一格：GET /stage-latency（scope=process）。 */
-export async function loadRunRoster() {
+/** 近期记录只读元数据，打开单条任务时再读详细经过。 */
+export async function loadRunRoster(params, signal) {
   try {
-    const response = await http.get(STAGE_LATENCY_PATH)
+    const response = await http.get(RECENT_TRACES_PATH, params ? { params, signal } : undefined)
     return runsViewFromReport(response && response.data)
   } catch (err) {
     // 失败视图带着空行而不是没有行：面板按 face 分派，这里少一枚键就会让它读到 undefined。

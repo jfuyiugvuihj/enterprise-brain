@@ -16,10 +16,12 @@ from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
 from itertools import islice
 from pathlib import Path
-from fastapi import APIRouter, HTTPException, Request
+from fastapi import APIRouter, HTTPException, Request, Response
 from fastapi.concurrency import run_in_threadpool
 from pydantic import BaseModel, Field
 from app.common.logger import logger
+from app.insights import alert_followup as follow
+from app.common.no_store import NO_STORE_HEADERS
 # Resolved through the module so the journal stays the single sink a test harness can
 # observe: an early `from app.common.audit import record_audit` would freeze the binding.
 from app.common import audit as audit_log
@@ -268,7 +270,13 @@ class RuleCreate(BaseModel):
     data_filename: str = ''
     query: str = ''
     group_by: str = ''
+    check_mode: str = 'total'
+    interval_minutes: int = 5
+    recipient: str = ''
+    max_age_days: int = Field(default=0, ge=0, le=3650)
     compare_previous: bool = False
+    compare_year: bool = False
+    weekly_trend: bool = False
     version_policy: str | None = None
     expected_version_id: str | None = None
     metric_definition_id: str = Field(default='', max_length=512)
@@ -598,7 +606,7 @@ def _alert_disposal_now() -> str:
     """
     # 服务端那枚时钟：两条腿共用它（app/common/auth.py、app/api/v1/chat.py 同一个固定偏移，
     # 中国无夏令时）。既有 created_at 的列默认值仍由服务端 SQL 生成，本单不动。
-    return datetime.now(timezone(timedelta(hours=8))).isoformat(timespec="seconds")
+    return datetime.now(timezone(timedelta(hours=8))).isoformat(timespec="microseconds")
 
 
 def alert_assignee_principal(username: str):
@@ -717,7 +725,7 @@ ALERT_DISPOSAL_AUDIT_OUTCOME = "allowed"
 ALERT_DISPOSAL_AUDIT_REASON = "permission_granted"
 
 
-def _audit_alert_disposal(principal, action: str, alert_id: int, row: dict) -> None:
+def _audit_alert_disposal(principal, action: str, alert_id: int, row: dict, before: dict) -> None:
     """把一次**处置成功**写进同一本账（``app/common/audit.py``，集合 ``audit_events``）。
 
     R582 治的就是这一格原先的空白：三枚写口只有拒绝落账，客户问「谁在什么时候关掉了这条
@@ -735,6 +743,7 @@ def _audit_alert_disposal(principal, action: str, alert_id: int, row: dict) -> N
         ALERT_DISPOSAL_AUDIT_OUTCOME,
         ALERT_DISPOSAL_RESOURCE,
         ALERT_DISPOSAL_AUDIT_REASON,
+        before_summary=before,
         after_summary={
             "actor": str(getattr(principal, "username", "") or ""),
             "alert_id": int(alert_id),
@@ -781,7 +790,10 @@ def _dispose_alert(principal, alert_id: int, action: str, assignee: str = "", *,
         row = _alert_row_from_memory(principal, alert_id)
         if row is None:
             _refuse_alert_disposal(principal, ALERT_DISPOSAL_NOT_FOUND_CODE, 404)
+        if follow.applies(row):
+            _refuse_alert_disposal(principal, ALERT_DISPOSAL_CONFLICT_CODE, 409)
         current = alert_row_status(row)
+        before = {"status": current, "assignee": row.get("assignee") or ""}
         if not alert_disposal_guard(action, current):
             _refuse_alert_disposal(principal, ALERT_DISPOSAL_CONFLICT_CODE, 409)
         if action == ALERT_ACTION_ASSIGN:
@@ -803,7 +815,15 @@ def _dispose_alert(principal, alert_id: int, action: str, assignee: str = "", *,
             row = _alert_row_from_connection(conn, principal, alert_id, for_update=True)
             if row is None:
                 _refuse_alert_disposal(principal, ALERT_DISPOSAL_NOT_FOUND_CODE, 404)
+            if follow.applies(row):
+                _refuse_alert_disposal(principal, ALERT_DISPOSAL_CONFLICT_CODE, 409)
+            if (row.get("evidence") or {}).get("kind") == "runtime":
+                if row.get("assignee") and row["assignee"] != principal.username:
+                    _refuse_alert_disposal(principal, ALERT_DISPOSAL_CONFLICT_CODE, 409)
+                if action == ALERT_ACTION_CLOSE and not row.get("recovered_at"):
+                    _refuse_alert_disposal(principal, ALERT_DISPOSAL_CONFLICT_CODE, 409)
             current = alert_row_status(row)
+            before = {"status": current, "assignee": row.get("assignee") or ""}
             if not alert_disposal_guard(action, current):
                 _refuse_alert_disposal(principal, ALERT_DISPOSAL_CONFLICT_CODE, 409)
             if action == ALERT_ACTION_ASSIGN:
@@ -833,7 +853,7 @@ def _dispose_alert(principal, alert_id: int, action: str, assignee: str = "", *,
             disposal = alert_ledger_row(refreshed)
     # R582：只有**写成了**的处置才走到这一行（三格拒绝都在上面就抛了）。两条腿共用这一枚
     # 写账点，所以「ack / close / assign 各落一行」不随走哪条腿而变。
-    _audit_alert_disposal(principal, action, alert_id, disposal)
+    _audit_alert_disposal(principal, action, alert_id, disposal, before)
     return disposal
 
 
@@ -1055,6 +1075,25 @@ def graph_alert_records(principal, *, rule_id=None):
     return [dict(row) for row in rows if alert_row_visible(principal, row)]
 
 
+def _recovery_action(row, principal, lookup=alert_assignee_principal):
+    def eligible(name, expected):
+        candidate = lookup(name) if name else None
+        return (candidate and (not expected or candidate.user_id == expected)
+                and alert_assignee_can_handle(candidate, row))
+    return follow.recovery(row, principal, eligible, admin=is_administrator(principal))
+
+
+def _with_followup(rows, principal):
+    from functools import lru_cache
+    lookup = lru_cache(maxsize=128)(alert_assignee_principal)
+    for row in rows:
+        if follow.applies(row):
+            rescue = _recovery_action(row, principal, lookup)
+            yield {**row, **follow.describe(row, principal, rescue=rescue)}
+        else:
+            yield row
+
+
 def _with_linked_artifacts(rows, principal):
     from app.insights.alert_evidence import visible_observations
     from app.storage.artifacts import artifact_registry, artifact_sources_allowed
@@ -1067,20 +1106,30 @@ def _with_linked_artifacts(rows, principal):
             linked.setdefault(int(source_id), []).append({**artifact.public_payload(), 'filename': artifact.filename})
     return [{**row, 'artifacts': linked.get(row['id'], []),
              **({'observations': visible_observations(principal, row)} if row.get('observations') else {})}
-            for row in rows]
+            for row in _with_followup(rows, principal)]
 
 
-def _record_finding(rule, evidence, department):
+def _record_finding(rule, evidence, department, save_run=None):
     """Serialize observations for one object/window; recovery is independent of disposal."""
     from app.insights.alert_evidence import observation_update, explain_finding
     key = evidence['finding_key']
     now = evidence['observed_at']
     message = f"{rule['name']}: {evidence['metric']}={evidence['current']:g} ({evidence['op']} {evidence['threshold']:g})"
+    if evidence.get('check_mode'):
+        unit = '笔' if evidence['check_mode'] == 'row' else '组'
+        message = f"{rule['name']} · {evidence['hit_count']} {unit}符合提醒条件"
     if _database_available():
         with _conn() as conn:
             conn.execute('SELECT pg_advisory_xact_lock(%s)', (int(key[:15], 16),))
+            if save_run:
+                evidence['calculation_run_id'] = save_run(conn)
             prior = conn.execute('SELECT * FROM alerts WHERE finding_key=%s ORDER BY id DESC LIMIT 1 FOR UPDATE', (key,)).fetchone()
-            if prior and not (prior.get('recovered_at') and evidence['breached']):
+            if prior and prior.get('status') == 'closed' and not evidence['breached']:
+                conn.commit()
+                return None, False
+            if prior and (prior.get('recovered_at') or prior.get('status') == 'closed') and evidence['breached']:
+                evidence = {**evidence, 'previous_finding_id': prior['id']}
+            elif prior:
                 changed = observation_update(dict(prior), evidence, now)
                 row = conn.execute('UPDATE alerts SET evidence=%s::jsonb, observations=%s::jsonb, '
                     'recovered_at=%s,last_observed_at=%s,message=%s,ai_analysis=%s WHERE id=%s RETURNING *',
@@ -1089,6 +1138,7 @@ def _record_finding(rule, evidence, department):
                 conn.commit()
                 return dict(row), False
             if not evidence['breached']:
+                conn.commit()
                 return None, False
             row = conn.execute('INSERT INTO alerts (rule_id,message,ai_analysis,department,finding_key,evidence,observations,last_observed_at) '
                 'VALUES (%s,%s,%s,%s,%s,%s::jsonb,%s::jsonb,%s) RETURNING *',
@@ -1097,7 +1147,11 @@ def _record_finding(rule, evidence, department):
             conn.commit()
             return dict(row), True
     prior = next((row for row in reversed(_MEM_ALERTS) if row.get('finding_key') == key), None)
-    if prior and not (prior.get('recovered_at') and evidence['breached']):
+    if prior and prior.get('status') == 'closed' and not evidence['breached']:
+        return None, False
+    if prior and (prior.get('recovered_at') or prior.get('status') == 'closed') and evidence['breached']:
+        evidence = {**evidence, 'previous_finding_id': prior['id']}
+    elif prior:
         prior.update(observation_update(prior, evidence, now))
         prior.update(message=message, ai_analysis=explain_finding(evidence))
         return prior, False
@@ -1109,6 +1163,24 @@ def _record_finding(rule, evidence, department):
         'last_observed_at': now, 'created_at': now, 'read': False, **ALERT_DISPOSAL_DEFAULTS}
     _MEM_ALERTS.append(row)
     return row, True
+
+
+def _scheduled_rule_due(rule):
+    """The five-minute scheduler claims longer intervals atomically per active rule."""
+    options = rule.get('options') or {}
+    minutes = options.get('interval_minutes', 5)
+    if not minutes:
+        return False
+    if minutes == 5 or not _database_available():
+        return True
+    with _conn() as conn:
+        claimed = conn.execute("""
+            UPDATE alert_rules SET options = options || jsonb_build_object('scheduled_at', NOW())
+            WHERE id=%s AND enabled AND (options->>'scheduled_at' IS NULL OR
+              (options->>'scheduled_at')::timestamptz <= NOW() - %s * interval '1 minute')
+            RETURNING id""", (rule['id'], minutes)).fetchone()
+        conn.commit()
+    return bool(claimed)
 
 
 def evaluate_all(principal=None, scan_summary: dict | None = None, rule_ids: list[int] | None = None) -> list[dict]:
@@ -1137,6 +1209,21 @@ def evaluate_all(principal=None, scan_summary: dict | None = None, rule_ids: lis
                 evaluation_failures=[{'filename': '资料目录', 'reason': '数据版本登记无法读取，请联系管理员核对数据目录配置。'}],
                 ongoing=0, recovered=0)
         return []
+    if _database_available():
+        with _conn() as conn:
+            rules = conn.execute("SELECT * FROM alert_rules WHERE enabled = TRUE").fetchall()
+    else:
+        rules = [rule for rule in _MEM_RULES if rule["enabled"]]
+    rules = [r for r in rules if (rule_ids is None or r['id'] in rule_ids) and _rule_visible(r, principal)]
+    if principal is None:
+        rules = [r for r in rules if _scheduled_rule_due(r)]
+    if scan_summary is not None:
+        scan_summary.update(checked_rules=len(rules), results=[])
+    requested_files = {(r.get('options') or {}).get('data_filename') or '' for r in rules}
+    if (rule_ids is not None or principal is None) and '' not in requested_files:
+        data_paths = [p for p in data_paths if registered_paths.get(str(p), p.name) in requested_files]
+        if scan_summary is not None:
+            scan_summary['evaluated_files'] = []
     dfs: list[tuple[str, object]] = []
     unreadable: list[dict[str, str]] = []
     for data_path in data_paths:
@@ -1165,11 +1252,6 @@ def evaluate_all(principal=None, scan_summary: dict | None = None, rule_ids: lis
             # 有文件、却一份都没读成功: 这不叫「没有异常」，这是一次没做成的巡检。
             scan_summary["reason"] = ALL_DATA_FILES_UNREADABLE
 
-    if _database_available():
-        with _conn() as conn:
-            rules = conn.execute("SELECT * FROM alert_rules WHERE enabled = TRUE").fetchall()
-    else:
-        rules = [rule for rule in _MEM_RULES if rule["enabled"]]
 
     from app.insights.alert_evidence import alert_metric_binding, calculate_finding
     from app.storage.datasets import dataset_registry
@@ -1178,10 +1260,6 @@ def evaluate_all(principal=None, scan_summary: dict | None = None, rule_ids: lis
     failures = []
     ongoing, recovered = 0, 0
     for rule in rules:
-        if rule_ids is not None and rule['id'] not in rule_ids:
-            continue
-        if not _rule_visible(rule, principal):
-            continue
         options = rule.get('options') or {}
         if options.get('version_policy', 'follow_latest') not in {'fixed', 'follow_latest'}:
             failures.append({'rule_id': rule['id'], 'reason': '版本策略无法识别，未判断'})
@@ -1190,7 +1268,7 @@ def evaluate_all(principal=None, scan_summary: dict | None = None, rule_ids: lis
         actor = principal
         metric_ref = options.get('metric_reference')
         if options.get('owner_id') and (actor is None or (
-            metric_ref and actor.user_id != options['owner_id']
+            (metric_ref or options.get('recipient')) and actor.user_id != options['owner_id']
         )):
             from app.common import auth
             from app.common.identity import Principal
@@ -1208,11 +1286,11 @@ def evaluate_all(principal=None, scan_summary: dict | None = None, rule_ids: lis
                     if options.get('version_policy') == 'fixed' else '来源文件当前无法读取或无权访问，未判断'})
             continue
         for dataset_name, df in dfs:
+            if options.get('data_filename') and options['data_filename'] != dataset_name:
+                continue
             dataset = dataset_registry.get_active_by_filename(dataset_name)
             if not dataset or not dataset.version_id:
                 failures.append({'filename': dataset_name, 'reason': '数据版本未登记，未判断'})
-                continue
-            if options.get('data_filename') and options['data_filename'] != dataset_name:
                 continue
             if options.get('version_policy') == 'fixed':
                 dataset = dataset_registry.resolve_version(dataset_name, options.get('version_id') or '')
@@ -1241,13 +1319,11 @@ def evaluate_all(principal=None, scan_summary: dict | None = None, rule_ids: lis
                     continue
                 if not authorization_decision(effective_actor, dataset.resource_scope, action=ACTION_ANALYZE, require_resource_scope=True).allowed:
                     continue
-            if metric_ref and principal and not authorization_decision(
+            if principal and actor is not principal and not authorization_decision(
                 principal, dataset.resource_scope, action=ACTION_ANALYZE, require_resource_scope=True,
             ).allowed:
                 continue
-            if not metric_ref and rule['metric'] not in df:
-                if options.get('data_filename'):
-                    failures.append({'filename': dataset_name, 'reason': '所选工作表没有指定指标列，未判断'})
+            if not metric_ref and rule['metric'] not in df and not options.get('data_filename'):
                 continue
             metric_found = True
             import hashlib
@@ -1257,6 +1333,8 @@ def evaluate_all(principal=None, scan_summary: dict | None = None, rule_ids: lis
                     continue
             frames = [('', df)]
             for system_department, frame in frames:
+                save_run = None
+                mapping = None
                 try:
                     from app.storage import department_mapping
 
@@ -1265,6 +1343,13 @@ def evaluate_all(principal=None, scan_summary: dict | None = None, rule_ids: lis
                     if mapping:
                         frame = department_mapping.load_rows(dataset.storage_path, mapping=mapping,
                                                              query=options.get('query') or '')
+                    if options.get('max_age_days'):
+                        version = dataset_registry.version_row(dataset.version_id)
+                        stamp = (version.published_at or version.created_at) if version else None
+                        if not stamp or datetime.fromisoformat(stamp).astimezone(timezone.utc) < datetime.now(timezone.utc) - timedelta(days=options['max_age_days']):
+                            raise ValueError(f"文件版本超过 {options['max_age_days']} 天未更新或未记录发布时间，请核对版本。")
+                    if not metric_ref and rule['metric'] not in frame:
+                        raise ValueError('缺少“' + rule['metric'] + '”列，请检查数据文件。')
                     resolved_rule = rule
                     if metric_ref:
                         binding = alert_metric_binding(
@@ -1278,37 +1363,76 @@ def evaluate_all(principal=None, scan_summary: dict | None = None, rule_ids: lis
                     if not department_mapping.observation_allowed(dataset.version_id, evidence.get('department_mapping_revision')):
                         raise ValueError('部门映射在巡检期间更新，请重新巡检。')
                     evidence['version_policy'] = options.get('version_policy', 'follow_latest')
+                    if options.get('recipient'):
+                        evidence['recipient'] = options['recipient']
+                        evidence['recipient_id'] = options['recipient_id']
                     if effective_actor:
                         from app.storage.calculations import calculation_storage
                         from app.storage.artifacts import owner_department_scope
                         saved_metric = evidence.get('metric_definition')
                         formula = saved_metric['formula'] if saved_metric else f"SUM({rule['metric']})"
-                        run = calculation_storage.start_run(effective_actor.user_id, dataset.version_id, None,
+                        mode = options.get('check_mode')
+                        if mode == 'row':
+                            formula = f"逐笔检查 {rule['metric']}"
+                        elif mode in {'group', 'change'}:
+                            suffix = '本期减上期' if mode == 'change' else '合计'
+                            formula = f"按{options['group_by']}分组的{rule['metric']}{suffix}"
+                        def save_run(conn):
+                            return calculation_storage.record_inspection(effective_actor.user_id, dataset.version_id,
                             {'filename': dataset_name, 'operation': 'alert_threshold', 'query': evidence['query'],
-                             'rule_id': rule['id'], 'role': effective_actor.role, 'department': effective_actor.department,
+                             'rule_id': rule['id'], 'rule_name': rule['name'], 'scheduled': principal is None,
+                             'role': effective_actor.role, 'department': effective_actor.department,
                              **({'department_mapping_revision': evidence['department_mapping_revision']}
                                 if 'department_mapping_revision' in evidence else {}),
                              'clearance': effective_actor.clearance, 'authorization_department_ids': sorted(effective_actor.department_ids),
                              'scope': {'department_ids': owner_department_scope(effective_actor), 'classification': dataset.classification}},
-                            formula=f"{formula} {rule['op']} {rule['threshold']}",
+                            connection=conn, result=evidence, formula=f"{formula} {rule['op']} {rule['threshold']}",
                             **({'metric_definition_id': saved_metric['definition_id']} if saved_metric else {}))
-                        calculation_storage.complete_run(run['calculation_run_id'], evidence)
-                        evidence['calculation_run_id'] = run['calculation_run_id']
+                        if not _database_available():
+                            evidence['calculation_run_id'] = save_run(None)
+                            save_run = None
                     owner_department = system_department or alert_owner_department(effective_actor, dataset_name, dataset_departments)
-                    row, created = _record_finding(rule, evidence, owner_department)
+                    row, created = _record_finding(rule, evidence, owner_department, save_run)
                 except Exception as exc:
-                    logger.warning('[Alert] 计算或存储未完成 file=%s error=%s', dataset_name, type(exc).__name__)
-                    failures.append({'filename': dataset_name, 'reason': str(exc) if isinstance(exc, ValueError) else '计算或记录保存失败，未判断'})
+                    logger.warning('[Alert] 计算或存储未完成 file=%s error=%s cause=%s', dataset_name, type(exc).__name__, type(exc.__cause__).__name__)
+                    reason = str(exc) if isinstance(exc, ValueError) else '计算或记录保存失败，未判断'
+                    failures.append({'rule_id': rule['id'], 'filename': dataset_name, 'reason': reason})
+                    if effective_actor and save_run is None and isinstance(exc, ValueError):
+                        from app.storage.calculations import calculation_storage
+                        from app.storage.artifacts import owner_department_scope
+                        try:
+                            calculation_storage.record_inspection(effective_actor.user_id, dataset.version_id,
+                                {'filename': dataset_name, 'operation': 'alert_threshold',
+                                 'rule_id': rule['id'], 'rule_name': rule['name'], 'scheduled': principal is None,
+                                 'query': options.get('query'), 'reason': reason[:300],
+                                 'role': effective_actor.role, 'department': effective_actor.department,
+                                 'authorization_department_ids': sorted(effective_actor.department_ids),
+                                 'clearance': effective_actor.clearance,
+                                 'scope': {'department_ids': owner_department_scope(effective_actor),
+                                           'classification': dataset.classification}})
+                        except Exception:
+                            logger.exception('巡检失败记录未能保存')
+
                     continue
+                if scan_summary is not None:
+                    scan_summary['results'].append({'name': rule['name'], 'rule_id': rule['id'],
+                        'file': dataset_name, 'matched': evidence.get('hit_count', int(evidence['breached'])),
+                        'mode': evidence.get('check_mode', 'total'), 'checked': evidence.get('checked_count', 1),
+                        'outcome': ('recurrence' if created and row['evidence'].get('previous_finding_id')
+                                    else 'new' if created else 'ongoing' if row and evidence['breached']
+                                    else 'recovered' if row and row.get('recovered_at') == evidence['observed_at']
+                                    else 'clear'),
+                        'alert_id': row.get('id') if row else None})
                 if row and created:
                     triggered.append(row)
-                    send_im_notification('企业智脑告警', row['message'] + '\n' + row['ai_analysis'], source='alerts', severity='warning')
+                    if not options.get('recipient'):
+                        send_im_notification('企业智脑告警', row['message'] + '\n' + row['ai_analysis'], source='alerts', severity='warning')
                     audit_log.record_audit(actor, ACTION_MANAGE_ALERTS, 'completed', str(row['id']), 'alert_observed',
                         after_summary={'version_id': evidence['version_id'], 'calculation_run_id': evidence.get('calculation_run_id', '')})
                 elif row:
                     if evidence['breached']:
                         ongoing += 1
-                    else:
+                    elif row.get('recovered_at') == evidence['observed_at']:
                         recovered += 1
                     if (row.get('recovered_at') == evidence['observed_at']
                             or len(row.get('observations') or []) > 1 and row['observations'][-1].get('observed_at') == evidence['observed_at']):
@@ -1368,7 +1492,17 @@ async def create_rule(data: RuleCreate, request: Request = None):
     definition_id = data.metric_definition_id.strip()
     if not data.name.strip() or not (metric_name or definition_id) or not math.isfinite(data.threshold):
         raise HTTPException(status_code=400, detail='validation_error')
-    if data.compare_previous and not data.query.strip():
+    if data.check_mode not in {'total', 'row', 'group', 'change'} or data.interval_minutes not in {0, 5, 60, 1440}:
+        raise HTTPException(status_code=400, detail='请选择检查方式和频率。')
+    if data.weekly_trend and (data.check_mode != 'total' or definition_id or not data.data_filename):
+        raise HTTPException(status_code=400, detail='按周查看变化需要选择一份数据表和一列可合计的数值。')
+    if data.compare_year and not data.compare_previous:
+        raise HTTPException(status_code=400, detail='请先开启期间比较。')
+    if data.check_mode != 'total' and (not data.data_filename or definition_id or data.compare_previous):
+        raise HTTPException(status_code=400, detail='逐笔或分组检查需要指定文件和原始列。')
+    if data.check_mode in {'group', 'change'} and not data.group_by.strip():
+        raise HTTPException(status_code=400, detail='请填写分组列。')
+    if (data.compare_previous or data.check_mode == 'change') and not data.query.strip():
         raise HTTPException(status_code=400, detail='开启上期比较时，请填写统计起止日期或月份。')
     policy = data.version_policy or ('fixed' if data.data_filename else 'follow_latest')
     if policy not in {'fixed', 'follow_latest'} or policy == 'fixed' and not data.data_filename:
@@ -1382,11 +1516,39 @@ async def create_rule(data: RuleCreate, request: Request = None):
             raise HTTPException(status_code=403, detail='permission_denied')
         if data.expected_version_id is not None and data.expected_version_id != dataset.version_id:
             raise HTTPException(status_code=409, detail='dataset_version_changed')
+        if not definition_id and (data.check_mode != 'total' or data.recipient or data.expected_version_id):
+            from app.tools.excel import load_excel
+            try:
+                frame = await run_in_threadpool(load_excel, dataset.storage_path, query=data.query)
+            except Exception as exc:
+                raise HTTPException(status_code=422, detail='inspection_file_unavailable') from exc
+            if metric_name not in frame or (data.group_by.strip() and data.group_by.strip() not in frame):
+                raise HTTPException(status_code=422, detail='inspection_column_missing')
+            if data.check_mode in {'group', 'change'} and data.group_by.strip() == metric_name:
+                raise HTTPException(status_code=422, detail='inspection_column_conflict')
     options = {'owner_id': principal.user_id, 'data_filename': data.data_filename,
                'owner_username': principal.username, 'query': data.query, 'group_by': data.group_by,
                'version_policy': policy} if principal else {}
+    if data.recipient:
+        recipient = principal if data.recipient == 'self' else alert_assignee_principal(data.recipient)
+        if not recipient or (recipient.username != principal.username and not (
+            is_administrator(principal) and is_administrator(recipient)
+        )) or not authorization_decision(recipient, None, action=ACTION_MANAGE_ALERTS).allowed:
+            raise HTTPException(status_code=400, detail='请选择可接收这类提醒的账号。')
+        options['recipient'] = recipient.username
+        options['recipient_id'] = recipient.user_id
+    if data.max_age_days:
+        options['max_age_days'] = data.max_age_days
+    if data.check_mode != 'total':
+        options.update(check_mode=data.check_mode, group_by=data.group_by.strip())
+    if data.interval_minutes != 5:
+        options['interval_minutes'] = data.interval_minutes
+    if data.weekly_trend:
+        options['weekly_trend'] = True
     if data.compare_previous:
         options['compare_previous'] = True
+        if data.compare_year:
+            options['compare_year'] = True
     if policy == 'fixed':
         options.update(version_id=dataset.version_id, sha256=dataset.content_sha256)
     if definition_id:
@@ -1431,6 +1593,18 @@ async def create_rule(data: RuleCreate, request: Request = None):
     return {"id": rid, "status": "ok"}
 
 
+@router.get("/alerts/recipients")
+def inspection_recipients(request: Request):
+    principal = _require_alert_management(request, ALERT_RULES_RESOURCE)
+    if not is_administrator(principal):
+        return {'items': []}
+    from app.common import auth
+    from app.agents.contracts import Principal
+    return {'items': [row['username'] for row in auth.list_users(denial=auth.DENIAL_RAISES)
+                      if row['username'] != principal.username and not row.get('must_change_password')
+                      and row.get('status') == 'active' and is_administrator(Principal.from_user(row))]}
+
+
 @router.get("/alerts/rules")
 async def list_rules(request: Request = None):
     principal = _require_alert_management(request, ALERT_RULES_RESOURCE)
@@ -1442,6 +1616,49 @@ async def list_rules(request: Request = None):
         with _conn() as conn:
             rows = conn.execute("SELECT * FROM alert_rules ORDER BY id").fetchall()
     return {"rules": [dict(r) for r in rows if _rule_visible(r, principal)]}
+
+
+class RuleSwitch(BaseModel):
+    enabled: bool
+
+
+@router.patch("/alerts/rules/{rule_id}")
+def switch_rule(rule_id: int, data: RuleSwitch, request: Request):
+    principal = _require_alert_management(request, ALERT_RULES_RESOURCE)
+    _require_ready_store("switch_rule")
+    if not _database_available():
+        row = next((r for r in _MEM_RULES if r['id'] == rule_id), None)
+        if not row or not _rule_visible(row, principal):
+            raise HTTPException(status_code=404, detail='resource_not_found')
+        row['enabled'] = data.enabled
+    else:
+        with _conn() as conn:
+            row = conn.execute("SELECT * FROM alert_rules WHERE id=%s FOR UPDATE", (rule_id,)).fetchone()
+            if not row or not _rule_visible(row, principal):
+                raise HTTPException(status_code=404, detail='resource_not_found')
+            conn.execute("UPDATE alert_rules SET enabled=%s WHERE id=%s", (data.enabled, rule_id))
+            conn.commit()
+    return {'id': rule_id, 'enabled': data.enabled}
+
+
+@router.get("/alerts/runs")
+def inspection_runs(request: Request, response: Response):
+    from app.storage.calculations import calculation_storage
+
+    principal = _require_alert_management(request, ALERT_LEDGER_RESOURCE)
+    response.headers.update(NO_STORE_HEADERS)
+    items = []
+    for run in calculation_storage.iter_for(principal, operation='alert_threshold'):
+        params, result = run['parameters'], run['result']
+        items.append({'id': run['calculation_run_id'], 'rule_id': params.get('rule_id'),
+                      'name': params.get('rule_name'), 'filename': params.get('filename'),
+                      'scheduled': params.get('scheduled'), 'time': run['created_at'],
+                       'status': run['status'], 'reason': params.get('reason'), 'version_id': run['dataset_version_id'],
+                      'breached': result.get('breached'), 'hits': result.get('hit_count'),
+                      'rows': result.get('rows'), 'metric': result.get('metric'), 'missing': result.get('missing'),
+                      'mode': result.get('check_mode'), 'current': result.get('current'),
+                      'threshold': result.get('threshold'), 'op': result.get('op')})
+    return {'items': items}
 
 
 @router.delete("/alerts/rules/{rule_id}")
@@ -1467,11 +1684,17 @@ async def delete_rule(rule_id: int, request: Request = None):
 
 
 @router.get("/alerts")
-async def list_alerts(request: Request, assignee: str = "", unresolved: bool = False):
-    return await run_in_threadpool(_list_alerts, request, assignee, unresolved)
+async def list_alerts(request: Request, assignee: str = "", unresolved: bool = False,
+                      q: str = "", limit: int = 100, offset: int = 0, oldest: bool = False, state: str = ""):
+    if (not 1 <= limit <= 100 or offset < 0 or len(q) > 160 or "\x00" in q
+            or state not in ("", "open", "acknowledged", "closed", "review", "returned", "handling")):
+        raise HTTPException(400, detail="validation_error")
+    return await run_in_threadpool(_list_alerts, request, assignee, unresolved, q=q,
+                                   limit=limit, offset=offset, oldest=oldest, state=state)
 
 
-def _list_alerts(request: Request, assignee: str = "", unresolved: bool = False):
+def _list_alerts(request: Request, assignee: str = "", unresolved: bool = False, *, for_notifications: bool = False,
+                 q="", limit=100, offset=0, oldest=False, state=""):
     """第二层：行级归属。资源级那道门放行之后，这一条还得真的是他部门的。
 
     两条腿共用 ``alert_row_scope_departments`` 这一份判定：无库时在内存行上跑谓词，有库时把
@@ -1485,20 +1708,36 @@ def _list_alerts(request: Request, assignee: str = "", unresolved: bool = False)
     if "\x00" in assignee:
         raise HTTPException(status_code=400, detail="validation_error")
     unresolved_statuses = (ALERT_STATUS_OPEN, ALERT_STATUS_ACKNOWLEDGED)
+    words = q.casefold().split()
+
+    def matches(row):
+        if state in ('review', 'returned', 'handling'):
+            if not follow.applies(row) or follow.stage(row) != state:
+                return False
+        elif state and alert_row_status(row) != state:
+            return False
+        if not words:
+            return True
+        evidence = row.get("evidence") or {}
+        values = [row.get(key) for key in ("id", "message", "assignee", "created_at", "close_note")]
+        if isinstance(evidence, dict):
+            values.extend(evidence.get(key) for key in ("filename", "description", "metric"))
+            values.append(follow.workflow(row).get('reviewer'))
+        text = " ".join(str(v) for v in values if v is not None).casefold()
+        return all(word in text for word in words)
+
+    def page(rows):
+        allowed = (row for row in rows if alert_row_visible(principal, row) and matches(row))
+        if for_notifications:
+            return {"alerts": list(_with_followup(allowed, principal))}
+        visible = list(islice(allowed, offset, offset + limit + 1))
+        return {"alerts": _with_linked_artifacts(visible[:limit], principal),
+                "next_offset": offset + limit if len(visible) > limit else None}
+
     if not _database_available():
-        visible = list(
-            islice(
-                (
-                    alert_ledger_row(alert)
-                    for alert in reversed(_MEM_ALERTS)
-                    if alert_row_visible(principal, alert)
-                    and (not assignee or alert.get("assignee") == assignee)
-                    and (not unresolved or alert_row_status(alert) in unresolved_statuses)
-                ),
-                100,
-            )
-        )
-        return {"alerts": _with_linked_artifacts(visible, principal)}
+        return page(alert_ledger_row(row) for row in (_MEM_ALERTS if oldest else reversed(_MEM_ALERTS))
+                    if (not assignee or row.get("assignee") == assignee)
+                    and (not unresolved or alert_row_status(row) in unresolved_statuses))
     with _migrations_first_at_http_exit("list_alerts"):
         _ensure()
         predicate, params = alert_row_scope_sql(principal)
@@ -1512,7 +1751,7 @@ def _list_alerts(request: Request, assignee: str = "", unresolved: bool = False)
         predicate = "WHERE " + " AND ".join(conditions) if conditions else ""
         sql = " ".join(
             part
-            for part in ("SELECT * FROM alerts", predicate, "ORDER BY id DESC")
+            for part in ("SELECT * FROM alerts", predicate, "ORDER BY id ASC" if oldest else "ORDER BY id DESC")
             if part
         )
         with _conn() as conn:
@@ -1522,8 +1761,7 @@ def _list_alerts(request: Request, assignee: str = "", unresolved: bool = False)
                 _require_alert_disposal_schema(conn)
             rows = conn.execute(sql, params).fetchall()
     # Source visibility needs the current dataset registry. Apply the limit after that check.
-    visible = list(islice((dict(r) for r in rows if alert_row_visible(principal, r)), 100))
-    return {"alerts": _with_linked_artifacts(visible, principal)}
+    return page(dict(r) for r in rows)
 
 
 @router.post("/alerts/check")
@@ -1533,14 +1771,102 @@ async def check_now(request: Request, selection: CheckSelection | None = None):
     _require_ready_store("check_now")
     scan_scope: dict = {}
     selected = selection.rule_ids if selection else None
-    triggered = evaluate_all(principal=principal, scan_summary=scan_scope, **({'rule_ids': selected} if selected is not None else {}))
+    triggered = await run_in_threadpool(evaluate_all, principal=principal, scan_summary=scan_scope, **({'rule_ids': selected} if selected is not None else {}))
     return {"triggered": triggered, "scan_scope": scan_scope}
 
 
 # ==================== 处置闭环的 API（R251）====================
 
+def _visible_assignees(principal, row: dict) -> list[str]:
+    """Dataset findings can be handed to another currently authorized handler."""
+    if follow.applies(row):
+        rescue = _recovery_action(row, principal)
+        actions = follow.describe(row, principal, rescue=rescue)['followup']['actions']
+        if not set(actions).intersection({'transfer', 'replace_owner', 'replace_reviewer'}):
+            return []
+        from app.common import auth
+        return [u['username'] for u in auth.list_users(denial=auth.DENIAL_RAISES)
+                if (u['username'] != principal.username or rescue == 'replace_owner') and u.get('status') == 'active'
+                and not u.get('must_change_password') and u.get('role') in ('admin', 'manager')
+                and alert_assignee_can_handle(alert_assignee_principal(u['username']), row)]
+    if not alert_disposal_guard(ALERT_ACTION_ASSIGN, alert_row_status(row)):
+        return []
+    names = dict.fromkeys([
+        principal.username, row.get("acknowledged_by"), row.get("assigned_by"), row.get("assignee"),
+    ])
+    return [
+        name for name in names
+        if name and alert_assignee_can_handle(alert_assignee_principal(name), row)
+    ]
+
+
+@router.get("/alerts/tasks")
+def alert_tasks(request: Request, response: Response):
+    principal = _require_alert_management(request, ALERT_LEDGER_RESOURCE)
+    response.headers.update(NO_STORE_HEADERS)
+    rows = _list_alerts(request, unresolved=True, for_notifications=True)['alerts']
+    items = []
+    for row in rows:
+        rescue = row.get('followup', {}).get('recovery')
+        if not follow.applies(row):
+            continue
+        if rescue and rescue not in ('replace_owner', 'replace_reviewer'):
+            continue
+        if not rescue and not follow.assigned(row, principal.username, principal.user_id):
+            continue
+        last = (follow.workflow(row).get('events') or [{}])[-1]
+        items.append({'id': row['id'], 'message': row['message'], 'stage': rescue or follow.stage(row),
+                      'actor': last.get('actor', ''), 'at': last.get('at') or row['created_at']})
+    return {'items': sorted(items, key=lambda r: str(r['at']), reverse=True)}
+
+
+@router.post("/alerts/{alert_id}/followup")
+def follow_alert(alert_id: int, data: follow.Decision, request: Request, response: Response):
+    principal = _require_alert_management(request, ALERT_DISPOSAL_RESOURCE)
+    response.headers.update(NO_STORE_HEADERS)
+    if not _database_available():
+        raise HTTPException(503, detail='storage_unavailable')
+    with _conn() as conn:
+        row = _alert_row_from_connection(conn, principal, alert_id, for_update=True)
+        if row is None or not follow.applies(row):
+            _refuse_alert_disposal(principal, ALERT_DISPOSAL_NOT_FOUND_CODE, 404)
+        from app.agents.contracts import Principal
+        from app.common.auth import USER_LOOKUP_COLUMNS
+        # Lock affected accounts in a stable order until the alert change commits.
+        names = sorted({principal.username, data.target, follow.owner(row),
+                        follow.workflow(row).get('reviewer') or ''} - {''})
+        users = conn.execute('SELECT ' + ', '.join(USER_LOOKUP_COLUMNS) +
+                             ' FROM users WHERE username=ANY(%s) ORDER BY username FOR SHARE', (names,))
+        roster = {user['username']: Principal.from_user(user) for user in users.fetchall()}
+        actor = roster.get(principal.username)
+        if (not actor or actor.auth_version != principal.auth_version
+                or not alert_assignee_can_handle(actor, row)):
+            _refuse_alert_disposal(principal, ALERT_DISPOSAL_NOT_FOUND_CODE, 404)
+        rescue = _recovery_action(row, actor, roster.get)
+        target = None
+        if data.target:
+            target = roster.get(data.target)
+            if not alert_assignee_can_handle(target, row):
+                _refuse_alert_disposal(principal, ALERT_DISPOSAL_ASSIGNEE_CODE, 400)
+        fields = follow.transition(row, actor, data, target, _alert_disposal_now(), rescue=rescue)
+        if fields:
+            fields['evidence'] = json.dumps(fields['evidence'], ensure_ascii=False)
+            clause = ', '.join(key + ('=%s::jsonb' if key == 'evidence' else '=%s') for key in fields)
+            saved = conn.execute('UPDATE alerts SET ' + clause + ' WHERE id=%s RETURNING *',
+                                 (*fields.values(), alert_id)).fetchone()
+            conn.commit()
+        else:
+            saved = row
+    if fields:
+        audit_log.record_audit(principal, ACTION_MANAGE_ALERTS, 'completed', str(alert_id), 'alert_followup',
+                               before_summary={'stage': follow.stage(row)},
+                               after_summary={'stage': follow.stage(saved), 'action': data.action,
+                                              'target': data.target, 'alert_id': alert_id})
+    return {'alert': _with_linked_artifacts([dict(saved)], principal)[0]}
+
+
 @router.get("/alerts/{alert_id}")
-async def get_alert(alert_id: int, request: Request):
+async def get_alert(alert_id: int, request: Request, response: Response = None, include_assignees: bool = False):
     """详情读：处置之后在这儿读回**处置之后**的样子。
 
     门与列表完全同一条（资源级 ``_require_alert_management`` + 行级 ``alert_row_scope_sql``），
@@ -1559,7 +1885,12 @@ async def get_alert(alert_id: int, request: Request):
         row = _alert_row_from_memory(principal, alert_id)
     if row is None:
         raise HTTPException(status_code=404, detail=ALERT_DISPOSAL_NOT_FOUND_CODE)
-    return {"alert": _with_linked_artifacts([alert_ledger_row(row)], principal)[0]}
+    result = {"alert": _with_linked_artifacts([alert_ledger_row(row)], principal)[0]}
+    if include_assignees:
+        if response is not None:
+            response.headers.update(NO_STORE_HEADERS)
+        result["assignees"] = await run_in_threadpool(_visible_assignees, principal, row)
+    return result
 
 
 @router.post("/alerts/{alert_id}/ack")

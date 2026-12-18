@@ -12,6 +12,7 @@ from langchain_core.tools import tool
 from langchain_core.runnables import RunnableConfig
 from app.common.logger import logger
 from app.common.permissions import ACTION_ANALYZE, ACTION_EXPORT
+from app.agents.weekly_change import incompatible_units, weekly_change, weekly_question
 from app.agents.evidence import (
     _enum_error_codes,
     bag_from_config,
@@ -926,6 +927,11 @@ def _answer_query(
                 'labels': [label for label, _ in groups], 'omitted_groups': omitted,
                 'values': [value for _, value in groups], 'unit': result['binding']['unit']})
         return [metric_answer(result)]
+    from app.agents.table_audits import table_audit_answer, table_audit_intent
+
+    audit = table_audit_intent(query)
+    if audit:
+        return [table_audit_answer(audit, df, _table_currency(df))]
     requested = _require_requested_metric(df, query)
     num_cols = [column for column in num_cols if not requested or column in requested]
     from app.tools.excel import merged_value_ranges, require_unmerged_values
@@ -934,6 +940,25 @@ def _answer_query(
         named = [column for column in num_cols if str(column) in query]
         num_cols = [] if _count_only_question(query) else named or num_cols
         require_unmerged_values(df, num_cols)
+    if weekly_question(query) and not _count_only_question(query):
+        weekly_answers = []
+        for column in _requested_report_columns(df, query):
+            weekly = weekly_change(df, column, query)
+            if not weekly:
+                continue
+            unit = _amount_unit(column, _table_currency(df))
+            weekly_answers.append(f"{column}（{unit}）：{weekly['summary']}")
+            if weekly['groups'] and series_out is not None:
+                series_out.append({'kind': 'group', 'column': str(column), 'unit': unit,
+                    'dimension': weekly['dimension'], 'operation': 'SUM', 'weekly': True,
+                    'labels': [name for name, _ in weekly['groups']],
+                    'values': [value for _, value in weekly['groups']]})
+        if weekly_answers:
+            return weekly_answers
+    if not _count_only_question(query):
+        unsafe = [str(c) for c in num_cols if incompatible_units(df, c)]
+        if unsafe:
+            return ["、".join(unsafe) + "的单位或币种不一致或缺失，请先核对并统一后再汇总。"]
     results = []
 
     q_lower = query.lower()
@@ -1724,6 +1749,13 @@ def search_docs(query: str, config: RunnableConfig) -> str:
                     docs = supplement_for_principal(pipeline, principal, query, original_question, docs)
                 except Exception as graph_error:
                     logger.warning("[Tool] scoped graph supplement unavailable: %s", type(graph_error).__name__)
+                # Filter before packing and recording evidence. Unrelated rows must
+                # never enter either the model's context or the source list.
+                from app.approval.assistant import expense_standard_passages, requested_expense_standard
+                if not conf.get("data_filename") and not task and not requested_document_names(original_question):
+                    category = requested_expense_standard(original_question)
+                    if category:
+                        docs = expense_standard_passages(original_question, category, docs, principal)
         except Exception as exc:
             # 上游异常能塞任意 code：先过枚举，落到枚举内才开始说话（R65 判据②）。
             code = _public_error_code(getattr(exc, "code", ""), "retrieval_unavailable")
@@ -2083,11 +2115,13 @@ def _analyze_data(query: str, config: RunnableConfig) -> str:
                 )
                 if access_error:
                     return access_error
+                duplicate_weeks = weekly_question(question or query) and df.duplicated().any()
                 result = {
                     "rows": int(len(df)), "columns": list(map(str, df.columns)),
                     "analysis_scope": _calculation_scope(df, question or query),
                     "filter_note": df.attrs.get("filter_note", ""), "sheet_name": df.attrs.get("sheet_name", ""),
-                    "numeric_statistics": [c for c in profile["columns"] if c["name"] in profile["numeric_columns"]],
+                    "numeric_statistics": [c for c in profile["columns"] if c["name"] in profile["numeric_columns"]
+                                           and not duplicate_weeks and not incompatible_units(df, c["name"])],
                     "chart_series": series, "answer": ai_parts,
                     **({'metric_result': df.attrs['metric_result']} if df.attrs.get('metric_result') else {}),
                 }
@@ -2098,8 +2132,9 @@ def _analyze_data(query: str, config: RunnableConfig) -> str:
                 #: 可模型连发 21 发 generate_chart 只带标签不带数值，最后把本地模型的历史挤空、
                 #: 服务端 500，一轮白等 114 s、屏上零张图。数既然已经在手，就不该再押在模型的抄写上。
                 for item in series:
-                    from app.insights.alert_evidence import metric_unit
-                    item.setdefault("unit", metric_unit(item.get("column") or ""))
+                    item.setdefault("unit", _amount_unit(item.get("column") or "", _table_currency(df)))
+                    if result["analysis_scope"]["period_kind"] == "requested":
+                        item["business_period"] = result["analysis_scope"]["period"].partition("（")[0]
                 record_chart_series(bag_from_config(config), series)
             except RequestCancelled:
                 raise
@@ -2689,6 +2724,10 @@ def _best_series_row(bag: dict | None, labels: list | None, title: str) -> dict:
 def _requested_group_series(bag: dict | None, question: str) -> dict:
     groups = [row for row in (bag or {}).get("chart_series", [])
               if row.get("kind") == "group" and row.get("labels") and row.get("values")]
+    if weekly_question(question):
+        weekly = [row for row in groups if row.get('weekly')]
+        if len(weekly) == 1:
+            return weekly[0]
     dimension = _named_dimension_column(question, list(dict.fromkeys(str(row.get("dimension") or "") for row in groups)))
     if not dimension:
         return {}
@@ -2920,12 +2959,15 @@ def _generate_chart(
         series_row = _best_series_row(bag_from_config(config), labels, title)
     title, xlabel, ylabel = _chart_face_labels(title, series_row)
     omission = _chart_omission_note(series_row)
+    # Only the selected calculation series can supply a verified business period.
+    period = requested.get("business_period")
+    chart_title = f"{title}\n统计期间 {period}" if period else title
     chart_funcs = {
-        "bar": lambda: bar_chart(labels or [], values or [], title=f'{title}\n{omission}' if omission else title,
+        "bar": lambda: bar_chart(labels or [], values or [], title=f'{chart_title}\n{omission}' if omission else chart_title,
                                  xlabel=xlabel, ylabel=ylabel),
-        "line": lambda: line_chart(labels or [], datasets or {"数据": values or []}, title=title,
+        "line": lambda: line_chart(labels or [], datasets or {"数据": values or []}, title=chart_title,
                                    xlabel=xlabel, ylabel=ylabel),
-        "pie": lambda: pie_chart(labels or [], values or [], title=title),
+        "pie": lambda: pie_chart(labels or [], values or [], title=chart_title),
         "radar": lambda: radar_chart(categories or labels or [], datasets or {"数据": values or []}, title=title),
         "gantt": lambda: gantt_chart(tasks or [], title=title),
         "mindmap": lambda: _mindmap(root or title, branches or {}, title=title),
@@ -2952,7 +2994,7 @@ def _generate_chart(
         source = (_shared_render_source(config, bag, principal)
                   if requested and chart_type in ("bar", "line", "pie") else None)
         slot, reused = _reserve_shared_render("chart", source, principal, {
-            "type": chart_type, "title": title, "xlabel": xlabel, "ylabel": ylabel, "omission": omission,
+            "type": chart_type, "title": chart_title, "xlabel": xlabel, "ylabel": ylabel, "omission": omission,
             "labels": labels, "values": values, "datasets": datasets if chart_type == "line" else None,
             "dimension": requested.get("dimension"), "column": requested.get("column"),
         }, config)
@@ -3048,6 +3090,7 @@ def _require_requested_metric(df, question: str) -> list[str]:
     conjunction = r'(?:并且|并|再|同时|另外)'
     for phrase in re.findall(r'([\u4e00-\u9fffA-Za-z_（）()%]+?)(?:合计|总计|均值|平均值)', question):
         phrase = re.split(r'统计|计算|汇总|查看|请|仅|只|的', phrase)[-1].strip()
+        phrase = re.sub(r'^(?:按周|每周|逐周|各周)', '', phrase)
         # A follow-up instruction can separate the named metric from its aggregation.
         if phrase and not any(phrase in column for column in columns):
             phrase = re.sub(rf'{conjunction}{presentation_verb}$', '', phrase)
@@ -3082,7 +3125,9 @@ def _calculation_scope(df, question: str) -> dict:
     facts = _report_data_facts('', df, question, query_input=not question)
     requested = df.attrs.get('requested_period')
     binding = (df.attrs.get('metric_result') or {}).get('binding')
-    return {'period': requested or '未限定期间；数据覆盖' + facts['observed_period'],
+    observed = facts['observed_period']
+    coverage = '原表没有日期列' if observed == '未提供日期字段' else '未限定期间；数据覆盖' + observed
+    return {'period': requested or coverage,
             'period_kind': 'requested' if requested else 'observed',
             'filter': df.attrs.get('filter_note') or '未指定分类筛选',
             'sheet': df.attrs.get('sheet_name') or '单表', 'rows': int(len(df)),
@@ -3096,10 +3141,11 @@ def _count_only_question(question: str) -> bool:
 
 
 def _requested_report_columns(df, question: str, *, query_input: bool = False) -> list:
+    from app.agents.table_audits import table_audit_intent
     from app.insights.alert_evidence import additive_metric
     from app.tools.excel import merged_value_ranges, require_unmerged_values, require_unmerged_values_named_in
 
-    if df.attrs.get('metric_result'):
+    if df.attrs.get('metric_result') or (not query_input and table_audit_intent(question)):
         return []
     numeric = [column for column in df.select_dtypes(include=['number']).columns if additive_metric(column)]
     merged = {column for span in merged_value_ranges(df) for column in span["columns"]}
@@ -3117,28 +3163,58 @@ def _requested_report_columns(df, question: str, *, query_input: bool = False) -
     return columns
 
 
+def _table_currency(df) -> str:
+    """A single explicit denomination in all visible rows, with no conversion or guessing."""
+    if df.empty or '币种' not in df.columns or df['币种'].isna().any():
+        return ''
+    units = df['币种'].astype(str).str.strip().unique()
+    return units[0] if len(units) == 1 and units[0] in {'人民币元', '元', '美元', '欧元', '港元', '日元'} else ''
+
+
+def _amount_unit(column, currency: str) -> str:
+    from app.insights.alert_evidence import metric_unit
+    unit = metric_unit(column)
+    if currency and unit == '单位未标注' and re.fullmatch(
+            r'(?:净|总|实际|预算|含税|不含税|实收|应收|实付|应付)?(?:金额|销售额|收入|支出|成本|费用|利润)', str(column)):
+        return currency
+    return unit
+
+
 def _report_data_facts(filename: str, df, question: str, *, version_id: str = "", sha256: str = "",
                        query_input: bool = False) -> dict:
     """Compute report claims directly from the authorized, filtered frame."""
     import pandas as pd
-    from app.insights.alert_evidence import additive_metric, metric_unit
+    from app.agents.table_audits import table_audit_answer, table_audit_intent
+    from app.insights.alert_evidence import additive_metric
     from app.tools.excel import calendar_columns, calendar_dates
     chosen = _requested_report_columns(df, question, query_input=query_input)
-    dimension = _named_dimension_column(question, [str(c) for c in df.columns])
+    requested_dimension = _named_dimension_column(question, [str(c) for c in df.columns])
+    dimension = requested_dimension
     if not dimension:
         # A general report can use a real time column without asking the model
         # to invent a grouping. Keep explicit dimensions from the question first.
         dimension = next((str(c) for c in df.columns if "月份" in str(c) or "日期" in str(c)), None)
+    def display(column, value):
+        if pd.isna(value):
+            return "未标注"
+        if (str(column).endswith('日期') and isinstance(value, pd.Timestamp)
+                and value.tzinfo is None and value == value.normalize()):
+            return value.date().isoformat()
+        return str(value)
+
     facts = {"filename": filename, "version_id": version_id, "sha256": sha256, 'question': question.strip(),
         "rows": len(df), "sheet": df.attrs.get("sheet_name", ""),
         "filter": df.attrs.get("filter_note", ""), "period": "未提供日期字段", "observed_period": "未提供日期字段", "metrics": [],
+        "requested_dimension": requested_dimension,
         'non_additive_columns': [str(c) for c in df.select_dtypes(include=['number']).columns if not additive_metric(c)],
         "record_columns": [str(c) for c in df.columns[:8]],
-        "records": [[str(value) if pd.notna(value) else "未标注" for value in row]
+        "records": [[display(column, value) for column, value in zip(df.columns, row)]
                     for row in df.iloc[:100, :8].itertuples(index=False, name=None)]}
     # A request for one named row is a lookup, not an instruction to sum the
     # entire table. Resolve it from the same authorized frame used above.
-    if (re.search(r"(?:多少|是什么|等于多少|为多少)", question)
+    audit = table_audit_intent(question) if not query_input and not df.attrs.get('metric_result') else ""
+    if (not audit and not (requested_dimension and re.search(r"对比|比较|相差|分别计算", question))
+            and re.search(r"(?:多少|是什么|等于多少|为多少)", question)
             and not re.search(r"(?:合计|总计|汇总|统计|平均|均值|总数)", question)):
         from app.tools.excel import select_text_columns
         requested = [str(column) for column in df.select_dtypes(include=['number']).columns
@@ -3171,20 +3247,40 @@ def _report_data_facts(filename: str, df, question: str, *, version_id: str = ""
     if df.attrs.get('metric_result'):
         facts['metric_result'] = df.attrs['metric_result']
         return facts
+    currency = _table_currency(df)
+    if audit:
+        facts["audit_answer"] = table_audit_answer(audit, df, currency)
+        return facts
+    repeated_week_rows = weekly_question(question) and bool(chosen) and df.duplicated().any()
     for column in chosen:
         values = df[column].dropna()
-        metric = {"column": str(column), "unit": metric_unit(column),
+        blocked = ""
+        if incompatible_units(df, column):
+            blocked = "请先核对并统一单位或币种，暂不计算合计、均值和分组变化。"
+        elif repeated_week_rows:
+            blocked = "发现完全重复的记录，请先确认是否重复填报，暂不汇总或比较各周变化。"
+        if blocked:
+            facts["metrics"].append({"column": str(column), "unit": _amount_unit(column, currency),
+                "sum": None, "mean": None, "missing": len(df) - len(values), "non_null": len(values),
+                "dimension": dimension, "groups": [], "blocked": blocked})
+            continue
+        metric = {"column": str(column), "unit": _amount_unit(column, currency),
             "sum": float(values.sum()) if not values.empty else None,
             "mean": float(values.mean()) if not values.empty else None,
             "non_null": len(values), "missing": len(df) - len(values), "negative": bool((values < 0).any()),
             "dimension": dimension, "groups": []}
-        if dimension and dimension in df.columns:
+        weekly = (weekly_change(df, column, question, date_column)
+                  if not query_input and not _count_only_question(question) else None)
+        if weekly:
+            metric.update(weekly=weekly, groups=weekly['groups'], time_dimension=True,
+                          dimension=weekly.get('dimension', '周起始日（周一）'))
+        elif dimension and dimension in df.columns:
             grouped = df.groupby(dimension, dropna=False, observed=True)[column]
             totals = grouped.sum(min_count=1)
             totals = totals.sort_index() if dimension in dates else totals.sort_values(ascending=False)
             for key, values in [('groups', totals), ('group_means', grouped.mean())]:
                 metric[key] = [
-                    (str(label) if pd.notna(label) else '未标注', float(value) if pd.notna(value) else None)
+                    (display(dimension, label), float(value) if pd.notna(value) else None)
                     for label, value in values.items()
                 ]
             metric["time_dimension"] = dimension in dates
@@ -3196,6 +3292,11 @@ def _format_metric_value(value, *, missing="缺数据") -> str:
     return f"{value:,.2f}" if value is not None else missing
 
 
+def _dataset_version_caption(identifier: str) -> str:
+    match = re.search(r"(?:^|:)v([1-9]\d*)$", identifier or "", re.I)
+    return f"第 {match[1]} 版" if match else "未标注版本"
+
+
 def _verified_data_answer(facts: list[dict], *, question: str = "", include_groups: bool = True,
                           describe_group_comparison: bool = True) -> str:
     """Present calculated table facts without model-written units or artifact claims."""
@@ -3204,9 +3305,13 @@ def _verified_data_answer(facts: list[dict], *, question: str = "", include_grou
     _, order = group_label_order(question)
     parts = []
     for source in facts:
-        scope = f"期间：{source['period']}\n\n筛选：{source['filter'] or '未指定分类筛选'}"
+        filter_text = (source['filter'] or '未指定分类筛选').removeprefix('实际筛选：')
+        scope = f"期间：{source['period']}\n\n筛选：{filter_text}"
         provenance = (f"来源：{source['filename']}；工作表：{source['sheet'] or '单表'}；"
-                      f"版本：{source['version_id'] or '未登记'}。")
+                      f"{_dataset_version_caption(source['version_id'])}。")
+        if source.get("audit_answer"):
+            parts.extend((source["audit_answer"], scope, provenance))
+            continue
         if source.get('metric_result'):
             from app.semantics.execution import metric_answer
             headline, _, details = metric_answer(source['metric_result'], include_groups=include_groups).partition('\n\n')
@@ -3247,6 +3352,9 @@ def _verified_data_answer(facts: list[dict], *, question: str = "", include_grou
         if source.get('non_additive_columns'):
             limitations.append('未直接求和的字段：' + '、'.join(source['non_additive_columns']) + '；编号、比例及单价等需要各自的计算口径。')
         for metric in source["metrics"]:
+            if metric.get("blocked"):
+                parts.append(f"**{metric['column']}**：{metric['blocked']}")
+                continue
             sum_text = _format_metric_value(metric["sum"], missing="无匹配记录" if not source["rows"] else "缺数据")
             if metric["sum"] is not None:
                 sum_text += f"（{metric['unit']}）"
@@ -3254,15 +3362,47 @@ def _verified_data_answer(facts: list[dict], *, question: str = "", include_grou
                 mean = f"{metric['mean']:,.2f}（{metric['unit']}）" if metric['mean'] is not None else '没有可计算的非空记录'
                 parts.append(f"**{metric['column']}平均值：{mean}**；同一范围合计：{sum_text}。")
             else:
-                parts.append(f"**{metric['column']}合计：{sum_text}**；"
+                limitation = (f"只计已填写的数值，另有 {metric['missing']} 条缺失；"
+                              if metric['missing'] and metric['sum'] is not None else '')
+                parts.append(f"**{metric['column']}合计：{sum_text}**；{limitation}"
                     + (f"非空记录均值：{metric['mean']:,.2f}。" if metric["mean"] is not None else "没有可计算的非空记录。"))
+            if weekly := metric.get('weekly'):
+                parts.append(weekly['summary'])
+                if weekly.get('changes'):
+                    heading = f"| {weekly['group']} | 首周 | 末周 | 变化 |"
+                    rows = ['| ' + ' | '.join(str(v).replace('|', '／').replace('\n', ' ') for v in row) + ' |'
+                            for row in weekly['changes']]
+                    details.append('\n'.join([heading, '| --- | ---: | ---: | ---: |', *rows]))
             if metric["groups"] and include_groups:
                 mean_groups = bool(re.search(r'平均|均值',question) and not re.search(r'合计|总计|总额|求和|汇总',question))
                 groups = metric.get('group_means',[]) if mean_groups else metric['groups']
                 if order is not None and order[0] == metric["dimension"]:
                     groups = sorted(groups, key=lambda group: group[0], reverse=order[1])
-                details.append(f"| {metric['dimension']} | {_column_with_unit(metric['column'], metric['unit'])}{'平均值' if mean_groups else '合计'} |\n| --- | ---: |\n"
-                    + "\n".join(f"| {label} | {_format_metric_value(value)} |" for label, value in groups))
+                wants_share = re.search(rf"{re.escape(metric['column'])}(?:的)?占比", question)
+                show_share = (wants_share and not mean_groups and metric["sum"] and metric["sum"] > 0
+                              and not metric.get("negative") and not metric["missing"])
+                header = f"| {metric['dimension']} | {_column_with_unit(metric['column'], metric['unit'])}{'平均值' if mean_groups else '合计'} |"
+                rule = "| --- | ---: |"
+                rows = []
+                if show_share:
+                    header += " 占比 |"
+                    rule += " ---: |"
+                for label, value in groups:
+                    row = f"| {label} | {_format_metric_value(value)} |"
+                    if show_share:
+                        share = f"{100 * value / metric['sum']:.2f}".rstrip("0").rstrip(".")
+                        row += f" {share}% |"
+                    rows.append(row)
+                details.append("\n".join([header, rule, *rows]))
+                if wants_share and not show_share:
+                    limitations.append(f"{metric['column']}暂无法计算占比，请核对金额是否完整、均为非负数，且合计大于零。")
+                if metric["dimension"] == source.get("requested_dimension") and re.search(r"相差|差多少|差额", question):
+                    if len(groups) == 2 and not metric["missing"] and all(value is not None for _, value in groups):
+                        (first, first_value), (second, second_value) = groups
+                        difference = abs(first_value - second_value)
+                        details.append(f"{first}与{second}的{metric['column']}相差 {difference:,.2f}（{metric['unit']}）。")
+                    elif len(groups) > 2:
+                        limitations.append(f"{metric['column']}有 {len(groups)} 个分组，请指定要比较的两组。")
                 if len(metric["groups"]) == 1 and describe_group_comparison:
                     limitations.append("仅一个可见分组，无法进行分组比较。")
             if metric["missing"]:
@@ -3358,6 +3498,8 @@ def _analysis_body_sections(body: str) -> list[dict]:
 def _report_sections(facts: list[dict], analysis: str, original_body: str) -> list[dict]:
     """The answer the user saw comes first; verified fact tables remain underneath."""
     if len(facts) == 1 and facts[0].get('metric_result'):
+        from app.semantics.execution import readable_metric_summary
+
         result = facts[0]['metric_result']
         missing_value = '无法计算比率' if result['operation'] == 'RATIO' else '无非空数据'
         summary = {'type': 'summary', 'period': facts[0]['period'], 'cards': [
@@ -3366,12 +3508,26 @@ def _report_sections(facts: list[dict], analysis: str, original_body: str) -> li
              'hint': result['binding']['unit']},
             {'label': '筛选后的记录', 'value': str(result['rows']), 'hint': '已应用权限、期间和口径筛选'},
             {'label': '缺失输入', 'value': str(result['missing']), 'hint': '空值未按零值填充'}]}
-        return [summary, *_analysis_body_sections(original_body or _verified_data_answer(facts))]
+        return [summary, *_analysis_body_sections(readable_metric_summary(
+            original_body or _verified_data_answer(facts),
+        ))]
     if original_body:
         summary = [{'type': 'summary', 'period': facts[0]['period'], 'cards': []}] if facts else []
-        return summary + _analysis_body_sections(original_body)
+        body = _analysis_body_sections(original_body)
+        # A follow-up can return the chart separately after the full appendix.
+        # Keep multi-question reports and charts already in place untouched.
+        if (body and body[-1]['type'] == 'chart_slot'
+                and sum(item['type'] == 'chart_slot' for item in body) == 1
+                and not any(item['type'] == 'heading' for item in body)
+                and any(item.get('headers', [None])[0] == '周起始日（周一）' for item in body)):
+            position = next(i for i, item in enumerate(body)
+                            if item['type'] == 'table' or item.get('content', '').startswith('期间：'))
+            body.insert(position, body.pop())
+        return summary + body
     if any(source.get('metric_result') for source in facts):
-        return _analysis_body_sections(_verified_data_answer(facts))
+        from app.semantics.execution import readable_metric_summary
+
+        return _analysis_body_sections(readable_metric_summary(_verified_data_answer(facts)))
     sections = _verified_report_sections(facts, analysis)
     if facts:
         return sections
@@ -3400,6 +3556,29 @@ def _report_chart_metric(facts: list[dict], question: str = ''):
             if 2 <= len(groups) <= 50:
                 return metric, groups, '平均值' if mean else '合计'
     return None, [], ''
+
+
+def _matching_report_table(sections: list[dict], facts: list[dict], question: str) -> int | None:
+    """Enrich a saved answer only if its displayed groups match the authorized recalculation."""
+    from app.agents.task_review import output_constraints
+    if len(facts) != 1 or 'chart' in output_constraints(question)[1]:
+        return None
+    if any(s['type'] in ('chart_slot', 'chart') for s in sections):
+        return None
+    metric, groups, operation = _report_chart_metric(facts, question)
+    if not metric or not operation or metric.get('missing') or metric.get('blocked'):
+        return None
+    expected = {str(label): _format_metric_value(value) for label, value in groups}
+    if len(expected) != len(groups):
+        return None
+    headers = [metric['dimension'], _column_with_unit(metric['column'], metric['unit']) + operation]
+    for i, section in enumerate(sections):
+        if section['type'] != 'table' or section['headers'][:2] != headers:
+            continue
+        rows = section['rows']
+        if len(rows) == len(groups) and {r[0]: r[1] for r in rows} == expected:
+            return i
+    return None
 
 
 def _report_chart_from_facts(facts: list[dict], question: str = '') -> str:
@@ -3591,11 +3770,11 @@ def _analyze_report_inputs(question: str, config, bag: dict) -> tuple[str, str]:
         for key, rows in item_bag.items():
             if isinstance(rows, list):
                 bag.setdefault(key, []).extend(rows)
-    sources = {(row['filename'], row['version_id'], row.get('sha256') or '')
+    sources = {(row['filename'], row['version_id'])
                for row in bag['report_facts']}
     answers.insert(0, '### 编制依据\n\n' + '\n\n'.join(
-        f'来源：{name}；版本：{version}。\nSHA-256：{digest or "未记录"}'
-        for name, version, digest in sorted(sources)))
+        f'来源：{name}；{_dataset_version_caption(version)}。'
+        for name, version in sorted(sources)))
     body = '\n\n'.join(answers)
     return body, body
 
@@ -3666,20 +3845,28 @@ def _verified_report_sections(facts: list[dict], analysis: str) -> list[dict]:
     for source in facts:
         group_tables = []
         filter_text = re.sub(r"\s+", " ", source["filter"]).strip() or "未指定分类筛选"
-        first = next(iter(source["metrics"]), {})
+        first = next((m for m in source["metrics"] if not m.get("blocked")), {})
+        blocked = [m for m in source["metrics"] if m.get("blocked")]
         missing = "缺数据" if source["rows"] else "无匹配记录"
         missing_unit = any(metric["unit"] == "单位未标注" for metric in source["metrics"])
         sections.append({"type": "summary", "period": source["period"], "cards": [
-            {"label": "金额合计" if "金额" in first.get("column", "") else "指标合计",
+            {"label": first["column"] + "合计" if blocked and first else
+                      "金额合计" if "金额" in first.get("column", "") else "指标合计",
              "value": _format_metric_value(first["sum"], missing=missing) if first else "未提供", "hint":
+             '请先核对原始数据' if blocked and not first else
              '单位待确认：原表未标注' if first.get('unit') == '单位未标注' else first.get("unit", "无数值字段")},
             {"label": "计算范围内的记录数", "value": str(source["rows"]), "hint": "已应用本次期间、筛选和权限"},
-            {"label": "有数值记录的平均值", "value": f"{first['mean']:,.2f}" if first.get("mean") is not None else "未提供",
-             "hint": f"参与平均：{source['rows'] - first.get('missing', 0)}条有数值记录" if first else '没有可用于平均的数值'}]})
+            {"label": first["column"] + "均值" if blocked and first else "有数值记录的平均值",
+             "value": f"{first['mean']:,.2f}" if first.get("mean") is not None else "未提供",
+             "hint": f"参与平均：{source['rows'] - first.get('missing', 0)}条有数值记录" if first else
+                     '请先核对原始数据' if blocked else '没有可用于平均的数值'}]})
         sections.append({"type": "heading", "content": "管理摘要"})
         if not source["rows"]:
             sections.append({"type": "callout", "content": "筛选后 0 行，没有可用于汇总、分组比较或趋势判断的记录。"})
         for metric in source["metrics"]:
+            if metric.get("blocked"):
+                sections.append({"type": "callout", "content": f"{metric['column']}：{metric['blocked']}"})
+                continue
             unit = metric["unit"]
             total = metric["sum"]
             shown_total = _format_metric_value(total, missing=missing)
@@ -3690,13 +3877,20 @@ def _verified_report_sections(facts: list[dict], analysis: str) -> list[dict]:
             if metric["missing"]:
                 text += f"有 {metric['missing']} 条记录缺失该数值，未作为零值填充。"
             groups = metric["groups"]
+            weekly = metric.get('weekly')
+            if weekly:
+                text += "\n" + weekly['summary']
+                if weekly.get('changes'):
+                    group_tables.append({"type": "table",
+                        "headers": [weekly['group'], "首周", "末周", "变化（末周减首周）"],
+                        "rows": weekly['changes']})
             if groups:
                 ranked = sorted(((label, value) for label, value in groups if value is not None),
                                 key=lambda item: item[1], reverse=True)
                 share_available = total is not None and total > 0 and not metric["negative"]
                 if len(ranked) < len(groups):
                     text += "\n缺数据的分组单独列示，未纳入图表或占比。"
-                if len(ranked) > 1 and share_available:
+                if len(ranked) > 1 and share_available and not weekly:
                     top, value = ranked[0]
                     text += f"\n{top}指标值最高，占当前筛选合计的 {value / total:.2%}。"
                     combined = sum(group_value for _, group_value in ranked[:2])
@@ -3727,6 +3921,7 @@ def _verified_report_sections(facts: list[dict], analysis: str) -> list[dict]:
             {"type": "table", "headers": ["事项", "建议动作", "完成依据"],
              "col_widths": [24, 94, 60], "align": "LEFT", "rows": [
                 ["范围复核", "核对期间、筛选条件和授权数据是否完整", "确认0条为本次查询的真实结果"] if not source["rows"] else
+                ["数据复核", "核对未汇总的指标及原始记录", "确认单位一致，排除重复填报"] if blocked else
                 ["缺失复核", "核对原始记录中缺失的数值及填报口径", "来源能确认对应指标数值"] if first and first["sum"] is None else
                 ["指标复核", "核对指标较高分组的原始记录与业务范围", "明细与来源记录一致"],
                 *([["单位口径", "由材料提供者确认数值单位", "来源表明确标注单位"]] if missing_unit else []),
@@ -3735,19 +3930,16 @@ def _verified_report_sections(facts: list[dict], analysis: str) -> list[dict]:
                 f"本报告仅反映《{source['filename']}》当前授权与筛选范围；"
                 "未核验其他经营指标、上期、预算和业务量，不能判断增长、超支或原因。"
                 + ("未标注单位不能视为人民币。" if missing_unit else "")},
-            {"type": "heading", "content": "编制口径与数据来源", "level": 3},
-            {"type": "text", "font_size": 10, "line_height": 5.3, "content": f"数据来源：{source['filename']}；版本：{source['version_id'] or '未登记'}\n"
+            {"type": "heading", "content": "编制口径与数据来源", "level": 3, "keep_with_next": 1},
+            {"type": "text", "font_size": 10, "line_height": 5.3, "content": f"数据来源：{source['filename']}；{_dataset_version_caption(source['version_id'])}\n"
                 f"工作表：{source['sheet'] or '单表'}；当前授权范围内筛选后 {source['rows']} 行。\n"
                 f"日期范围：{source['period']}\n"
                 "合计按筛选后非空数值求和，均值按非空记录计算；占比为分组指标除以当前筛选合计。"},
         ])
-        if source.get("sha256"):
-            sections.append({"type": "text", "font_size": 10, "line_height": 5.3, "content": f"来源文件 SHA-256：{source['sha256']}"})
         if source.get("records"):
-            if len(source['records']) > 8:
-                sections.append({'type': 'page_break'})
             sections.extend([
-                {"type": "heading", "content": "附录 · 纳入计算的原始明细", "level": 3},
+                {"type": "heading", "content": "附录 · 纳入计算的原始明细", "level": 3,
+                 "keep_with_next": 2, "preview_rows": 2 if len(source['records']) > 8 else 8},
                 {"type": "text", "font_size": 10, "line_height": 5.3,
                  "content": f"本附录展示 {len(source['records'])} / {source['rows']} 条纳入记录。原始明细用于回查，不包含授权范围外记录。"},
                 {"type": "table", "headers": source["record_columns"], "rows": source["records"],
@@ -3889,13 +4081,11 @@ def _export_report(report_title: str, sections_json: str,
             if conf.get('report_part_key') and facts and not requires_query_calculation(question):
                 original_body = f'### 本题 · {question}\n\n' + _verified_data_answer(facts, question=question,
                     include_groups=bool(re.search(r'按|分组|构成',question)))
-                original_body += '\n\n' + '\n\n'.join(f'来源文件SHA-256：{digest}' for digest in dict.fromkeys(source.get('sha256') or '未记录' for source in facts))
             if not original_body and requires_query_calculation(question):
                 original_body = _verified_report_query(question, verified_config, facts)
                 if not original_body:
                     return _denial_text(config, tool='export_report', code='validation_error',
                         head='本轮没有可核对的查询计算结果，未用全表汇总替代。请先完成查询，再从该结果生成报告。')
-                original_body += '\n\n' + '\n\n'.join(f'来源文件SHA-256：{digest}' for digest in dict.fromkeys(source.get('sha256') or '未记录' for source in facts))
             sections = _report_sections(facts, analysis, original_body)
             if combined_body or conf.get('report_part_key'):
                 summary = {'type': 'summary', 'period': '各项期间分别列示，见分题结果' if combined_body else facts[0]['period'], 'cards': []}
@@ -3954,7 +4144,12 @@ def _export_report(report_title: str, sections_json: str,
             return _denial_text(config, tool='export_report', code='validation_error',
                 head='原图表未绑定本题查询计算，未替换原图或生成报告。请从已核对的查询结果重新生成含图报告。')
         charts = [] if conf.get('report_part_key') or query_chart or 'chart' in prohibited and not original_body else _round_chart_paths(config, principal)
-        if filename and facts and not charts and (not original_body or conf.get('report_part_key') or needs_chart) and 'chart' not in prohibited:
+        table_index = None
+        if (filename and original_body and not charts and not referenced_charts and not query_chart
+                and not combined_body and not conf.get('report_part_key') and 'chart' not in prohibited):
+            table_index = _matching_report_table(sections, facts, data_question)
+        if (filename and facts and not charts and 'chart' not in prohibited
+                and (not original_body or conf.get('report_part_key') or needs_chart or table_index is not None)):
             data_question = str(conf.get('data_question') or '')
             if requires_query_calculation(data_question):
                 if not verified_bag.get('verified_queries'):
@@ -3978,7 +4173,7 @@ def _export_report(report_title: str, sections_json: str,
         if charts:
             caption = f"{report_title}；来源：{filename or '本轮分析'}"
             if filename and facts:
-                caption = "当前授权与筛选范围内的分组构成；单位以坐标轴标注为准；来源与版本详见编制口径。"
+                caption = "按本次筛选条件分组统计。单位见坐标轴，来源和版本见报告正文。"
                 if any(source.get('metric_result') for source in facts):
                     caption = ('按选定指标口径计算的分组结果；单位见坐标轴，来源与版本见正文。'
                         + ('各组均值用于比较，不能相加作为总额或构成占比。'
@@ -3994,7 +4189,9 @@ def _export_report(report_title: str, sections_json: str,
             else:
                 question_heads = [i for i, section in enumerate(sections)
                     if section.get('type') == 'heading' and re.match(r'^第\d+项 · ', section.get('content', ''))]
-                if combined_body and len(question_heads) == len(chart_sections):
+                if table_index is not None:
+                    sections[table_index:table_index] = chart_sections
+                elif combined_body and len(question_heads) == len(chart_sections):
                     for index, chart_section in reversed(list(zip(question_heads, chart_sections))):
                         slot = next((i for i in range(index + 1, len(sections))
                             if sections[i].get('type') == 'heading'), len(sections))

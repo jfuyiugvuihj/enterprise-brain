@@ -4,6 +4,7 @@ from datetime import datetime, timezone
 from uuid import uuid4
 
 from psycopg.types.json import Jsonb
+from app.approval import attachments
 
 from app.common import department_directory, job_roles
 from app.common.departments import canonical_department, department_aliases
@@ -205,12 +206,16 @@ def _request_view(row, user, department_name, *, blocked=False):
     steps = row['steps']
     current = steps[row['current_step'] - 1]
     pending = row['status'] == 'pending'
+    last_assignments = current.get('reassignments') or []
+    assigned_at = last_assignments[-1]['at'] if last_assignments else (
+        steps[row['current_step'] - 2].get('decided_at') if row['current_step'] > 1 else row['created_at'])
     fields = ('id', 'department', 'applicant', 'amount', 'expense_type', 'expense_date', 'description',
               'status', 'current_step', 'created_at', 'rule_revision')
     return {**{field: row[field] for field in fields}, 'department_name': department_name,
             'steps': [{**{key: step.get(key) for key in ('sequence', 'approver', 'status', 'note', 'decided_at')},
                        'scope': _step_kind(step)} for step in steps],
             'blocked': blocked,
+            'assigned_at': assigned_at if pending else None,
             'current_approver': current['approver'] if pending else None,
             'can_withdraw': pending and row['applicant_id'] == user['id'],
             'can_decide': pending and row['applicant_id'] != user['id'] and _eligible(user, current, row['department'])}
@@ -224,14 +229,44 @@ def _view(conn, row, user):
     return _request_view(row, user, department_directory.display_name_for(row['department']), blocked=blocked)
 
 
-def _handled_rows(conn, user, offset):
+def _request_rows(conn, authorized, params, order, page):
+    # Legacy callers use one extra row to detect the next page.
+    if page is None:
+        return conn.execute(authorized + ' ORDER BY ' + order + ' LIMIT 101 OFFSET %(offset)s', params).fetchall()
+    direction = 'ASC' if page['oldest'] else 'DESC'
+    # Count and page in one snapshot, including after the last row on a page is decided.
+    rows = conn.execute('''
+        WITH allowed AS (''' + authorized + '''),
+        filtered AS (
+            SELECT a.* FROM allowed a
+            LEFT JOIN department_directory d ON d.scope_key = a.department
+            WHERE (%(since)s::date IS NULL OR a.expense_date >= %(since)s)
+              AND (%(until)s::date IS NULL OR a.expense_date <= %(until)s)
+              AND (%(state)s = 'all' OR (a.status = 'pending') = (%(state)s = 'pending'))
+              AND NOT EXISTS (
+                SELECT FROM unnest(%(terms)s::text[]) term
+                WHERE strpos(lower(concat_ws(' ', a.applicant, a.id, a.expense_type,
+                    COALESCE(d.display_name, a.department), a.description, a.amount, a.expense_date)), lower(term)) = 0
+              )
+        ), counts AS (SELECT count(*) AS total FROM filtered),
+        start AS (SELECT total, LEAST(%(offset)s::bigint, greatest(0, total - 1) / %(limit)s * %(limit)s) AS first FROM counts)
+        SELECT start.*, part.* FROM start LEFT JOIN LATERAL (
+            SELECT * FROM filtered ORDER BY sort_at ''' + direction + ''', id ''' + direction + '''
+            LIMIT %(limit)s OFFSET start.first
+        ) part ON true ORDER BY part.sort_at ''' + direction + ''', part.id ''' + direction,
+        {**params, **page}).fetchall()
+    return [row for row in rows if row['id'] is not None], rows[0]['total'], rows[0]['first']
+
+
+def _handled_rows(conn, user, offset, expense_type='', search='', page=None):
     # JSONB containment uses the existing steps index before inspecting the decision itself.
     identity = {'approver_id': user['id'], 'approver': user['username']}
     department_grants = sorted(department for kind, department in user['expense_grants']
                                if kind == 'department' and _has_grant(user, kind, department))
     finance_department = canonical_department(user['department']) if _has_grant(user, 'finance') else ''
-    return conn.execute('''
-        SELECT r.*, FALSE AS blocked, handled.position AS handled_position
+    return _request_rows(conn, '''
+        SELECT r.*, FALSE AS blocked, handled.position AS handled_position,
+               handled.decided_at::timestamptz AS sort_at
         FROM expense_workflow_requests AS r
         CROSS JOIN LATERAL (
             SELECT item.position, item.step->>'decided_at' AS decided_at
@@ -251,11 +286,13 @@ def _handled_rows(conn, user, offset):
             LIMIT 1
         ) AS handled
         WHERE r.steps @> %(assignment)s AND r.applicant_id <> %(user_id)s
-        ORDER BY handled.decided_at DESC, r.id
-        LIMIT 101 OFFSET %(offset)s
+          AND (%(expense_type)s = '' OR r.expense_type = %(expense_type)s)
+          AND (%(search)s = '' OR strpos(lower(concat_ws(' ', r.applicant, r.expense_date::text,
+              r.description, r.id::text)), lower(%(search)s)) > 0)
     ''', {'identity': Jsonb(identity), 'assignment': Jsonb([identity]), 'user_id': user['id'],
           'department_grants': department_grants, 'finance_department': finance_department,
-          'central_grant': _has_grant(user, 'central'), 'offset': offset}).fetchall()
+          'central_grant': _has_grant(user, 'central'), 'offset': offset,
+          'expense_type': expense_type, 'search': search.strip()}, 'handled.decided_at DESC, r.id', page)
 
 
 def _request_views(rows, user):
@@ -272,7 +309,7 @@ def _request_views(rows, user):
     return result
 
 
-def list_requests(actor, offset=0, view=None, *, request_id=None):
+def list_requests(actor, offset=0, view=None, *, request_id=None, expense_type='', search='', page=None):
     with job_roles.connection() as conn:
         if view == 'handled':
             _lock_grants(conn)
@@ -282,12 +319,18 @@ def list_requests(actor, offset=0, view=None, *, request_id=None):
         if view in {'assigned', 'handled'} and not _can_review(user):
             raise Forbidden('当前账号没有费用审批资格。')
         if view == 'handled':
-            return _request_views(_handled_rows(conn, user, offset), user)
+            result = _handled_rows(conn, user, offset, expense_type, search, page)
+            return _request_page(result, user, page)
         own = view is None or view == 'own'
         assigned = view is None or view == 'assigned'
         all_requests = view is None and user['role'] == 'admin'
-        rows = conn.execute('''
-            SELECT r.*, (r.status = 'pending' AND NOT matched.eligible) AS blocked
+        rows = _request_rows(conn, '''
+            SELECT r.*, (r.status = 'pending' AND NOT matched.eligible) AS blocked,
+              CASE WHEN %(order_by_assignment)s THEN COALESCE(
+                (node.step->'reassignments'->-1->>'at')::timestamptz,
+                CASE WHEN r.current_step > 1 THEN (r.steps->(r.current_step - 2)->>'decided_at')::timestamptz END,
+                r.created_at
+              ) ELSE r.created_at END AS sort_at
             FROM expense_workflow_requests AS r
             CROSS JOIN LATERAL (SELECT steps->(r.current_step - 1) AS step) AS node
             CROSS JOIN LATERAL (SELECT COALESCE(node.step->>'scope',
@@ -315,12 +358,32 @@ def list_requests(actor, offset=0, view=None, *, request_id=None):
                 OR (%(assigned)s AND r.status = 'pending' AND matched.eligible AND reviewer.id = %(user_id)s
                     AND r.applicant_id <> %(user_id)s)
                 OR (%(blocked)s AND r.status = 'pending' AND NOT matched.eligible))
-            ORDER BY (r.status = 'pending') DESC, r.created_at DESC, r.id
-            LIMIT 101 OFFSET %(offset)s
         ''', {'user_id': user['id'], 'aliases': Jsonb(department_aliases()), 'own': own, 'assigned': assigned,
               'blocked': view == 'blocked', 'all_requests': all_requests, 'offset': offset,
-              'request_id': request_id}).fetchall()
-    return _request_views(rows, user)
+              'request_id': request_id, 'order_by_assignment': view == 'assigned'},
+            "(r.status = 'pending') DESC, sort_at DESC, r.created_at DESC, r.id", page)
+    return _request_page(rows, user, page)
+
+
+def _request_page(result, user, page):
+    if page is None:
+        return _request_views(result, user)
+    rows, total, offset = result
+    next_offset = offset + len(rows)
+    return {'requests': _request_views(rows, user), 'total': total, 'offset': offset,
+            'next_offset': next_offset if next_offset < total else None}
+
+
+def applicant_decisions(actor, request_id=None):
+    """Read only the applicant's own completed steps, including intermediate approvals."""
+    with job_roles.connection() as conn:
+        user = _actor(conn, actor)
+        return conn.execute('''
+            SELECT id, expense_type, amount, steps FROM expense_workflow_requests
+            WHERE applicant_id = %s AND (%s::text IS NULL OR id = %s)
+              AND (current_step > 1 OR status IN ('approved','rejected','withdrawn')
+                   OR steps->0 ? 'reassignments')
+        ''', (user['id'], request_id, request_id)).fetchall()
 
 
 def read_request(actor, request_id):
@@ -359,7 +422,7 @@ def _approval_path(conn, department):
     ], process['revision']
 
 
-def submit(actor, *, amount, expense_type, expense_date, description, idempotency_key):
+def submit(actor, *, amount, expense_type, expense_date, description, idempotency_key, attachment_ids=()):
     expense_type, description = expense_type.strip(), description.strip()
     if not expense_type or not description:
         raise ValueError('请填写费用类型和用途说明。')
@@ -370,7 +433,7 @@ def submit(actor, *, amount, expense_type, expense_date, description, idempotenc
         identity = (user['id'], idempotency_key)
         prior = conn.execute('SELECT * FROM expense_workflow_requests WHERE applicant_id = %s AND idempotency_key = %s', identity).fetchone()
         if prior:
-            return _existing_request(conn, prior, user, (amount, expense_type, expense_date, description)), False
+            return _existing_request(conn, prior, user, (amount, expense_type, expense_date, description), attachment_ids), False
         path, revision = _approval_path(conn, department)
         steps = []
         for sequence, (username, approver_id, scope) in enumerate(path, 1):
@@ -392,12 +455,15 @@ def submit(actor, *, amount, expense_type, expense_date, description, idempotenc
               expense_date, description, revision, Jsonb(steps))).fetchone()
         if inserted is None:
             prior = conn.execute('SELECT * FROM expense_workflow_requests WHERE applicant_id = %s AND idempotency_key = %s', identity).fetchone()
-            return _existing_request(conn, prior, user, (amount, expense_type, expense_date, description)), False
+            return _existing_request(conn, prior, user, (amount, expense_type, expense_date, description), attachment_ids), False
+        attachments.bind(conn, user['id'], inserted['id'], attachment_ids)
         return _view(conn, inserted, user), True
 
 
-def _existing_request(conn, row, user, payload):
-    if tuple(row[key] for key in ('amount', 'expense_type', 'expense_date', 'description')) != payload:
+def _existing_request(conn, row, user, payload, attachment_ids):
+    files = conn.execute('SELECT id FROM expense_attachments WHERE request_id=%s ORDER BY position', (row['id'],)).fetchall()
+    if ([item['id'] for item in files] != list(attachment_ids)
+            or tuple(row[key] for key in ('amount', 'expense_type', 'expense_date', 'description')) != payload):
         raise job_roles.Conflict('该提交编号已用于另一份申请，请重新提交。')
     return _view(conn, row, user)
 

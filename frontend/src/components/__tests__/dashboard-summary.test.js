@@ -18,6 +18,7 @@
 import { readFileSync } from 'node:fs'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { h } from 'vue'
+import { provideWorkspaceAccess } from '../../composables/useWorkspaceAccess'
 import { renderToString } from '@vue/server-renderer'
 
 // 只换网络层：面板（经 lib/api 别名）与 lib/dashboard 取的是同一个 http 对象。
@@ -95,7 +96,7 @@ function stubRoutes({ summary, catalogRows = [], alerts = [] }) {
 }
 
 /** 跑真组件的 setup()，再显式触发一次真加载，返回原始绑定（ref 不解包，一律 .value）。 */
-async function mountedPanel() {
+async function mountedPanel(role = 'manager') {
   let bindings = null
   const Host = {
     name: 'W6Probe',
@@ -104,7 +105,10 @@ async function mountedPanel() {
       return () => null
     },
   }
-  await renderToString(h(Host))
+  await renderToString(h({ setup() {
+    provideWorkspaceAccess({ value: role })
+    return () => h(Host)
+  } }))
   expect(bindings, '组件应暴露可调用的 setup()').toBeTruthy()
   await bindings.loadDashboard()
   return bindings
@@ -176,6 +180,15 @@ describe('W6-① alerts 键缺席是没权限，不是 0 条告警', () => {
     expect(tileOf(html, 'pendingApprovals').value).toBe('3')
   })
 
+  it('员工不请求或显示异常提醒，仍能读本人工作台数字', async () => {
+    stubRoutes({ summary: summaryBody() })
+    const html = await renderLoaded(await mountedPanel('staff'))
+    expect(html).not.toContain('dashboard-kpi-alerts')
+    expect(html).not.toContain('dashboard-risk-card')
+    expect(tileOf(html, 'documents').value).toBe('5')
+    expect(http.get.mock.calls.map(call => call[0])).not.toContain('/alerts')
+  })
+
   it('对照组：服务端真给了 0 条告警时才画 0，且不出现「无权限」字样', async () => {
     stubRoutes({ summary: summaryBody({ alerts: { total: 0, unread: 0 } }) })
     const html = await renderLoaded(await mountedPanel())
@@ -244,7 +257,7 @@ describe('W6-③ 503 存储没就绪与「就是读不到」是两句话', () =>
     const unreadable = summaryErrorView(networkError())
     expect(storage.storage).toBe(true)
     expect(storage.title).toBe(SUMMARY_STORAGE_TITLE)
-    expect(storage.description).toContain('还没有就绪')
+    expect(storage.description).toContain('暂时无法读取或保存内容')
     expect(unreadable.title).toBe(SUMMARY_FAILED_TITLE)
     expect(unreadable.title).not.toBe(storage.title)
     expect(unreadable.description).not.toBe(storage.description)

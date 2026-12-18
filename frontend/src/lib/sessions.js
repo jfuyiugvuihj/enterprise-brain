@@ -8,7 +8,7 @@ import { formatError } from './errcodes'
 // 入队失败的错误体是 {code, message} 对象（chat.py::_enqueue_ask_turn 的 503），老写法
 // `payload?.detail || detail` 会把整个对象塞进模板字面量，界面渲染成 [object Object]。
 import { normalizeError } from './errcodes'
-import { documentNamesFromQuestion, normalizeDocumentNames } from './document-selection'
+import { documentNamesFromQuestion, documentQuestion, normalizeDocumentNames } from './document-selection'
 
 // 会话状态放在模块级 shallowRef，面板卸载也不会丢：切走再回来还是同一份会话。
 // 等 V3 上了 router，这份 store 直接交给路由上下文接管。
@@ -39,7 +39,8 @@ function readNumber(value, fallback = 0) {
 
 export function titleOf(list) {
   const first = (list || []).find(m => m.role === 'user')
-  return first ? String(first.content || '').slice(0, 30) : ''
+  const original = String(first?.content || '')
+  return (documentQuestion(original, []).trim() || original).slice(0, 30)
 }
 
 export function persist() {
@@ -114,7 +115,8 @@ export function loadSessions() {
           })
         }
       } catch (_) { msgs = [] }
-      return { ...s, messages: msgs }
+      const title = s.title?.startsWith('仅依据以下文件《') ? titleOf(msgs) || s.title : s.title
+      return { ...s, title, messages: msgs }
     })
     return data.activeId || ''
   } catch (_) {
@@ -157,6 +159,10 @@ export function restoreActive(id) {
 
 export function newSession() {
   syncActive()
+  startEmptySession()
+}
+
+function startEmptySession() {
   activeId.value = genId()
   messages.value = []
   activeDataFilename.value = ''
@@ -171,6 +177,7 @@ export function switchSession(id) {
   if (id === activeId.value) return
   rememberScroll()
   syncActive()
+  hitl.value = null
   activeId.value = id
   restoreActive(id)
   persist()
@@ -199,7 +206,7 @@ export function clearStoredSessions() {
 
 // 换人使用的收口：上一位用户的会话不能出现在下一位用户的界面里。
 // 登出与 401/过期都走 App.vue 的 goToLogin()，那条链只有一处出口，所以这里只被调用一次。
-export function resetSessions() {
+export function resetSessions({ memoryOnly = false } = {}) {
   // 先断流：不中止的话，在跑的回答会继续往 messages 里追加，等于清完又漏回去。
   abortStream()
   if (flushTimer) {
@@ -214,19 +221,25 @@ export function resetSessions() {
   hitl.value = null
   scrollOffset.value = 0
   loading.value = false
-  clearStoredSessions()
+  if (!memoryOnly) clearStoredSessions()
+}
+
+export function isLocalDraft(entry) {
+  return !entry.fromServer && !entry.msgCount && !entry.messages?.length
+    && (entry.id !== activeId.value || !messages.value.length)
 }
 
 export async function removeSession(id) {
   const wasActive = id === activeId.value
+  const entry = sessions.value.find(s => s.id === id)
+  if (!entry) return false
+  const draftOnly = isLocalDraft(entry)
   sessions.value = sessions.value.filter(s => s.id !== id)
   try { localStorage.removeItem(MESSAGE_KEY(id)) } catch (_) { /* 已不存在 */ }
-  if (!sessions.value.length) newSession()
-  else if (wasActive) {
-    activeId.value = sessions.value[0].id
-    restoreActive(activeId.value)
-  }
-  persist()
+  // Do not sync the removed row or open a different conversation without its body.
+  if (wasActive) startEmptySession()
+  else persist()
+  if (draftOnly) return true
   // 后端删除结果必须显式判定，不能只吞异常。
   const response = await http.delete(`/sessions/${id}`)
   return response.status >= 200 && response.status < 300
@@ -867,6 +880,8 @@ export function backendSessionMessages(payload) {
     if (requestId) turnIds = true
     return {
       role: textOf(item.role),
+      ...(item.role === 'user' && textOf(item.pending_approval_id)
+        ? { pendingApprovalId: textOf(item.pending_approval_id) } : {}),
       content: textOf(item.content),
       steps: Array.isArray(item.steps) ? item.steps : [],
       ...(Array.isArray(item.sources) && item.answer_withheld !== true
@@ -890,18 +905,19 @@ export function backendSessionMessages(payload) {
     if (!receipt) return [message]
     const requestId = textOf(receipt.request_id)
     const mid = `backend-queue-${requestId}`
+    const reportFlag = receipt.lane === 'report' ? { queuedReport: true } : {}
     const next = messages[index + 1]
     if (next?.role === 'assistant') {
       const isApprovalNotice = /^本轮在「.+」前等待你确认，确认后才会执行，目前尚未产出回答内容。$/.test(next.content)
       if (isApprovalNotice && !next.answer_withheld && messages[index + 2]?.role !== 'assistant') {
         turnIds = true
-        messages[index + 1] = { ...next, content: '', requestId: next.requestId || requestId, mid,
+        messages[index + 1] = { ...next, ...reportFlag, content: '', requestId: next.requestId || requestId, mid,
           queue: { requestId, status: 'awaiting_approval' } }
       }
       return [message]
     }
     turnIds = true
-    return [message, { role: 'assistant', content: '', steps: [], requestId, mid,
+    return [message, { role: 'assistant', ...reportFlag, content: '', steps: [], requestId, mid,
       queue: { requestId, status: 'queued' } }]
   })
   return { ok: true, messages: restored, turnIds }
@@ -923,7 +939,12 @@ export async function readBackendSession(id) {
   } catch (err) {
     return { outcome: classifySessionReadError(err), messages: [], turnIds: false, error: err }
   }
-  const read = backendSessionMessages(response?.data)
+  // 已删除的本人对话仍可通过归属检查，接口会返回空记录。
+  const payload = response?.data
+  if (payload?.session === null && Array.isArray(payload.messages) && !payload.messages.length) {
+    return { outcome: SESSION_READ.notFound, messages: [], turnIds: false, error: null }
+  }
+  const read = backendSessionMessages(payload)
   if (!read.ok) return { outcome: SESSION_READ.badBody, messages: [], turnIds: false, error: null }
   return { outcome: SESSION_READ.found, messages: read.messages, turnIds: read.turnIds, error: null }
 }
@@ -1062,7 +1083,7 @@ export function mergeServerSessions(rows) {
       continue
     }
     const next = { ...mine, fromServer: true }
-    if (!next.title && row.title) {
+    if ((!next.title || next.title.startsWith('仅依据以下文件《')) && row.title && row.title !== next.title) {
       next.title = row.title
       refreshed += 1
     }
@@ -1095,16 +1116,16 @@ export function sessionBodyMissing(id) {
  * 读不到时原样把落哪一格报出去（found / notFound / notYours / unreachable / badBody），
  * 面板据此说那一句人话；这一条一律不许「先切过去再说」——切过去是一条空会话，那就是假话。
  */
-export async function pullBackendMessages(id) {
+export async function pullBackendMessages(id, isCurrent = () => true) {
   const sessionId = textOf(id)
   if (!sessionId) return { outcome: SESSION_READ.badBody, messages: [], turnIds: false, error: null }
   const read = await readBackendSession(sessionId)
-  if (read.outcome !== SESSION_READ.found) return read
+  if (!isCurrent() || read.outcome !== SESSION_READ.found) return read
   const entry = sessions.value.find((item) => String(item.id) === sessionId)
   if (entry) {
     entry.messages = (read.messages || []).map((item) => ({ ...item }))
     entry.bodyFetched = true
-    if (!entry.title) entry.title = titleOf(entry.messages)
+    if (!entry.title || entry.title.startsWith('仅依据以下文件《')) entry.title = titleOf(entry.messages) || entry.title
     if (!entry.msgCount) entry.msgCount = entry.messages.filter((item) => item.role === 'user').length
   }
   if (activeId.value === sessionId) {

@@ -171,7 +171,8 @@ def test_ask_passes_the_same_marker_the_cancel_endpoint_arms(monkeypatch, tmp_pa
     assert chat.current_marker(session_id) is None, "R18 ②：一轮结束后本代条目必须从登记表弹出"
 
 
-def test_a_stop_during_the_stream_ends_the_stream_without_done(monkeypatch, tmp_path):
+@pytest.mark.parametrize("disconnect_before_worker", [False, True])
+def test_a_stop_during_the_stream_ends_the_stream_without_done(monkeypatch, tmp_path, trace_store, disconnect_before_worker):
     """图还在跑的时候按停止：流必须收在 cancelled，不能把后续事件继续推给客户端。
 
     置位走的是 ``POST /cancel`` 用的同一个函数，不是测试自己造的标记。
@@ -220,6 +221,7 @@ def test_a_stop_during_the_stream_ends_the_stream_without_done(monkeypatch, tmp_
     monkeypatch.setattr("app.common.cache.cache_answer", lambda *_a, **_k: None)
     monkeypatch.setattr(orchestrator, "run_with_stream", fake_stream)
     monkeypatch.setattr(orchestrator, "_fallback_export_result", exploding_fallback)
+    monkeypatch.setattr("app.trace.store.default_trace_store", lambda: trace_store)
     monkeypatch.setattr(chat, "session_registry", SessionRegistry(tmp_path / "sessions.json"))
 
     response = asyncio.run(
@@ -230,6 +232,12 @@ def test_a_stop_during_the_stream_ends_the_stream_without_done(monkeypatch, tmp_
     )
 
     async def consume():
+        if disconnect_before_worker:
+            stream = response.body_iterator
+            first = await anext(stream)
+            assert chat.cancel_request(session_id) is True
+            await stream.aclose()
+            return first
         chunks = []
         async for item in response.body_iterator:
             chunks.append(item.decode("utf-8") if isinstance(item, bytes) else item)
@@ -237,7 +245,11 @@ def test_a_stop_during_the_stream_ends_the_stream_without_done(monkeypatch, tmp_
 
     body = asyncio.run(consume())
 
-    assert "event: cancelled" in body
+    if disconnect_before_worker:
+        assert [event['event_type'] for event in trace_store.all_events()] == ['request.started', 'request.cancelled']
+        assert chat.current_marker(session_id) is None
+    else:
+        assert "event: cancelled" in body
     assert "event: done" not in body
     assert streamed == [], "取消之后工作线程还在往下跑"
     # 停止不是拒绝：不许出现 refused/已取消，未执行 那套文案
@@ -327,12 +339,14 @@ def test_approve_cancellation_emits_the_canonical_event_too(monkeypatch, tmp_pat
 # ---------------------------------------------------------------- 停止不落盘
 
 
-def test_a_stop_before_the_worker_runs_produces_no_artifact(trace_store, monkeypatch, tmp_path):
+@pytest.mark.parametrize("stop_reason", ["", "task_timeout"])
+def test_a_stop_before_the_worker_runs_produces_no_artifact(trace_store, monkeypatch, tmp_path, stop_reason):
     """取消已置位 -> 节点根本不开工 -> 产物不存在，且 trace 是 cancelled。"""
     sink = tmp_path / "chart-must-not-exist.png"
     worker = FakeWorkerGraph(sink)
     monkeypatch.setattr(orchestrator, "multi_agent_graph", _parked_graph(worker, interrupt=()))
     marker = threading.Event()
+    marker.stop_reason = stop_reason
     marker.set()
 
     events = list(
@@ -350,8 +364,10 @@ def test_a_stop_before_the_worker_runs_produces_no_artifact(trace_store, monkeyp
     assert not sink.exists(), "取消后仍有产物落盘"
     assert [event for event in events if "error" in event] == []
     types = _event_types(trace_store, "trace-stop-before")
-    assert "request.cancelled" in types
-    assert "request.failed" not in types
+    expected = "request.failed" if stop_reason else "request.cancelled"
+    assert [event for event in types if event in {"request.cancelled", "request.failed"}] == [expected]
+    if stop_reason:
+        assert trace_store.replay("trace-stop-before")[-1]["payload"]["error_code"] == stop_reason
     assert "request.completed" not in types
 
 

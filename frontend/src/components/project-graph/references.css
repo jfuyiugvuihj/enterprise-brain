@@ -1,0 +1,15 @@
+.refs-drawer { box-sizing:border-box; position:fixed; inset:0 0 0 auto; margin:0; padding:0; width:min(100%,440px); height:100dvh; max-width:none; max-height:none; color:var(--text); background:var(--surface-1,#fff); border:0; box-shadow:-10px 0 35px #09285018 }
+.refs-drawer::backdrop { background:#152a4d3d }
+.refs-layout { display:flex; flex-direction:column; height:100%; box-sizing:border-box; padding:env(safe-area-inset-top) 20px env(safe-area-inset-bottom); text-align:left; overflow-wrap:anywhere }
+.refs-layout header,.refs-layout .plain,.filters label,.tabs { display:flex; align-items:center; gap:8px }
+.refs-layout header { justify-content:space-between; padding:14px 0 6px }
+.refs-layout h3 { margin:0; font-size:20px }
+.refs-layout p { font-size:14px; line-height:1.7; margin:8px 0 }
+.refs-layout .plain,.tabs button { font:inherit; color:inherit; border:0; background:none; min-height:44px; cursor:pointer; font-weight:600 }
+.refs-layout .plain { min-width:44px; justify-content:center }
+.records { min-height:0; overflow:auto; flex:1; margin:10px 0; overscroll-behavior:contain }
+.pages { display:flex; align-items:center; justify-content:space-between; gap:6px; padding:14px 0; flex-wrap:wrap }
+.records section { padding:12px 0; border-bottom:1px solid var(--border-1) }
+.refs-layout .original { white-space:pre-wrap; line-height:1.85; font-size:15px; border-top:1px solid var(--border-1); padding-top:14px }
+.refs-layout footer { padding:12px 0 18px; border-top:1px solid var(--border-1) }
+.refs-layout footer :deep(button) { width:100%; min-height:46px }

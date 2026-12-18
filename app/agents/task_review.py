@@ -5,6 +5,8 @@ from datetime import date
 import re
 
 from app.agents.policy_deadlines import exact_date_bounds, policy_occurrence_bounds, policy_occurrence_windows
+from app.agents.table_audits import table_audit_intent
+from app.agents.weekly_change import weekly_question
 
 
 DATE_RANGE = r'\d{4}[-/]\d{1,2}[-/]\d{1,2}\s*(?:至|到|~|～)\s*\d{4}[-/]\d{1,2}[-/]\d{1,2}'
@@ -125,15 +127,34 @@ def group_label_order(question: str) -> tuple[str, tuple[str, bool] | None]:
     return question, None
 
 
+_WHOLE_ROW_DEDUP = re.compile(
+    r'(?:^|[，,；;。\n])\s*(?:请\s*)?(?:先\s*)?(?:仅\s*)?(?:将|把|对|按)?\s*'
+    r'(?:整行|(?:内容|所有列|全部字段|整行)?完全相同的?(?:行|记录|数据行))\s*(?:进行)?去重'
+    r'(?=\s*(?:后(?!前)|再|[，,；;。\n]|$))'
+)
+
+
+def whole_row_dedup_requested(question: str) -> bool:
+    """Only an unambiguous instruction to remove identical rows, never a key-based filter."""
+    return bool(_WHOLE_ROW_DEDUP.search(question) and question.count('去重') == 1
+                and not re.search(r'是否|不要|无需|不应|不做|不得|避免|请勿|去重前|前后对比', question))
+
+
 def requires_query_calculation(question: str) -> bool:
     intent, _ = output_constraints(question)
     intent, _ = group_label_order(intent)
+    if table_audit_intent(intent):
+        return False
+    if whole_row_dedup_requested(intent):
+        intent = _WHOLE_ROW_DEDUP.sub('', intent)
     return bool(re.search(r'同比|环比|预算|预测|SQL|相关性|中位|标准差|方差|分位|去重|唯一|排序|降序|升序|排名|排行|前\s*[\d一二三四五六七八九十]+', intent, re.I))
 
 
 def table_summary_intent(question: str, *, contextual: bool = False) -> bool:
     intent, _ = output_constraints(question)
-    return bool((contextual or re.search(r'按.+?(?:汇总|合计|统计)|合计|总计|统计|多少|平均|均值|记录数|总数|报告|简报', intent))
+    by_group = re.search(r'按[^，,。；;\n]{1,18}?(?:(?:分别计算|分组计算)[^。；;\n]+?占比|(?:对比|比较)[^。；;\n]+)', intent)
+    return bool((contextual or by_group or weekly_question(intent) or table_audit_intent(intent)
+                 or re.search(r'按.+?(?:汇总|合计|统计)|合计|总计|统计|多少|平均|均值|记录数|总数|报告|简报', intent))
                 and not requires_query_calculation(intent))
 
 
@@ -298,15 +319,16 @@ def independent_period_questions(question: str) -> list[tuple[str, str]]:
         clauses = parts[:-1]
         if not all(re.search(r'合计|总额|总计|记录数|平均|均值|中位数|标准差|方差|分位|排名|预算', item) for item in clauses):
             return []
-        prefix = re.split(r'\d{4}[-/]\d{1,2}', clauses[0], maxsplit=1)[0]
+        prefix = re.split(r'\d{4}(?:[-/]|\s*年\s*)\d{1,2}', clauses[0], maxsplit=1)[0]
         if re.search(r'仅|只|排除|不含|不统计', output_constraints(prefix)[0]):
             return []  # A shared filter needs clarification, not first-question-only scope.
         question = ''.join(label + item for label, item in zip('①②③④⑤⑥⑦⑧⑨⑩', clauses))
         markers = list(re.finditer(r'[①②③④⑤⑥⑦⑧⑨⑩]', question))
-    date = r"\d{4}[-/]\d{1,2}[-/]\d{1,2}"
+    date = r"(?:\d{4}[-/]\d{1,2}[-/]\d{1,2}|\d{4}\s*年\s*\d{1,2}\s*月\s*\d{1,2}\s*日)"
+    month = r"(?<!\d)\d{4}(?:[-/]\d{1,2}(?![\d/-])|\s*年\s*\d{1,2}\s*月(?!\s*\d{1,2}\s*日))"
     range_pattern = rf"{date}\s*(?:至|到|~|～)\s*{date}"
     prefix = question[:markers[0].start()]
-    if re.search(date + r"|(?<!\d)\d{4}[-/]\d{1,2}(?![\d/-])", prefix):
+    if re.search(date + "|" + month, prefix):
         return []
     scopes: list[str] = []
     items: list[tuple[str, str]] = []
@@ -315,7 +337,7 @@ def independent_period_questions(question: str) -> list[tuple[str, str]]:
         item = _without_output_tail(question[marker.end():end]).strip(" ：:；;。\n")
         ranges = re.findall(range_pattern, item)
         without_ranges = re.sub(range_pattern, "", item)
-        months = re.findall(r"(?<!\d)\d{4}[-/]\d{1,2}(?![\d/-])", without_ranges)
+        months = re.findall(month, without_ranges)
         if len(ranges) + len(months) != 1 or not re.search(r"合计|总额|总计|记录数|平均|均值|多少|中位数|标准差|方差|分位|排名|预算", item):
             return []
         scopes.append((ranges or months)[0])
