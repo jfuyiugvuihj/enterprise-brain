@@ -133,6 +133,16 @@ def resolve_rewrite_tier(tier: str | None = None) -> str:
     return DEFAULT_TIER
 
 
+def focused_reference_query(query: str) -> bool:
+    """Preserve a single literal record number in a short factual lookup."""
+    question = selection_question(query)
+    return bool(len(question) <= 180
+                and len(re.findall(r'(?<![a-zA-Z0-9])[a-zA-Z]{2,12}-\d{2,12}(?![a-zA-Z0-9])', question)) == 1
+                and len(re.findall(r'[?？]', question)) <= 1
+                and re.search(r'多少|几个|哪[天年月日]|编号|原文', question)
+                and not re.search(r'对比|比较|分别|汇总|合计|差异|分析|趋势', question))
+
+
 def should_rewrite_query(query: str, tier: str | None = None) -> bool:
     """本次检索要不要付出一次阻塞的查询改写往返。"""
     resolved = resolve_rewrite_tier(tier)
@@ -1039,8 +1049,9 @@ class RetrievalPipeline:
         # ① 查询改写 + 拆分
         stages = RETRIEVAL_DEBUG_STAGES.get()
         stage_started = perf_counter()
+        focused = tier is None and not os.getenv(TIER_ENV) and focused_reference_query(query)
         tier = resolve_rewrite_tier(tier)
-        if selected_sources:
+        if selected_sources or focused:
             query = selection_question(query)
             rewritten = {}
         elif should_rewrite_query(query, tier):

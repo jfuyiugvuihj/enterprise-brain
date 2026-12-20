@@ -7,11 +7,16 @@ from psycopg.types.json import Jsonb
 from app.approval import attachments
 
 from app.common import department_directory, job_roles
+from app.common.permissions import BUSINESS_ROLES
 from app.common.departments import canonical_department, department_aliases
 
 
 class Forbidden(PermissionError):
     pass
+
+
+class ApprovalUnavailable(job_roles.Conflict):
+    """No request was created. The applicant can keep editing the draft."""
 
 
 def _user(conn, username):
@@ -35,7 +40,7 @@ def _actor(conn, actor):
 
 
 def _can_hold_grant(user):
-    return _active(user) and user['role'] in {'staff', 'manager', 'admin'}
+    return _active(user) and user['role'] in BUSINESS_ROLES
 
 
 def _department_keys(user):
@@ -338,7 +343,7 @@ def list_requests(actor, offset=0, view=None, *, request_id=None, expense_type='
             LEFT JOIN users AS reviewer ON reviewer.id = (node.step->>'approver_id')::BIGINT
                 AND reviewer.username = node.step->>'approver'
                 AND reviewer.status = 'active' AND NOT reviewer.must_change_password
-                AND reviewer.role IN ('staff', 'manager', 'admin')
+                AND reviewer.role = ANY(%(business_roles)s)
             LEFT JOIN expense_approver_grants AS grant_row ON grant_row.user_id = reviewer.id
                 AND grant_row.kind = scope.kind
                 AND grant_row.department = CASE WHEN scope.kind = 'department' THEN r.department ELSE '' END
@@ -360,6 +365,7 @@ def list_requests(actor, offset=0, view=None, *, request_id=None, expense_type='
                 OR (%(blocked)s AND r.status = 'pending' AND NOT matched.eligible))
         ''', {'user_id': user['id'], 'aliases': Jsonb(department_aliases()), 'own': own, 'assigned': assigned,
               'blocked': view == 'blocked', 'all_requests': all_requests, 'offset': offset,
+              'business_roles': sorted(BUSINESS_ROLES),
               'request_id': request_id, 'order_by_assignment': view == 'assigned'},
             "(r.status = 'pending') DESC, sort_at DESC, r.created_at DESC, r.id", page)
     return _request_page(rows, user, page)
@@ -405,7 +411,7 @@ def read_submission(actor, idempotency_key):
 
 def _approval_path(conn, department):
     if not department:
-        raise ValueError('请先联系管理员设置主部门。')
+        raise ApprovalUnavailable('你的账号还没有主部门，请联系管理员设置主部门。')
     process = conn.execute('''
         SELECT process.mode, process.approver, process.approver_id, process.revision,
                reviewer.approver AS department_approver, reviewer.approver_id AS department_approver_id
@@ -413,9 +419,9 @@ def _approval_path(conn, department):
         LEFT JOIN expense_workflow_department_reviewers AS reviewer ON reviewer.department = %s
     ''', (department,)).fetchone()
     if not process or process['mode'] != 'department':
-        raise job_roles.Conflict('请联系管理员设置统一财务复核人。')
+        raise ApprovalUnavailable('还没有设置财务复核人，请联系管理员设置。')
     if process['department_approver_id'] is None:
-        raise job_roles.Conflict('该部门尚未指定第一审批人，请联系管理员。')
+        raise ApprovalUnavailable('你的部门还没有一审人，请联系管理员指定。')
     return [
         (process['department_approver'], process['department_approver_id'], 'department'),
         (process['approver'], process['approver_id'], 'finance'),
@@ -442,9 +448,10 @@ def submit(actor, *, amount, expense_type, expense_date, description, idempotenc
                     'status': 'pending' if sequence == 1 else 'waiting', 'note': '', 'decided_at': None,
                     'approver_department': canonical_department(approver['department']) if approver else ''}
             if not _eligible(approver, step, department):
-                raise job_roles.Conflict('审批人当前不可用或已失去授权，请联系管理员调整规则。')
+                role = '部门一审人' if scope == 'department' else '财务复核人'
+                raise ApprovalUnavailable(f'{role}目前无法审批，请联系管理员重新指定。')
             if user['id'] == approver['id']:
-                raise job_roles.Conflict('申请人不能审批自己的单据，请联系管理员调整规则。')
+                raise ApprovalUnavailable('你不能审批自己的申请，请联系管理员另选审批人。')
             steps.append(step)
         inserted = conn.execute('''
             INSERT INTO expense_workflow_requests (id, applicant_id, applicant, department, idempotency_key,

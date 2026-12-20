@@ -836,10 +836,11 @@ onMounted(() => {
               <!-- 下载这一腿归父组件，而父组件只认它自己打开的那一篇：跳过去的那一发不摆下载，
                    免得点下去拿到的是别一篇（判据②不许改对外契约，所以收掉的是按钮本身）。 -->
               <slot v-if="!navActive" name="actions" />
-              <UiButton v-if="!navActive && !loading && !error" class="preview-btn" type="button" label="下载" data-testid="preview-download" @click="emit('download')" />
+              <UiButton v-if="!navActive && !loading && !error && !rowScope?.limited" class="preview-btn" type="button" label="下载" data-testid="preview-download" @click="emit('download')" />
               <UiButton class="preview-close" type="button" variant="ghost" aria-label="关闭" label="×" data-testid="preview-close-x" @click="emit('close')" />
             </div>
           </header>
+          <p v-if="!navActive && !loading && !error && rowScope?.limited" class="table-notice" data-testid="limited-download">你只能查看部分记录，不能下载完整原表。</p>
 
           <slot v-if="!graphOpen && !navActive && !loading && !error" name="quality" />
           <section v-if="graphOpen" class="preview-graph" aria-label="资料关系图">
@@ -898,7 +899,7 @@ onMounted(() => {
             />
             <template v-else-if="kind === 'text'">
               <p v-if="!navActive && textLocationNotice" class="table-notice" data-testid="document-text-location">{{ textLocationNotice }}</p>
-              <p v-if="navActive ? navDoc.truncated : truncated" class="table-notice">这里只显示部分内容，请下载原文件查看全文。</p>
+              <p v-if="navActive ? navDoc.truncated : truncated" class="table-notice">这里只显示部分内容。{{ rowScope?.limited || navActive ? '' : '请下载原文件查看全文。' }}</p>
               <DocumentTextPreview v-if="hasTable" :text="text" />
               <div v-else class="text-preview plain-preview">{{ text }}</div>
             </template>
@@ -1218,6 +1219,13 @@ onMounted(() => {
   margin: 0 0 10px;
   color: var(--legacy-ink-steel);
   font-size: 13px;
+}
+
+.preview-header + .table-notice {
+  margin: 0;
+  padding: 8px 14px;
+  background: var(--legacy-night-1);
+  line-height: 1.5;
 }
 
 table {

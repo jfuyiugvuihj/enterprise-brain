@@ -5,6 +5,10 @@ Day 9: Chart Skill — 图表生成 + 标签防重叠 + 企业配色
 import os
 import math
 import uuid
+import hashlib
+import json
+from contextvars import ContextVar
+from io import BytesIO
 import matplotlib
 matplotlib.use("Agg")  # 无 GUI 后端
 import matplotlib.pyplot as plt
@@ -56,12 +60,60 @@ plt.rcParams.update({
 STATIC_DIR = os.path.join(os.path.dirname(__file__), "..", "..", "static", "charts")
 os.makedirs(STATIC_DIR, exist_ok=True)
 
+_capture = ContextVar("chart_capture", default=False)
+
+
+def series_key(labels, values):
+    pairs = [(str(label), float(value)) for label, value in zip(labels, values, strict=True)]
+    return hashlib.sha256(json.dumps(pairs, ensure_ascii=False).encode()).hexdigest()
+
+
+def _interaction(fig, kind, labels, values, artists):
+    # Save only geometry and a fingerprint, never raw records in the image.
+    fig.canvas.draw()
+    renderer = fig.canvas.get_renderer()
+    box = fig.get_tightbbox(renderer).padded(plt.rcParams["savefig.pad_inches"]).transformed(fig.dpi_scale_trans)
+
+    def xy(x, y):
+        return [round((x - box.x0) / box.width, 6), round((box.y1 - y) / box.height, 6)]
+
+    if kind == "line":
+        points = [xy(*p) for p in artists.get_transform().transform(artists.get_xydata())]
+    elif kind == "bar":
+        points = []
+        for bar in artists:
+            b = bar.get_window_extent(renderer)
+            points.append([*xy(b.x0, b.y1), *xy(b.x1, b.y0)])
+    else:
+        points = []
+        for wedge in artists:
+            corners = wedge.get_transform().transform_path(wedge.get_path()).to_polygons()[0]
+            points.append([xy(*p) for p in corners])
+    fig._number_map = json.dumps(dict(kind=kind, key=series_key(labels, values), points=points))
+
+
+def capture_chart(draw, *args, **kwargs):
+    """Recreate a historical rendering in memory only; callers compare all pixels."""
+    token = _capture.set(True)
+    try:
+        return draw(*args, **kwargs)
+    finally:
+        _capture.reset(token)
+
+
 def _save_and_return(fig) -> str:
     """保存图表并返回文件路径"""
     filename = f"{uuid.uuid4().hex[:12]}.png"
     path = os.path.join(STATIC_DIR, filename)
-    fig.savefig(path, bbox_inches="tight", facecolor="white", edgecolor="none")
-    plt.close(fig)
+    if _capture.get():
+        path = BytesIO()
+    metadata = {"NumberMap": fig._number_map} if hasattr(fig, "_number_map") else {}
+    try:
+        fig.savefig(path, bbox_inches="tight", facecolor="white", edgecolor="none", metadata=metadata)
+    finally:
+        plt.close(fig)
+    if _capture.get():
+        return path
     logger.info(f"图表已保存: {filename}")
     return path
 
@@ -192,6 +244,8 @@ def bar_chart(labels: list[str], values: list[float],
     ax.spines["right"].set_visible(False)
 
     fig.tight_layout(pad=1.4)
+    if len(labels) <= 100:
+        _interaction(fig, "bar", labels, values, bars)
     return _save_and_return(fig)
 
 
@@ -215,6 +269,8 @@ def line_chart(x_labels: list[str], datasets: dict[str, list[float]],
     ax.spines["top"].set_visible(False)
     ax.spines["right"].set_visible(False)
 
+    if len(datasets) == 1 and len(x_labels) <= 100:
+        _interaction(fig, "line", x_labels, next(iter(datasets.values())), ax.lines[0])
     return _save_and_return(fig)
 
 
@@ -250,7 +306,8 @@ def pie_chart(labels: list[str], values: list[float],
         at.set_color("#1e293b")
 
     ax.set_title(title, fontsize=15, fontweight="700", color=PRIMARY, pad=20)
-
+    if all(value > 0 for value in values):
+        _interaction(fig, "pie", labels, values, wedges)
     return _save_and_return(fig)
 
 

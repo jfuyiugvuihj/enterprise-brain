@@ -487,6 +487,7 @@ def test_the_two_paths_present_the_same_principal_at_the_tool_boundary(monkeypat
         "username",
         "role",
         "department",
+        "department_ids",
         "permissions",
         "clearance",
     }

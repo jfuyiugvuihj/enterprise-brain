@@ -261,6 +261,8 @@ import { useVisibleAccessReview } from '../composables/useVisibleAccessReview'
 import { metricWording } from '../lib/metricWording'
 import BrandMark from './BrandMark.vue'
 import AnalysisSourcePicker from './AnalysisSourcePicker.vue'
+import NumberSource from './NumberSource.vue'
+import { vNumberLinks } from '../lib/number-sources'
 import { CircleCheck, CircleX, Download, MessageSquareMore, Search, Sparkle, UserRound, ArrowLeft, ChevronRight, FileSpreadsheet, Info, Paperclip, RefreshCw, Send, X, ArrowUp, ChartNoAxesColumnIncreasing, Coins, FileText, History, Layers, Plus, ShieldAlert, SlidersHorizontal, Table2, TrendingUp, Users } from 'lucide-vue-next'
 import { useWorkspaceAccess } from '../composables/useWorkspaceAccess'
 const access = useWorkspaceAccess()
@@ -381,6 +383,56 @@ function beginReport() {
 }
 const { busy: reportDownloading, error: reportDownloadError, onClick: downloadReport } = useChatArtifactDownload()
 const chatEl = ref(null)
+const numberSource = shallowRef(null)
+const numberSpecs = shallowRef(new Map())
+const numbersActive = ref(true)
+let numberTrigger
+function openNumber(target, trigger) {
+  numberTrigger = trigger
+  numberSource.value = { ...target, session: activeId.value }
+}
+function closeNumber() {
+  const trigger = numberTrigger
+  numberSource.value = null
+  numberTrigger = null
+  nextTick(() => trigger?.isConnected && trigger.focus({ preventScroll: true }))
+}
+function numberLinks(message) {
+  return { spec: !message.answer_withheld && numberSpecs.value.get(turnIdOf(message)), open: openNumber }
+}
+onDeactivated(() => { numbersActive.value = false })
+onActivated(() => { numbersActive.value = true })
+const numberedTurns = computed(() => {
+  if (!numbersActive.value || !access.value.canAnalyze || !activeId.value) return ''
+  return messages.value.filter((m, i) => m.role === 'assistant' && !m.answer_withheld
+    && !(loading.value && i === messages.value.length - 1) && turnIdOf(m)
+    && /来源：.+；工作表：.+；第 \d+ 版。/.test(m.content)
+    && /当前授权范围内纳入|，币种：/.test(m.content)).map(turnIdOf).join('\n')
+})
+watch([activeId, numberedTurns], async ([session, ids], [previous], cleanup) => {
+  if (session !== previous || !ids || (numberSource.value && !ids.split('\n').includes(numberSource.value.turn))) {
+    numberSource.value = null
+    numberTrigger = null
+    numberSpecs.value = new Map()
+  }
+  if (!ids) return
+  const controller = new AbortController()
+  cleanup(() => controller.abort())
+  const turns = ids.split('\n').reverse()
+  const available = new Map()
+  for (let i = 0; i < turns.length; i += 50) {
+    const params = new URLSearchParams({ session })
+    turns.slice(i, i + 50).forEach(id => params.append('turns', id))
+    try {
+      const { data } = await http.get('/calculations/numbers/available', { params, signal: controller.signal })
+      if (controller.signal.aborted) return
+      for (const item of data.items) available.set(item.request, item)
+    } catch {
+      if (controller.signal.aborted) return
+    }
+    numberSpecs.value = new Map(available)
+  }
+}, { immediate: true })
 const desktopChat = globalThis.window?.matchMedia?.('(min-width: 1060px)')
 const sidebarOpen = ref(Boolean(desktopChat?.matches))
 const evidenceOpen = ref(false)
@@ -2650,6 +2702,7 @@ const preview = reactive({
   pageNumber: null,
   textLocationNotice: '',
   weeklySession: '',
+  rowScope: null,
   error: '',
   loading: false,
   truncated: false,
@@ -3059,7 +3112,7 @@ onActivated(() => { if (Object.keys(feedbackReceipts.value).length) loadFeedback
 function sourceFaceOf(msg, index) {
   if (msg.answer_withheld) return null
   const face = sourcesFace(readTurn(sourceReads, msg, index) || msg.sources,
-    { answerFailed: msg.terminalState === 'failed' })
+    { answerFailed: msg.terminalState === 'failed', answer: msg.content })
   if (face?.kind === 'none' && hasCalculationError(msg)) return null
   const filename = readTurn(serverDataReads, msg, index) || msg.serverDataFilename
   if (face?.kind === 'none' && typeof filename === 'string' && filename) {
@@ -3079,6 +3132,23 @@ function sourceFaceOf(msg, index) {
 function headlineOf(msg, index) {
   if (msg.answer_withheld) return null
   return readTurn(headlineReads, msg, index) || msg.headline || null
+}
+
+function showTableDetails(msg, index) {
+  // 有选表或用表记录时仍分开显示两者。纯文档问答不提示用户去找一张未指定的表。
+  if (msg.dataFilename || msg.serverDataFilename || readTurn(serverDataReads, msg, index)) return true
+  const sources = readTurn(sourceReads, msg, index) || msg.sources
+  return laneFaceOf(msg, index)?.lane !== 'qa' || !sources?.rows?.length
+}
+
+// 找回的历史消息可能只有正文和引用。引用有独立入口，不据此显示空的详情。
+function hasProcessingDetails(msg, index) {
+  return Boolean(
+    cacheFaceOf(msg, index) || (showTableDetails(msg, index) && (dataTableOf(msg) || serverDataOf(msg, index))) ||
+    terminalSessionFace(msg, index) || terminalWorkerFace(msg, index) ||
+    terminalElapsedFace(msg, index) || terminalAnswerFace(msg, index) ||
+    (!msg.queue && laneFaceText(laneFaceOf(msg, index))) || unseenOf(msg, index).length
+  )
 }
 
 function cacheFaceOf(msg, index) {
@@ -3616,6 +3686,7 @@ async function openSourcePreview(row) {
   preview.error = ''
   preview.loading = true
   preview.truncated = false
+  preview.rowScope = null
   try {
     const endpoint = `/documents/${encodeURIComponent(filename)}`
     if (row.weeklySession) {
@@ -3639,6 +3710,7 @@ async function openSourcePreview(row) {
       preview.textLocationNotice = '此引用未记录精确位置，已打开原文件。'
     }
     preview.truncated = Boolean(res.data?.truncated)
+    preview.rowScope = res.data?.row_scope ?? null
     if (preview.kind === 'pdf') {
       const file = await http.get(`/documents/${encodeURIComponent(filename)}/file`, {
         responseType: 'blob',
@@ -3774,9 +3846,17 @@ function readableCalculation(raw) {
   }).join('```')
 }
 
+// Older replies may quote retrieval headers. Keep the file and version readable.
+function readableQuotes(raw) {
+  return raw
+    .replace(/^(来源[：:][^\n]+?)\s+版本[:：](\d+)\s+片段[:：]\S+\s+相关度[:：]\S+\s*$/gm, '$1（第 $2 版）')
+    .replace(/^(来源[：:][^\n]+)\n片段[:：][ \t]*\n+[`]{3}(?:text)?\n([\s\S]*?)\n[`]{3}/gm,
+      (_, source, quote) => source + '\n\n' + quote.split('\n').map(line => '> ' + line).join('\n'))
+}
+
 function renderMd(raw) {
   if (!raw) return ''
-  let html = readableCalculation(raw.replace(
+  let html = readableCalculation(readableQuotes(raw).replace(
     /^查询失败：LLM 生成的代码在沙箱中多次执行未通过，请换个问法。$/m,
     '查询未完成：这次无法计算。请检查所选表格和计算条件，也可以换一种方式描述。',
   ))
@@ -4108,7 +4188,8 @@ function renderMd(raw) {
                   <span></span><span></span><span></span>
                 </div>
                 <template v-else-if="msg.role === 'assistant' && !msg.answer_withheld && weeklyBreakdown(msg.content)">
-                  <section v-for="change in [weeklyBreakdown(msg.content)]" :key="i" class="weekly-change">
+                  <section v-for="change in [weeklyBreakdown(msg.content)]" :key="i" class="weekly-change"
+                           v-number-links="numberLinks(msg)">
                     <div class="msg-content" v-html="renderMd(change.summary)" />
                     <p v-if="!change.weekly && msg.content.includes('未生成趋势图')">未生成趋势图。可选取完整的周一到周日再比较。</p>
                     <details>
@@ -4117,14 +4198,14 @@ function renderMd(raw) {
                     </details>
                     <details>
                       <summary>查看原始明细与数据来源</summary>
-                      <div class="msg-content" v-html="renderMd(change.rows)" />
+                      <div class="msg-content weekly-rows" v-html="renderMd(change.rows)" />
                     </details>
                     <UiButton v-if="access.canAnalyze && (turnIdOf(msg) || weeklyChartId(msg))" size="sm" variant="secondary"
                       :disabled="loading || !!hitl || checkingSelection || !!activeWeeklyDraft"
                       @click="reuseWeeklySource(msg)">用这张表追问</UiButton>
                   </section>
                 </template>
-                <div v-else-if="msg.role === 'assistant'"
+                <div v-else-if="msg.role === 'assistant'" v-number-links="numberLinks(msg)"
                      class="msg-content" @click="downloadReport($event, turnKey(msg, i))" v-html="renderMd(stripChartMarkers(approvalBody(msg, i)))" />
                 <template v-if="msg.role === 'user'">
                   <div class="msg-content mobile-question-full" :class="{ 'mobile-question-full--collapsible': contextHasAnswer && i === latestQuestionIndex && questionText(msg).length > 100 }">{{ questionText(msg) }}</div>
@@ -4171,17 +4252,17 @@ function renderMd(raw) {
                     @action="openApprovalTurn"
                     @cancel="cancelQueuedTurn(msg, i)"
                   />
-                  <details class="processing-details">
-                    <summary>处理详情与资料记录</summary>
+                  <details v-if="hasProcessingDetails(msg, i)" class="processing-details">
+                    <summary>查看处理详情</summary>
                   <CacheFace v-if="cacheFaceOf(msg, i)" :face="cacheFaceOf(msg, i)" :key="`cache-${turnKey(msg, i)}`" />
                   <!-- R268 · G03：这一轮发出去时带的是哪张表。与档位那句同一形状：读的是【发出
                        去的那一份】（发依据）；服务端真正用了哪张表由下面那一格报，两句各说各的事。 -->
-                  <p v-if="dataTableOf(msg)" class="lane-readout" role="status"
+                  <p v-if="showTableDetails(msg, i) && dataTableOf(msg)" class="lane-readout" role="status"
                      data-testid="data-table-readout">{{ dataTableOf(msg) }}</p>
                   <!-- R415 · 与上面那句并存，但来源不同轨：这一句读的是服务端在终态帧里报回来的
                        那一份（三态各有名字）。字段没来就整条不画 —— 那一格宁可空着，也绝不拿上面
                        那句发依据填它。线上到屏上那一截已由 R424 接线（接线点见文件头 R415/R424）。 -->
-                  <p v-if="serverDataOf(msg, i)" class="lane-readout" role="status"
+                  <p v-if="showTableDetails(msg, i) && serverDataOf(msg, i)" class="lane-readout" role="status"
                      data-testid="server-data-readout">{{ serverDataOf(msg, i) }}</p>
                   <!-- R510 · 终态帧其余四枚键：一枚键一张脸，四句并排但不揉成一句。
                        后端给了才画；给了空值就明说空值；这一格没来就整条不出现（与上面那一格、与同屏
@@ -4456,6 +4537,7 @@ function renderMd(raw) {
         <p v-if="activeTurnStatus" class="input-footer turn-status" role="status" data-testid="ask-turn-status">{{ activeTurnStatus }}</p>
       </div>
     </div>
+    <NumberSource v-if="numberSource" :target="numberSource" @close="closeNumber" />
     <DocumentPreviewModal
       :open="preview.open"
       :filename="preview.filename"
@@ -4468,6 +4550,7 @@ function renderMd(raw) {
       :loading="preview.loading"
       :error="preview.error"
       :truncated="preview.truncated"
+      :row-scope="preview.rowScope"
       @close="closeSourcePreview"
       @download="downloadSourcedFile"
     >
@@ -4905,7 +4988,8 @@ function renderMd(raw) {
 .msg-content :deep(.code-block pre) { padding: 14px; overflow-x: auto; margin: 0; }
 .msg-content :deep(.code-block code) {
   font-family: 'Cascadia Code', 'Fira Code', 'Consolas', monospace;
-  font-size: 13px; color: #e0e0e0; line-height: 1.6;
+  font-size: 13px; color: #f2f6ff; line-height: 1.6;
+  white-space: pre-wrap; overflow-wrap: anywhere;
 }
 .msg-content :deep(code) {
   font-family: 'Cascadia Code', 'Fira Code', 'Consolas', monospace;
@@ -4941,6 +5025,30 @@ function renderMd(raw) {
   outline: 2px solid var(--accent);
   outline-offset: -2px;
 }
+.chat-studio .weekly-change details .msg-content {
+  max-height: none;
+  overflow: visible;
+}
+.weekly-change details .msg-content :deep(.md-table-scroll),
+.msg-content :deep(.md-table-scroll:has(tr:nth-child(10) .answer-number)) {
+  max-height: 35dvh;
+  overflow: auto;
+  scroll-padding-top: 42px;
+}
+.weekly-change details .msg-content :deep(.md-table thead th),
+.msg-content :deep(.md-table:has(tr:nth-child(10) .answer-number) thead th) {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  background: #f1f6ff;
+  box-shadow: 0 1px #d9e4f6;
+}
+@media (max-width: 600px) {
+  .weekly-change details .msg-content :deep(.md-table th:nth-child(2):last-child) {
+    white-space: normal;
+  }
+  .msg-content :deep(.md-table td .answer-number) { min-height: 30px; min-width: 30px; }
+}
 .msg-content :deep(.md-table) {
   border-collapse: collapse; width: 100%; font-size: 13px;
 }
@@ -4952,12 +5060,24 @@ function renderMd(raw) {
 }
 @media (max-width: 600px) {
   .msg-content :deep(.md-table th), .msg-content :deep(.md-table td) {
-    white-space: nowrap;
+    white-space: nowrap; padding-inline: 6px;
   }
   .msg-content :deep(.md-table td:last-child) {
     max-width: 12rem;
     white-space: normal;
   }
+  .msg-content :deep(.md-table:has(td:nth-child(3):last-child .answer-number) th:nth-child(2)) {
+    white-space: normal;
+  }
+}
+.msg-content :deep(.answer-number) {
+  white-space: nowrap;
+  border: 0; padding: 0 2px; margin: 0; color: var(--accent); font: inherit; font-weight: 700;
+  text-decoration: underline dashed; text-underline-offset: 4px; cursor: pointer;
+  background: transparent; border-radius: 4px; font-variant-numeric: tabular-nums;
+}
+.msg-content :deep(.answer-number:hover), .msg-content :deep(.answer-number:focus-visible) {
+  background: color-mix(in srgb, var(--accent) 10%, transparent); text-decoration-style: solid;
 }
 .msg-content :deep(b) { font-weight: 600; color: #1a1a2e; }
 

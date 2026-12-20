@@ -5,6 +5,7 @@ import { useVisibleAccessReview } from '../composables/useVisibleAccessReview'
 import { usePageReturn } from '../composables/usePageReturn'
 import { projectGraphVersionLabel } from '../lib/project-graph'
 import RecordFinder from './ui/RecordFinder.vue'
+import NumberSource from './NumberSource.vue'
 import { UiButton, UiSelect } from './ui'
 
 const props = defineProps({ files: { type: Array, required: true }, checkOnReturn: Boolean })
@@ -18,6 +19,13 @@ const endDate = ref('')
 const costBasisConfirmed = ref(false)
 const busy = ref(false)
 const result = shallowRef(null)
+const detail = shallowRef(null)
+watch(result, () => { detail.value = null })
+const amounts = ['sales', 'cost', 'gross_profit']
+function openAmount(index, row) {
+  detail.value = { pair: { calculation: result.value.calculation_run_id, code: row?.product || '',
+    index, shown: (row || result.value)[amounts[index]] } }
+}
 const error = ref('')
 const changed = ref('')
 
@@ -145,7 +153,7 @@ function displayMoney(value) {
       <section v-if="result" class="margin-result" data-testid="gross-margin-result" aria-live="polite">
         <h4>商品毛利</h4>
         <p>{{ result.period.start_date }} 至 {{ result.period.end_date }} · 人民币元 · 当前账号可见记录</p>
-        <p v-if="result.gross_profit !== null">毛利合计 <strong>{{ displayMoney(result.gross_profit) }}</strong> 元</p>
+        <p v-if="result.gross_profit !== null">毛利合计 <button type="button" class="amount-link" title="查看销售和成本明细" @click="openAmount(2)">{{ displayMoney(result.gross_profit) }}</button> 元</p>
         <p v-else>{{ result.products.length ? '部分商品仍需核对，明细仅显示可以确认的毛利。' : '所选期间没有可用于核算的商品记录。' }}</p>
         <p v-if="result.products.length > 1">筛选只改变下方明细，不影响毛利合计。</p>
         <RecordFinder v-if="result.products.length" v-slot="{ rows }" :items="result.products" :describe="describeProduct"
@@ -156,9 +164,10 @@ function displayMoney(value) {
             <tbody>
               <tr v-for="row in rows" :key="row.product">
                 <td data-label="商品编码">{{ row.product }}</td>
-                <td data-label="净销售额">{{ displayMoney(row.sales) }}</td>
-                <td data-label="成本">{{ displayMoney(row.cost) }}</td>
-                <td data-label="毛利">{{ displayMoney(row.gross_profit) }}</td>
+                <td v-for="(key, i) in amounts" :key="key" :data-label="['净销售额','成本','毛利'][i]">
+                  <button v-if="!row.issues.length" class="amount-link" type="button" title="查看两表明细" @click="openAmount(i,row)">{{ displayMoney(row[key]) }}</button>
+                  <template v-else>{{ displayMoney(row[key]) }}</template>
+                </td>
                 <td data-label="核对事项">{{ row.issues.map(issue => issueLabels[issue]).join('、') || '已核算' }}</td>
               </tr>
             </tbody>
@@ -177,9 +186,11 @@ function displayMoney(value) {
       </section>
     </div>
   </section>
+  <NumberSource v-if="detail && opened && result" :target="detail" @close="detail = null"/>
 </template>
 
 <style scoped>
+.amount-link { font: inherit; font-weight: 700; cursor: pointer; padding: 3px 0; border: none; background: transparent; color: var(--accent); text-decoration: underline dashed; text-underline-offset: 4px; }
 .margin-panel {
   margin-block: 1rem;
 }

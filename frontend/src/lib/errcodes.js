@@ -208,6 +208,25 @@ export const FRONTEND_ONLY_CODES = []
  * 每条都有 app/api/v1 下的实测出处，不发明码名；message 可按语境覆盖。
  */
 export const LEGACY_ALIASES = {
+  answer_source_required: { code: 'validation_error', message: '请从能核对来源的制度答复或分题分析重新查询。', retryable: false },
+  single_artifact_required: { code: 'validation_error', message: '请从这条计算记录单独重新生成成果。', retryable: false },
+  single_refresh_required: { code: 'validation_error', message: '请从这条计算记录单独刷新数据。', retryable: false },
+  department_directory_unavailable: { code: 'storage_unavailable', message: '部门目录暂时不可用。', retryable: true },
+  expense_check_cancelled: { code: 'validation_error', message: '已停止核对。', retryable: false },
+  invalid_expense_row: { code: 'validation_error', message: '请核对费用类型、住宿城市和每人每晚的金额。', retryable: false },
+  expense_policy_changed: { code: 'conflict', message: '适用制度或可见范围已变化，请重新核对。', retryable: false },
+  inspection_column_missing: { code: 'validation_error', message: '找不到要巡检的列，请重新选择指标列和分组列。', retryable: false },
+  inspection_column_conflict: { code: 'validation_error', message: '指标列与分组列不能相同，请重新选择。', retryable: false },
+  inspection_file_unavailable: { code: 'validation_error', message: '无法读取巡检用表，请检查文件或重新选择。', retryable: false },
+  source_changed: { code: 'conflict', message: '来源已更新，请核对版本后重试。', retryable: false },
+  pending_check_unavailable: { code: 'storage_unavailable', message: '暂时无法核实这张表的待确认操作，请稍后重试。', retryable: true },
+  metric_example_ambiguous: { code: 'conflict', message: '有多条计算规则符合当前问题，请选定一条再提交。', retryable: false },
+  dataset_version_mapping_unavailable: { code: 'conflict', message: '无法确认该版本的部门范围，请核对数据版本和部门对应关系。', retryable: false },
+  dataset_version_bytes_unavailable: { code: 'conflict', message: '该版本的原文件无法核实，请联系管理员核对原件。', retryable: false },
+  invalid_search: { code: 'validation_error', message: '搜索条件无效，请缩短关键词后重试。', retryable: false },
+  expense_approval_unavailable: { code: 'conflict', message: '暂时没有可用的审批人，请保留草稿并联系管理员。', retryable: false },
+  relation_version_changed: { code: 'conflict', message: '关系已更新，请重新打开并核对后再提交。', retryable: false },
+  invalid_notification_filter: { code: 'validation_error', message: '通知筛选条件无效，请重新选择。', retryable: false },
   invalid_notification_source: { code: 'validation_error', message: '此来源筛选项已失效，请重新选择通知来源。', retryable: false },
   metric_definition_changed: { code: 'conflict', message: '计算规则已更新，请重新选择后保存告警规则。', retryable: false },
   relation_definition_already_published: { code: 'conflict', message: '该关系已发布计算规则。如需发布新版，请重新提交关系并复核。', retryable: false },
@@ -606,11 +625,14 @@ function fromEnvelope(envelope, status) {
   const resolved = resolveCode(wireCode, status)
   const backendMessage = cleanText(envelope.message)
   const claimed = dictionaryClaims(wireCode)
+  // 只取本次核对的行号，避免覆盖词表里的操作说明。
+  const row = wireCode === 'invalid_expense_row' && /^请核对第 ([1-9]\d*) 笔的/.exec(backendMessage)
   return clampResult({
     code: resolved.code,
     rawCode: cleanText(wireCode) || resolved.rawCode,
     // claimed = true 时 resolved.message 必是字典句（enum / alias / prose / 内嵌码四条分支之一）
-    message: claimed ? resolved.message : backendMessage || resolved.message,
+    message: row ? resolved.message.replace('请核对', `请核对第 ${row[1]} 笔的`)
+      : claimed ? resolved.message : backendMessage || resolved.message,
     rawMessage: backendMessage,
     retryable: typeof envelope.retryable === 'boolean' ? envelope.retryable : resolved.retryable,
   })

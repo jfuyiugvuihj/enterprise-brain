@@ -610,10 +610,11 @@ KNIFE_FIVE = ((READ_EXCEPT, STORAGE_EXCEPT_HEAD + (STORAGE_RAISE,), 1),)
 def test_the_knife_anchors_are_unique_in_the_delivered_file():
     """刀不钝的前提是锚点还在原位：出口那几行被改过时，本枚先红，而不是让反证悄悄空转。"""
     text = overlay.authoritative_text(overlay.rel_of(OUTLET_PY))
-    head = "\r\n".join(STORAGE_EXCEPT_HEAD)
+    text = text.replace("\r\n", "\n")
+    head = "\n".join(STORAGE_EXCEPT_HEAD)
 
     assert text.count(head) == 1, f"写侧那支具名 except 的头部应恰一枚，实取 {text.count(head)}"
-    assert text.count("\r\n".join(READ_EXCEPT)) == 1, "读侧那一支不再是基点交付态：刀五的锚点会打偏"
+    assert text.count("\n".join(READ_EXCEPT)) == 1, "读侧那一支不再是基点交付态：刀五的锚点会打偏"
     assert text.count(STORAGE_HEAD_COMMENT) == 1, "写侧首行注释落点变了"
     assert text.count(WRITE_TAIL_LAST) == 1, "写侧那行尾注释不止一枚：刀二的锚点会打偏"
     assert text.count(STORAGE_RAISE) == 2, "503 那一行的落点数变了"

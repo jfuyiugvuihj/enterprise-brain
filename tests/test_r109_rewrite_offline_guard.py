@@ -337,7 +337,8 @@ def test_the_route_never_strips_a_reply_or_flattens_a_stream_on_a_plain_turn(
     monkeypatch.setattr(
         "app.common.cache.check_rate_limit", lambda *_args, **_kwargs: (True, 9)
     )
-    monkeypatch.setattr("app.common.cache.get_cached_answer", fake_get_cached_answer)
+    monkeypatch.setattr("app.api.v1.answer_corrections.reviewed_answer", lambda *_: (False, None))
+    monkeypatch.setattr("app.common.cache.get_cached_answer_record", fake_get_cached_answer)
     monkeypatch.setattr("app.common.cache.cache_answer", lambda *_args, **_kwargs: None)
     monkeypatch.setattr("app.agents.orchestrator.run_with_stream", fake_stream)
     monkeypatch.setattr(chat, "session_registry", SessionRegistry(tmp_path / "sessions.json"))
@@ -467,7 +468,8 @@ def test_ask_route_puts_the_original_question_into_graph_and_cache(
     monkeypatch.setattr(
         "app.common.cache.check_rate_limit", lambda *_args, **_kwargs: (True, 9)
     )
-    monkeypatch.setattr("app.common.cache.get_cached_answer", fake_get_cached_answer)
+    monkeypatch.setattr("app.api.v1.answer_corrections.reviewed_answer", lambda *_: (False, None))
+    monkeypatch.setattr("app.common.cache.get_cached_answer_record", fake_get_cached_answer)
     monkeypatch.setattr("app.common.cache.cache_answer", lambda *_args, **_kwargs: None)
     monkeypatch.setattr("app.agents.orchestrator.run_with_stream", fake_stream)
     monkeypatch.setattr(chat, "session_registry", SessionRegistry(tmp_path / "sessions.json"))
@@ -521,15 +523,15 @@ def test_the_route_gives_the_offline_turn_and_the_silent_turn_one_cache_key(
         {"id": "alice", "username": "alice", "role": "staff", "department": "finance"}
     )
     scope = cache.answer_cache_scope(principal, username="alice")
-    cache.cache_answer(TRIGGER_QUESTION, answer_under_original, scope=scope)
-    cache.cache_answer(MODEL_UNAVAILABLE_REPLY, answer_under_canned, scope=scope)
+    cache.cache_answer(TRIGGER_QUESTION, answer_under_original, scope=scope, sources=[])
+    cache.cache_answer(MODEL_UNAVAILABLE_REPLY, answer_under_canned, scope=scope, sources=[])
     assert cache._answer_key(TRIGGER_QUESTION, scope) != cache._answer_key(
         MODEL_UNAVAILABLE_REPLY, scope
     ), "两条题面本就是两个键，否则这枚对拍是空响"
 
     looked_up = []
     graph_messages = []
-    real_get_cached_answer = cache.get_cached_answer
+    real_get_cached_answer = cache.get_cached_answer_record
 
     def spy_get_cached_answer(question, scope=""):
         # 关键字名沿用调用方原话（chat.py:1191 用 scope= 传），这里只做记录再原样委托真源
@@ -562,7 +564,8 @@ def test_the_route_gives_the_offline_turn_and_the_silent_turn_one_cache_key(
     monkeypatch.setattr(
         "app.common.cache.check_rate_limit", lambda *_args, **_kwargs: (True, 9)
     )
-    monkeypatch.setattr("app.common.cache.get_cached_answer", spy_get_cached_answer)
+    monkeypatch.setattr("app.api.v1.answer_corrections.reviewed_answer", lambda *_: (False, None))
+    monkeypatch.setattr("app.common.cache.get_cached_answer_record", spy_get_cached_answer)
     monkeypatch.setattr("app.agents.orchestrator.run_with_stream", fake_stream)
     monkeypatch.setattr(
         chat, "session_registry", SessionRegistry(tmp_path / "sessions.json")

@@ -5,7 +5,7 @@ import { computed, onMounted, onUnmounted, ref, shallowRef, watch } from 'vue'
 import { projectGraphLocation } from '../lib/project-graph'
 import { useRoute } from 'vue-router'
 import { ANALYSIS_TEMPLATES } from '../lib/analysis-templates'
-import { FILE_CLASSIFICATION_LEVELS, fileAccessLabel, filterFileClassification } from '../lib/file-access'
+import { FILE_CLASSIFICATION_LEVELS, fileAccessLabel, fileClassificationLevel, filterFileClassification } from '../lib/file-access'
 import FileDirectoryControls from './ui/FileDirectoryControls.vue'
 import { useFileDirectory } from '../composables/useFileDirectory'
 import UiSearchSuggestions from './ui/UiSearchSuggestions.vue'
@@ -670,7 +670,7 @@ onUnmounted(() => {
       <select id="data-list-classification" v-model="listClassification" data-testid="data-list-classification">
         <option value="">全部密级</option>
         <option v-for="level in FILE_CLASSIFICATION_LEVELS" :key="level" :value="String(level)">密级 {{ level }} 级</option>
-        <option value="4">密级 4 级</option>
+        <option v-if="dataFiles.some(row => fileClassificationLevel(row) === 4)" value="4">历史资料 · 4 级</option>
         <option value="unknown">未登记密级</option>
       </select>
       <UiSearchSuggestions v-model="fileQuery" label="搜索数据文件" placeholder="搜索数据文件、部门或日期"
@@ -773,7 +773,8 @@ onUnmounted(() => {
         </div>
         <div class="data-file-actions">
           <UiButton type="button" class="data-action-btn" label="打开" data-testid="data-file-open" @click="openDataFile" />
-          <UiButton type="button" class="data-action-btn" label="下载" data-testid="data-file-download" :disabled="!previewVersionId" @click="downloadDataFile" />
+          <p v-if="rowScope?.limited" class="data-next-step" data-testid="limited-download">你只能查看部分记录，不能下载完整原表。</p>
+          <UiButton v-else type="button" class="data-action-btn" label="下载" data-testid="data-file-download" :disabled="!previewVersionId" @click="downloadDataFile" />
           <UiButton
             v-if="props.userRole === 'admin'"
             type="button"

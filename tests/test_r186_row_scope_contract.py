@@ -386,7 +386,11 @@ def test_documented_endpoints_are_the_registered_routes_that_carry_those_keys():
 
 def test_preview_route_attaches_the_field_the_contract_names():
     tree = ast.parse(_text(DATA_PY))
-    fn = _function(tree, "preview_data_file")
+    route = _function(tree, "preview_data_file")
+    assert [ast.unparse(node.value) for node in ast.walk(route) if isinstance(node, ast.Return)] == [
+        "await _scoped_data_read(filename, request, version_id)"
+    ]
+    fn = _function(tree, "_scoped_data_read")
     attached = _subscript_targets(fn, "preview")
     assert list(attached) == ["row_scope"], f"预览路由挂的键换了：{sorted(attached)}"
     built = [

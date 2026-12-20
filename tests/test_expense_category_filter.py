@@ -4,6 +4,27 @@ import pytest
 from app.tools.excel import filter_explicit_categories
 
 
+def test_full_table_total_includes_reversals_and_preserves_missing_entries():
+    frame = pd.DataFrame({'事项': ['领用', '赠送', '冲销', '待补票'], '费用金额': [125, 0, -25, None]})
+    rows = filter_explicit_categories(frame, '合计这张表全部记录的费用金额，空白不当成零。')
+    assert rows.index.tolist() == [0, 1, 2, 3]
+    assert rows['费用金额'].sum() == 100 and rows['费用金额'].isna().sum() == 1
+    assert filter_explicit_categories(frame, '合计冲销的费用金额').index.tolist() == [2]
+
+
+def test_expense_budget_and_compound_metric_names():
+    from app.agents.table_audits import table_audit_answer
+    from app.agents.tools import _require_requested_metric
+
+    frame = pd.DataFrame({'项目': ['甲'], '费用预算': [100], '实际支出': [120]})
+    assert '超支 20.00' in table_audit_answer('budget', frame)
+    assert '多个预算' in table_audit_answer('budget', frame.assign(预算=[150]))
+    for word in ('各', '分别'):
+        assert _require_requested_metric(frame, f'费用预算与实际支出{word}合计多少') == ['费用预算', '实际支出']
+    with pytest.raises(ValueError, match='税额'):
+        _require_requested_metric(frame, '费用预算和税额各合计多少')
+
+
 def test_whole_month_span_includes_last_day_without_crossing_boundaries():
     df = pd.DataFrame({'日期': ['2026-08-31', '2026-09-01', '2026-11-30 23:59', '2026-12-01']})
     selected = filter_explicit_categories(df, '请汇总2026年9月到11月的交付工时，直接导出一份PDF报告。')
@@ -38,12 +59,17 @@ def test_exact_duplicate_request_preserves_source_and_respects_visible_dates():
 
 @pytest.mark.parametrize('currency', ['美元', None, '未知'])
 def test_mixed_or_unmarked_currency_and_missing_values(currency):
-    from app.agents.tools import _report_data_facts, _verified_data_answer
+    from app.agents.tools import _report_data_facts, _verified_data_answer, _verified_report_sections
 
     data = pd.DataFrame({'币种': ['人民币元', currency], '销售额': [125.25, None], '销售数量': [0, 1]})
     facts = _report_data_facts('表.csv', data, '')
     assert all(m['unit'] == '单位未标注' for m in facts['metrics'])
-    assert '另有 1 条缺失' in _verified_data_answer([facts])
+    answer = _verified_data_answer([facts])
+    assert '另有 1 条缺失' in answer
+    assert '合计仅由' not in answer and '纳入计算的明细' not in answer
+    notes = [s['content'] for s in _verified_report_sections([facts], '') if s['type'] == 'callout']
+    assert any('销售额' in note and '币种' in note and '另有 1 条缺失' in note for note in notes)
+    assert not any('销售数量' in note and '缺失' in note for note in notes)
 
 
 @pytest.fixture

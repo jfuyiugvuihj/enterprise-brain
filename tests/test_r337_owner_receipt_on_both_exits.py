@@ -174,6 +174,21 @@ def _raw_owner_uses_for_authorization_and_index(root):
     for function in root.body:
         if not isinstance(function, (ast.FunctionDef, ast.AsyncFunctionDef)):
             continue
+        if function.name == "paired_number":
+            # 这里核对的是已保存的计算任务，不是上传表的属主。只允许验主拒绝分支读取这一格。
+            guards = [node for node in ast.walk(function) if isinstance(node, ast.If)
+                      and isinstance(node.test, ast.BoolOp) and isinstance(node.test.op, ast.Or)
+                      and any(ast.unparse(term) == "run['owner_id'] != owner.user_id" for term in node.test.values)]
+            assert len(guards) == 1, "跨表明细必须先拒绝他人的计算任务"
+            guard = guards[0]
+            assert ast.unparse(guard.body[0]) == "raise HTTPException(404, 'resource_not_found')"
+            assert any(ast.unparse(term) == "not calculation_storage.can_view(run, owner)" for term in guard.test.values)
+            assignments = {ast.unparse(node) for node in ast.walk(function)
+                           if isinstance(node, ast.Assign) and node.lineno < guard.lineno}
+            assert {"owner = _authorized_principal(request, ACTION_ANALYZE)",
+                    "run = calculation_storage.get(selection.calculation)"} <= assignments
+            allowed.update(term.left for term in guard.test.values
+                           if ast.unparse(term) == "run['owner_id'] != owner.user_id")
         for node in ast.walk(function):
             if isinstance(node, ast.Compare) and ast.unparse(node) == expected_comparisons.get(function.name):
                 allowed.update(leaf for leaf, _ in _owner_read_nodes(node))
@@ -204,6 +219,16 @@ def owner_read_shape(source: str) -> dict:
             None,
         )
         assert function is not None, "data.py 里找不到 %s：这把尺子当场失效" % route
+        if route == "preview_data_file" and any(
+                isinstance(node, ast.Call) and ast.unparse(node.func) == "_scoped_data_read"
+                for node in ast.walk(function)):
+            # 当前路由把预览交给共享读取函数，历史反证基线仍在路由内组装。
+            assert [ast.unparse(node.value) for node in ast.walk(function) if isinstance(node, ast.Return)] == [
+                "await _scoped_data_read(filename, request, version_id)"
+            ]
+            reader = next(node for node in tree.body
+                          if isinstance(node, ast.AsyncFunctionDef) and node.name == "_scoped_data_read")
+            function = ast.Module(body=[function, reader], type_ignores=[])
         direct = [
             spelled for node, spelled in _owner_read_nodes(function)
             if node not in allowed_raw_reads

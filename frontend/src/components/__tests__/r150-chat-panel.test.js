@@ -105,7 +105,7 @@ describe('G1 · 出处那张脸上屏（R41 判据③ 的销账实据）', () =>
       assistantTurn({ sources: { rows: [hitRow], hitCount: 1, hiddenCount: 0, scopeReasonCode: '' } }),
       assistantTurn({ sources: { rows: [], hitCount: 0, hiddenCount: 4, scopeReasonCode: 'department_scope' } }),
     ])
-    expect(html).toContain('本轮回答引用了 1 处资料')
+    expect(html).toContain('搜到 1 处资料')
     expect(html).toContain('检索到 4 处命中，但都不在你当前的可见范围内')
     expect(html.match(/data-testid="source-card"/g)).toHaveLength(2)
   })
@@ -124,7 +124,7 @@ describe('G1 · 出处那张脸上屏（R41 判据③ 的销账实据）', () =>
     expect(both.match(/data-testid="source-headline"/g)).toHaveLength(1)
     expect(both.match(/data-testid="source-hidden-line"/g)).toHaveLength(1)
     expect(both).toContain('>另有 2 处命中未展示<')
-    expect(both.match(/本轮回答引用了 1 处资料/g)).toHaveLength(1)
+    expect(both.match(/搜到 1 处资料/g)).toHaveLength(1)
     expect(both).not.toContain('没有检索到')
 
     const none = await renderWith([

@@ -493,12 +493,33 @@ def _review_calendar_query(question: str, filename: str) -> tuple[str, list[re.M
     return "".join(normalized), calendar_query_periods("".join(scope))
 
 
+def _continues_analysis(question: str) -> bool:
+    """Only carry criteria across an edit, a reference or a change of presentation."""
+    text = question.strip()
+    if re.search(r"新任务|重新发起|改用新版本|换个问题|另一个问题|新问题|换个话题|不接上文", text):
+        return False
+    if text.startswith('请将以下已完成的分析原文排版导出') or TARGETED_EDIT.search(text):
+        return True
+    if table_audit_intent(text) or question_items(text):
+        return False
+    if re.search(r"其他(?:条件)?不变|沿用|上(?:一轮|一题|次|述)|刚才|前面|在此基础|这(?:个数|个结果|个结论|些记录|笔|几笔)", text):
+        return True
+    if re.match(r"^(?:请)?(?:把.+?改[成为到]|换成|改成|改为|改到|调整为|再算|重新算|只保留|仅保留)", text):
+        return True
+    if re.fullmatch(r"[\d年月日号季度至到./\s-]+[，,]?重新(?:统计|计算|汇总)[。？?]?", text):
+        return True
+    if re.search(r"合计|总计|汇总|统计|平均|均值|最高|最低|单据号|多少|金额异常|列出|找出|查询|对比|比较|排名|占比|中位数", text):
+        return bool(re.fullmatch(r"(?:请)?(?:只|仅)(?:统计|计算|汇总)(?:已批准|已支付|待审批|已驳回)(?:的)?(?:记录|单据)?[。？?]?", text))
+    return bool(re.search(r"报告|导出|画图|图表|生成.*图|解释|为什么|原因|依据|明细|重新生成|继续|呢[？?]?$|工作表|(?:仅|只)(?:看|计算|包含|分析)", text)
+                or re.fullmatch(r"[\d年月日号季度至到./\s-]+[。？?]?", text))
+
+
 def review_context(question: str, filename: str, previous: dict, dataset: dict,
                    *, documents: list[dict] | None = None) -> dict:
     """Follow-ups retain the user's input criteria, never criteria inferred by a model."""
     same = previous and previous.get("filename") == filename
     status_clause = r"(?:仅|只)(?:统计|计算|包含|保留|分析|汇总)[^，。；;\n]+"
-    if same and not re.search(r"新任务|重新发起|改用新版本", question):
+    if same and _continues_analysis(question):
         saved = dict(previous)
         saved.pop('clarification', None)
         saved['execution_question'] = question

@@ -108,7 +108,8 @@ def test_document_preview_ui_supports_text_and_pdf():
 
     assert "kind === 'pdf'" in source
     assert "kind === 'text'" in source
-    assert "<pre" in source
+    assert '<DocumentTextPreview v-if="hasTable" :text="text"' in source
+    assert 'class="text-preview plain-preview">{{ text }}</div>' in source
 
 
 def test_data_panel_exposes_preview_and_original_file_actions():

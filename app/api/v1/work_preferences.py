@@ -10,6 +10,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from app.api.v1.feedback import _connect
 from app.api.v1.project_graph import _authorized
+from app.common.permissions import BUSINESS_ROLES
 from app.api.v1.report_templates import _actor, _scope, catalog
 from app.common.no_store import NO_STORE_HEADERS
 from app.knowledge_graph.project_business import collect_business
@@ -68,7 +69,7 @@ def _actor_for_preferences(request, response):
 async def preferences(request: Request, response: Response, edit: bool = False):
     actor = await asyncio.to_thread(_actor_for_preferences, request, response)
     row = await asyncio.to_thread(_read, actor)
-    allowed = actor.role in ("admin", "manager", "staff")
+    allowed = actor.role in BUSINESS_ROLES
     valid = allowed and row and row["scope"] == _scope(actor)
     if not edit and not (valid and row["enabled"]):
         return {}
@@ -88,7 +89,7 @@ async def preferences(request: Request, response: Response, edit: bool = False):
 @router.put("")
 async def update(request: Request, response: Response, edit: Preferences):
     actor = await asyncio.to_thread(_actor_for_preferences, request, response)
-    if actor.role not in ("admin", "manager", "staff"):
+    if actor.role not in BUSINESS_ROLES:
         raise HTTPException(403, "unavailable")
     if not (edit.analysis or edit.project or edit.report):
         raise HTTPException(422, "empty")

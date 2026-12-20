@@ -35,6 +35,7 @@ from app.common.audit import record_audit, record_resource_denials
 from app.common import department_directory
 from app.common.authorization import authorize_request, principal_from_request
 from app.common.permissions import (
+    BUSINESS_ROLES,
     ACTION_ANALYZE,
     ACTION_MANAGE_USERS,
     ACTION_DELETE,
@@ -509,6 +510,66 @@ def gross_margin(data: GrossMarginRequest, request: Request, response: Response)
     record_audit(principal, ACTION_ANALYZE, 'succeeded', run['calculation_run_id'], 'gross_margin_calculated',
                  after_summary={'source_version_ids': [sales.version_id, cost.version_id], 'period': result['period']})
     return {**result, 'calculation_run_id': run['calculation_run_id']}
+
+
+class PairedNumber(BaseModel):
+    calculation: str = ""
+    orders: ReconciliationSource | None = None
+    receipts: ReconciliationSource | None = None
+    revision: str = ""
+    index: int = Field(ge=0, le=2)
+    code: str = ""
+    shown: str
+    download: bool = False
+
+
+@router.post("/data-files/paired-number")
+async def paired_number(selection: PairedNumber, request: Request, response: Response):
+    from app.agents.number_sources import detail_workbook
+    from app.agents.paired_sources import paired_details
+    from app.common.auth import principal_current_reason
+
+    response.headers.update(NO_STORE_HEADERS)
+    owner = _authorized_principal(request, ACTION_ANALYZE)
+    if selection.download:
+        _authorized_principal(request, ACTION_EXPORT)
+    saved = run = None
+    if selection.calculation and not selection.orders and not selection.receipts:
+        run = calculation_storage.get(selection.calculation)
+        if (not run or run["owner_id"] != owner.user_id or run["status"] != "completed"
+                or run["parameters"].get("operation") != "gross_margin" or not calculation_storage.can_view(run, owner)):
+            raise HTTPException(404, "resource_not_found")
+        saved = run["result"]
+        refs = [TableSource(**row) for row in saved["sources"]]
+    elif selection.orders and selection.receipts and not selection.calculation and selection.revision:
+        refs = [selection.orders, selection.receipts]
+    else:
+        raise HTTPException(400, "invalid_selection")
+
+    async def snapshot():
+        pairs = []
+        for ref in refs:
+            current = _authorized_dataset(request, ref.filename, ACTION_DOWNLOAD if selection.download else ACTION_VIEW)
+            if not run and current.version_id != ref.version_id:
+                raise HTTPException(409, "source_changed")
+            original = _pinned_preview_record(current, ref.version_id, owner)
+            pairs.append((original, await _pinned_preview_mapping(current, original)))
+        if len(pairs) != 2 or pairs[0][0].dataset_id == pairs[1][0].dataset_id:
+            raise HTTPException(409, "source_changed")
+        return pairs
+
+    try:
+        inputs = await snapshot()
+        result = await asyncio.to_thread(paired_details, inputs, owner, selection, saved)
+        content = await asyncio.to_thread(detail_workbook, result) if selection.download else None
+        if principal_current_reason(owner) or inputs != await snapshot() or (run and not calculation_storage.can_view(run, owner)):
+            raise HTTPException(409, "source_changed")
+        if content is not None:
+            return Response(content, media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                            headers={**NO_STORE_HEADERS, "Content-Disposition": 'attachment; filename="sources.xlsx"'})
+        return result
+    except (ValueError, KeyError, TypeError, OSError, BadZipFile) as exc:
+        raise HTTPException(409, "cannot_verify_original") from exc
 
 
 def _json_value(value):
@@ -1013,7 +1074,7 @@ async def project_progress(request: Request, response: Response,
             continue
         items.extend(source['items'])
     recipient = None
-    if any(i['state'] == 'pending' for i in items) and actor.role in ('staff', 'manager', 'admin'):
+    if any(i['state'] == 'pending' for i in items) and actor.role in BUSINESS_ROLES:
         await asyncio.to_thread(add_receipts, actor, items)
         recipient = await asyncio.to_thread(manager_for, actor)
     return dict(items=items, partial=partial, recipient=recipient.username if recipient else '',
@@ -1032,7 +1093,7 @@ async def follow_project(data: ProjectRequest, request: Request, response: Respo
     response.headers.update(NO_STORE_HEADERS)
     authorize_request(request, ACTION_ANALYZE, resource_name="project_followup")
     actor = principal_from_request(request)
-    if actor.role not in ('staff', 'manager', 'admin'):
+    if actor.role not in BUSINESS_ROLES:
         raise HTTPException(403, 'permission_denied')
     manager = await asyncio.to_thread(manager_for, actor)
     if not manager or manager.username != data.recipient:

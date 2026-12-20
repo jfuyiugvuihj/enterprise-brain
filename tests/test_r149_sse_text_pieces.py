@@ -325,11 +325,13 @@ def test_cache_fields_are_the_same_on_every_frame_within_a_turn(monkeypatch, tmp
     """同一轮里"有的帧带、有的帧不带"就是 R150 画不出缓存那张脸的成因。"""
     ask, _ask_timed, remaining, _seen = _harness(monkeypatch, tmp_path, [ANSWER])
 
-    live = _text_payloads(ask())
+    monkeypatch.setattr("app.api.v1.answer_corrections.reviewed_answer", lambda *_: (False, None))
+    question = "出差住宿发票交给谁？"
+    live = _text_payloads(ask(message=question))
     assert remaining == [], "第一回合应当真的生成一次"
     assert all(field not in payload for payload in live for field in CACHE_FIELDS)
 
-    hit = _text_payloads(ask())
+    hit = _text_payloads(ask(message=question))
     assert remaining == [], "第二回合应当命中缓存，一次都不生成"
     assert len(hit) == 1, "命中道是整段回读，不许被拆成片（拆它就是按标点硬切）"
     assert hit[0]["content"] == ANSWER

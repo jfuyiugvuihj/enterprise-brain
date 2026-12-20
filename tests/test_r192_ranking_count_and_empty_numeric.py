@@ -394,12 +394,12 @@ def _run_analyze(frame, query: str, config=None, answer=None) -> str:
     install(tools, "_start_calculation", lambda *args, **kwargs: "test-calculation")
     install(tools, "_finish_calculation", lambda *args, **kwargs: None)
     install(tools, "_fail_calculation", lambda *args, **kwargs: None)
-    install(tools, "_record_dataset_evidence", lambda cfg, filename, df: None)
+    install(tools, "_record_dataset_evidence", lambda cfg, filename, df, *, calculation_run_id=None: None)
     install(excel, "load_excel", lambda path: frame)
     install(
         rbac,
         "filter_dataframe_rows_with_scope",
-        lambda df, role=None, department=None: (
+        lambda df, role=None, department=None, *, dept_mapping=None, department_ids=(): (
             df,
             {"rows_in": int(df.shape[0]), "rows_out": int(df.shape[0])},
         ),

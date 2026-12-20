@@ -500,6 +500,7 @@ const restrictedNotice = computed(() => {
 const preview = reactive({
   open: false,
   table: null,
+  rowScope: null,
   filename: '',
   version: null,
   kind: 'text',
@@ -719,6 +720,7 @@ async function openDocument(filename, version = null, { pageNumber = null, secti
     if (request !== previewRequest) return
     preview.kind = res.data.kind || 'text'
     preview.table = documentCsv(filename, res.data)
+    preview.rowScope = res.data.row_scope ?? null
     if (preview.table) preview.kind = 'table'
     preview.pageNumber = pageNumber
     preview.textLocationNotice = section ? '依据位置：' + section : ''
@@ -743,6 +745,7 @@ function resetDocumentPreview() {
   previewRequest += 1
   preview.open = false
   preview.table = null
+  preview.rowScope = null
   preview.text = ''
   preview.parseQuality = null
   preview.pageNumber = null
@@ -1410,7 +1413,7 @@ onDeactivated(stopUploadPoll)
       <select id="document-list-classification" v-model="listClassification" data-testid="document-list-classification" class="classification-picker">
         <option value="">全部密级</option>
         <option v-for="level in UPLOAD_CLASSIFICATION_LEVELS" :key="level" :value="String(level)">{{ classificationWords(level) }}</option>
-        <option value="4">密级 4 级</option>
+        <option v-if="docs.some(row => fileClassificationLevel(row) === 4)" value="4">历史资料 · 4 级</option>
         <option value="unknown">未登记密级</option>
       </select>
 
@@ -1427,6 +1430,7 @@ onDeactivated(stopUploadPoll)
           {{ allVisibleSelected ? '取消本页全选' : '全选本页' }}
         </span>
       </label>
+      <span v-if="!selectedFiles.size" class="batch-text">勾选多份文档可以一起提问，换关键词搜索也会保留选择。</span>
       <div v-if="selectedFiles.size" class="batch-actions">
         <span role="status">已选 {{ selectedFiles.size }} 份<template v-if="outsidePage">，其中 {{ outsidePage }} 份不在本页</template></span>
         <UiButton variant="primary" size="sm" data-testid="documents-ask-selected" :disabled="selectedNotReady" @click="askDocuments([...selectedFiles])">基于选中 {{ selectedFiles.size }} 份文件提问</UiButton>
@@ -1554,11 +1558,12 @@ onDeactivated(stopUploadPoll)
               class="doc-open-btn"
               variant="secondary"
               size="sm"
-              label="打开"
+              :label="/\.(csv|xlsx)$/i.test(row.filename) ? '查看与下载' : '打开'"
               data-testid="document-open"
               @click.stop="openDocument(row.filename, row.version)"
             />
             <UiButton
+              v-if="!/\.(csv|xlsx)$/i.test(row.filename)"
               class="doc-open-btn"
               variant="secondary"
               size="sm"
@@ -1631,7 +1636,7 @@ onDeactivated(stopUploadPoll)
       :columns="preview.table?.columns"
       :rows="preview.table?.rows"
       :preserve-cell-text="!!preview.table"
-      :row-scope="preview.table?.scope"
+      :row-scope="preview.rowScope"
       :table-notice="preview.table ? preview.textLocationNotice : ''"
       :text="preview.text"
       :blob-url="preview.blobUrl"

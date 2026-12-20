@@ -198,6 +198,54 @@ def test_registry_path_mismatch_is_not_empty_success_or_recovery(scan_dirs, monk
     assert not recorded
 
 
+def test_history_keeps_independently_authorized_calculations_in_mixed_session(scan_dirs, monkeypatch):
+    from app.agents.contracts import Principal
+    from app.agents.tools import _start_calculation
+    from app.api.v1 import chat
+    from app.storage import calculations, datasets
+
+    tenant, _ = scan_dirs
+    current = Principal.from_user(dict(username='owner', role='manager', department='finance'))
+    former = Principal.from_user(dict(username='owner', role='manager', department='sales'))
+    registry = datasets.DatasetRegistry(root=tenant)
+    monkeypatch.setattr(datasets, 'dataset_registry', registry)
+    monkeypatch.setattr(calculations, 'dataset_registry', registry)
+    for owner in (former, current):
+        name = owner.department + '.csv'
+        registry.register(_write_business_csv(tenant, name, 42), principal=owner)
+        for request in (owner.department, 'combined'):
+            config = {'configurable': {'principal': owner, 'thread_id': 'mixed:data', 'request_id': request}}
+            run = _start_calculation(config, name, 'profit合计', operation='analyze_data')
+            calculations.calculation_storage.complete_run(run, {'rows': 1})
+    def reply(request):
+        steps = [{'type': chat._HISTORY_REQUEST_STEP, 'request_id': request}] if request else []
+        return {'role': 'assistant', 'steps': steps, 'content': request or 'legacy'}
+    messages = [reply(key) for key in ('sales', 'finance', 'combined', 'summary', None)]
+    visible, hidden = chat._history_scope_face(messages, current, 'mixed')
+    turns = ['sales', 'finance', 'combined']
+    numbers = calculations.calculation_storage.number_candidates
+    assert [row['request_id'] for row in numbers(current, 'mixed', turns)] == ['finance']
+    # A chart worker can repeat a completed call, but a different calculation
+    # in the same turn must never be opened in its place.
+    store = calculations.calculation_storage
+    config = {'configurable': {'principal': current, 'thread_id': 'mixed:data', 'request_id': 'finance'}}
+    original = numbers(current, 'mixed', ['finance'])[0]['calculation_run_id']
+    retry = _start_calculation(config, 'finance.csv', 'profit合计', operation='analyze_data')
+    store.complete_run(retry, {'rows': 1})
+    assert len(numbers(current, 'mixed', ['finance'])) == 1
+    assert store.artifact_number_run(current, [original, retry])['calculation_run_id'] == original
+    assert not store.artifact_number_run(former, [original, retry])
+    conflict = _start_calculation(config, 'finance.csv', 'profit平均', operation='analyze_data')
+    store.complete_run(conflict, {'rows': 1})
+    assert not store.artifact_number_run(current, [original, conflict])
+    assert not numbers(current, 'mixed', ['finance'])
+    assert not numbers(current, 'different', turns)
+    assert not numbers(Principal.from_user(dict(username='another', role='admin')), 'mixed', turns)
+    assert hidden == 4
+    assert visible[1]['content'] == 'finance'
+    assert all(visible[i]['answer_withheld'] for i in (0, 2, 3, 4))
+
+
 def test_departmentless_admin_can_reopen_own_calculation(scan_dirs, monkeypatch):
     from app.agents.contracts import Principal
     from app.agents.tools import _start_calculation

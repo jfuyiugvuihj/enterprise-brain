@@ -505,14 +505,14 @@ def _drive(monkeypatch, tmp_path, *, lane=None, cached=None, rate_allowed=True, 
     monkeypatch.setattr(chat, "_save_message", lambda *a, **k: None)
     monkeypatch.setattr(chat, "_rewrite_followup", lambda _sid, message: message)
     monkeypatch.setattr(chat, "_session_database_available", lambda: False)
-    monkeypatch.setattr(chat, "_cached_source_manifest", lambda *_a, **_k: None)
     monkeypatch.setattr(chat, "auth", type("AuthStub", (), {"get_user": staticmethod(lambda _u: None)}))
     monkeypatch.setattr(chat, "session_registry", SessionRegistry(tmp_path / "sessions.json"))
     monkeypatch.setitem(vars(chat.model_handler), "chat", _no_model)
     monkeypatch.setattr(nodes, "_make_model", _no_model)
     monkeypatch.setattr("app.common.cache.check_rate_limit", lambda *_a, **_k: (rate_allowed, 9))
-    monkeypatch.setattr("app.common.cache.get_cached_answer", lambda *_a, **_k: cached)
-    monkeypatch.setattr("app.common.cache.answer_cache_origin", lambda *_a, **_k: {})
+    monkeypatch.setattr("app.common.cache.get_cached_answer_record", lambda *_a, **_k: (
+        {"answer": cached, "created_at": 1700000000, "sources": []} if cached else None
+    ))
     monkeypatch.setattr("app.common.cache.cache_answer", lambda *_a, **_k: None)
     monkeypatch.setattr(reliable_queue, "connect_reliable_queue", lambda: queue)
     monkeypatch.setattr(orchestrator, "run_with_stream", _stream)
@@ -721,7 +721,11 @@ def test_the_declaration_reaches_the_graph_through_exactly_one_channel():
     assert len(forwarded) == 1
     expected = ast.parse("send(**({'declared_lane': declared} if declared else {}))", mode="eval")
     assert ast.dump(forwarded[0]) == ast.dump(expected.body.keywords[0])
-    assert source.count("request.lane") == 0, "直读属性就是绕过那四枚具名读口"
+    # 刷新计算会写入分析档。只许这一次赋值，仍拒绝直接读取或增量修改。
+    direct = [n for n in ast.walk(tree) if isinstance(n, ast.Attribute) and ast.unparse(n) == "request.lane"]
+    assert len(direct) == 1 and isinstance(direct[0].ctx, ast.Store)
+    assert any(isinstance(n, ast.Assign) and n.targets == direct and ast.unparse(n.value) == "'analysis'"
+               for n in ast.walk(tree))
 
 
 def test_the_label_never_reaches_the_retrieval_arguments():

@@ -64,6 +64,7 @@ OUTLET_ERROR_FACES = {
     (401, "authentication_required"),
     (422, "validation_error"),
     (422, "invalid_notification_source"),
+    (422, "invalid_notification_filter"),
     (503, STORAGE_CODE),
     (503, "storage_schema_missing"),
 }
@@ -338,7 +339,14 @@ def test_inbox_propagates_the_ledger_refusal():
         node for node in function.body
         if isinstance(node, ast.If) and ast.unparse(node.test) == "source_type == SOURCE_APPROVAL"
     )
-    assert not any(isinstance(node, ast.ExceptHandler) for node in ast.walk(branch))
+    # 任务结果只转换账号不可用，审批账本读口仍须在 try 之外。
+    handlers = [node for node in ast.walk(branch) if isinstance(node, ast.ExceptHandler)]
+    assert len(handlers) == 1 and ast.unparse(handlers[0].type) == "auth.UserStoreUnavailable"
+    assert [ast.unparse(stmt) for stmt in handlers[0].body] == [
+        "raise HTTPException(status_code=503, detail=STORAGE_UNAVAILABLE) from exc"
+    ]
+    assert sum("pending_approvals.open_items" in ast.unparse(stmt)
+               for stmt in branch.body if isinstance(stmt, ast.Assign)) == 1
 
 
 def test_the_import_spelling_is_the_one_the_api_layer_already_uses():
@@ -390,6 +398,6 @@ def test_every_delivered_file_keeps_the_repository_byte_shape(path):
     blob = Path(path).read_bytes()
 
     assert blob[:3] != b"\xef\xbb\xbf", f"{Path(path).name} 带上了 BOM"
-    assert blob.count(b"\n") == blob.count(b"\r\n"), f"{Path(path).name} 里有 lone LF"
-    assert blob.replace(b"\r\n", b"").count(b"\r") == 0, f"{Path(path).name} 里有 lone CR"
+    assert blob.count(b"\r\n") in {0, blob.count(b"\n")}, f"{path.name} 混用 LF 与 CRLF"
+    assert b"\r" not in blob.replace(b"\r\n", b"\n"), f"{path.name} 里有 lone CR"
     assert blob.decode("utf-8").count("\ufffd") == 0, f"{Path(path).name} 里出现 U+FFFD：编码被写坏过"

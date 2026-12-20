@@ -272,11 +272,11 @@ def test_the_stamped_scope_survives_a_new_registry_over_the_same_table(tmp_path)
     """换一枚登记表读回来，v1 记的还是当时那一份——这一格是判据②的可查形状。"""
     registry = _registry(tmp_path)
     first = registry.register(
-        _write(tmp_path / "sales.csv", "1"), principal=Principal.from_user(_user([DEPT_A, DEPT_B])),
+        _write(tmp_path / "sales.csv", "1"), principal=Principal.from_user(dict(_user([DEPT_A, DEPT_B]), department="")),
         classification="confidential",
     )
     registry.register(
-        _write(tmp_path / "sales.csv", "2"), principal=Principal.from_user(_user([DEPT_B, DEPT_C])),
+        _write(tmp_path / "sales.csv", "2"), principal=Principal.from_user(dict(_user([DEPT_B, DEPT_C]), department="")),
         filename="sales.csv", classification="public",
     )
 

@@ -257,6 +257,15 @@ def test_a_trigger_question_without_a_previous_turn_stays_out_of_the_model(monke
 
 # ==================== 判据③ 触发判据：12 枚一枚不丢、93 枚一个字不许多 ====================
 
+def test_explicit_new_topic_does_not_inherit_a_previous_answer():
+    from app.api.v1.chat import _is_followup
+    for text in ('请给我公司请假流程的总结', '请总结《销售合同.pdf》', '昨天库存还剩多少？',
+                 '另一个问题，换种方式介绍研发部', '请查询单据号 060019 的费用金额。'):
+        assert not _is_followup(text)
+    assert _is_followup('请给我一个管理层能看懂的总结')
+    assert _is_followup('把日期改成2026年12月4日，其他条件不变。')
+
+
 def test_the_fixture_still_splits_into_twelve_and_ninety_three():
     """题集一漂，下面两枚对拍就失去意义 —— 先把 12/93 这个前提钉住。"""
     assert len(_ALL_ROWS) == 105

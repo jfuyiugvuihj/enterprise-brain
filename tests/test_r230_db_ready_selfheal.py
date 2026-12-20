@@ -134,6 +134,8 @@ class _FakeUsers:
         self.rows = rows
         for row in self.rows:
             row.setdefault("status", "active")
+            row.setdefault("department_ids", [])
+            row.setdefault("job_role_id", None)
             row.setdefault("auth_version", 0)
             row.setdefault("must_change_password", False)
         self.statements = []
@@ -157,6 +159,9 @@ class _FakeUsers:
         if text.startswith("select password_hash from users where username"):
             hit = self._by_name(params[0])
             return _Result(row={"password_hash": hit["password_hash"]} if hit else None)
+        if text == "select department, role, job_role_id, department_ids from users where username = %s for update":
+            hit = self._by_name(params[0])
+            return _Result(row=dict(hit) if hit else None)
         if text.startswith(("select username, role, department,", "select username, role, status from users where username")):
             hit = self._by_name(params[0])
             return _Result(row=dict(hit) if hit else None)
@@ -208,10 +213,12 @@ class _FakeUsers:
         if text.startswith("update users set department"):
             # R290 的归属写口：按 username 定位单行，命中几行就照真 PG 报几行 rowcount；
             # `department=None` 在 PG 里落 NULL（只有内存表才把「无归属」折成空串）。
-            department, username = params
+            department, version_step, remove, username = params
             hit = self._by_name(username)
             if hit:
                 hit["department"] = department
+                hit["auth_version"] += version_step
+                hit["department_ids"] = [d for d in hit["department_ids"] if d != remove]
             return _Result(rowcount=1 if hit else 0)
         if text.startswith("delete from users where id"):
             keep = [row for row in self.rows if row["id"] != params[0]]
@@ -384,7 +391,7 @@ def test_the_blip_at_startup_heals_on_the_next_login_without_a_restart(monkeypat
     user = namespace["get_user"](ADMIN)
 
     assert user == {"username": ADMIN, "role": "admin", "department": "ops", "status": "active",
-                    "auth_version": 0, "must_change_password": False}, user
+                    "auth_version": 0, "must_change_password": False, "department_ids": []}, user
     assert namespace["_db_ready"] is True
 
     # ③ 代价要数得出来：治好那一发多花一枚建连（探测一枚 + 它自己的查询一枚），

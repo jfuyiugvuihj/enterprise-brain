@@ -551,7 +551,7 @@ def test_recent_audit_filters_resource_and_half_open_time_before_page_limit(app_
     assert report["recorded_total"] == 6 and report["truncated"]
     assert report["filters"]["resource"] == "report/42"
     assert report["window"] == {
-        "max_events": 20000, "earliest_at": "2026-12-04T00:59:59+00:00",
+        "saved": False, "max_events": 20000, "earliest_at": "2026-12-04T00:59:59+00:00",
         "latest_at": "2026-12-04T02:00:00+00:00", "before_window": False,
     }
     older = app_client.get(AUDIT_PATH, headers=_headers(auditor), params={"to": "2026-12-04T00:59:59Z"}).json()

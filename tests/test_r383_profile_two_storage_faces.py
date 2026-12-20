@@ -389,9 +389,11 @@ def test_the_refusal_reuses_a_code_the_enumeration_already_ratifies():
 
     assert codes, "contracts.py 里读不到 ErrorEnvelope.code 的 Literal，判器不许降级成恒真"
     assert STORAGE_CODE in codes, "本单不许为了「存储拒答」新造一枚码"
-    # 🔴 反证刀 4b 的收口（R383 自钉收紧）：出口那两枚 503 交出的都必须逐字是这枚码。
-    details = _raise_details_with_status(ast.parse(_source(ROUTE_REL)), 503)
-    assert details and set(details) == {STORAGE_CODE}, details
+    # 只核画像写口。部门目录和账号归属也在同一模块，各自有独立的 503。
+    route = _function(ast.parse(_source(ROUTE_REL)), "update_my_profile")
+    assert route is not None
+    details = _raise_details_with_status(route, 503)
+    assert details == [STORAGE_CODE], details
 
 
 def test_the_source_layer_still_raises_the_bare_named_sentence(world):

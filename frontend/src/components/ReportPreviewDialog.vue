@@ -58,7 +58,7 @@ onScopeDispose(() => {
       </header>
       <p v-if="previewError || downloadError" class="report-dialog__notice" role="alert">{{ previewError || downloadError }}</p>
       <p v-else-if="!file" class="report-dialog__notice" role="status">正在打开报告…</p>
-      <PdfPages v-if="file" :src="file.objectUrl" />
+      <PdfPages v-if="file" :src="file.objectUrl" :artifact-id="artifactId" />
     </dialog>
   </Teleport>
 </template>

@@ -164,11 +164,15 @@ def _detect_encoding(file_path: str) -> str:
     return "latin-1"  # 兜底
 
 
+RECEIPT_KEYS = ('单据编号', '单据号', '单号', '订单编号', '订单号', '报销单号')
+
+
 def read_csv(file_path: str, *, text_columns: tuple[str, ...] = ()) -> pd.DataFrame:
     """读 CSV，自动检测编码"""
     enc = _detect_encoding(file_path)
     logger.info(f"CSV 编码检测: {enc} ({file_path})")
-    options = {"converters": dict.fromkeys(text_columns, str)} if text_columns else {}
+    # A receipt ID is text even in an otherwise numeric column (003 and 3 can coexist).
+    options = {"converters": dict.fromkeys((*RECEIPT_KEYS, *text_columns), str)}
     return pd.read_csv(file_path, encoding=enc, **options)
 
 # ==================== 合并单元格填充 (#6) ====================
@@ -489,6 +493,21 @@ def filter_explicit_categories(
         for match in re.finditer(pattern, query):
             # The calendar prefix may itself capture the start and end date.
             clause = match.group("condition" if pattern == named_amount else 1)
+            # A short reference such as “复测费用表” can name the selected
+            # “CC-308 复测费用核算.xlsx”. Never swallow a real category.
+            if pattern == category_amount_pattern and source_filename:
+                title = os.path.splitext(os.path.basename(source_filename))[0].split()[-1:]
+                short = re.fullmatch(r"([\u4e00-\u9fff]{4,})表", clause.strip())
+                if (short and title and re.fullmatch(re.escape(short[1]) + r"(?:表|核算|明细|汇总)?", title[0])
+                        and not any(v and v in clause for v in known_values)
+                        and not any(str(c) in clause for c in columns)):
+                    continue
+            # “这张表全部记录的费用金额” specifies scope, not a category.
+            if pattern == category_amount_pattern and re.fullmatch(
+                r'(?:(?:这张|这份|本|该|所选|当前)?(?:表格|数据表|表|文件)(?:中|内|里)?的?)?'
+                r'(?:全部|所有)(?:的)?(?:记录|明细|数据|行)', clause.strip()
+            ):
+                continue
             # "只统计11月的净销售额（元）合计" requests a numeric aggregation,
             # not a category called "净销售额（元）合计". Only accept an exact
             # numeric column (including any unit), never an unrelated condition.
@@ -573,7 +592,8 @@ def filter_explicit_categories(
     return selected
 
 
-def load_excel(file_path: str, *, query: str = "", text_columns: tuple[str, ...] = ()) -> pd.DataFrame:
+def load_excel(file_path: str, *, query: str = "", text_columns: tuple[str, ...] = (),
+               preserve_positions: bool = False) -> pd.DataFrame:
     """统一入口：自动识别收口名单里的格式，处理合并单元格。
 
     R336：进门先问「这一枚后缀在本机真有读引擎吗」，拒绝发生在任何一次磁盘读之前。
@@ -612,9 +632,10 @@ def load_excel(file_path: str, *, query: str = "", text_columns: tuple[str, ...]
         # Protect literal codes such as "NA" before pandas applies its missing-value rules.
         # Numeric Excel cells stay numeric, so callers can reject ambiguous product IDs.
         def preserve_text(value):
-            return '\x01' + value if isinstance(value, str) else value
+            return '\x01' + value if isinstance(value, str) and value else value
 
-        options = {"converters": dict.fromkeys(text_columns, preserve_text)} if text_columns else {}
+        text_columns = tuple(dict.fromkeys((*RECEIPT_KEYS, *text_columns)))
+        options = {"converters": dict.fromkeys(text_columns, preserve_text)}
         df = pd.read_excel(file_path, engine=engine_for(ext), sheet_name=sheet_name, **options)
         for column in df.columns.intersection(text_columns):
             df[column] = df[column].map(lambda value: value[1:] if isinstance(value, str) else value)
@@ -622,7 +643,7 @@ def load_excel(file_path: str, *, query: str = "", text_columns: tuple[str, ...]
     # 清理：删全空行/列
     df.dropna(how="all", inplace=True)
     df.dropna(axis=1, how="all", inplace=True)
-    if not df.attrs.get(MERGED_VALUE_RANGES):
+    if not preserve_positions and not df.attrs.get(MERGED_VALUE_RANGES):
         df.reset_index(drop=True, inplace=True)
     df.attrs.update(sheet_name=sheet_name, sheet_names=sheet_names)
 

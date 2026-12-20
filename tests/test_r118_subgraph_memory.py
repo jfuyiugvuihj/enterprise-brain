@@ -43,12 +43,12 @@ WORKER_GRAPHS = ("doc_graph", "data_graph", "chart_graph", "export_graph")
 def _hits(count):
     """每条命中都装到工具允许的最大正文，一发的串就有几百枚 token——旧装配若真回读，绝不可能看不见它。"""
     filler = (
-        "差旅报销制度条款：住宿费限额按职级分档，部门负责人标准每日 %s 元，"
+        "办公用品管理制度条款：办公用品限额按职级分档，部门负责人标准每日 %s 元，"
         "超标须事前审批，发票在三十日内提交财务部复核后打款。" % KEY_FIGURE
     ) * 20
     return [
         {
-            "source": "差旅报销制度_%d.pdf" % (index + 1),
+            "source": "办公用品管理制度_%d.pdf" % (index + 1),
             "chunk_index": index,
             "_score": round(0.93 - 0.07 * index, 2),
             "content": (filler + str(index))[:DOC_HIT_CONTENT_CHARS],
@@ -62,7 +62,7 @@ class FakePipeline:
         self._hits = hits
 
     def search_for_principal(self, query, principal, top_k, **kwargs):
-        return list(self._hits), ["住宿费限额"]
+        return list(self._hits), ["办公用品限额"]
 
 
 class ShapeModel(BaseChatModel):
@@ -89,7 +89,7 @@ class ShapeModel(BaseChatModel):
             # 本轮第一次进模型：这一刻的 prompt 就是"子图到底记不记得上一轮"的判点。
             self.round_starts.append(list(messages))
             self.issued += 1
-            call = {"name": "search_docs", "args": {"query": "住宿费限额"}, "id": "call%d" % self.issued}
+            call = {"name": "search_docs", "args": {"query": "办公用品限额"}, "id": "call%d" % self.issued}
             return ChatResult(
                 generations=[ChatGeneration(message=AIMessage(content="我先查制度原文。", tool_calls=[call]))]
             )
@@ -133,7 +133,7 @@ def _nested_session(rounds=ROUNDS):
     thread_id = "r127-" + os.urandom(5).hex()
     questions = []
     for turn in range(1, rounds + 1):
-        question = "住宿费限额是多少（第 %d 问）" % turn
+        question = "办公用品限额是多少（第 %d 问）" % turn
         questions.append(question)
         parent.invoke(
             {"messages": [HumanMessage(content=question)]},

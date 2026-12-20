@@ -286,6 +286,37 @@ class CalculationStorage:
                 break
             offset += 100
 
+    def verified_number_run(self, principal, rows):
+        """Tool retries can save identical runs. Any other difference is ambiguous."""
+        if not rows or not all(row and row["owner_id"] == principal.user_id
+                               and row["status"] == "completed" for row in rows):
+            return None
+        if len(rows) > 1:
+            transient = {"calculation_run_id", "started_at", "completed_at", "created_at"}
+            def evidence(row):
+                return {k: v for k, v in row.items() if k not in transient}
+            first = evidence(rows[0])
+            if any(evidence(row) != first for row in rows[1:]):
+                return None
+        return rows[0] if all(self.can_view(row, principal) for row in rows) else None
+
+    def artifact_number_run(self, principal, ids):
+        if not isinstance(ids, list) or not 1 <= len(ids) <= 20:
+            return None
+        return self.verified_number_run(principal, [self.get(key) for key in ids])
+
+    def number_candidates(self, principal, session_id, requests):
+        """Return a single unambiguous calculation per answer, after checking all runs."""
+        rows = self._query(
+            f"SELECT {_SELECT} FROM calculation_runs WHERE owner_id=%s AND request_id=ANY(%s::text[]) "
+            "AND split_part(COALESCE(parameters->>'session_id',''),':',1)=%s AND status='completed' "
+            "ORDER BY created_at,calculation_run_id",
+            (principal.user_id, requests, session_id))
+        groups = {}
+        for row in rows:
+            groups.setdefault(row["request_id"], []).append(row)
+        return [row for group in groups.values() if (row := self.verified_number_run(principal, group))]
+
     def ids_for_turn(self, owner_id: str, session_id: str | None, request_id: str | None) -> list[str]:
         return [row["calculation_run_id"] for row in self._completed_for_turn(owner_id, session_id, request_id)]
 
@@ -299,12 +330,20 @@ class CalculationStorage:
             "ORDER BY created_at,calculation_run_id", (owner_id, request_id, session_id),
         )
 
-    def turn_visible_datasets(self, principal: Principal, session_id: str, request_id: str) -> set[str]:
+    def turn_dataset_access(self, principal: Principal, session_id: str, request_id: str) -> tuple[set[str], bool]:
+        """Authorize every calculation in this answer against the current grants."""
         if getattr(self.persistence, "connection_factory", None) is None:
-            return set()
-        return {str(row['parameters']['filename'])
-                for row in self._completed_for_turn(principal.user_id, session_id, request_id)
-                if row['parameters'].get('filename') and self.can_view(row, principal)}
+            return set(), False
+        names = set()
+        for row in self._completed_for_turn(principal.user_id, session_id, request_id):
+            if not self.can_view(row, principal):
+                return set(), True
+            if row['parameters'].get('filename'):
+                names.add(str(row['parameters']['filename']))
+        return names, False
+
+    def turn_visible_datasets(self, principal: Principal, session_id: str, request_id: str) -> set[str]:
+        return self.turn_dataset_access(principal, session_id, request_id)[0]
 
     def turn_access_denied(self, principal: Principal, session_id: str, request_id: str) -> bool:
         if getattr(self.persistence, "connection_factory", None) is None:

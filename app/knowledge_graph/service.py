@@ -100,6 +100,10 @@ def discloses_to(visibility: str, owner_id: str, principal: "Principal | None") 
     return is_administrator(principal)
 
 
+class RelationVersionChanged(ValueError):
+    """The relation changed after the reviewer opened it."""
+
+
 class RelationVisibilityError(PermissionError):
     """The relation cannot be disclosed to the current reviewer."""
 
@@ -545,7 +549,7 @@ class KnowledgeGraph:
             if record.owner_id and record.owner_id == verifier:
                 raise PermissionError("self_verification_refused")
             if expected_version is not None and record.version != expected_version:
-                raise ValueError("relation_version_changed")
+                raise RelationVersionChanged("relation_version_changed")
             checked_document = str(document or "").strip()
             checked_section = str(section or "").strip()
             if outcome == VERIFIED and record.source_document_version is not None:

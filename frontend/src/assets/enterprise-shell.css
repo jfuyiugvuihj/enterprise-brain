@@ -176,6 +176,11 @@
   .account-lines small { color: #56657c; font-size: 12px; }
 }
 @media (max-width:760px) {
+  /* 聊天区已扣除页头和底栏，外层不再额外撑出一段空白。 */
+  .app-root .reference-workbench.enterprise-shell.chat-screen {
+    padding-bottom: calc(60px + env(safe-area-inset-bottom));
+  }
+  .app-root .reference-workbench.enterprise-shell.chat-screen .workspace { min-height: 0; }
   .app-root .reference-workbench.enterprise-shell .sidebar-brand { gap: 7px; }
   .app-root .reference-workbench.enterprise-shell.chat-screen .sidebar:not(:has(.mobile-open)) {
     position: absolute;

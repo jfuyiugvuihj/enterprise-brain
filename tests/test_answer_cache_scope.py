@@ -26,8 +26,8 @@ import time
 
 import pytest
 
-QUESTION = "差旅费报销的住宿费标准是多少？"
-ANSWER = "一线城市住宿费 500 元/晚，按发票实报。"
+QUESTION = "项目资料由谁归档？"
+ANSWER = "项目资料由项目负责人归档。"
 OTHER_ANSWER = "这一轮真实生成的另一份答案。"
 
 
@@ -199,6 +199,7 @@ def _ask_harness(monkeypatch, tmp_path, answers):
     from app.storage.sessions import SessionRegistry
 
     _memory_cache(monkeypatch)
+    monkeypatch.setattr("app.api.v1.answer_corrections.reviewed_answer", lambda *_: (False, None))
     remaining = list(answers)
 
     def fake_stream(*_args, **_kwargs):
@@ -256,6 +257,16 @@ def _event_names(body):
     return [frame.split("\n", 1)[0].removeprefix("event: ") for frame in body.split("\n\n") if frame]
 
 
+def test_expense_standard_is_rechecked_instead_of_reusing_an_amount(monkeypatch, tmp_path):
+    ask, remaining = _ask_harness(monkeypatch, tmp_path, ["住宿费 500 元/晚。", "住宿费 600 元/晚。"])
+    caller = principal_for(user_id="alice", department="finance")
+    question = "差旅费报销的住宿费标准是多少？"
+    assert "500 元" in ask(caller, question)
+    second = ask(caller, question)
+    assert not remaining and "600 元" in second and "500 元" not in second
+    assert not _final_text_payload(second).get("cached")
+
+
 def test_repeat_question_inside_a_session_hits_cache_and_is_labelled(monkeypatch, tmp_path):
     """判据①：带 session_id 的多轮对话里重复提问必须命中，且响应体标得出它是缓存。"""
     ask, remaining = _ask_harness(monkeypatch, tmp_path, [ANSWER, OTHER_ANSWER])
@@ -280,14 +291,14 @@ def test_repeat_question_inside_a_session_hits_cache_and_is_labelled(monkeypatch
 
 def test_interleaved_turns_in_one_session_still_hit_their_own_question(monkeypatch, tmp_path):
     """判据①的多轮形态：Q1、Q2、再问 Q1 —— 第二次 Q1 命中自己的那条，不串到 Q2。"""
-    first_answer = "一线城市住宿费 500 元/晚。"
+    first_answer = ANSWER
     second_answer = "培训费走年度预算，不需单笔审批。"
     ask, remaining = _ask_harness(
         monkeypatch, tmp_path, [first_answer, second_answer, "多轮里绝不该被用到的答案"]
     )
     caller = principal_for(user_id="alice", department="finance")
     session = "sess-multi"
-    q1 = "住宿费标准是多少？"
+    q1 = QUESTION
     q2 = "培训费怎么审批？"
     assert first_answer in ask(caller, message=q1, session_id=session)
     assert second_answer in ask(caller, message=q2, session_id=session)

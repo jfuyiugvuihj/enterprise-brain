@@ -1737,6 +1737,9 @@ def classify_route(question: str) -> RouteDecision:
 def _route_rules(text: str) -> RouteDecision:
     """classify_route 的规则本体：只做字符串比对，一个字符都不碰模型。"""
     from app.agents.task_review import output_constraints
+    from app.agents.table_audits import receipt_lookup
+    if receipt_lookup(text):
+        return RouteDecision(LANE_ANALYSIS, LANE_TIERS[LANE_ANALYSIS], "receipt_lookup", ("单据查询",))
     text, _ = output_constraints(text)
     if not text:
         return RouteDecision(LANE_QA, LANE_TIERS[LANE_QA], "empty")

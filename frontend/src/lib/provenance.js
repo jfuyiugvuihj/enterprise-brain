@@ -86,7 +86,7 @@ export function versionMoment(row) {
  * rows 与 hit_count 是同一条 len() 的两侧（chat.py:1557），一旦不相等说明线上出了我们没见过的
  * 形状：这里以能画出来的行为准，并把差值如实写进 diagnostics，不静默取其一。
  */
-export function sourcesFace(sources, { answerFailed = false } = {}) {
+export function sourcesFace(sources, { answerFailed = false, answer = '' } = {}) {
   if (!sources || typeof sources !== 'object') return null
   const rows = Array.isArray(sources.rows) ? sources.rows : []
   const visible = rows.length
@@ -132,13 +132,29 @@ export function sourcesFace(sources, { answerFailed = false } = {}) {
       searchable: false,
     }
   }
+  // 命中只说明查找过。只按正文明确写出的文件名分组，保留原始行和排名供核对、反馈。
+  const body = answerFailed ? '' : textOf(answer)
+  const names = [...new Set(rows.map(row => textOf(row?.filename)).filter(Boolean))]
+  const named = names.filter(name => {
+    const stem = name.replace(/\.[a-z0-9]+$/i, '')
+    if (body.includes(name) && !names.some(other => other !== name && other.includes(name) && body.includes(other))) return true
+    return stem && body.includes(`《${stem}》`) &&
+      names.filter(other => other.replace(/\.[a-z0-9]+$/i, '') === stem).length === 1
+  })
+  const primary = [], extra = []
+  rows.forEach((row, i) => {
+    const direct = named.includes(textOf(row?.filename))
+    if (direct || (!named.length && visible === 1)) primary.push(i)
+    else extra.push(i)
+  })
   return {
-    ...base,
+    ...base, primary, extra,
     kind: 'visible',
     tone: answerFailed ? 'warn' : 'ok',
-    headline: answerFailed ? `本轮检索命中 ${visible} 处资料` : `本轮回答引用了 ${visible} 处资料`,
-    reason: answerFailed ? '本轮处理失败，可打开原文核对。'
-      : '点击文件名查看原文。',
+    headline: answerFailed ? `找到 ${visible} 处资料，回答未完成`
+      : named.length ? `回答中提到的文件（${named.length} 份）` : `搜到 ${visible} 处资料`,
+    reason: answerFailed ? '可打开原文自行核对。'
+      : named.length ? '点文件名查看原文。' : '回答没有指明具体文件，请打开原文核对。',
     hiddenLine: hidden > 0 ? `另有 ${hidden} 处命中未展示` : '',
     searchable: true,
   }

@@ -95,6 +95,17 @@ def _name_slot(fn) -> int | None:
     return None
 
 
+def _selected_verdict_names(tree: ast.AST) -> set[str]:
+    verdict = next(fn for fn in _functions(tree) if fn.name == "_request_verdict")
+    for stmt in verdict.body:
+        if (isinstance(stmt, ast.Assign) and isinstance(stmt.value, ast.IfExp)
+                and any(isinstance(lhs, ast.Name) and lhs.id == "event" for lhs in stmt.targets)):
+            choices = (stmt.value.body, stmt.value.orelse)
+            if all(isinstance(choice, ast.Constant) and isinstance(choice.value, str) for choice in choices):
+                return {choice.value for choice in choices}
+    return set()
+
+
 def _verdict_event_names(tree: ast.AST, target: ast.Call, name: str) -> set[str]:
     scopes = [fn for fn in _functions(tree) if fn.lineno <= target.lineno <= fn.end_lineno]
     if not scopes:
@@ -107,16 +118,45 @@ def _verdict_event_names(tree: ast.AST, target: ast.Call, name: str) -> set[str]
                    isinstance(lhs.elts[0], ast.Name) and lhs.elts[0].id == name for lhs in node.targets):
             continue
         selector = node.value.func
-        if not isinstance(selector, ast.Name) or selector.id != "_request_verdict":
+        if isinstance(selector, ast.Name) and selector.id == "_request_verdict":
+            return _selected_verdict_names(tree)
+
+    # 续跑由执行线程先结算，再经队列将裁决三元组交给发帧端。只认已验证的解包和投递方式。
+    approve = next((fn for fn in scopes if fn.name == "approve"), None)
+    if approve is None:
+        return set()
+    paths = {
+        "event": ("terminal", 0, "(event, status, code), message = data"),
+        "terminal_event": ("done", 2, "intr, full_text, (terminal_event, terminal_status, terminal_error), source_rows = data"),
+    }
+    if name not in paths:
+        return set()
+    tag, index, assignment = paths[name]
+    if not any(isinstance(n, ast.Assign) and ast.unparse(n) == assignment for n in ast.walk(scope)):
+        return set()
+    sources = set()
+    names = set()
+    for n in ast.walk(approve):
+        if isinstance(n, ast.Call) and ast.unparse(n.func) == "result_queue.put":
+            packet = n.args[0]
+            if isinstance(packet, ast.Tuple) and getattr(packet.elts[0], "value", None) == tag:
+                sources.add(ast.unparse(packet.elts[1].elts[index]))
+        if not (isinstance(n, ast.Assign) and any(getattr(t, "id", "") == "verdict" for t in n.targets)):
             continue
-        verdict = next(fn for fn in _functions(tree) if fn.name == selector.id)
-        assignment = next((stmt for stmt in verdict.body if isinstance(stmt, ast.Assign) and
-                           any(isinstance(lhs, ast.Name) and lhs.id == "event" for lhs in stmt.targets)), None)
-        if assignment is not None and isinstance(assignment.value, ast.IfExp):
-            choices = (assignment.value.body, assignment.value.orelse)
-            if all(isinstance(choice, ast.Constant) and isinstance(choice.value, str) for choice in choices):
-                return {choice.value for choice in choices}
-    return set()
+        choices = (n.value.body, n.value.orelse) if isinstance(n.value, ast.IfExp) else (n.value,)
+        for value in choices:
+            if isinstance(value, ast.Tuple) and len(value.elts) == 3 and isinstance(value.elts[0], ast.Constant):
+                names.add(value.elts[0].value)
+            elif isinstance(value, ast.Call) and ast.unparse(value.func) == "_request_verdict":
+                selected = _selected_verdict_names(tree)
+                if not selected:
+                    return set()
+                if tag == "done":
+                    names.update(selected)
+            elif not (isinstance(value, ast.Call) and ast.unparse(value.func) == "answer_stream.decide"):
+                return set()
+    expected = {"settled_verdict", "verdict"} if tag == "terminal" else {"settled_verdict"}
+    return names if sources == expected else set()
 
 
 def scrape_emission_surface(app_root: Path) -> dict:
@@ -610,8 +650,9 @@ def test_counter_evidence_losing_the_always_present_row_field_turns_red():
     field = always[0]
     module_path = REPO / sites[0][0]
     raw = module_path.read_bytes().decode("utf-8")
-    line = next(l for l in raw.split("\n") if l.rstrip("\r").strip().startswith('"%s":' % field)).rstrip("\r")
-    with _TempEdit(module_path, line + "\r\n", "") as info:
+    anchors = [line for line in raw.splitlines(keepends=True) if line.strip().startswith('"%s":' % field)]
+    assert len(anchors) == 1, "行级字段必须唯一命中"
+    with _TempEdit(module_path, anchors[0], "") as info:
         contract2, _, _, module_text2 = _state()
         with pytest.raises(AssertionError) as exc:
             check_row_fields_match_their_qualifiers(module_text2, contract2)

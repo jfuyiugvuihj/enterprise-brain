@@ -2,6 +2,7 @@
 import { computed, nextTick, onDeactivated, onUnmounted, reactive, ref, shallowRef, watch } from 'vue'
 import { ClipboardList, Download, CircleCheck, CircleAlert, ChevronDown } from 'lucide-vue-next'
 import RecordFinder from './ui/RecordFinder.vue'
+import NumberSource from './NumberSource.vue'
 import { UiButton, UiDialog, UiSelect } from './ui'
 import { http } from '../lib/http'
 import { usePageReturn } from '../composables/usePageReturn'
@@ -14,6 +15,12 @@ const props = defineProps({
 const emit = defineEmits(['refresh'])
 const opened = ref(false), busy = ref(''), error = ref(''), result = shallowRef(null)
 const outcome = ref(null)
+const detail = shallowRef(null)
+watch(result, () => { detail.value = null })
+function openAmount(index, row) {
+  detail.value = { pair: { ...request.value, revision: result.value.revision, code: row?.id || '',
+    index, shown: (row?.amounts || result.value.totals)[index] } }
+}
 const sources = reactive(['订单表', '回款表'].map(label => ({
   label, filename: '', version: '', columns: [], key: '', amount: '', loading: false, error: '',
 })))
@@ -202,7 +209,7 @@ async function check(download = false) {
           <template v-if="result.unresolved">{{ result.unresolved }} 个编号待核对，未计入合计。</template></span>
         </div>
         <div v-if="result.totals" class="totals">
-          <div v-for="(name,i) in totals" :key="name">{{ name }}<strong>{{ money(result.totals[i]) }}</strong></div>
+          <div v-for="(name,i) in totals" :key="name">{{ name }}<strong><button type="button" class="amount-link" title="查看订单与回款来源" @click="openAmount(i)">{{ money(result.totals[i]) }}</button></strong></div>
         </div>
         <div v-if="finding" class="impact" data-testid="impact-summary">
           <template v-if="matchedScope">
@@ -217,7 +224,7 @@ async function check(download = false) {
           <summary>
             <ChevronDown :size="19" aria-hidden="true" /><strong>{{ row.id }}</strong>
             <span v-if="row.issue">{{ row.issue }}</span>
-            <span v-else>{{ row.receipts.length }} 次回款<template v-if="row.receipts.length && row.receipts.length <= 3">　{{ row.receipts.map(entry => money(entry.amount).replace(/\.00$/, '')).join(' + ') }}</template> · 未回款 {{ money(row.amounts[2]) }}</span>
+            <span v-else>{{ row.receipts.length }} 次回款<template v-if="row.receipts.length && row.receipts.length <= 3">　{{ row.receipts.map(entry => money(entry.amount).replace(/\.00$/, '')).join(' + ') }}</template> · 未回款 <button type="button" class="amount-link" title="查看这笔订单的回款" @click.stop.prevent="openAmount(2,row)">{{ money(row.amounts[2]) }}</button></span>
           </summary>
           <div v-for="(field,i) in ['orders','receipts']" :key="field">
             <div v-for="entry in row[field]" :key="entry.n">{{ sources[i].label }}第 {{ entry.n }} 条可见记录　{{ money(entry.amount) }}</div>
@@ -233,9 +240,11 @@ async function check(download = false) {
       </UiButton>
     </template>
   </UiDialog>
+  <NumberSource v-if="detail && opened && result" :target="detail" @close="detail = null"/>
 </template>
 
 <style scoped>
+.amount-link { font: inherit; font-weight: 700; cursor: pointer; padding: 3px 0; border: none; background: transparent; color: var(--accent); text-decoration: underline dashed; text-underline-offset: 4px; }
 .impact {padding:12px 15px;margin-block:12px;border-radius:10px;background:var(--surface-3);color:var(--ink)}
 .impact p {margin:5px 0 0;color:var(--ink-soft);font-size:14px}
 .check { font-size:15px; line-height:1.65; overflow-wrap:anywhere; color:var(--text-1); }

@@ -636,7 +636,11 @@ def _finish_calculation(calculation_id, result):
             calculation_storage.fail_run(calculation_id, 'department_mapping_changed')
             raise _CalculationPersistenceError('部门映射在计算期间更新，请重新运行。')
         calculation_storage.complete_run(calculation_id, result)
+    except _CalculationPersistenceError:
+        raise
     except Exception as exc:
+        logger.error("计算结果保存失败，原因类型：%s", type(exc).__name__)
+        _fail_calculation(calculation_id, "storage_unavailable")
         raise _CalculationPersistenceError("计算结果未能保存，本轮没有可回查的计算结果，请稍后重试。") from exc
 
 
@@ -2045,6 +2049,8 @@ def _analyze_data(query: str, config: RunnableConfig) -> str:
                                    dataset_id=dataset.dataset_id,
                                    version_id=data_context["version_id"], rows=result["rows"], columns=result["columns"])
                 return answer
+            from app.agents.table_audits import receipt_lookup, receipt_rows
+            receipt = receipt_lookup(question or query)
             if mapping:
                 df = department_mapping.load_rows(file_path, mapping=mapping, query=question)
             else:
@@ -2066,10 +2072,13 @@ def _analyze_data(query: str, config: RunnableConfig) -> str:
                 continue
             produced += 1
             try:
-                df = filter_explicit_categories(df, question or query, category_frame=category_frame,
-                                                source_filename=fname)
+                df = (receipt_rows(df, receipt) if receipt else
+                      filter_explicit_categories(df, question or query, category_frame=category_frame,
+                                                 source_filename=fname))
                 from app.semantics.execution import binding_from_config, calculate_metric
                 binding = binding_from_config(config)
+                if receipt and binding:
+                    raise ValueError("单据原值与汇总指标不能混用，请取消指标后查单。")
                 if binding:
                     df, _ = calculate_metric(df, binding, question or query,
                         dimension=_named_dimension_column(question or query, list(map(str, df.columns))))
@@ -2082,7 +2091,7 @@ def _analyze_data(query: str, config: RunnableConfig) -> str:
             pending_datasets.append((fname, df, len(parts), calculation_id))
             if df.attrs.get("filter_note"):
                 parts.append(f"📁 {fname}: {df.attrs['filter_note']}")
-            if df.empty and not df.attrs.get('metric_result'):
+            if df.empty and not df.attrs.get('metric_result') and not receipt:
                 access_error = _require_current_principal(
                     config, tool="analyze_data", calculation_id=calculation_id
                 )
@@ -2120,7 +2129,7 @@ def _analyze_data(query: str, config: RunnableConfig) -> str:
                     "rows": int(len(df)), "columns": list(map(str, df.columns)),
                     "analysis_scope": _calculation_scope(df, question or query),
                     "filter_note": df.attrs.get("filter_note", ""), "sheet_name": df.attrs.get("sheet_name", ""),
-                    "numeric_statistics": [c for c in profile["columns"] if c["name"] in profile["numeric_columns"]
+                    "numeric_statistics": [c for c in profile["columns"] if not receipt and c["name"] in profile["numeric_columns"]
                                            and not duplicate_weeks and not incompatible_units(df, c["name"])],
                     "chart_series": series, "answer": ai_parts,
                     **({'metric_result': df.attrs['metric_result']} if df.attrs.get('metric_result') else {}),
@@ -2304,6 +2313,20 @@ def _flatten_query_tuple_keys(value: Any) -> Any:
     return value
 
 
+def _query_values(value):
+    """A missing spreadsheet cell must survive both JSON storage and display as null."""
+    import math
+    import pandas as pd
+
+    if isinstance(value, dict):
+        return {key: _query_values(item) for key, item in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [_query_values(item) for item in value]
+    if value is pd.NA or value is pd.NaT or (isinstance(value, float) and math.isnan(value)):
+        return None
+    return value
+
+
 def _query_data(query: str, config: RunnableConfig, *, expression: str | None = None) -> str:
     from app.agents.orchestrator import RequestCancelled
     from app.semantics.execution import binding_from_config
@@ -2424,7 +2447,7 @@ def _query_data(query: str, config: RunnableConfig, *, expression: str | None = 
             _fail_calculation(calculation_id, "validation_error")
             return _denial_text(config, tool="query_data", code="validation_error", head=f"查询未完成：{res['error']}")
         if res.get("error") is None:
-            result = res["result"]
+            result = _query_values(_flatten_query_tuple_keys(res["result"]))
             access_error = _require_current_principal(
                 config, tool="query_data", calculation_id=calculation_id
             )
@@ -2433,13 +2456,13 @@ def _query_data(query: str, config: RunnableConfig, *, expression: str | None = 
             _finish_calculation(calculation_id, {"rows": int(len(df)),
                 "columns": list(map(str, df.columns)),
                 "analysis_scope": dict(_calculation_scope(df, ''), kind='query_input'),
-                "query_result": _flatten_query_tuple_keys(result), "expression": code,
+                "query_result": result, "expression": code,
                 "query_chart": res.get('chart_series'),
                 "filter_note": df.attrs.get("filter_note", ""), "sheet_name": df.attrs.get("sheet_name", "")})
             if not isinstance(result, str):
                 # R462：多级索引的结果带 tuple 键，先在契约出口展平成字符串键，再序列化。
                 result = json.dumps(
-                    _flatten_query_tuple_keys(result), ensure_ascii=False, default=str
+                    result, ensure_ascii=False, default=str
                 )
             # R112：查询结果是一整块（只有一条候选），装箱装不下时只能裁这块的尾巴（带可见
             # 截断标记），连标记都装不下就换那一句指名"本题数据结果超出本机上下文"的话。
@@ -3105,6 +3128,10 @@ def _require_requested_metric(df, question: str) -> list[str]:
                             '', phrase).strip()
         if phrase and not any(phrase in column for column in columns):
             phrase = re.sub(rf'^{conjunction}?{presentation_verb}', '', phrase).strip()
+        if phrase not in columns and re.search(r'以及|和|与|及', phrase):
+            group = re.sub(r'(?:各自|分别|各)$', '', phrase)
+            if group != phrase and re.split(r'以及|和|与|及', phrase)[-1] not in columns:
+                phrase = group
         names = [phrase] if any(phrase in column for column in columns) else re.split(r'以及|和|与|及', phrase)
         for name in names:
             if name.startswith('按') and name[1:] in df.columns:
@@ -3127,6 +3154,8 @@ def _calculation_scope(df, question: str) -> dict:
     binding = (df.attrs.get('metric_result') or {}).get('binding')
     observed = facts['observed_period']
     coverage = '原表没有日期列' if observed == '未提供日期字段' else '未限定期间；数据覆盖' + observed
+    if facts.get('receipt_lookup') and df.empty:
+        coverage = observed
     return {'period': requested or coverage,
             'period_kind': 'requested' if requested else 'observed',
             'filter': df.attrs.get('filter_note') or '未指定分类筛选',
@@ -3184,9 +3213,12 @@ def _report_data_facts(filename: str, df, question: str, *, version_id: str = ""
                        query_input: bool = False) -> dict:
     """Compute report claims directly from the authorized, filtered frame."""
     import pandas as pd
-    from app.agents.table_audits import table_audit_answer, table_audit_intent
+    from app.agents.table_audits import receipt_lookup, receipt_rows, table_audit_answer, table_audit_intent
     from app.insights.alert_evidence import additive_metric
     from app.tools.excel import calendar_columns, calendar_dates
+    receipt = not query_input and receipt_lookup(question)
+    if receipt and not df.attrs.get('receipt_fields'):
+        df = receipt_rows(df, receipt)
     chosen = _requested_report_columns(df, question, query_input=query_input)
     requested_dimension = _named_dimension_column(question, [str(c) for c in df.columns])
     dimension = requested_dimension
@@ -3249,6 +3281,10 @@ def _report_data_facts(filename: str, df, question: str, *, version_id: str = ""
         return facts
     currency = _table_currency(df)
     if audit:
+        if audit == 'receipt':
+            facts['receipt_lookup'] = True
+            if df.empty:
+                facts['period'] = facts['observed_period'] = '没有匹配记录，无法确定日期'
         facts["audit_answer"] = table_audit_answer(audit, df, currency)
         return facts
     repeated_week_rows = weekly_question(question) and bool(chosen) and df.duplicated().any()
@@ -3260,6 +3296,8 @@ def _report_data_facts(filename: str, df, question: str, *, version_id: str = ""
         elif repeated_week_rows:
             blocked = "发现完全重复的记录，请先确认是否重复填报，暂不汇总或比较各周变化。"
         if blocked:
+            if missing_count := len(df) - len(values):
+                blocked += f"本列有 {len(values)} 条已填写，另有 {missing_count} 条缺失，未按零计算。"
             facts["metrics"].append({"column": str(column), "unit": _amount_unit(column, currency),
                 "sum": None, "mean": None, "missing": len(df) - len(values), "non_null": len(values),
                 "dimension": dimension, "groups": [], "blocked": blocked})
@@ -3413,10 +3451,14 @@ def _verified_data_answer(facts: list[dict], *, question: str = "", include_grou
             def cell(value):
                 return str(value).replace("|", "\\|").replace("\n", " ")
             headers = source["record_columns"]
-            parts.append("纳入计算的明细：\n\n| " + " | ".join(map(cell, headers)) + " |\n| "
+            has_blocked = any(m.get("blocked") for m in source["metrics"])
+            title = "筛选后的明细" if has_blocked else "纳入计算的明细"
+            footer = (f"本次筛选共 {source['rows']} 条记录，已展示 {len(source['records'])} 条。" if has_blocked else
+                      f"展示 {len(source['records'])} / {source['rows']} 条纳入记录；合计仅由上述筛选范围产生。")
+            parts.append(title + "：\n\n| " + " | ".join(map(cell, headers)) + " |\n| "
                 + " | ".join(["---"] * len(headers)) + " |\n"
                 + "\n".join("| " + " | ".join(map(cell, row)) + " |" for row in source["records"])
-                + f"\n\n展示 {len(source['records'])} / {source['rows']} 条纳入记录；合计仅由上述筛选范围产生。")
+                + "\n\n" + footer)
         parts.extend((provenance, *limitations))
     return "\n\n".join(parts)
 
@@ -3843,6 +3885,14 @@ def _verified_report_sections(facts: list[dict], analysis: str) -> list[dict]:
     """Business narrative whose numerical assertions share the actual calculation input."""
     sections = []
     for source in facts:
+        if source.get("receipt_lookup"):
+            sections.extend([
+                {"type": "heading", "content": "单据核对", "level": 3},
+                {"type": "text", "content": _verified_data_answer([source])},
+            ])
+            if source.get("records"):
+                sections.append({"type": "table", "headers": source["record_columns"], "rows": source["records"]})
+            continue
         group_tables = []
         filter_text = re.sub(r"\s+", " ", source["filter"]).strip() or "未指定分类筛选"
         first = next((m for m in source["metrics"] if not m.get("blocked")), {})
@@ -3938,7 +3988,7 @@ def _verified_report_sections(facts: list[dict], analysis: str) -> list[dict]:
         ])
         if source.get("records"):
             sections.extend([
-                {"type": "heading", "content": "附录 · 纳入计算的原始明细", "level": 3,
+                {"type": "heading", "content": "附录 · 筛选后的原始明细" if blocked else "附录 · 纳入计算的原始明细", "level": 3,
                  "keep_with_next": 2, "preview_rows": 2 if len(source['records']) > 8 else 8},
                 {"type": "text", "font_size": 10, "line_height": 5.3,
                  "content": f"本附录展示 {len(source['records'])} / {source['rows']} 条纳入记录。原始明细用于回查，不包含授权范围外记录。"},

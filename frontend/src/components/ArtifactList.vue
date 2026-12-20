@@ -242,6 +242,7 @@ import { computed, defineAsyncComponent, nextTick, onBeforeUnmount, onMounted, r
 import { useRouter } from 'vue-router'
 import RelatedEvidence from './project-graph/RelatedEvidence.vue'
 import ReportTemplates from './ReportTemplates.vue'
+import SourceChart from './SourceChart.vue'
 const evidenceId = ref('')
 const PdfPages = defineAsyncComponent(() => import('./PdfPages.vue'))
 import { errorDetail, http, isPermissionDenied } from '../lib/http'
@@ -703,9 +704,9 @@ defineExpose({ loadArtifacts, reload })
               <UiButton variant="ghost" size="sm" @click="releasePreview">关闭</UiButton>
             </header>
             <p v-if="downloadError" class="artifact-download-error" role="alert">{{ downloadError }}</p>
-            <PdfPages v-if="previewPdf" :src="previewUrl" />
+            <PdfPages v-if="previewPdf" :src="previewUrl" :artifact-id="previewId" />
             <figure v-else class="artifact-preview" data-testid="artifact-preview">
-              <img :src="previewUrl" :alt="findRow(previewId)?.title || '成果内容'" />
+              <SourceChart large :src="previewUrl" :artifact-id="previewId" :caption="findRow(previewId)?.title || '成果内容'" />
               <figcaption>{{ findRow(previewId)?.title }}</figcaption>
             </figure>
           </section>
@@ -856,6 +857,7 @@ defineExpose({ loadArtifacts, reload })
 
 /* 预览只绑 blob: 地址；限高是为了不让一张长图把整块面板顶走。 */
 .artifact-preview {
+  width: 100%;
   display: grid; gap: 8px; place-items: center; margin: auto; padding: 12px; overflow: auto; min-height: 0;
   max-width: 100%; box-sizing: border-box;
 }

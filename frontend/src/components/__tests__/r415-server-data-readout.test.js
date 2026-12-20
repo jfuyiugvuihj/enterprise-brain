@@ -217,6 +217,27 @@ afterEach(() => {
 })
 
 describe('甲 · 三态各有名字（断的是屏上那句话的文本）', () => {
+  it('找回的对话仅有正文和引用时，不提供空的处理详情', async () => {
+    messages.value = turn({})
+    messages.value[1].sources = { rows: [{ filename: '交接记录.md' }] }
+    const html = await render()
+    expect(html).toContain('交接记录.md')
+    expect(html).not.toContain('processing-details')
+  })
+
+  it('查文档时不显示无关的表格提示，仍能查看处理方式', async () => {
+    messages.value = turn({ sent: '', server: '' })
+    Object.assign(messages.value[1], {
+      lane: { lane: 'qa', source: 'r42' },
+      sources: { rows: [{ filename: '交接记录.md' }] },
+    })
+    const html = await render()
+    expect(html).toContain('知识问答')
+    expect(html).toContain('processing-details')
+    expect(serverReadout(html)).toEqual([])
+    expect(sentReadout(html)).toEqual([])
+  })
+
   it('报名字：终态帧交来一枚文件名，这一句报的就是它 —— 不是界面发出去的那一张', async () => {
     // 故意让两份不同名：任何"回落到请求值"的实现都会在这一枚当场红。
     messages.value = turn({ sent: '报销明细表.csv', server: 'sales.xlsx' })

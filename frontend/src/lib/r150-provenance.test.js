@@ -38,6 +38,19 @@ const row = (over = {}) => ({
 })
 
 describe('A · 出处那张脸：四态各说各的', () => {
+  it('区分正文提到的文件和同时搜到的其他资料，保留原始排名', () => {
+    const rows = [row({ filename: '差旅规定.pdf' }), row({ filename: '流霞仓复验指引.md' })]
+    const face = sourcesFace({ rows }, { answer: '根据《流霞仓复验指引》，复封后应贴青瓷绿封条。' })
+    expect(face.headline).toBe('回答中提到的文件（1 份）')
+    expect(face.rows).toEqual(rows)
+    expect(face.primary).toEqual([1])
+    expect(face.extra).toEqual([0])
+    const missing = sourcesFace({ rows }, { answer: '没有找到规定。' })
+    expect(missing.primary).toEqual([])
+    expect(missing.extra).toEqual([0, 1])
+    expect(missing.headline).toBe('搜到 2 处资料')
+  })
+
   it('后端没发 sources 事件 → null，界面这一格留白（留白不等于「没检索到」）', () => {
     expect(sourcesFace(null)).toBe(null)
     expect(sourcesFace(undefined)).toBe(null)
@@ -53,8 +66,8 @@ describe('A · 出处那张脸：四态各说各的', () => {
 
   it('失败轮次把资料称为检索命中，不冒充完成回答的引用', () => {
     const face = sourcesFace({ rows: [row()], hitCount: 1, hiddenCount: 0 }, { answerFailed: true })
-    expect(face.headline).toBe('本轮检索命中 1 处资料')
-    expect(face.reason).toContain('本轮处理失败')
+    expect(face.headline).toBe('找到 1 处资料，回答未完成')
+    expect(face.reason).toContain('打开原文')
     expect(face.headline).not.toContain('回答引用')
   })
 

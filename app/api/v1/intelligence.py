@@ -41,6 +41,7 @@ from app.knowledge_graph.service import (
     REASON_UNCONFIGURED,
     KnowledgeGraph,
     RelationVisibilityError,
+    RelationVersionChanged,
 )
 from app.quality.provenance import build_answer_provenance
 from app.semantics.registry import match_metric_definition, metric_catalog
@@ -187,7 +188,7 @@ def _precheck_department(data: ApprovalRequest, principal) -> tuple[str, str]:
         try:
             entries = department_directory.list_departments()
         except department_directory.DirectoryUnavailable as exc:
-            raise HTTPException(status_code=503, detail="部门目录暂时不可用。") from exc
+            raise HTTPException(status_code=503, detail={"code": "department_directory_unavailable", "message": "部门目录暂时不可用。"}) from exc
         for entry in entries:
             if entry["key"] == key:
                 return key, entry["name"]
@@ -347,10 +348,10 @@ async def check_expenses(data: ExpenseBatch, request: Request, response: Respons
     rows = []
     for number, item in enumerate(data.entries, 1):
         if await request.is_disconnected():
-            raise HTTPException(status_code=400, detail='已停止核对。')
+            raise HTTPException(status_code=400, detail={"code": "expense_check_cancelled", "message": '已停止核对。'})
         if not item.expense_type.strip() or (match_expense_type(item.expense_type) == '住宿费'
                 and (not item.lodging_city.strip() or not item.amount_per_person_night)):
-            raise HTTPException(status_code=400, detail=f'请核对第 {number} 笔的费用类型、住宿城市和每人每晚的金额。')
+            raise HTTPException(status_code=400, detail={"code": "invalid_expense_row", "message": f'请核对第 {number} 笔的费用类型、住宿城市和每人每晚的金额。'})
         check = ApprovalRequest(**item.model_dump(), standard_source=STANDARD_SOURCE_AUTO,
                                 department_key=data.department_key)
         row = await _check_expense(check, principal, details=True, search=search)
@@ -361,7 +362,7 @@ async def check_expenses(data: ExpenseBatch, request: Request, response: Respons
     revision = hashlib.sha256(json.dumps(rows, ensure_ascii=False, sort_keys=True).encode()).hexdigest()
     if data.download_revision:
         if data.download_revision != revision:
-            raise HTTPException(status_code=409, detail='适用制度或可见范围已变化，请重新核对。')
+            raise HTTPException(status_code=409, detail={"code": "expense_policy_changed", "message": '适用制度或可见范围已变化，请重新核对。'})
         content = await run_in_threadpool(expense_workbook, rows)
         return Response(content, media_type='application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
                         headers={**NO_STORE_HEADERS, 'Content-Disposition': 'attachment; filename="expenses.xlsx"'})
@@ -550,9 +551,9 @@ def verify_relation(relation_id: str, data: RelationVerificationRequest, request
         record = _graph.record_verification(relation_id, principal=principal, **data.model_dump(), **source)
     except LookupError as exc:
         raise HTTPException(status_code=404, detail="resource_not_found") from exc
+    except RelationVersionChanged as exc:
+        raise HTTPException(status_code=409, detail="relation_version_changed") from exc
     except ValueError as exc:
-        if str(exc) == "relation_version_changed":
-            raise HTTPException(status_code=409, detail="relation_version_changed") from exc
         messages = {
             "relation_verification_evidence_required": "核实关系时请填写核实文档和章节或页码。",
             "relation_verification_outcome": "请选择核实或驳回。",

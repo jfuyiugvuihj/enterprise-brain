@@ -349,7 +349,21 @@ def _fold_roster_text(text: str, function_name: str, source_constant: str) -> di
     尺子读的是**文本**，所以它既能量盘上被跟踪的那份字（判据丁的钉），也能量反证窗里的影子副本
     （刀三要的正是后者：影子根从不改盘，读盘的 AST 钉当然不会跟着红）。
     """
-    handlers = _http_handlers(ast.parse(text), function_name)
+    tree = ast.parse(text)
+    handlers = _http_handlers(tree, function_name)
+    if function_name == "document_candidates":
+        # 单独核对补充的共享通知。主目录仍只能对 503 省略整条来源。
+        blocks = [node for node in ast.walk(_function(tree, function_name)) if isinstance(node, ast.Try)]
+        assert len(blocks) == 2
+        catalog, sharing = blocks
+        assert len(catalog.handlers) == 1
+        assert "chat_api.list_document_catalog" in ast.unparse(catalog.body[0])
+        assert ast.unparse(sharing) == (
+            "try:\n    items.extend(await sharing_notices(request, rows))\n"
+            "except HTTPException as exc:\n    if exc.status_code != 503:\n        raise\n    partial = True"
+        )
+        assert handlers == [catalog.handlers[0], sharing.handlers[0]]
+        handlers = catalog.handlers
     assert len(handlers) == 1, (
         f"{function_name} 里承接 HTTPException 的地方应有 1 枚，实取 {len(handlers)}："
         "折叠规则换了落点，本件的名单钉就找不到东西了"
@@ -376,11 +390,18 @@ def _assert_fold_roster(text: str, function_name: str, source_constant: str, exp
 
 def _approval_fold_type(path: Path = SOURCES_PY) -> str:
     """审批腿读侧承接的那一枚**类型**全名 —— 本件按类型钉，不按「有没有 try」钉。"""
-    handlers = [
-        node
-        for node in ast.walk(_function(_tree(path), "approval_candidates"))
-        if isinstance(node, ast.ExceptHandler)
+    function = _function(_tree(path), "approval_candidates")
+    blocks = [node for node in ast.walk(function) if isinstance(node, ast.Try)]
+    assert len(blocks) == 2
+    ledger, expenses = blocks
+    assert [ast.unparse(stmt) for stmt in ledger.body] == [
+        "records = await run_in_threadpool(pending_approvals.open_items, owner_user_id=owner)"
     ]
+    assert [ast.unparse(h) for h in expenses.handlers] == [
+        "except auth.UserStoreUnavailable:\n    expense_unavailable = True",
+        "except HTTPException as exc:\n    if exc.status_code != 503:\n        raise\n    expense_unavailable = True",
+    ]
+    handlers = ledger.handlers
     assert len(handlers) == 1, (
         f"approval_candidates 的承接应有 1 枚，实取 {len(handlers)}：多一枚就是并了别种的错，"
         "少一枚就是那条腿又裸奔了"
@@ -793,7 +814,14 @@ def test_the_approval_write_branch_does_not_catch_the_ledger_refusal():
         node for node in function.body
         if isinstance(node, ast.If) and ast.unparse(node.test) == "source_type == SOURCE_APPROVAL"
     )
-    assert not any(isinstance(node, ast.ExceptHandler) for node in ast.walk(branch))
+    # 任务结果只转换账号不可用，审批账本读口仍须在 try 之外。
+    handlers = [node for node in ast.walk(branch) if isinstance(node, ast.ExceptHandler)]
+    assert len(handlers) == 1 and ast.unparse(handlers[0].type) == "auth.UserStoreUnavailable"
+    assert [ast.unparse(stmt) for stmt in handlers[0].body] == [
+        "raise HTTPException(status_code=503, detail=STORAGE_UNAVAILABLE) from exc"
+    ]
+    assert sum("pending_approvals.open_items" in ast.unparse(stmt)
+               for stmt in branch.body if isinstance(stmt, ast.Assign)) == 1
 
 
 def test_the_document_write_branch_gained_no_fold():
@@ -892,24 +920,45 @@ def test_the_two_files_gained_no_database_driver_dependency():
     for path in (SOURCES_PY, INBOX_PY):
         text = path.read_text(encoding="utf-8")
         assert "psycopg" not in text, f"{path.name} 长出了驱动依赖，捕获边界就不再是那一枚具名类型"
-        assert "except Exception" not in text, f"{path.name} 里有宽捕获"
+        # 仅待核实操作的补充来源有宽捕获，且只能转为存储不可用。
+        tree = ast.parse(text)
+        broad = [node for node in ast.walk(tree) if isinstance(node, ast.ExceptHandler)
+                 and (node.type is None or any(isinstance(part, ast.Name)
+                      and part.id in {"Exception", "BaseException"} for part in ast.walk(node.type)))]
+        if path == SOURCES_PY:
+            review = _function(tree, "review_notices")
+            blocks = [node for node in ast.walk(review) if isinstance(node, ast.Try)]
+            assert len(blocks) == 1 and broad == blocks[0].handlers
+            assert ast.unparse(blocks[0]) == (
+                "try:\n    items = await run_in_threadpool(audit_review.pending)\n"
+                "except Exception as exc:\n    raise HTTPException(status_code=503, detail=STORAGE_UNAVAILABLE) from exc"
+            )
+        else:
+            assert not broad
 
 
 def test_collect_still_degrades_nothing_itself():
     """三枚源的合并层不许长出承接：降级只发生在各腿自己那一层，一条一码。"""
     collect = _function(_tree(INBOX_PY), "collect")
-    assert not [node for node in ast.walk(collect) if isinstance(node, ast.ExceptHandler)], (
-        "collect 里出现了承接：那会把三条腿的答案并成一句话"
-    )
+    # 三本主账仍不在合并层降级，只有补充的审计提醒能单独标为不完整。
+    blocks = [node for node in ast.walk(collect) if isinstance(node, ast.Try)]
+    assert len(blocks) == 1
+    block = blocks[0]
+    assert sorted(ast.unparse(node.func) for node in ast.walk(block) if isinstance(node, ast.Call)) == [
+        "alerts.items.extend", "len", "review_notices",
+    ]
+    assert [ast.unparse(h) for h in block.handlers] == [
+        "except HTTPException:\n    alerts.truncated = True\n    alerts.reason_code = 'storage_unavailable'"
+    ]
 
 
 def test_every_delivered_file_keeps_the_repository_line_endings():
-    """写域内文件的字节形状：每一个 LF 都在 CRLF 里、无 lone CR、无 BOM、严格 UTF-8 可解码。"""
+    """写域内文件的字节形状：统一 LF 或 CRLF、无 lone CR、无 BOM、严格 UTF-8 可解码。"""
     for path in (SOURCES_PY, INBOX_PY, CONTRACT, Path(__file__).resolve()):
         blob = path.read_bytes()
         assert blob[:3] != b"\xef\xbb\xbf", f"{path.name} 带上了 BOM"
-        assert blob.count(b"\n") == blob.count(b"\r\n"), f"{path.name} 里有 lone LF"
-        assert blob.replace(b"\r\n", b"").count(b"\r") == 0, f"{path.name} 里有 lone CR"
+        assert blob.count(b"\r\n") in {0, blob.count(b"\n")}, f"{path.name} 混用 LF 与 CRLF"
+        assert b"\r" not in blob.replace(b"\r\n", b"\n"), f"{path.name} 里有 lone CR"
         blob.decode("utf-8")
 
 

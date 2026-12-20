@@ -83,10 +83,25 @@ def _stream_of(*filenames: str):
     return iter([chunk])
 
 
+def register_declared_table(monkeypatch, tmp_path, filename):
+    if not filename:
+        return
+    from app.api.v1 import data
+    from app.storage.datasets import DatasetRegistry, InMemoryDatasetTableStore
+
+    registry = DatasetRegistry(tmp_path, store=InMemoryDatasetTableStore())
+    path = tmp_path / filename
+    path.write_text("金额\n12\n", encoding="utf-8")
+    registry.register(path, principal=finance_principal())
+    monkeypatch.setattr(data, "dataset_registry", registry)
+    monkeypatch.setattr("app.semantics.registry._database_available", lambda: False)
+
+
 def drive_ask(monkeypatch, tmp_path, *, filenames=(), declared: str = DATASET) -> dict:
     """真路由、真 chat 代码，只有编排是假的；交回 canonical 终态那一帧的载荷。"""
     stream = lambda *_a, **_k: _stream_of(*filenames)
     _patch_offline(monkeypatch, tmp_path, stream, None)
+    register_declared_table(monkeypatch, tmp_path, declared)
     response = asyncio.run(
         chat.ask(
             chat.AskRequest(message=DATA_QUESTION, session_id=SESSION_ID, data_filename=declared),

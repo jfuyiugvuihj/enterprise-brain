@@ -253,8 +253,9 @@ def _silenced_journal_text() -> str:
 
 def _mutated(anchor: str, replacement: str) -> str:
     text = _chat_text()
-    assert text.count(anchor) == 1, text.count(anchor)
-    return text.replace(anchor, replacement)
+    route = _span_of(_function(ast.parse(text), ROUTE))
+    assert text.count(route) == 1 and route.count(anchor) == 1
+    return text.replace(route, route.replace(anchor, replacement, 1), 1)
 
 
 def _audit_state(tree, target: str = ROUTE) -> dict:
@@ -348,7 +349,10 @@ def test_the_judgment_leaves_one_journal_entry_on_the_shared_channel():
 
 def test_the_route_shares_the_one_journal_channel_and_grows_no_second_logger():
     source = _text(CHAT_REL)
-    assert source.count("from app.common.audit import record_audit") == 1, (
+    audit_imports = [alias for node in ast.walk(ast.parse(source))
+                     if isinstance(node, ast.ImportFrom) and node.module == "app.common.audit"
+                     for alias in node.names if alias.name == AUDIT]
+    assert len(audit_imports) == 1 and audit_imports[0].asname is None, (
         "chat.py 里 audit 通路的 import 不再恰好一枚：本单判据要的是同一条唯一通路"
     )
     route = _function(_tree(CHAT_REL), ROUTE)
@@ -384,8 +388,10 @@ def test_the_catalog_single_row_reader_borrows_the_existing_ensure_scope():
 
 def test_the_landed_anchors_are_cut_on_exactly_one_place_each():
     text = _chat_text()
+    route = _span_of(_function(ast.parse(text), ROUTE))
+    assert text.count(route) == 1
     for anchor in (SCOPE_ANCHOR, POLICY_ANCHOR, SINGLE_READ_ANCHOR):
-        assert text.count(anchor) == 1, "锚点 %r 在盘上不是恰好一处（%d）：刀会切偏成假反证" % (anchor, text.count(anchor))
+        assert route.count(anchor) == 1, "锚点 %r 在版本历史路由不唯一（%d）" % (anchor, route.count(anchor))
     assert text.count(SCOPE_WRONG) == 0 and text.count(SCOPE_EMPTY) == 0
     assert _reverted_chat_text() != text
 

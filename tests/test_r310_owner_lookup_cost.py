@@ -288,9 +288,11 @@ def test_the_owner_field_costs_no_row_and_no_lookup(monkeypatch, tmp_path):
     before_sha = _tracked_sha()
 
     originals = _instrument(data, registry, counters)
-    after, cost_after = _run_catalog(data, registry, root, counters)
-    rows_after = _all_rows(data, registry, root)
-    _deinstrument(data, registry, originals)
+    try:
+        after, cost_after = _run_catalog(data, registry, root, counters)
+        rows_after = _all_rows(data, registry, root)
+    finally:
+        _deinstrument(data, registry, originals)
     assert any(row["owner_id"] is not None for row in rows_after), (
         "夹具空转：改后这一侧一枚 owner 都没读到，下面的对账就是恒真"
     )
@@ -401,23 +403,27 @@ def test_counter_evidence_c_widening_the_filter_reddens_the_row_count_pin(monkey
     before_sha = _tracked_sha()
     counters = _Counters()
     originals = _instrument(data, registry, counters)
-    _after, cost_now = _run_catalog(data, registry, root, counters)
-    _deinstrument(data, registry, originals)
+    try:
+        _after, cost_now = _run_catalog(data, registry, root, counters)
+    finally:
+        _deinstrument(data, registry, originals)
 
     with _window([(FILTER_GUARD, FILTER_OFF)]) as info:
         _rebind(data, registry, root)
         instrumented_again = _instrument(data, registry, counters)
-        with pytest.raises(AssertionError) as caught:
-            _assert_the_row_set_is_the_policy_set(data, registry, "carol", "放宽过滤")
-        print("[R310 反证c] 越权行也带 owner → 红了判据3的行集钉：%s" % caught.value)
-        with pytest.raises(AssertionError) as leaked:
-            _assert_no_foreign_owner_travels(data, "carol", ("alice", "bob"))
-        print("[R310 反证c] 同一把刀 → 也红了判据4的泄漏钉：%s" % leaked.value)
-        _widened, cost_widened = _run_catalog(data, registry, root, counters)
-        with pytest.raises(AssertionError) as costed:
-            _assert_the_owner_field_costed_nothing(_after, _widened, cost_now, cost_widened)
-        print("[R310 反证c] 同一把刀 → 行数对账也红：%s" % costed.value)
-        _deinstrument(data, registry, instrumented_again)
+        try:
+            with pytest.raises(AssertionError) as caught:
+                _assert_the_row_set_is_the_policy_set(data, registry, "carol", "放宽过滤")
+            print("[R310 反证c] 越权行也带 owner → 红了判据3的行集钉：%s" % caught.value)
+            with pytest.raises(AssertionError) as leaked:
+                _assert_no_foreign_owner_travels(data, "carol", ("alice", "bob"))
+            print("[R310 反证c] 同一把刀 → 也红了判据4的泄漏钉：%s" % leaked.value)
+            _widened, cost_widened = _run_catalog(data, registry, root, counters)
+            with pytest.raises(AssertionError) as costed:
+                _assert_the_owner_field_costed_nothing(_after, _widened, cost_now, cost_widened)
+            print("[R310 反证c] 同一把刀 → 行数对账也红：%s" % costed.value)
+        finally:
+            _deinstrument(data, registry, instrumented_again)
 
     assert info["restored"] is True and _tracked_sha() == before_sha
     _rebind(data, registry, root)

@@ -1,11 +1,12 @@
 """Authorized independent calculation history and its explicitly linked outputs."""
+import asyncio
 import re
 
-from fastapi import APIRouter, HTTPException, Request, Response
+from fastapi import APIRouter, HTTPException, Query, Request, Response
 
 from app.common.audit import record_audit
 from app.common.authorization import principal_from_request
-from app.common.permissions import ACTION_ANALYZE, ACTION_VIEW
+from app.common.permissions import ACTION_ANALYZE, ACTION_DOWNLOAD, ACTION_VIEW
 from app.storage.calculations import calculation_storage
 from app.storage.persistence import PersistenceWriteError
 
@@ -30,6 +31,74 @@ async def list_calculations(request: Request, response: Response, trace_id: str 
     except PersistenceWriteError as exc:
         raise HTTPException(status_code=503, detail="calculation_history_unavailable") from exc
     return {"items": items}
+
+
+@router.get("/numbers/available")
+def available_numbers(request: Request, response: Response, session: str, turns: list[str] = Query(...)):
+    from app.agents.number_sources import number_choices
+    from app.api.v1.chat import _authorize_session_request
+
+    _principal(request, response)
+    owner = _authorize_session_request(request, session)
+    if len(turns) > 50 or any(len(key) > 128 for key in turns):
+        raise HTTPException(400, "invalid_selection")
+    try:
+        rows = calculation_storage.number_candidates(owner, session, turns)
+        return {"items": [spec for row in rows if (spec := number_choices(row))]}
+    except PersistenceWriteError as exc:
+        raise HTTPException(503, "calculation_history_unavailable") from exc
+
+
+@router.get("/{calculation_run_id}/source")
+async def number_source(calculation_run_id: str, session: str, turn: str, kind: str, field: str,
+                        shown: str, request: Request, response: Response, dimension: str = "",
+                        label: str = "", download: bool = False, artifact: str = ""):
+    from app.agents.number_sources import detail_workbook, source_rows
+    from app.common.auth import principal_current_reason
+    from app.api.v1 import data
+    from app.api.v1.chat import _authorize_session_request
+
+    _principal(request, response)
+    owner = _authorize_session_request(request, session)
+    try:
+        run = _authorized_calculation(calculation_run_id, owner)
+        params = run["parameters"]
+        if (run["owner_id"] != owner.user_id or run["status"] != "completed"
+                or run["request_id"] != turn or not turn or not params.get("filename")
+                or str(params.get("session_id", "")).split(":")[0] != session):
+            raise HTTPException(404, "resource_not_found")
+        name = params["filename"]
+        action = ACTION_DOWNLOAD if download else ACTION_VIEW
+        if artifact:
+            from app.api.v1.artifacts import _authorized_artifact
+            parent = _authorized_artifact(request, artifact, action, record_allowed=False)
+            ids = parent.metadata.get("calculation_run_ids")
+            if calculation_storage.artifact_number_run(owner, ids) != run:
+                raise HTTPException(404, "resource_not_found")
+        current = data._authorized_dataset(request, name, action)
+        original = data._pinned_preview_record(current, run["dataset_version_id"], owner)
+        mapping = await data._pinned_preview_mapping(current, original)
+        result = await asyncio.to_thread(source_rows, original, mapping, owner, run, kind, field,
+                                         shown, dimension, label)
+        content = await asyncio.to_thread(detail_workbook, result) if download else None
+        reason = principal_current_reason(owner)
+        if reason:
+            raise HTTPException(503 if reason == "storage_unavailable" else 403, reason)
+        latest = data._authorized_dataset(request, name, action)
+        if artifact and _authorized_artifact(request, artifact, action, record_allowed=False) != parent:
+            raise HTTPException(409, "source_changed")
+        if (latest != current or data._pinned_preview_record(latest, run["dataset_version_id"], owner) != original
+                or not calculation_storage.can_view(run, owner)
+                or await data._pinned_preview_mapping(latest, original) != mapping):
+            raise HTTPException(409, "source_changed")
+        if content is not None:
+            return Response(content, media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                            headers={**data.NO_STORE_HEADERS, "Content-Disposition": 'attachment; filename="details.xlsx"'})
+        return result
+    except PersistenceWriteError as exc:
+        raise HTTPException(503, "calculation_history_unavailable") from exc
+    except (ValueError, KeyError, IndexError, TypeError, OSError) as exc:
+        raise HTTPException(409, "cannot_verify_original") from exc
 
 
 @router.get("/{calculation_run_id}")

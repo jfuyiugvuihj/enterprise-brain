@@ -114,8 +114,10 @@ def body_stream(*_args, **_kwargs):
 def _drive_endpoint(monkeypatch, tmp_path, stream, endpoint, *, cached=None):
     chat_module = _patch_offline(monkeypatch, tmp_path, stream, None)
     if cached is not None:
-        # 命中腿的读数：桩位与被测函数同一个（app.common.cache.get_cached_answer）。
-        monkeypatch.setattr("app.common.cache.get_cached_answer", lambda *_a, **_k: cached)
+        monkeypatch.setattr("app.api.v1.answer_corrections.reviewed_answer", lambda *_: (False, None))
+        monkeypatch.setattr("app.common.cache.get_cached_answer_record", lambda *_a, **_k: {
+            "answer": cached, "created_at": 1700000000, "sources": [],
+        })
     return _drive(monkeypatch, tmp_path, chat_module, endpoint)
 
 

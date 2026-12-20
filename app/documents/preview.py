@@ -64,7 +64,7 @@ def build_document_preview(
                 return {"filename": display_name, "kind": "text", "locator": verified,
                         "text": text[:max_chars], "truncated": len(text) > max_chars}
         from app.common.rbac import filter_dataframe_rows_with_scope
-        from app.tools.excel import load_excel, merged_value_ranges, merged_values_for_preview, merged_worksheet_frame
+        from app.tools.excel import RECEIPT_KEYS, merged_value_ranges, merged_values_for_preview, merged_worksheet_frame
         from app.api.v1.data import _row_scope_status
         from app.storage import department_mapping
 
@@ -73,7 +73,10 @@ def build_document_preview(
             from openpyxl import load_workbook
 
             with pd.ExcelFile(load_workbook(path, data_only=True), engine='openpyxl') as workbook:
-                options = {'keep_default_na': False, 'dtype': {mapping['column']: object}} if mapping else {}
+                options = {'dtype': dict.fromkeys(RECEIPT_KEYS, object)}
+                if mapping:
+                    options['keep_default_na'] = False
+                    options['dtype'][mapping['column']] = object
                 frames = [(name, workbook.parse(name, **options), merged_worksheet_frame(workbook.book[name]))
                           for name in workbook.sheet_names]
         else:

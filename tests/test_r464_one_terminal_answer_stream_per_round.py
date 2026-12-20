@@ -514,7 +514,10 @@ def _states(approve_bodies: list, delivered: str) -> list:
     rows = [{"messages": [HumanMessage(content=QUESTION)], "worker_results": {}, "final_answer": ""}]
     messages = [HumanMessage(content=QUESTION)]
     messages += [AIMessage(content=body) for body in approve_bodies]
-    rows.append(_state(messages, {"doc": delivered}, final_answer=delivered))
+    # 批准后只有本轮计算或图表的实际中间结果能提前显示，文档必须先核对出处。
+    if approve_bodies:
+        rows.append(_state(messages, {"data": approve_bodies[-1]}))
+    rows.append(_state(messages, {"data": delivered}, final_answer=delivered))
     return rows
 
 
@@ -640,6 +643,16 @@ def test_b4_a_whole_segment_from_another_stream_is_held_and_said_out_loud(offlin
     assert cells["approve_frames"] == 1, cells
 
 
+def test_held_candidate_that_becomes_final_is_delivered_once(offline):
+    previous = "上次结论还在等待确认。"
+    final = "核对完毕，12 笔中有 3 笔需要补充凭证。"
+    turn = _round(offline, ask_stream=_parked_leg(previous), approve_chunks=_states([final], final))
+    cells = _cells(turn)
+    _assert_one_terminal_stream(cells, arms=2)
+    assert cells["approve_bodies"] == [final]
+    assert turn["delivered"] == final
+
+
 def test_b5_the_unreadable_history_degrades_to_sending_the_body_anyway(offline, monkeypatch):
     """会话历史读不到 ⇒ 屏上按"无正文"处理：本腿照旧把交付的正文发出去，一个字都不许少交。
 
@@ -743,11 +756,10 @@ def test_the_registered_legs_are_frame_identical_after_the_guard(offline, monkey
     assert _correction_steps(ask_body) == [], "挂起轮那两条腿多发/少发了武装 step ⇒ 逐片道被动了"
 
     cached = "缓存命中的答案：差旅报销上限 2000 元。"
-    monkeypatch.setattr("app.common.cache.get_cached_answer", lambda *_a, **_k: cached)
-    monkeypatch.setattr("app.common.cache.answer_cache_origin",
-                        lambda *_a, **_k: {"generated_at_iso": "2026-09-29T00:00:00+08:00",
-                                           "generated_at_text": "2026-09-29 00:00"})
-    monkeypatch.setattr(chat, "_cached_source_manifest", lambda *_a, **_k: None)
+    monkeypatch.setattr("app.api.v1.answer_corrections.reviewed_answer", lambda *_: (False, None))
+    monkeypatch.setattr("app.common.cache.get_cached_answer_record", lambda *_a, **_k: {
+        "answer": cached, "created_at": 1700000000, "sources": [],
+    })
     hit_body = _drive_ask_with(chat, offline["principal"], "缓存腿专用问句")
     hit_frames = _text_frames(hit_body)
     assert len(hit_frames) == 1, hit_frames

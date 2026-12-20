@@ -5515,10 +5515,10 @@ Physical lines, read off `git diff --numstat c0c4bcd`: `app/api/v1/chat.py` +55 
 上传那一屏选择框旁边的说明句必须把这枚缺省说成人话，且屏上**零技术串**（`classification=1` 这类字面量一律不许上屏）。今天上屏的那一句：
 
 ```text
-本次上传按 密级 1 级 上传，不选就是默认档 密级 1 级：本部门成员可读，其他部门不可读，部门由服务端按你的账号判定。
+默认限本部门和管理员查看。跨部门共享由管理员设置。
 ```
 
-句里「密级 N 级」那一段出自全站唯一那份措辞 `classificationLabel`（`frontend/src/lib/provenance.js`），本单没有第二套词汇；档位数字与 `DEFAULT_UPLOAD_CLASSIFICATION` 同源，而它与上面第 1 条那枚 `Form(1)` 由 `tests/test_r467_classification_default_is_ratified.py`（判据①）与 `frontend/src/components/__tests__/r467-upload-default-plainwords.test.js`（判据②）两头钉住。
+默认级别由上传选项标明，选项使用 `classificationLabel` 和 `DEFAULT_UPLOAD_CLASSIFICATION`。说明文字随选择变化，二级和三级分别说明哪些负责人、管理员或审计员可读。前端用 `r467-upload-default-plainwords.test.js` 核对可见文案、选中项以及后端 `Form(1)` 的默认值。
 
 ### 本节改口的两句（逐字引，引文在围栏里 = 引文不是断言）
 

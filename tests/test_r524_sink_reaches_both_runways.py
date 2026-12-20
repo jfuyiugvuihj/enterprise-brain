@@ -312,7 +312,7 @@ def test_the_approve_endpoint_hands_its_own_sink_to_the_resume_runway():
     assert "stream_piece_sink=_piece_sink," in resume, "审批道的注册点没了"
     assert 'result_queue.put(("piece", piece))' in resume, "审批道没有把片送进同一条队列的入口"
     assert sorted(set(re.findall(r'result_queue\.put\(\("(\w+)"', resume))) == [
-        "authority", "done", "error", "event", "expired", "piece"
+        "done", "event", "piece", "recheck", "terminal"
     ], "审批道的队列词汇表与这条钉的前提不符，重审"
 
 

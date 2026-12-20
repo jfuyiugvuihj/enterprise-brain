@@ -42,6 +42,7 @@
 from __future__ import annotations
 
 import argparse
+import ast
 import json
 import re
 import subprocess
@@ -303,6 +304,7 @@ def check_read_leg_uses_no_user_id_column(repo_root: Path = REPO_ROOT) -> dict:
     取的是**源码字面**而非注释: 注释里那三个字不算读者, 所以先剔注释行再扫。
     """
     readers = []
+    receipt_guards = []
     for path in sorted((repo_root / "app").rglob("*.py")):
         try:
             lines = path.read_text(encoding="utf-8").split(NL)
@@ -313,8 +315,22 @@ def check_read_leg_uses_no_user_id_column(repo_root: Path = REPO_ROOT) -> dict:
             if stripped.startswith("#") or stripped.startswith('"""') or stripped.startswith("'''"):
                 continue
             if re.search(r"\bs\.user_id\b|\bsessions\.user_id\b", stripped):
-                readers.append("%s:%d: %s" % (path.relative_to(repo_root), number, stripped[:120]))
-    return {"readers": readers, "count": len(readers)}
+                entry = "%s:%d: %s" % (path.relative_to(repo_root), number, stripped[:120])
+                readers.append(entry)
+                # 通知回执通过任务号与属主共同关联会话。仍统计全仓读者，只额外标记这条防串号约束。
+                if (path.relative_to(repo_root).as_posix() == "app/notifications/sources.py"
+                        and stripped == "JOIN sessions s ON s.id=p.session_id AND s.user_id=p.owner_user_id"):
+                    for fn in ast.parse(NL.join(lines)).body:
+                        if not isinstance(fn, ast.FunctionDef) or fn.name != "task_results":
+                            continue
+                        for call in ast.walk(fn):
+                            if (isinstance(call, ast.Call) and ast.unparse(call.func) == "conn.execute"
+                                    and call.args and isinstance(call.args[0], ast.Constant)
+                                    and call.args[0].lineno <= number <= call.args[0].end_lineno
+                                    and "FROM pending_approvals p" in call.args[0].value
+                                    and "WHERE p.owner_user_id=%s" in call.args[0].value):
+                                receipt_guards.append(entry)
+    return {"readers": readers, "count": len(readers), "receipt_guards": receipt_guards}
 
 
 #: 真出口读数: 在 backend 容器里**本地签** JWT 再打 127.0.0.1:8001。

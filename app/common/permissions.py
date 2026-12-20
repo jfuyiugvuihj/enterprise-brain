@@ -43,3 +43,8 @@ def permissions_for_role(role: str) -> frozenset[str]:
 # 三者键集两两差集都必须**恰好**是空集，多一枚少一枚都红（`tests/test_r413_auditor_role_admission.py`）。
 # ---------------------------------------------------------------------------
 CREATABLE_ROLES: frozenset[str] = frozenset({"staff", "manager", "admin", "auditor"})
+
+# 日常业务操作与只读审计分开。允许承担业务工作不等于已获得某张单据的审批权。
+BUSINESS_ROLES = frozenset(
+    role for role in CREATABLE_ROLES if ACTION_ANALYZE in ROLE_PERMISSIONS[role]
+)

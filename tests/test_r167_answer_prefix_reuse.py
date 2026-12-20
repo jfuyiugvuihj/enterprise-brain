@@ -679,7 +679,11 @@ def test_the_worker_graphs_are_still_assembled_from_these_constants():
         for keyword in node.keywords:
             if keyword.arg == "prompt" and isinstance(keyword.value, ast.Name):
                 assembled.add(keyword.value.id)
-    assert {"DOC_PROMPT", "DATA_PROMPT", "CHART_PROMPT", "EXPORT_PROMPT"} <= assembled, assembled
+    assert {"_document_prompt", "DATA_PROMPT", "CHART_PROMPT", "EXPORT_PROMPT"} <= assembled, assembled
+    # 文档工作流通过回调追加阅读偏好，首次检索之前的系统前缀必须仍是原常量。
+    query = HumanMessage(content=Q_A)
+    messages = orchestrator._document_prompt({"messages": [query]}, {"configurable": {"reader_format": "分段"}})
+    assert messages == [SystemMessage(content=DOC_PROMPT), query]
 
 
 def test_the_fixed_segments_are_still_single_string_literals():

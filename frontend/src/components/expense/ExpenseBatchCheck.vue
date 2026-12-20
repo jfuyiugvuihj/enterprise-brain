@@ -2,6 +2,7 @@
 import { computed, nextTick, onDeactivated, onUnmounted, ref, shallowRef, watch } from 'vue'
 import { UiButton, UiDialog } from '../ui'
 import { http } from '../../lib/http'
+import { normalizeError } from '../../lib/errcodes'
 import { usePageReturn } from '../../composables/usePageReturn'
 import { useVisibleAccessReview } from '../../composables/useVisibleAccessReview'
 import RecordFinder from '../ui/RecordFinder.vue'
@@ -10,6 +11,9 @@ import ExpenseTypeField from './ExpenseTypeField.vue'
 const props = defineProps({ materials: Object, departmentKey: String, canExport: Boolean })
 const open = ref(false), entries = ref([]), result = shallowRef(null)
 const error = ref(''), busy = ref(''), summary = ref(null), edit = ref(0)
+const fields = ref([])
+const errorRow = ref(null)
+const rowError = computed(() => errorRow.value != null && errorRow.value === entries.value[edit.value]?.id)
 const lodging = item => /住宿|酒店|宾馆/.test(item.expense_type)
 const unknown = computed(() => result.value?.rows.filter(row => row.standard == null) || [])
 const confirmed = computed(() => result.value?.rows.filter(row => row.standard != null) || [])
@@ -34,6 +38,8 @@ function invalidate() {
   request?.abort()
   busy.value = ''
   if (result.value) error.value = '费用信息已修改，请重新核对。'
+  else if (errorRow.value != null) error.value = ''
+  errorRow.value = null
   result.value = null
 }
 watch([entries, () => props.departmentKey], invalidate, { deep: true, flush: 'sync' })
@@ -66,9 +72,22 @@ async function recheck() {
 }
 usePageReturn(recheck)
 useVisibleAccessReview(() => open.value && !!result.value, recheck)
-function invalid(row) {
-  return !row.expense_date || !row.expense_type.trim() || !(Number(row.amount) > 0)
-    || !/^\d{1,12}(\.\d{1,2})?$/.test(String(row.amount)) || (lodging(row) && !row.lodging_city.trim())
+function missingField(row) {
+  if (!row.expense_type.trim()) return ['input', '请填写费用类型。']
+  if (!row.expense_date) return ['input[type=date]', '请选择费用发生日期。']
+  if (lodging(row) && !row.lodging_city.trim()) return ['input[data-city]', '请填写住宿城市。']
+  if (!(Number(row.amount) > 0) || !/^\d{1,12}(\.\d{1,2})?$/.test(String(row.amount))) {
+    return ['input[inputmode=decimal]', '请输入大于零的金额，最多保留两位小数。']
+  }
+}
+async function correctRow(index, message, selector) {
+  edit.value = index
+  errorRow.value = entries.value[index].id
+  error.value = message
+  await nextTick()
+  const field = fields.value[0]?.querySelector(selector)
+  field?.focus({ preventScroll: true })
+  field?.scrollIntoView({ block: 'center' })
 }
 function payload() {
   return entries.value.map(item => ({
@@ -79,14 +98,13 @@ function payload() {
 }
 async function run(download = false) {
   if (busy.value || (download && !result.value)) return
-  const i = entries.value.findIndex(invalid)
-  if (i !== -1) {
-    edit.value = i
-    error.value = '请补全第 ' + (i+1) + ' 笔信息，金额需大于零且最多保留两位小数。'
-    return
+  for (const [index, item] of entries.value.entries()) {
+    const missing = missingField(item)
+    if (missing) return correctRow(index, '第 ' + (index + 1) + ' 笔，' + missing[1], missing[0])
   }
   const controller = new AbortController()
   request = controller
+  errorRow.value = null
   busy.value = download ? '下载' : '核对'
   error.value = ''
   if (!download) result.value = null
@@ -110,7 +128,12 @@ async function run(download = false) {
     summary.value?.focus()
   } catch (err) {
     if (controller.signal.aborted) return
-    if ([403, 404, 409].includes(err.response?.status)) {
+    const problem = normalizeError(err)
+    if (problem.rawCode === 'invalid_expense_row') {
+      const row = Number(/^请核对第 (\d+) 笔/.exec(problem.message)?.[1]) - 1
+      if (entries.value[row]) return correctRow(row, problem.message, 'input')
+      error.value = problem.message
+    } else if ([403, 404, 409].includes(err.response?.status)) {
       result.value = null
       error.value = '制度或查看范围已变化，请重新核对。'
     } else {
@@ -134,12 +157,13 @@ async function run(download = false) {
           · {{ item.expense_date || '待填日期' }} · {{ item.amount ? item.amount+' 元' : '' }}
           <span>{{ edit===i ? '收起' : '编辑' }}</span>
         </UiButton>
-        <div v-if="edit===i" class="fields">
+        <div v-if="edit===i" ref="fields" class="fields">
           <ExpenseTypeField v-model="item.expense_type" :disabled="!!busy" />
           <label>发生日期<input v-model="item.expense_date" type="date" :disabled="!!busy" /></label>
-          <label v-if="lodging(item)">住宿城市<input v-model="item.lodging_city" maxlength="40" placeholder="如上海" :disabled="!!busy" /></label>
+          <label v-if="lodging(item)">住宿城市<input v-model="item.lodging_city" data-city maxlength="40" placeholder="如上海" :disabled="!!busy" /></label>
           <label>{{ lodging(item) ? '每人每晚（元）' : '金额（元）' }}<input v-model="item.amount" inputmode="decimal" placeholder="0.00" :disabled="!!busy" /></label>
         </div>
+        <p v-if="edit===i && rowError && error" class="row-error" role="alert">{{ error }}</p>
         <div v-if="edit===i" class="materials">
           <span>已备材料</span>
           <label v-for="(label,key) in materials" :key="key"><input v-model="item.materials" :value="key" type="checkbox" :disabled="!!busy" />{{ label }}</label>
@@ -147,7 +171,7 @@ async function run(download = false) {
         </div>
       </section>
       <UiButton v-if="entries.length<10" variant="ghost" :disabled="!!busy" @click="add">＋ 再加一笔</UiButton>
-      <p v-if="error" role="alert">{{ error }}</p>
+      <p v-if="error && !rowError" role="alert">{{ error }}</p>
       <p v-if="busy" role="status">正在逐笔核对制度和材料，请稍候…</p>
       <section v-if="result" ref="summary" tabindex="-1" class="review">
         <h3>核对结果</h3>
@@ -180,6 +204,7 @@ async function run(download = false) {
 </template>
 
 <style scoped>
+.row-error { margin-top: 10px; }
 .batch { font-size:14px; line-height:1.6; overflow-wrap:anywhere; color:var(--text-1); }
 p { margin:0 0 10px; color:var(--text-2); }
 .entry,article { padding:0 14px; margin-top:10px; border:1px solid #d4e0f2; border-radius:10px; }

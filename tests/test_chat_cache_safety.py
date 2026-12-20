@@ -137,6 +137,7 @@ def test_ask_caches_the_answer_under_the_callers_own_scope(monkeypatch, tmp_path
     # 本机未安装 fakeredis，get_redis() 会退回进程内实现；用同一形状替换单例。
     monkeypatch.setattr(cache, "_redis", cache._MemoryRedis())
 
+    monkeypatch.setattr("app.api.v1.answer_corrections.reviewed_answer", lambda *_: (False, None))
     alice_answer = "只有 Alice 检索得到的那份答案。"
     fresh_answer = "这一轮真实生成的答案。"
     generated = [alice_answer, fresh_answer]

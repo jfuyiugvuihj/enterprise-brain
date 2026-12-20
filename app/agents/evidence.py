@@ -31,6 +31,12 @@ _EXCERPT_LIMIT = 400
 def search_plan_only(answer: str) -> bool:
     """A promise to retry a lookup, optionally followed by bare search terms, is not a result."""
     body = str(answer or "").strip()
+    if re.fullmatch(
+        r"(?:为了?[^。！？\n]{1,90}(?:需要|需)使用数据分析工具[^。！？\n]{0,50}。\s*)?"
+        r"(?:因此[，,]?\s*)?(?:我将|我会|接下来我将)(?:派发任务给|调用|安排|派遣)"
+        r"数据分析(?:子?Agent|助手|工具)[。！!]?", body, re.I,
+    ):
+        return True
     if not body or len(body) > 200 or re.search(r"结论[：:]|依据[：:]|[0-9]\s*(元|%|万|亿)", body):
         return False
     # A planner may describe the hand-off instead of invoking the document tool.

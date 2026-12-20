@@ -71,6 +71,10 @@ def _run(operation, **arguments):
         raise HTTPException(status_code=403, detail=str(exc) or '当前账号无权操作。') from exc
     except job_roles.Missing as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except workflow.ApprovalUnavailable as exc:
+        raise HTTPException(status_code=409, detail={
+            'code': 'expense_approval_unavailable', 'message': str(exc), 'retryable': False,
+        }) from exc
     except job_roles.Conflict as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
     except (auth.UserStoreUnavailable, department_directory.DirectoryUnavailable) as exc:

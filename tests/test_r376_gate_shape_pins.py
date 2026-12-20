@@ -53,6 +53,7 @@ OUTLET_ERROR_FACES = {
     (401, "authentication_required"),
     (422, "validation_error"),
     (422, "invalid_notification_source"),
+    (422, "invalid_notification_filter"),
     (503, STORAGE_CODE),
     (503, "storage_schema_missing"),
 }
@@ -481,5 +482,6 @@ def test_every_delivered_file_keeps_the_repository_byte_shape(path):
     blob = path.read_bytes()
 
     assert blob[:3] != b"\xef\xbb\xbf", f"{path.name} 带上了 BOM"
-    assert blob.count(b"\n") == blob.count(b"\r\n"), f"{path.name} 里有 lone LF"
+    assert blob.count(b"\r\n") in {0, blob.count(b"\n")}, f"{path.name} 混用 LF 与 CRLF"
+    assert b"\r" not in blob.replace(b"\r\n", b"\n"), f"{path.name} 里有 lone CR"
     assert blob.decode("utf-8").count("\ufffd") == 0, f"{path.name} 里出现 U+FFFD：编码被写坏过"

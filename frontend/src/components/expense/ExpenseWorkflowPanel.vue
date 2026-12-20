@@ -45,11 +45,11 @@ const origin = shallowRef(null)
 const fromChat = computed(() => Boolean(origin.value))
 const emptyForm = { city: '', amount: '', expense_type: '', expense_date: '', description: '' }
 const stored = !reviewer.value && access.value.canUpload && !pendingSubmission.value && storedExpenseDraft(username)
-if (stored) origin.value = { source: stored.source, session: null }
+if (stored && stored.fromChat !== false) origin.value = { source: stored.source, session: null }
 const saved = pendingSubmission.value?.fields || (stored ? { ...stored.fields, files: stored.files } : null)
 const form = reactive({ ...emptyForm, ...saved })
 const files = reactive(saved?.files || [])
-const correction = shallowRef(null)
+const correction = shallowRef(stored?.correction || null)
 const previewFile = shallowRef(null)
 function releaseFiles() {
   previewFile.value = null
@@ -155,24 +155,28 @@ function saveDraft() {
     return
   }
   const fields = Object.fromEntries(Object.keys(emptyForm).map(key => [key, form[key]]))
-  if (!storeExpenseDraft(username, { fields, source: origin.value?.source || stored?.source || '',
+  if (!storeExpenseDraft(username, { fields, source: origin.value?.source || '',
+    fromChat: fromChat.value, correction: correction.value,
     files: files.map(({ id, name, size }) => ({ id, name, size, status: 'done' })) })) {
     createError.value = '当前浏览器无法保存草稿，请保留本页。'
     return
   }
-  if (assistantExpense?.value) assistantExpense.value = { ...assistantExpense.value, open: false }
+  if (fromChat.value && assistantExpense?.value) assistantExpense.value = { ...assistantExpense.value, open: false }
+  createError.value = ''
   closeForm()
-  backToChat()
+  if (fromChat.value) backToChat()
+  else receipt.value = '草稿已保留。请在此标签页内点“继续填写草稿”，24 小时内有效。'
 }
 function cancelDraft() {
   if (files.length || filesLocked.value) return
+  const returnToChat = fromChat.value
   storeExpenseDraft(username, null)
   Object.assign(form, emptyForm)
   origin.value = null
   correction.value = null
   createError.value = ''
   closeForm()
-  backToChat()
+  if (returnToChat) backToChat()
 }
 const expenseCheckDraft = inject('expenseCheckDraft', null)
 if (expenseCheckDraft) {
@@ -519,7 +523,14 @@ async function submit() {
     const status = failure.response?.status
     // An initial access denial occurs before the workflow accepts a request.
     // A denied retry says nothing about an earlier lost response.
-    if (!retrying && (status === 401 || status === 403)) {
+    const detail = failure.response?.data?.detail
+    if (status === 409 && detail?.code === 'expense_approval_unavailable') {
+      // The service checks for an existing submission before resolving approvers.
+      setPendingSubmission(null)
+      createError.value = '申请未提交。' + detail.message + ' 你可以先保留草稿。'
+      await nextTick()
+      formElement.value?.querySelector('[role="alert"]')?.scrollIntoView?.({ block: 'nearest' })
+    } else if (!retrying && (status === 401 || status === 403)) {
       setPendingSubmission(null)
       createError.value = '未提交。请核对当前账号的部门和费用申请权限。'
     } else if ([400, 422].includes(status)) {
@@ -678,9 +689,9 @@ onActivated(() => {
       <p data-testid="expense-request-department">{{ departmentLabel ? '申请部门：' + departmentLabel : '按你的主部门提交' }}。提交后由该部门一审，再由财务复核。</p>
       <p v-if="createError" role="alert">{{ createError }}</p>
       <div class="workspace-actions">
-        <template v-if="fromChat && !pendingSubmission">
+        <template v-if="!pendingSubmission && (fromChat || hasDraft)">
           <UiButton variant="ghost" :disabled="creating || !!files.length" label="取消草稿" @click="cancelDraft" />
-          <UiButton variant="secondary" :disabled="creating || fileBusy" label="保留草稿并返回" @click="saveDraft" />
+          <UiButton variant="secondary" :disabled="creating || fileBusy" :label="fromChat ? '保留草稿并返回' : '保留草稿'" @click="saveDraft" />
           <small>保存后本标签页可继续填写，最长 24 小时，退出登录后清除。{{ files.length ? '取消前请先移除附件。' : '' }}</small>
         </template>
         <UiButton v-if="pendingSubmission" label="核对上次提交" variant="secondary"

@@ -749,7 +749,14 @@ def test_files_born_after_the_base_are_named_by_git_not_by_an_exemption_list():
         born = subprocess.run(["git", "log", "--diff-filter=A", "--format=%H", "--", rel],
                               cwd=str(REPO), capture_output=True, check=True)
         commits = [line for line in born.stdout.decode("utf-8").splitlines() if line.strip()]
-        assert commits, rel + " 查不到出生笔"
+        if not commits:
+            # 首次合入前还没有出生提交。由 git 确认它确是新增文件，且必须参加现状扫描。
+            status = subprocess.run(["git", "status", "--porcelain", "--untracked-files=all", "--", rel],
+                                    cwd=str(REPO), capture_output=True, check=True).stdout.decode("utf-8")
+            assert status[:2] in {"??", "A ", "AM"} and len(status.splitlines()) == 1, (rel, status)
+            assert _base_text(rel) is None and _disk_text(rel).strip(), rel
+            assert not scan_text(rel, _disk_text(rel)), rel
+            continue
         rc = subprocess.run(["git", "merge-base", "--is-ancestor", commits[-1], BASE],
                             cwd=str(REPO), capture_output=True).returncode
         assert rc != 0, rel + " 的出生笔在基点之内，它不该被读成缺席：" + commits[-1]

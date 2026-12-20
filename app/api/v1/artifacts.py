@@ -9,7 +9,7 @@ from calendar import monthrange
 from datetime import date
 from pathlib import Path
 
-from fastapi import APIRouter, HTTPException, Query, Request
+from fastapi import APIRouter, HTTPException, Query, Request, Response
 from fastapi.responses import FileResponse
 
 from app.common.audit import record_audit
@@ -139,6 +139,48 @@ async def download_artifact_with_ticket(request: Request):
         content_disposition_type="attachment",
         headers={**_NO_STORE_HEADERS, "Referrer-Policy": "no-referrer", "X-Content-Type-Options": "nosniff"},
     )
+
+
+@router.get("/{artifact_id}/numbers")
+async def artifact_number_map(artifact_id: str, request: Request, response: Response):
+    from app.agents.artifact_numbers import artifact_numbers
+    from app.api.v1 import data
+    from app.common.auth import principal_current_reason
+    from app.storage.calculations import calculation_storage
+
+    response.headers.update(_NO_STORE_HEADERS)
+    owner = principal_from_request(request)
+    artifact = _authorized_artifact(request, artifact_id, ACTION_VIEW, record_allowed=False)
+    ids = artifact.metadata.get("calculation_run_ids") or []
+    empty = {"marks": []}
+    if artifact.owner_id != owner.user_id or artifact.artifact_type not in ("chart", "report"):
+        return empty
+    run = calculation_storage.artifact_number_run(owner, ids)
+    if (not run or run["parameters"].get("operation") != "analyze_data"
+            or not run["parameters"].get("session_id") or not run["parameters"].get("filename")):
+        return empty
+    name = run["parameters"]["filename"]
+    current = data._authorized_dataset(request, name, ACTION_VIEW)
+    original = data._pinned_preview_record(current, run["dataset_version_id"], owner)
+    mapping = await data._pinned_preview_mapping(current, original)
+    parents = []
+    for key in artifact.metadata.get("source_artifact_ids", []):
+        parent = artifact_storage.artifact_registry.get_active(key)
+        if parent and parent.artifact_type == "chart" and parent.owner_id == owner.user_id:
+            parents.append(_authorized_artifact(request, key, ACTION_VIEW, record_allowed=False))
+    try:
+        marks = await asyncio.to_thread(artifact_numbers, artifact, original, mapping, owner, run, parents)
+    except (KeyError, ValueError, TypeError, OSError, IndexError):
+        logger.warning("No verifiable number regions for artifact %s", artifact_id)
+        return empty
+    if (principal_current_reason(owner)
+            or _authorized_artifact(request, artifact_id, ACTION_VIEW, record_allowed=False) != artifact
+            or data._authorized_dataset(request, name, ACTION_VIEW) != current
+            or await data._pinned_preview_mapping(current, original) != mapping):
+        raise HTTPException(409, "source_changed")
+    for mark in marks:
+        mark["target"]["artifact"] = artifact_id
+    return {"marks": marks}
 
 
 @router.get("/{artifact_id}/content")

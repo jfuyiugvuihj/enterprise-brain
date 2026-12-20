@@ -633,7 +633,7 @@ def _answer_headline_frame(
 # ==================== 出处面三格：命中句 / 生效日期 / 缓存轮清单（R154）====================
 # 判据全文在跟进单 §79 第三条。三格各自独立，谁也不替谁作证：``excerpt`` 是搬运（见
 # ``_document_source_row``），``published_at`` 是索引侧的账（下面四枚读数函数），缓存腿交
-# 清单是另一次下发（``_cache_source_manifest`` / ``_cached_source_manifest``）。
+# 清单与答案原子写入，复用前逐条核对版本和权限。
 
 
 def _index_registry_snapshot() -> tuple[list, dict[str, str]]:
@@ -731,52 +731,6 @@ def _stamp_version_publications(rows: list[dict]) -> list[dict]:
     return rows
 
 
-# 清单键的标记前缀。它出现在 ``answer:`` 命名空间里，所以读它的路径与答案缓存共用同一把
-# 作用域尺子（``answer_cache_scope`` 一枚维度都不落）：换个部门/密级/角色既读不到答案，
-# 也读不到那份答案的证据快照。
-EVIDENCE_MANIFEST_PREFIX = "__evidence_manifest__:"
-
-
-def _evidence_manifest_key(question: str) -> str:
-    """来源清单的键材料：前缀 + 问题文本的 sha256，不是一段能被问出来的话。
-
-    存法走 ``cache_answer`` 这个公开入口本身，而不是自己去摸 Redis，也不给 ``cache.py``
-    添新 API（那枚文件不在本单写域里）。代价是每问一题多占一条缓存位，收益是 TTL、作用域
-    前缀、坏记录不回读这三件事全部沿用答案的既有实现，不在这儿抄第二份。标记里放摘要而不是
-    原文：任何人的提问文本都不可能拼出别人那道题的清单键。
-    """
-    digest = hashlib.sha256(str(question or "").encode("utf-8")).hexdigest()
-    return f"{EVIDENCE_MANIFEST_PREFIX}{digest}"
-
-
-def _cache_source_manifest(question: str, scope: str, source_rows: dict[str, dict]) -> bool:
-    """判据③（写侧）：本轮答案进了缓存，就把它的证据快照跟着存进同一条作用域键空间。
-
-    存的是**过滤前**的行。命中的那一轮要报得出 ``hit_count``/``unauthorized_count`` 两个数，
-    就得知道"检到了几条、其中几条不给看"；只存可见行会把第二个数永远写成 0，那是把
-    R41 已经交出去的读数在缓存这条腿上偷偷丢掉了。放行结论不落盘，落盘的是证据——
-    读出来还要再过一次 ``_authorized_source_rows``。
-    """
-    rows = list((source_rows or {}).values())
-    if not rows:
-        # 本轮压根没有文档来源，也就没有可交的清单：不存空表。空表与缺表在界面上画的是同
-        # 一张脸（``ChatPanel.vue::checkCacheStaleness`` 拿不到文件名 -> cached-unknown），
-        # 存空表只是让每条无源答案多占一枚缓存位。
-        return False
-    try:
-        from app.common.cache import cache_answer
-
-        cache_answer(
-            _evidence_manifest_key(question),
-            json.dumps(rows, ensure_ascii=False),
-            scope=scope,
-        )
-    except Exception as exc:
-        logger.warning(f"[ASK] 来源清单没能写进缓存: {type(exc).__name__}: {exc}")
-        return False
-    return True
-
-
 def _answer_profile_scope(authorization_scope: str, principal) -> str:
     """Keep the permission scope intact and vary cached prose by the saved settings."""
     from app.memory.profile import get_profile
@@ -791,39 +745,20 @@ def _answer_profile_scope(authorization_scope: str, principal) -> str:
     return authorization_scope + ":profile:" + hashlib.sha256(marker.encode()).hexdigest()
 
 
-def _cached_source_manifest(question: str, scope: str) -> dict[str, dict] | None:
-    """判据③（读侧）：读回那一轮的证据快照；读不出来返回 ``None``，由命中腿什么都不发。
-
-    ``None`` 是这一单最要紧的一枚返回值。R154 之前写下的条目、被逐出淘汰的条目、JSON 坏掉
-    的条目，统统读不出一份清单。这时候命中腿**不许**发一枚空的 ``sources`` 事件充数：那是把
-    "没查到"说成"查过了，没有"。不发，前端 ``ChatPanel.vue::checkCacheStaleness`` 就凑不出
-    文件名清单，``provenance.js::cacheFace`` 画的是第四态 ``cached-unknown``——屏幕上那句
-    "这一轮的回答没有再交出来源清单，是否改版无从核对"，与第三态 ``cached``（真核对过，
-    确实没改版）在界面上是两回事。
-    """
-    try:
-        from app.common.cache import get_cached_answer_record
-
-        record = get_cached_answer_record(_evidence_manifest_key(question), scope=scope)
-    except Exception as exc:
-        # 清单这一格读崩了不该把命中的一整轮拖下水：降级成"没有清单可交"，界面走
-        # cached-unknown，正文与缓存三字段照发。
-        logger.warning(f"[ASK] 来源清单读不出来: {type(exc).__name__}: {exc}")
+def _cached_source_manifest(record: dict | None) -> dict[str, dict] | None:
+    """缺失、残缺或重复的出处都不能证明整段回答仍然有效。"""
+    rows = record.get("sources") if record else None
+    if not isinstance(rows, list):
         return None
-    if not record:
-        return None
-    try:
-        payload = json.loads(record["answer"])
-    except (TypeError, ValueError):
-        return None
-    if not isinstance(payload, list):
-        return None
-    rows = {
-        str(row.get("source_id")): row
-        for row in payload
-        if isinstance(row, dict) and str(row.get("source_id") or "").strip()
-    }
-    return rows or None
+    manifest = {}
+    for row in rows:
+        if not isinstance(row, dict):
+            return None
+        key = str(row.get("source_id") or "").strip()
+        if not key or key in manifest or not row.get("source"):
+            return None
+        manifest[key] = row
+    return manifest
 
 
 def _latest_document_version(filename: str) -> dict | None:
@@ -1579,6 +1514,15 @@ def _is_followup(message: str) -> bool:
     text = (message or "").strip()
     if not text:
         return False
+    if re.search(r"另一个问题|换个问题|新问题|换个话题|不接上文|重新发起", text):
+        return False
+    if re.search(r"上(?:一轮|一题|个回答)|刚才|之前说|前面说|你提到", text):
+        return True
+    if re.search(r"《[^》]+》|(?:单据号|单号|订单编号|项目编号)\s*[A-Za-z0-9]|[A-Za-z]{2,}-\d+", text):
+        return False
+    if text.startswith(("请给", "请总结", "总结", "请用", "用通俗", "如果", "要是")) or "昨天" in text:
+        if re.search(r"制度|流程|规定|报销|标准|申请|审批|销售额|库存|合同|项目|预算|台账|考勤|出差|请假", text):
+            return bool(re.search(r"换成|改成|上面|这笔|这个|那笔|那个|合住", text))
     return _starts_with_deictic(text) or any(marker in text for marker in _FOLLOWUP_MARKERS)
 
 
@@ -3252,14 +3196,14 @@ async def ask(request: AskRequest, http_request: FastAPIRequest = None):
                 or request.refresh_calculation_id or request.regenerate_calculation_id or request.expected_document_versions is not None
                 or request.metric_definition_id is not None or request.expected_data_version_id is not None
                 or not refreshable_scoped_answer(request.message, documents[0], with_data=bool(request.data_filename))):
-            raise HTTPException(status_code=400, detail="请从能核对来源的制度答复或分题分析重新查询。")
+            raise HTTPException(status_code=400, detail={"code": "answer_source_required", "message": "请从能核对来源的制度答复或分题分析重新查询。"})
     if request.regenerate_calculation_id:
         from app.api.v1.calculations import prepare_render_regeneration
 
         if (request.refresh_calculation_id or request.alert_id is not None or request.document_filenames
                 or request.metric_definition_id is not None or request.expected_data_version_id is not None
                 or request.expected_document_versions is not None or request.weekly_data_only):
-            raise HTTPException(status_code=400, detail="请从这条计算记录单独重新生成成果。")
+            raise HTTPException(status_code=400, detail={"code": "single_artifact_required", "message": "请从这条计算记录单独重新生成成果。"})
         current = prepare_render_regeneration(
             request.regenerate_calculation_id, http_request, request_principal,
             session_id=request.session_id, question=request.message,
@@ -3280,7 +3224,7 @@ async def ask(request: AskRequest, http_request: FastAPIRequest = None):
 
         if (request.alert_id is not None or request.document_filenames
                 or request.expected_document_versions is not None or request.weekly_data_only):
-            raise HTTPException(status_code=400, detail="请从这条计算记录单独刷新数据。")
+            raise HTTPException(status_code=400, detail={"code": "single_refresh_required", "message": "请从这条计算记录单独刷新数据。"})
         current, query, binding = prepare_metric_refresh(request.refresh_calculation_id, http_request, request_principal)
         request.data_filename = current.filename
         request.message = query
@@ -3541,7 +3485,7 @@ async def ask(request: AskRequest, http_request: FastAPIRequest = None):
         )
 
     # ——— 答案缓存 ———
-    from app.common.cache import answer_cache_origin, answer_cache_scope, get_cached_answer
+    from app.common.cache import answer_cache_scope, cached_record_origin, get_cached_answer_record
     # R35：缓存门槛只看作用域，不看有没有会话。重复提问恰恰集中在多轮对话里，之前
     # "带 session_id 就不查缓存"等于把缓存钉死在最用不上它的那一半流量上。现在能不能命中
     # 只取决于作用域相等：键里带了用户/部门/密级/角色/权限/账号状态（cache.answer_cache_scope），
@@ -3551,11 +3495,14 @@ async def ask(request: AskRequest, http_request: FastAPIRequest = None):
     # answer_cache_scope 任何分支都返回非空（最差是 user:anonymous），所以这里不会出现空作用域。
     # 真正要盯的是 cache._scope_part：谁要是漏传 scope，条目会落进历史全局键 answer:<hash>，那条键不属于
     # 任何授权输入；由 tests/test_answer_cache_scope.py 钉住「全局键谁都不许回读，带作用域的也不许被空 scope 读到」。
-    from app.rag.retrieval_pipeline import requested_document_names
+    from app.rag.retrieval_pipeline import focused_reference_query, requested_document_names
     from app.agents.policy_deadlines import expense_date_question
     from app.knowledge_graph.project_retrieval import graph_retrieval_enabled_for
     from app.approval.assistant import requested_expense_standard
     authorization_scope = answer_cache_scope(request_principal, username=username)
+    # Never serve older free-form answers for identifier-based fact checks.
+    if authorization_scope and focused_reference_query(rewritten_msg):
+        authorization_scope += ":reference-v2"
     # Recheck policy amounts against accessible documents on each lookup.
     # A bare cached answer cannot establish an effective version or a limit.
     use_answer_cache = bool(authorization_scope) and not (
@@ -3579,12 +3526,19 @@ async def ask(request: AskRequest, http_request: FastAPIRequest = None):
         except psycopg.Error:
             logger.warning("人工核实记录暂不可用，继续按文档检索")
             use_answer_cache = False
-    cached = get_cached_answer(rewritten_msg, scope=answer_scope) if use_answer_cache and not request.regenerate_calculation_id else None
-    manifest = _cached_source_manifest(rewritten_msg, answer_scope) if cached else None
+    record = (get_cached_answer_record(rewritten_msg, scope=answer_scope)
+              if use_answer_cache and not request.regenerate_calculation_id else None)
+    manifest = _cached_source_manifest(record)
+    cached = record["answer"] if record and manifest is not None else None
     if reviewed:
         cached, manifest = reviewed
-    if cached and manifest and not _current_document_sources_allowed(manifest.values(), request_principal):
-        cached = None
+    if cached and manifest:
+        # 先检查整段文字所依赖的每份资料，再写历史或发送首字。
+        cached_visible, cached_scope_reason = _authorized_source_rows(manifest, request_principal)
+        if len(cached_visible) != len(manifest) or not await asyncio.to_thread(
+            _current_document_sources_allowed, cached_visible, request_principal, require_current_version=True
+        ):
+            cached = None
     if cached and (
         not _answer_body(cached) or search_plan_only(cached) or _legacy_hidden_row_totals(cached, request_principal)
     ):
@@ -3605,28 +3559,21 @@ async def ask(request: AskRequest, http_request: FastAPIRequest = None):
         ))
         # 命中不是这一轮算出来的：响应体要带得下这个事实，还要说得出它是几点生成的，
         # 不许伪装成实时答案。UI 用下面三个字段画"缓存结果"那张脸，后端只出字段不做样式。
-        # 出处单独再读一次：get_cached_answer 这个函数名是既有测试的桩位，签名不动。
-        origin = {} if reviewed else answer_cache_origin(rewritten_msg, scope=answer_scope) or {}
+        origin = {} if reviewed else cached_record_origin(record) or {}
         cache_fields = {} if reviewed else {
             "cached": True,
             "cache_generated_at": origin.get("generated_at_iso") or "",
             "cache_note": origin.get("generated_at_text") or "缓存结果 · 生成时间未知",
         }
-        # R154 判据③：命中的一轮也要交来源清单。读不出来（R154 之前的旧条目、被逐出的、
-        # 形状不认得的）就是 None，那一轮**什么都不发**——宁缺毋造，界面上落第四态
-        # cached-unknown（"没有再交出来源清单，是否改版无从核对"），绝不许画成
-        # cached（已核对过，确实没改版）。清单是那一轮的证据快照，里面的 published_at
-        # 是当年的读数，不刷新：今天这一版索引何时生效由 versions 端点说，两者各司其职。
         async def cached_response():
-            yield f"event: status\ndata: {json.dumps({'type': 'status', 'content': '已核对现行版本' if reviewed else '📋 缓存命中，直接返回'}, ensure_ascii=False)}\n\n"
+            if reviewed:
+                yield sse_event("status", {"type": "status", "content": "已核对现行版本"})
+            else:
+                yield f"event: status\ndata: {json.dumps({'type': 'status', 'content': '📋 缓存命中，直接返回'}, ensure_ascii=False)}\n\n"
             await asyncio.sleep(0)
             yield text_sse_frame(cached, cache_fields)
             await asyncio.sleep(0)
             if manifest:
-                # 放行结论不落盘：清单里存的是**过滤前**的证据行，命中这一轮重新过一遍
-                # ``_authorized_source_rows``（同一个 ``scope.allows``），与实时那一腿同
-                # 一道防线，不复用当年的判定结果。
-                cached_visible, cached_scope_reason = _authorized_source_rows(manifest, request_principal)
                 await asyncio.to_thread(record_answer_sources, request_principal, cached_visible,
                                         request_id=request_id, trace_id=trace_id)
                 # 顺序沿用 /ask：正文之后、done 之前。这一腿一条 canonical 事件都没有过，
@@ -4147,10 +4094,8 @@ async def ask(request: AskRequest, http_request: FastAPIRequest = None):
                 # worker after cache lookup. Do not store under a stale version.
                 if answer_cached and answer_scope == await asyncio.to_thread(
                     _answer_profile_scope, authorization_scope, request_principal
-                ) and (
-                    not source_rows or _cache_source_manifest(rewritten_msg, answer_scope, source_rows)
-                ):
-                    cache_answer(rewritten_msg, full_text, scope=answer_scope)
+                ) and len(visible_rows) == len(source_rows):
+                    cache_answer(rewritten_msg, full_text, scope=answer_scope, sources=visible_rows)
                 await asyncio.to_thread(record_answer_sources, request_principal, visible_rows,
                                         request_id=request_id, trace_id=trace_id)
                 yield canonical_sse_event(
@@ -4981,7 +4926,6 @@ async def approve(request: ApproveRequest, http_request: FastAPIRequest):
             session_id=request.session_id,
             owner_id=str(getattr(principal, "user_id", "") or ""),
         )
-        ai_reply: list[str] = []
         latest_worker_results: dict = {}
         latest_agent_results: dict = {}
         # R31 差格 a 的收端账。折帧复用与 /ask 同一枚 _AnswerPieceStream（判据②③ 的三把尺住在
@@ -5171,7 +5115,8 @@ async def approve(request: ApproveRequest, http_request: FastAPIRequest):
                     )
                 # R464 判据②：收尾这一枚才是本轮**交付**的那份字。逐字同屏 ⇒ 不发第二枚
                 # 流；换源 ⇒ 带 R210 那对 step 出门。改的是线上真发过什么，不是 verdict 口径。
-                if not body_withheld and full_text and full_text not in ai_reply:
+                # 中间结果可能被暂缓显示。只用实际已显示的正文判断最终答复是否重复。
+                if not body_withheld and full_text:
                     async for chunk in _emit_answer(full_text, terminal=True):
                         yield chunk
                 # R55 判据④：批准后图可能又停在下一个 HITL 节点。先问真实的挂起状态，再
@@ -5302,7 +5247,6 @@ async def approve(request: ApproveRequest, http_request: FastAPIRequest):
                 latest_agent_results = dict(agent_results)
             if (not defer_streamed_body and candidate and "doc" not in latest_worker_results
                     and candidate in (latest_worker_results.get("chart"), latest_worker_results.get("data"))):
-                ai_reply.append(candidate)
                 async for chunk in _emit_answer(candidate, terminal=False):
                     yield chunk
 
@@ -5391,13 +5335,18 @@ def _spreadsheet_source_current(row, revision, principal) -> bool:
     return mapping is None or bool(mapping and mapping['revision'] == revision)
 
 
-def _current_document_sources_allowed(sources, principal) -> bool:
+def _current_document_sources_allowed(sources, principal, *, require_current_version=False) -> bool:
+    """历史允许回看当时的版本，新回答必须与当前目录逐份匹配。"""
     catalog = {str(row.get("filename")): row for row in _history_catalog_rows()}
     try:
         scope = resolve_document_retrieval_scope(principal)
     except RetrievalScopeError:
         return False
     return all((row := catalog.get(str(source.get("source") or ""))) is not None
+               and (not require_current_version or (
+                   re.fullmatch(r"[1-9][0-9]*", str(row.get("version") or ""))
+                   and str(source.get("document_version_id")) == str(row["version"])
+               ))
                and scope.allows(row)
                and _spreadsheet_source_current(row, source.get('department_mapping_revision'), principal)
                for source in sources)
@@ -5466,10 +5415,9 @@ def _history_scope_face(messages, principal, session_id: str) -> tuple[list[dict
     `app/rag/filters.py::_record_refusal`。
     """
     from app.storage.calculations import calculation_storage
-    try:
-        data_denied = calculation_storage.session_access_denied(principal, session_id)
-    except Exception:
-        data_denied = True
+    # Newer turns carry a server-written request ID. Older turns have no such
+    # link and must keep the conservative session-wide check.
+    legacy_denied = None
     catalog = _history_catalog_rows()
     scope = None
     scope_code = ""
@@ -5485,6 +5433,7 @@ def _history_scope_face(messages, principal, session_id: str) -> tuple[list[dict
         row = dict(message)
         steps = row.get("steps") or []
         answer_request = None
+        data_denied = False
         if row.get("role") == "user" and steps:
             row["steps"] = [s for s in steps if not isinstance(s, dict) or s.get("type") != "document_question"]
         dataset_names = set()
@@ -5501,10 +5450,21 @@ def _history_scope_face(messages, principal, session_id: str) -> tuple[list[dict
             # the turn actually recorded that file as a document source as well.
             if answer_request:
                 try:
-                    dataset_names = calculation_storage.turn_visible_datasets(principal, session_id, answer_request)
+                    dataset_names, data_denied = calculation_storage.turn_dataset_access(
+                        principal, session_id, answer_request)
                 except Exception:
-                    dataset_names = set()
+                    data_denied = True
                 cited = [item for item in cited if item.get('filename') not in dataset_names or item.get('filename') in named]
+            # A summary or an old answer can depend on earlier calculations
+            # without having a calculation of its own. Keep the session guard
+            # unless this answer has independently authorized inputs.
+            if not dataset_names and not data_denied:
+                if legacy_denied is None:
+                    try:
+                        legacy_denied = calculation_storage.session_access_denied(principal, session_id)
+                    except Exception:
+                        legacy_denied = True
+                data_denied = legacy_denied
             cited.extend(item for item in catalog if item.get("filename") in named and item not in cited)
         else:
             named, cited = set(), []

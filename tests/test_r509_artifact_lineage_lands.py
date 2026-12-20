@@ -346,7 +346,10 @@ def test_both_production_writers_call_the_one_registry_entry_point_once():
         keywords, positional = calls[0]
         assert {"artifact_type", "principal"} <= set(keywords), keywords
         assert positional == ["path"], f"{relative} 的字节参数不再是第一枚：{positional}"
-        assert "source_version_id" not in keywords, f"{relative} 开始喂来源版本了，本钉要重读"
+        if relative == "app/agents/tools.py":
+            assert keywords["source_version_id"] == "source_version_id"
+        else:
+            assert "source_version_id" not in keywords
 
 
 def test_the_agent_writer_names_its_own_turn_and_the_direct_writer_its_own_request():

@@ -421,6 +421,7 @@ STORAGE_EXIT_REASONS: dict[str, tuple[str, str]] = {
     # R397：两枚会话读腿。这里加的是条目与理由，不是某一行的数。
     "_read_session": (STORAGE_CODE, "会话详情在线程中读，缺表时拒绝返回空历史"),
     "list_sessions": (STORAGE_CODE, "R397：`GET /sessions` 缺表那一格从裸 500 折成已有的那一码"),
+    "dataset_pending_impact": ("pending_check_unavailable", "无法核实该表当前版本对应的待确认操作时拒绝返回空清单"),
     "approve": (STORAGE_CODE, "待确认记录无法读取时暂停执行"),
     "_indexed_document_names": (STORAGE_CODE, "资料目录无法核对索引时拒绝返回空结果"),
     "update_document_visibility": ("visibility_applied_search_refresh_failed", "共享设置已写入，检索刷新失败"),

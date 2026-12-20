@@ -515,12 +515,16 @@ def test_module_locks_with_stdlib_only_on_both_platform_legs():
         if isinstance(node, ast.Import):
             imported.update(alias.name.split(".")[0] for alias in node.names)
         elif isinstance(node, ast.ImportFrom) and node.level == 0 and node.module:
+            if node.module == "app.common.audit_review":
+                assert [alias.name for alias in node.names] == ["TITLES"]
+                continue
             imported.add(node.module.split(".")[0])
 
     stdlib = {
         "__future__",
         "collections",
         "contextlib",
+        "contextvars",
         "dataclasses",
         "datetime",
         "json",

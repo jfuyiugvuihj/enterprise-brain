@@ -169,7 +169,7 @@ describe('R195 乙 · 那两句空话节点摆不出按钮', () => {
     const html = await render(await mount(visibleFace([row({ excerpt: HIT })])))
     const text = screen(html)
     expect(html).toContain('data-testid="source-open"')
-    expect(text).toContain('本轮回答引用了 1 处资料')
+    expect(text).toContain('搜到 1 处资料')
     expect(text).toContain('第 5 段')
     expect(text).toContain(HIT)
     expect(text).toContain(NAME)

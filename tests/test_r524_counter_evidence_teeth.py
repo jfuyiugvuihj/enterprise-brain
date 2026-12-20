@@ -80,7 +80,8 @@ REGISTER_LINE_CUT = "        pass  # 反证 K1：注册腿摘掉，这一本 con
 PARAM_LINE = "    stream_piece_sink=None,\n"
 CALL_SITE = "                    stream_piece_sink=_piece_sink,\n"
 RECEIVER_GATE = '            if kind == "piece":'
-RECEIVER_GATE_CUT = '            if kind == "__piece_branch_cut_by_r524_k3":'
+# 丢掉片段，不能将它交给后面只接受 (快照, 候选文本) 的事件分支。
+RECEIVER_GATE_CUT = RECEIVER_GATE + "\n                continue"
 REPLAY_GUARD = "answer_stream.on_screen.startswith(frame_text)"
 UNREGISTERED_RETURN = "    if sink is None:\n        return\n"
 RULER_TEXT = "STREAM_PIECE_MIN_CHARS = 20"

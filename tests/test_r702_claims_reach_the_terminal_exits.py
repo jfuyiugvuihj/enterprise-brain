@@ -33,6 +33,7 @@ from tests.test_approve_canonical_events import (
     ANSWER,
     _drive,
     _patch_offline,
+    memory_ledger,  # noqa: F401 - 每个确认场景单独建立待办账本
     answer_state,
     doc_agent_result,
     drive_ask,
@@ -247,10 +248,30 @@ def test_the_egress_moves_the_boundary_readout_verbatim_and_recomputes_nothing(m
         "出口自己算了一遍（或算漏了一部分）：边界那枚唯一投影与交付读数成了两件事")
 
 
+def test_resume_with_inaccessible_sources_does_not_deliver_claims(monkeypatch, tmp_path):
+    from tests.test_approve_canonical_events import events, FINANCE_DOC, HR_DOC, SECRET_DOC
+
+    stream = lambda *_a, **_k: iter([_answered_chunk()])
+    chat = _patch_offline(monkeypatch, tmp_path, stream, None)
+    body = _drive(monkeypatch, tmp_path, chat, "approve")
+    assert payload_of(body, "request.completed")["data"]["delivery_withheld"]
+    assert not {"text", "done"}.intersection(name for name, _ in events(body))
+    assert '"claims"' not in body
+    assert [r["source"] for r in payload_of(body, "sources")["data"]["sources"]] == [FINANCE_DOC]
+    assert HR_DOC not in body and SECRET_DOC not in body
+    for hit in retriever_hits():
+        if hit["source"] != FINANCE_DOC:
+            assert hit["content"] not in body
+
+
 def test_the_approve_leg_carries_the_same_claims_as_the_ask_leg(monkeypatch, tmp_path):
     """续跑那一支共用同一枚构造点，断言不许只在一条道上出现。"""
-    asked = _drive_chunk(monkeypatch, tmp_path, _answered_chunk())
-    approved = _drive_chunk(monkeypatch, tmp_path, _answered_chunk(), endpoint="approve")
+    # 审批续跑会逐份检查来源。混入其他部门或超密级的文档应被拦下。
+    visible = [hit for hit in retriever_hits() if hit["department"] == "finance" and hit["classification"] <= 2]
+    assert len(visible) == 1
+    asked = _drive_chunk(monkeypatch, tmp_path, answer_state(hits=visible))
+    assert asked[CLAIMS_SLOT]
+    approved = _drive_chunk(monkeypatch, tmp_path, answer_state(hits=visible), endpoint="approve")
     assert approved.get(CLAIMS_SLOT) == asked[CLAIMS_SLOT], (
         "approve 腿与 ask 腿交出的断言不一致：approve=%r" % (approved.get(CLAIMS_SLOT),))
 
@@ -318,9 +339,10 @@ def test_the_cache_hit_leg_names_the_row_it_could_not_read(monkeypatch, tmp_path
     from app.api.v1 import chat
 
     chat_module = _patch_offline(monkeypatch, tmp_path, empty_stream, None)
-    monkeypatch.setattr("app.common.cache.get_cached_answer", lambda *_a, **_k: ANSWER)
-    monkeypatch.setattr("app.common.cache.get_cached_answer_record", lambda *_a, **_k: None)
-    monkeypatch.setattr("app.common.cache.answer_cache_origin", lambda *_a, **_k: {})
+    monkeypatch.setattr("app.api.v1.answer_corrections.reviewed_answer", lambda *_: (False, None))
+    monkeypatch.setattr("app.common.cache.get_cached_answer_record", lambda *_a, **_k: {
+        "answer": ANSWER, "created_at": 1700000000, "sources": [],
+    })
     frame = payload_of(_drive(monkeypatch, tmp_path, chat_module, "ask"), "done")
 
     assert frame.get(ERROR_SLOT) == _one_code("cache"), (

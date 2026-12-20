@@ -125,7 +125,10 @@ def changed_bindings(disk_text: str, mutant_text: str) -> tuple:
 def _rebase(value, live_dict: dict, name: str):
     """把变异函数体挂回**活模块的名字空间**：码体是变异的，命名空间仍是盘上那一枚模块的。"""
     if isinstance(value, FunctionType) and value.__closure__ is None:
-        return FunctionType(value.__code__, live_dict, value.__name__, value.__defaults__, None)
+        rebound = FunctionType(value.__code__, live_dict, value.__name__, value.__defaults__, None)
+        # FunctionType 的 argdefs 只含位置参数。保留变异函数自身的仅关键字默认值。
+        rebound.__kwdefaults__ = value.__kwdefaults__
+        return rebound
     if isinstance(value, type):
         raise AssertionError(
             "R466 的自动改绑只覆盖顶层函数与常量，这枚变异落在类 %s 上：得手工处理" % name)
