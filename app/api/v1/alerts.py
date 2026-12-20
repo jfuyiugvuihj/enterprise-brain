@@ -1183,6 +1183,48 @@ def _scheduled_rule_due(rule):
     return bool(claimed)
 
 
+def _inspection_failure(failures, rule, principal, actor, filename, reason, *, version_id=None):
+    """Keep a failed run separate from findings, even if the source bytes are offline."""
+    from app.common.permissions import ACTION_ANALYZE
+    from app.storage.artifacts import owner_department_scope
+    from app.storage.calculations import calculation_storage
+    from app.storage.datasets import STATUS_DELETED, dataset_registry
+
+    failure = {'rule_id': rule['id'], 'filename': filename, 'reason': reason}
+    failures.append(failure)
+    if actor is None:
+        return
+    options = rule.get('options') or {}
+    try:
+        # active_records and resolve_version require a live file. Only use the
+        # registered identity for history, never to read or substitute bytes.
+        dataset = next((row for row in dataset_registry.list() if row.filename == filename), None)
+        if not dataset:
+            return
+        if options.get('version_policy') == 'fixed':
+            version_id = options.get('version_id')
+        elif not version_id:
+            version_id = dataset.version_id
+        version = dataset_registry.version_row(version_id) if version_id else None
+        if not version or version.dataset_id != dataset.dataset_id or version.status == STATUS_DELETED:
+            return
+        scope = dataset_registry.scope_for_version(version)
+        if not scope or any(not authorization_decision(
+                user, scope, action=ACTION_ANALYZE, require_resource_scope=True,
+        ).allowed for user in (actor, principal) if user is not None):
+            return
+        calculation_storage.record_inspection(actor.user_id, version_id, {
+            'filename': filename, 'rule_id': rule['id'], 'rule_name': rule['name'],
+            'scheduled': principal is None, 'query': options.get('query'), 'reason': reason[:300],
+            'role': actor.role, 'department': actor.department, 'clearance': actor.clearance,
+            'authorization_department_ids': sorted(actor.department_ids),
+            'scope': {'department_ids': owner_department_scope(actor), 'classification': scope.classification},
+        })
+    except Exception:
+        logger.exception('巡检失败记录未能保存 rule_id=%s', rule['id'])
+        failure['reason'] += '。本次记录未保存，请联系管理员。'
+
+
 def evaluate_all(principal=None, scan_summary: dict | None = None, rule_ids: list[int] | None = None) -> list[dict]:
     """读数据逐规则判定，触发则写告警+AI归因。返回本次触发的告警。"""
     from app.tools.excel import load_excel
@@ -1281,28 +1323,22 @@ def evaluate_all(principal=None, scan_summary: dict | None = None, rule_ids: lis
                 failures.append({'rule_id': rule['id'], 'reason': '规则负责人当前没有告警管理权限，未判断'})
                 continue
         if options.get('data_filename') and not any(name == options['data_filename'] for name, _ in dfs):
-            failures.append({'rule_id': rule['id'], 'filename': options['data_filename'],
-                'reason': '固定版本的来源文件当前无法读取或无权访问，未判断'
-                    if options.get('version_policy') == 'fixed' else '来源文件当前无法读取或无权访问，未判断'})
+            _inspection_failure(failures, rule, principal, actor, options['data_filename'],
+                '固定版本的来源文件当前无法读取或无权访问，未判断'
+                if options.get('version_policy') == 'fixed' else '来源文件当前无法读取或无权访问，未判断')
             continue
         for dataset_name, df in dfs:
             if options.get('data_filename') and options['data_filename'] != dataset_name:
                 continue
             dataset = dataset_registry.get_active_by_filename(dataset_name)
             if not dataset or not dataset.version_id:
-                failures.append({'filename': dataset_name, 'reason': '数据版本未登记，未判断'})
+                _inspection_failure(failures, rule, principal, actor, dataset_name, '数据版本未登记，未判断')
                 continue
             if options.get('version_policy') == 'fixed':
                 dataset = dataset_registry.resolve_version(dataset_name, options.get('version_id') or '')
                 if dataset is None or dataset.content_sha256 != options.get('sha256'):
-                    failures.append({'filename': dataset_name, 'reason': '固定版本缺失或登记依据不一致，未判断'})
+                    _inspection_failure(failures, rule, principal, actor, dataset_name, '固定版本缺失或登记依据不一致，未判断')
                     continue
-            try:
-                df = load_excel(dataset.storage_path, query=options.get('query') or '')
-            except Exception:
-                failures.append({'filename': dataset_name, 'reason': '固定版本工作表或输入无法读取，未判断'
-                    if options.get('version_policy') == 'fixed' else '工作表或输入无法读取，未判断'})
-                continue
             if actor and not authorization_decision(actor, dataset.resource_scope, action=ACTION_ANALYZE, require_resource_scope=True).allowed:
                 continue
             effective_actor = actor
@@ -1323,14 +1359,28 @@ def evaluate_all(principal=None, scan_summary: dict | None = None, rule_ids: lis
                 principal, dataset.resource_scope, action=ACTION_ANALYZE, require_resource_scope=True,
             ).allowed:
                 continue
+            try:
+                df = load_excel(dataset.storage_path, query=options.get('query') or '')
+            except Exception:
+                _inspection_failure(failures, rule, principal, effective_actor, dataset_name,
+                    '固定版本工作表或输入无法读取，未判断' if options.get('version_policy') == 'fixed'
+                    else '工作表或输入无法读取，未判断', version_id=dataset.version_id)
+                continue
             if not metric_ref and rule['metric'] not in df and not options.get('data_filename'):
                 continue
             metric_found = True
             import hashlib
-            with open(dataset.storage_path, 'rb') as raw:
-                if hashlib.file_digest(raw, 'sha256').hexdigest() != dataset.content_sha256:
-                    failures.append({'filename': dataset_name, 'reason': '数据内容与登记版本不一致，请重新登记后巡检'})
-                    continue
+            try:
+                with open(dataset.storage_path, 'rb') as raw:
+                    digest = hashlib.file_digest(raw, 'sha256').hexdigest()
+            except OSError:
+                _inspection_failure(failures, rule, principal, effective_actor, dataset_name,
+                    '来源文件当前无法读取，未判断', version_id=dataset.version_id)
+                continue
+            if digest != dataset.content_sha256:
+                _inspection_failure(failures, rule, principal, effective_actor, dataset_name,
+                    '数据内容与登记版本不一致，请重新登记后巡检', version_id=dataset.version_id)
+                continue
             frames = [('', df)]
             for system_department, frame in frames:
                 save_run = None
@@ -1396,23 +1446,11 @@ def evaluate_all(principal=None, scan_summary: dict | None = None, rule_ids: lis
                 except Exception as exc:
                     logger.warning('[Alert] 计算或存储未完成 file=%s error=%s cause=%s', dataset_name, type(exc).__name__, type(exc.__cause__).__name__)
                     reason = str(exc) if isinstance(exc, ValueError) else '计算或记录保存失败，未判断'
-                    failures.append({'rule_id': rule['id'], 'filename': dataset_name, 'reason': reason})
-                    if effective_actor and save_run is None and isinstance(exc, ValueError):
-                        from app.storage.calculations import calculation_storage
-                        from app.storage.artifacts import owner_department_scope
-                        try:
-                            calculation_storage.record_inspection(effective_actor.user_id, dataset.version_id,
-                                {'filename': dataset_name, 'operation': 'alert_threshold',
-                                 'rule_id': rule['id'], 'rule_name': rule['name'], 'scheduled': principal is None,
-                                 'query': options.get('query'), 'reason': reason[:300],
-                                 'role': effective_actor.role, 'department': effective_actor.department,
-                                 'authorization_department_ids': sorted(effective_actor.department_ids),
-                                 'clearance': effective_actor.clearance,
-                                 'scope': {'department_ids': owner_department_scope(effective_actor),
-                                           'classification': dataset.classification}})
-                        except Exception:
-                            logger.exception('巡检失败记录未能保存')
-
+                    if save_run is None:
+                        _inspection_failure(failures, rule, principal, effective_actor, dataset_name,
+                                            reason, version_id=dataset.version_id)
+                    else:
+                        failures.append({'rule_id': rule['id'], 'filename': dataset_name, 'reason': reason})
                     continue
                 if scan_summary is not None:
                     scan_summary['results'].append({'name': rule['name'], 'rule_id': rule['id'],

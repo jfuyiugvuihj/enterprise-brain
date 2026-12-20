@@ -675,6 +675,45 @@ def _version_rule(owner, **options):
         data_filename='finance.csv', **options), request))['id']
 
 
+@pytest.mark.parametrize('policy,scheduled', [('fixed', False), ('follow_latest', True)])
+def test_unreadable_run_survives_recovery(versioned_alerts, alert_pg, policy, scheduled):
+    from app.api.v1 import alerts
+    from app.storage.calculations import calculation_storage
+
+    owner, registry, first = versioned_alerts
+    rule_id = _version_rule(owner, version_policy=policy)
+    source = Path(first.storage_path)
+    offline = source.with_suffix('.offline')
+
+    def check():
+        summary = {}
+        findings = alerts.evaluate_all(None if scheduled else owner, summary, [rule_id])
+        return findings, summary
+
+    assert len(check()[0]) == 1
+    source.rename(offline)
+    try:
+        findings, summary = check()
+        assert not findings and not summary['results'] and not summary['recovered']
+        failure, = summary['evaluation_failures']
+        runs = list(calculation_storage.iter_for(owner, operation='alert_threshold'))
+        assert [r['status'] for r in runs] == ['failed', 'completed']
+        failed = runs[0]
+        assert failed['parameters']['reason'] == failure['reason']
+        assert failed['parameters']['scheduled'] is scheduled
+        assert failed['dataset_version_id'] == first.version_id and not failed['result']
+        assert str(source) not in str(failed['parameters'])
+    finally:
+        offline.rename(source)
+    findings, summary = check()
+    assert not findings and not summary['evaluation_failures']
+    latest, prior, original = calculation_storage.iter_for(owner, operation='alert_threshold')
+    assert prior['calculation_run_id'] == failed['calculation_run_id']
+    assert latest['result']['current'] == original['result']['current'] == 42
+    with alert_pg() as conn:
+        assert conn.execute('SELECT count(*) AS n FROM alerts WHERE rule_id=%s', (rule_id,)).fetchone()['n'] == 1
+
+
 def test_fixed_and_following_alerts_keep_distinct_versions_after_update(versioned_alerts, alert_pg):
     from app.api.v1 import alerts
     owner, registry, first = versioned_alerts
