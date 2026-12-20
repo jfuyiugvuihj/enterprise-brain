@@ -116,6 +116,8 @@ export function mapArtifactRow(row) {
     ? [businessPeriods[0].start, businessPeriods[0].end].filter((value, i, all) => value && all.indexOf(value) === i).join(' 至 ')
     : ''
   const view = {
+    sourceFile: String(source.source_filename || ''),
+    observedPeriod: String(source.observed_period || ''),
     artifactId: String(source.artifact_id || ''),
     filename,
     title: generatedChart ? (chartDate ? chartTitle + ' · ' + chartDate : chartTitle) : generatedReportName ? filename.replace(generatedReportSuffix, '') : filename,
@@ -610,6 +612,8 @@ defineExpose({ loadArtifacts, reload })
     <UiEmptyState
       v-else-if="face === 'empty'"
       :title="targetedArtifactId ? '此成果不可用' : filtering ? '没有符合条件的成果' : '暂无分析成果'"
+      :action-label="!targetedArtifactId && !filtering && access.canAnalyze && router?.currentRoute?.value?.name === 'artifacts' ? '选择数据生成报告' : ''"
+      @action="router.push({ name: 'feed', query: { tab: 'data' } })"
       :description="targetedArtifactId ? '请返回成果列表。' : filtering ? '可调整名称或业务期间，也可清除筛选。' : '在智能助手中生成图表或报告。'"
       dense
     />
@@ -626,6 +630,8 @@ defineExpose({ loadArtifacts, reload })
           <span class="artifact-type">{{ item.typeLabel }}</span>
           <div class="artifact-main">
             <span class="artifact-name" :title="item.title">{{ item.title }}</span>
+            <span v-if="item.sourceFile" class="artifact-meta">来源表　{{ item.sourceFile }}</span>
+            <span v-if="item.observedPeriod && !item.businessPeriod" class="artifact-meta">记录日期　{{ item.observedPeriod }}</span>
             <span v-if="item.businessPeriod && !item.title.includes(item.businessPeriod)" class="artifact-business-period">
               业务期间 {{ item.businessPeriod }}
             </span>
@@ -637,12 +643,15 @@ defineExpose({ loadArtifacts, reload })
             <RouterLink v-if="access.canManageAlerts && item.sourceAlertId" :to="{ path: '/insights', query: { alert: item.sourceAlertId } }" class="artifact-source">返回异常提醒 #{{ item.sourceAlertId }}</RouterLink>
             <details class="artifact-mobile-provenance" data-testid="artifact-mobile-provenance">
               <summary>来源与版本</summary>
+              <p v-if="item.sourceFile">{{ item.sourceFile }} · {{ item.version || '未登记版本' }}</p>
+              <details><summary>技术详情</summary>
               <p v-if="item.title !== item.filename">文件名 {{ item.filename }}</p>
               <span class="artifact-source"
                 :class="'artifact-source--' + item.lineage.face"
                 :title="item.lineage.title" data-testid="artifact-lineage">{{ item.lineage.text }}</span>
               <p v-if="item.sourceVersionLabel">{{ item.sourceVersionLabel }}</p>
               <p v-if="item.sourceArtifactIds.length" data-testid="artifact-predecessors">关联 {{ item.sourceArtifactIds.length }} 份先前成果或图表 · 编号 {{ item.sourceArtifactIds.join('、') }}</p>
+              </details>
             </details>
           </div>
           <span class="artifact-actions">

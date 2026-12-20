@@ -239,8 +239,18 @@ def _amount_exceptions(frame):
     if len(columns) != 1:
         return "无法确定要核对的金额列，请选择只有一列金额的表格。"
     field = columns[0]
+    rows = [row[1:] for row in amount_review_rows(frame, field)]
+    summary = (f"核对 {len(frame)} 条记录的{field}，找到 {len(rows)} 条需核对的记录。"
+               "检查范围为零金额、缺失、格式异常、负金额和已标注的冲销。零元和冲销不一定是错误。")
+    if not rows:
+        return summary
+    return summary + ("仅列出前 100 条。" if len(rows) > 100 else "") + "\n\n" + _table(
+        ("单号或行号", field, "核对原因"), rows[:100])
+
+
+def amount_review_rows(frame, field):
+    """Return positions in the exact frame that supplied the report."""
     amounts = _number_column(frame, field)
-    rows = []
     for i, identifier in enumerate(_row_labels(frame)):
         record = frame.iloc[i]
         amount = amounts.iloc[i]
@@ -259,13 +269,7 @@ def _amount_exceptions(frame):
             original = record.get("原事项编号")
             if pd.notna(original) and str(original).strip():
                 reason += f"，对应 {original}"
-        rows.append((identifier, shown, reason))
-    summary = (f"核对 {len(frame)} 条记录的{field}，找到 {len(rows)} 条需核对的记录。"
-               "检查范围为零金额、缺失、格式异常、负金额和已标注的冲销。零元和冲销不一定是错误。")
-    if not rows:
-        return summary
-    return summary + ("仅列出前 100 条。" if len(rows) > 100 else "") + "\n\n" + _table(
-        ("单号或行号", field, "核对原因"), rows[:100])
+        yield i, identifier, shown, reason
 
 
 def table_audit_answer(kind, frame, currency=""):

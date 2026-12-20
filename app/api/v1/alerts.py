@@ -1650,7 +1650,15 @@ def inspection_runs(request: Request, response: Response):
     items = []
     for run in calculation_storage.iter_for(principal, operation='alert_threshold'):
         params, result = run['parameters'], run['result']
+        scanned = result.get('scanned_rows')
+        if scanned is None:
+            # Old calculations only kept these counts in their authorized filter summary.
+            import re
+            counts = re.search(r'筛选前\s*(\d+)\s*行，筛选后\s*(\d+)\s*行[。.]?$', result.get('filter') or '')
+            if counts and int(counts[2]) == result.get('rows') and int(counts[1]) >= int(counts[2]):
+                scanned = int(counts[1])
         items.append({'id': run['calculation_run_id'], 'rule_id': params.get('rule_id'),
+                      'scanned_rows': scanned, 'checked_count': result.get('checked_count'),
                       'name': params.get('rule_name'), 'filename': params.get('filename'),
                       'scheduled': params.get('scheduled'), 'time': run['created_at'],
                        'status': run['status'], 'reason': params.get('reason'), 'version_id': run['dataset_version_id'],

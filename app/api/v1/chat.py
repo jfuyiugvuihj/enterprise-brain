@@ -149,6 +149,38 @@ _PENDING_CANCELLATIONS: set[str] = set()
 _REQUESTS_LOCK = threading.Lock()
 _GENERATION_SEQUENCE = itertools.count(1)
 _ASK_STATS = PerformanceStats()
+_ANSWER_DELIVERIES: set[asyncio.Task] = set()
+
+
+class _AnswerResponse(StreamingResponse):
+    """Keep the sole consumer that validates and commits a turn alive on HTTP disconnect."""
+
+    connected = True
+
+    async def stream_response(self, send):
+        async def forward(message):
+            if self.connected:
+                try:
+                    await send(message)
+                except OSError:
+                    self.connected = False
+
+        # The executor already outlives the socket. Keep running its original
+        # reader, including authorization, explicit stop and deadline checks.
+        # Never restart inference or replay a potentially stale checkpoint.
+        task = asyncio.create_task(super().stream_response(forward))
+        _ANSWER_DELIVERIES.add(task)
+
+        def finished(done):
+            _ANSWER_DELIVERIES.discard(done)
+            if not done.cancelled() and (error := done.exception()) is not None:
+                logger.error("回答流未正常结束：%s", type(error).__name__)
+
+        task.add_done_callback(finished)
+        try:
+            await asyncio.shield(task)
+        finally:
+            self.connected = False
 
 
 def _newest_generation(session_id: str) -> CancelGeneration | None:
@@ -3521,11 +3553,15 @@ async def ask(request: AskRequest, http_request: FastAPIRequest = None):
         try:
             selected = set(request.document_filenames or ()) | requested_document_names(request.message)
             matched, reviewed = await asyncio.to_thread(reviewed_answer, request_principal, request.message, selected)
-            if matched:
-                use_answer_cache = False
         except psycopg.Error:
             logger.warning("人工核实记录暂不可用，继续按文档检索")
+            matched = True
+        # A superseded or ambiguous publication invalidates remembered prose
+        # as well as the answer cache. Never forward its title or body.
+        if matched or re.search(r"引用原文|原文出处|原文依据", request.message):
             use_answer_cache = False
+            if user_ctx is not None:
+                user_ctx["require_document_lookup"] = True
     record = (get_cached_answer_record(rewritten_msg, scope=answer_scope)
               if use_answer_cache and not request.regenerate_calculation_id else None)
     manifest = _cached_source_manifest(record)
@@ -3666,6 +3702,12 @@ async def ask(request: AskRequest, http_request: FastAPIRequest = None):
         heartbeat_interval = float(os.getenv("SSE_HEARTBEAT_INTERVAL", "15"))
         result_queue: qmod.Queue = qmod.Queue()
 
+        # Suppress planning prose, but preserve progressive document answers
+        # for general rate inquiries. An individual claim needs a final check.
+        policy = requested_expense_standard(rewritten_msg)
+        review_claim = bool(request.document_filenames or expense_date_question(rewritten_msg)[0]
+                            or (policy and re.search(r"\d|全报|全额|能否报销|可以报销", rewritten_msg)))
+
         def _piece_sink(piece) -> None:
             """R149 的片段入口：模型侧的片从工作线程进**同一条**队列。
 
@@ -3675,7 +3717,8 @@ async def ask(request: AskRequest, http_request: FastAPIRequest = None):
             if cancel_event.is_set():
                 # 停止之后不再往没人读的流里塞东西，与下面 ("event", ...) 同一裁定。
                 return
-            result_queue.put(("piece", piece))
+            if not review_claim and (not policy or getattr(piece, "worker", "") == "doc"):
+                result_queue.put(("piece", piece))
 
         def _run():
             # R536：检索留痕的身份必须在**这一枚工作线程的执行上下文**里挂：
@@ -3914,7 +3957,8 @@ async def ask(request: AskRequest, http_request: FastAPIRequest = None):
                 cumulative_text = frame_text
                 # R649：``frame_for`` 交回帧才算「屏上多了一行」；上面那枚 ``continue`` 那一支
                 # 一个像素都没变，本单一个字都不记。
-                first_text_mark.note(cumulative_text, leg="piece")
+                if delivery.connected:
+                    first_text_mark.note(cumulative_text, leg="piece")
                 yield text_sse_frame(cumulative_text, live_cache_fields)
                 await asyncio.sleep(0)
                 continue
@@ -4017,6 +4061,7 @@ async def ask(request: AskRequest, http_request: FastAPIRequest = None):
                 _save_message(thread_id, "assistant", full_text,
                               _steps_with_history_sources(steps_log, source_rows.values(), request_id=request_id))
                 saved = True
+                logger.info("[ASK] request=%s answer_saved=True reader_connected=%s", request_id, delivery.connected)
                 if full_text:
                     from app.common.cache import cache_answer
                     from app.agents.nodes import is_offline_reply_text
@@ -4036,7 +4081,8 @@ async def ask(request: AskRequest, http_request: FastAPIRequest = None):
                         await asyncio.sleep(0)
                     # R649：没有逐片的一轮，收尾这一枚就是屏上第一行；有逐片时闸门早已落过账，
                     # 再调一次也不改写第一枚的读数。
-                    first_text_mark.note(full_text, leg="terminal")
+                    if delivery.connected:
+                        first_text_mark.note(full_text, leg="terminal")
                     yield text_sse_frame(full_text, live_cache_fields)
                     if answer_needs_correction:
                         yield sse_event("step", {**correction, "status": "done",
@@ -4256,7 +4302,7 @@ async def ask(request: AskRequest, http_request: FastAPIRequest = None):
                             answer_candidates.append(content)
                         break
 
-    return StreamingResponse(
+    delivery = _AnswerResponse(
         generate(),
         media_type="text/event-stream",
         headers={
@@ -4265,6 +4311,7 @@ async def ask(request: AskRequest, http_request: FastAPIRequest = None):
             **_lane_readout_headers(lane_readout),
         },
     )
+    return delivery
 
 
 class ApproveRequest(BaseModel):

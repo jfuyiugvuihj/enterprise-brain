@@ -1,7 +1,7 @@
 <script setup>
 import { useWorkspaceAccess } from '../../composables/useWorkspaceAccess'
 const access = useWorkspaceAccess()
-import { computed } from 'vue'
+import { computed, ref } from 'vue'
 import { ArrowLeft, Check, ReceiptText, X } from 'lucide-vue-next'
 import { expenseAmount, expenseStepLabel, expenseTime, handledStepLabel, stateLabel } from '../../lib/expense-workflow'
 import { UiButton } from '../ui'
@@ -14,9 +14,11 @@ const props = defineProps({
   decision: { type: Object, required: true },
   loading: Boolean,
   copyBlocked: Boolean,
+  ownRejected: Boolean,
 })
 defineEmits(['back', 'note', 'refresh', 'decide', 'copy'])
 
+const materials = ref(null)
 const currentStep = computed(() => props.request.steps.find(step => step.sequence === props.request.current_step))
 const handledStep = computed(() => props.request.steps.find(step => step.sequence === props.request.handled_step))
 const reviewing = computed(() => props.view === 'assigned' && props.request.can_decide
@@ -76,7 +78,7 @@ const instruction = computed(() => ({
         <div class="expense-detail__purpose"><dt>费用用途</dt><dd>{{ request.description }}</dd></div>
       </dl>
       <BusinessReferences v-if="reviewing" :request="request" />
-      <ExpenseAttachments v-if="view !== 'handled'" :request-id="request.id" />
+      <ExpenseAttachments v-if="view !== 'handled'" ref="materials" :request-id="request.id" />
       <section>
         <h4>{{ view === 'handled' ? '我的处理记录' : '审批进度' }}</h4>
         <p v-if="request.blocked && view !== 'handled'" role="status">审批已暂停，请等待管理员重新指派审批人。</p>
@@ -97,7 +99,7 @@ const instruction = computed(() => ({
       </section>
       <footer>
         <small :title="request.id">单据编号 {{ request.id }}</small>
-        <template v-if="view === 'own' && access.canUpload && request.status === 'rejected'">
+        <template v-if="(view === 'own' || ownRejected) && access.canUpload && request.status === 'rejected'">
           <small v-if="copyBlocked">请先处理当前费用草稿或上次提交。</small>
           <UiButton v-else label="修改后重新申请" variant="secondary" data-testid="expense-request-copy" @click="$emit('copy')" />
         </template>
@@ -111,6 +113,12 @@ const instruction = computed(() => ({
     <section v-if="reviewing" class="expense-detail__decision">
       <h3>{{ expenseStepLabel(currentStep) }}</h3>
       <p>{{ instruction }}</p>
+      <div class="expense-detail__materials" role="status">
+        <p v-if="materials?.error">暂时无法核实附件，请在“票据和费用明细”中重新读取。</p>
+        <p v-else-if="materials?.count == null">正在核对附件数量…</p>
+        <p v-else-if="!materials.count" class="expense-detail__missing">本单未附材料，请先核实票据去向。</p>
+        <p v-else>已附 {{ materials.count }} 份材料，请在“票据和费用明细”中核对原件。</p>
+      </div>
       <label>
         <strong>审批意见</strong><small>驳回时必填</small>
         <textarea :value="decision.note" rows="5" maxlength="1000" data-testid="expense-request-note"
@@ -173,6 +181,8 @@ const instruction = computed(() => ({
 .expense-detail footer { margin-top: 20px; }
 .expense-detail footer small { font-size: .77rem; }
 .expense-detail__decision { display: grid; align-content: start; gap: 16px; border-top: 5px solid var(--accent); }
+.expense-detail__materials { padding: 10px 12px; border-radius: var(--r-sm); background: var(--surface-0); line-height: 1.5; }
+.expense-detail__missing { font-weight: 600; border-inline-start: 3px solid var(--danger); padding-inline-start: 8px; }
 .expense-detail__decision label { margin-top: 8px; }
 .expense-detail__decision label small { margin-inline-start: 10px; }
 .expense-detail textarea { display: block; margin-top: 10px; width: 100%; box-sizing: border-box; resize: vertical; padding: 12px; border-radius: 10px; border: 1px solid var(--border-2); font: inherit; line-height: 1.55; color: inherit; background: var(--surface-1); }

@@ -217,8 +217,10 @@ describe('ArtifactList · 无权限与「坏了」各一句人话（正文不吃
 
 describe('ArtifactList · 后端行 -> 视图模型（snake_case 只在这一处出现）', () => {
   it('一行真响应映射成视图字段，时间与类型都是给人看的形状', () => {
-    const item = mapArtifactRow(apiRow())
+    const item = mapArtifactRow({ ...apiRow(), source_filename: '销售.xlsx', observed_period: '2026年11月' })
     expect(item).toEqual({
+      sourceFile: '销售.xlsx',
+      observedPeriod: '2026年11月',
       artifactId: 'a1',
       filename: '销售额趋势.png',
       title: '销售额趋势.png',
@@ -916,7 +918,10 @@ describe('ArtifactList · 源码形状：一次渲染看不到的三条判据', 
 
   // 判据 ②：产物地址只从带 Bearer 的通道走，屏上出现的地址只有 blob:。
   it('产物地址不进 img / href / window.open，只有 blob: 地址上屏', () => {
-    expect(tpl).toContain('<img :src="previewUrl"')
+    expect(tpl).toContain('<SourceChart large :src="previewUrl"')
+    expect(tpl).toContain('<PdfPages v-if="previewPdf" :src="previewUrl"')
+    expect(source('SourceChart.vue')).toContain('<img :src="src"')
+    expect(codeOnly('SourceChart.vue')).not.toMatch(/contentUrl|downloadUrl|window\.open/)
     expect(tpl).not.toContain('contentUrl')
     expect(tpl).not.toContain('downloadUrl')
     expect(code).toContain('fetchArtifactBlob(target)')

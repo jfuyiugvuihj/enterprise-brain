@@ -177,8 +177,9 @@ class TraceDatabase:
             """, (trace_id,),
         )
 
-    def activity_window(self, start: datetime, end: datetime) -> dict[str, Any]:
-        """Count all persisted runs. Only return the first five examples per list."""
+    def activity_window(self, start: datetime, end: datetime, *, slow_seconds: int | None = None,
+                        people_offset=0, slow_search="", person_trace="", task_offset=0) -> dict[str, Any]:
+        """Aggregate all visible runs before paging slow accounts and their individual tasks."""
         return self._one(
             """
             WITH starts AS (
@@ -208,8 +209,32 @@ class TraceDatabase:
                     AND event_type IN ('request.completed','request.failed','request.cancelled')
                     ORDER BY sequence DESC LIMIT 1
                 ) t ON true
+            ), slow AS (
+                SELECT * FROM runs WHERE outcome = 'completed' AND elapsed >= %s
+            ), accounts AS (
+                SELECT actor, count(*) AS tasks, max(elapsed) AS peak,
+                       (array_agg(trace_id ORDER BY elapsed DESC, trace_id DESC))[1] AS sample
+                FROM slow WHERE actor IS NOT NULL GROUP BY actor
+            ), people AS (
+                SELECT a.tasks, a.peak, a.sample, u.username
+                FROM accounts a LEFT JOIN users u ON u.username = a.actor
+                WHERE strpos(lower(coalesce(u.username, '')), lower(%s)) > 0
+            ), chosen AS (
+                SELECT actor FROM slow WHERE trace_id = %s AND actor IS NOT NULL
+            ), individual AS (
+                SELECT trace_id, started_at, lane, elapsed, outcome FROM slow JOIN chosen USING (actor)
             )
             SELECT jsonb_build_object(
+                'slow_users', (SELECT count(*) FROM accounts),
+                'slow_total', (SELECT count(*) FROM slow),
+                'slow_unassigned', (SELECT count(*) FROM slow WHERE actor IS NULL),
+                'matched_people', (SELECT count(*) FROM people),
+                'slow_people', (SELECT jsonb_agg(to_jsonb(p) ORDER BY p.peak DESC, p.sample DESC)
+                    FROM (SELECT * FROM people ORDER BY peak DESC, sample DESC LIMIT 10 OFFSET %s) p),
+                'selected_user', (SELECT username FROM users u JOIN chosen c ON u.username = c.actor),
+                'selected_total', (SELECT count(*) FROM individual),
+                'selected_tasks', (SELECT jsonb_agg(to_jsonb(t) ORDER BY t.elapsed DESC, t.trace_id DESC)
+                    FROM (SELECT * FROM individual ORDER BY elapsed DESC, trace_id DESC LIMIT 10 OFFSET %s) t),
                 'users', count(DISTINCT actor), 'total', count(*),
                 'completed', count(*) FILTER (WHERE outcome = 'completed'),
                 'failed', count(*) FILTER (WHERE outcome = 'failed'),
@@ -229,7 +254,8 @@ class TraceDatabase:
                     ORDER BY elapsed DESC, trace_id DESC LIMIT 5
                 ) l)
             ) FROM runs
-            """, (start, end),
+            """, (start, end, slow_seconds * 1000 if slow_seconds is not None else None,
+                  slow_search, person_trace, people_offset, task_offset),
         )
 
     def recent_requests(self, limit: int, *, q="", state="", offset=0, oldest=False, tz=0) -> list[dict[str, Any]]:

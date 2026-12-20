@@ -108,6 +108,12 @@ const hasAlertTarget = computed(() => alertQuery.value !== undefined)
 const serviceDetail = computed(() => hasAlertTarget.value && alerts.value[0]?.runtime)
 const analysisBusy = computed(() => analysisLoading.value || Boolean(hitl.value))
 const alertDownloads = useChatArtifactDownload()
+function alertScope(item) {
+  const { filter, period } = item.evidence
+  const analysis = item.evidence.comparison || item.evidence.trend ? '' : item.analysis || ''
+  if (filter?.startsWith('实际筛选：') && analysis.includes(filter.replace(/。$/, ''))) return ''
+  return filter?.startsWith('实际筛选：') ? filter : [period, filter].filter(Boolean).join(' · ')
+}
 function analyzeAlert(item) {
   if (analysisBusy.value) return
   const rule = rules.value.find(row => row.id === item.ruleId)
@@ -1135,11 +1141,11 @@ watch(() => route?.query, (query, previous) => {
               </div>
               <details v-else-if="!item.runtime && (item.evidence || item.analysis)" data-testid="alert-evidence">
                 <summary>计算依据与历次观察</summary>
-                <p v-if="item.analysis && !item.evidence?.comparison && !item.evidence?.trend" class="record-analysis">{{ item.analysis }}</p>
+                <p v-if="item.analysis && !item.evidence?.comparison && !item.evidence?.trend" class="record-analysis">{{ item.analysis.replace('筛选：实际筛选：','实际筛选：').replaceAll('（单位未标注）','') }}</p>
                 <template v-if="item.evidence">
                   <p>{{ item.evidence.filename }} · {{ datasetVersionLabel(item.evidence.version_id) || '版次未记录' }}</p>
                   <p v-if="!item.evidence.comparison">版本策略：{{ item.evidence.versionPolicyText }}</p>
-                  <p>{{ item.evidence.filter?.startsWith('实际筛选：') ? item.evidence.filter : [item.evidence.period,item.evidence.filter].filter(Boolean).join(' · ') }}　{{ item.evidence.unit }}</p>
+                  <p>{{ alertScope(item) }}　{{ item.evidence.unit === '单位未标注' ? '原表未单列单位' : item.evidence.unit }}</p>
                   <p v-if="item.evidence.metric_definition">
                     {{ item.evidence.metric_definition.metric_name }} · 计算规则版本 {{ item.evidence.metric_definition.definition_version }} · {{ item.evidence.metric_definition.formula }}
                   </p>

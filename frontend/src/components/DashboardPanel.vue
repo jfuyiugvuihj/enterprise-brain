@@ -124,7 +124,7 @@ const RISK_FAILED_TITLE = '异常与风险没加载出来'
 const EVIDENCE_HINT_IDLE = '输入费用或指标名称，查找计算方法和对应的制度。'
 const EVIDENCE_HINT_NO_MATCH = '没找到对应的计算规则，请换个名称。'
 
-const scopeNote = computed(() => summaryScopeNote(summary.value?.generatedFor))
+const scopeNote = computed(() => summaryScopeNote(summary.value?.generatedFor) + ' 文档总量包含可检索的表格，数据表按可分析范围另计，两项请勿相加。')
 // 这一格有没有服务端回传的数字，决定上面那块诚实牌挂不挂；判据在 lib，面板不长第二处。
 const trendReal = computed(() => trendHasNumbers(trendView.value))
 const trendFailure = computed(() => trendFailureFace(trendView.value))

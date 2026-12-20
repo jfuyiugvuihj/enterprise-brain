@@ -75,7 +75,7 @@ export const DEEP_LINK_FACES = {
   },
   answerPending: {
     blocking: false, tone: 'info', retry: true,
-    text: '这条问题暂时没有可显示的回答。可以重新查看处理结果。',
+    text: '还没有可显示的回答。检查原结果不会重新提问。',
   },
   sessionOnly: {
     blocking: false, tone: 'info', retry: false,
@@ -572,7 +572,10 @@ watch(referenceDocuments, names => {
   for (const name of pickedDocs.keys()) if (!names.includes(name)) pickedDocs.delete(name)
 }, { flush: 'sync' })
 async function reconcilePicks() {
-  if (!searchSelection.value && !pickedDocs.size) return
+  const citations = visibleCitations.value
+  const opened = preview.open ? preview.filename : ''
+  const request = sourcePreviewRequest
+  if (!searchSelection.value && !pickedDocs.size && !citations.length && !opened) return
   cancelSelectionCheck()
   checkSelected = new AbortController()
   const { signal } = checkSelected
@@ -582,9 +585,18 @@ async function reconcilePicks() {
   try {
     const [files, documents] = await Promise.all([
       current ? readCatalog('数据表', signal) : null,
-      docs.length ? readCatalog('文档', signal) : null,
+      (docs.length || citations.length || opened) ? readCatalog('文档', signal) : null,
     ])
     if (signal.aborted) return
+    const allowed = new Set(documents?.rows.map(r => r.filename))
+    if (opened && request === sourcePreviewRequest && !allowed.has(opened)) {
+      revokeSourcePreview()
+      note('这份资料已无法查看，请核对当前权限。', 'warn')
+    }
+    if (!loading.value && citations.some(name => !allowed.has(name))) {
+      await reconcileAuthoritativeBody()
+      if (signal.aborted) return
+    }
     let changed = false
     if (current && searchSelection.value === current) {
       dataFiles.value = files.rows
@@ -602,6 +614,8 @@ async function reconcilePicks() {
     if (changed) note('部分资料已更新或不再可见，已取消选用。请核对后再发送。', 'warn')
   } catch {
     if (signal.aborted) return
+    if (opened && request === sourcePreviewRequest) revokeSourcePreview()
+    if (!current && !docs.length) return
     if (current && searchSelection.value === current) {
       dataFiles.value = []
       dataFilesState.value = 'idle'
@@ -614,7 +628,7 @@ async function reconcilePicks() {
   }
 }
 usePageReturn(reconcilePicks)
-useVisibleAccessReview(() => !checkingSelection.value && !loading.value && (searchSelection.value || pickedDocs.size), reconcilePicks)
+useVisibleAccessReview(() => !checkingSelection.value && !loading.value && (searchSelection.value || pickedDocs.size || preview.open || visibleCitations.value.length), reconcilePicks)
 onActivated(reconcilePicks)
 watch(activeId, () => { searchSelection.value = null })
 function clearSourceNotice() {
@@ -3032,13 +3046,21 @@ function focusQuestion() {
   document.querySelector('[data-testid="chat-input"]')?.focus()
 }
 function keepMobileInputVisible() {
-  if (!window.matchMedia('(max-width: 760px)').matches) return
+  if (!window.matchMedia('(max-width: 760px), (pointer: coarse), (max-height: 420px)').matches) return
   requestAnimationFrame(() => {
-    const field = document.querySelector('[data-testid="chat-input"]')
-    if (document.activeElement !== field) return
-    const visibleBottom = (window.visualViewport?.offsetTop || 0) + (window.visualViewport?.height || window.innerHeight)
-    const gap = field.getBoundingClientRect().bottom - visibleBottom + 16
-    if (gap > 0) window.scrollBy({ top: gap, behavior: 'instant' })
+    const field = document.activeElement
+    if (!field?.matches('[data-testid="chat-input"]')) return
+    const viewport = window.visualViewport
+    const bottom = viewport ? viewport.offsetTop + viewport.height : window.innerHeight
+    const nav = document.querySelector('[data-testid="mobile-bottom-nav"]')
+    const limit = nav?.offsetHeight ? Math.min(bottom, nav.getBoundingClientRect().top) : bottom
+    const wrapper = field.closest('.analysis-draft .input-wrapper') || field
+    if (wrapper.getBoundingClientRect().bottom <= limit - 8) return
+    // The draft can scroll inside the chat panel as well as the page.
+    const margin = wrapper.style.scrollMarginBottom
+    wrapper.style.scrollMarginBottom = Math.max(0, window.innerHeight - limit) + 8 + 'px'
+    wrapper.scrollIntoView({ block: 'end', inline: 'nearest', behavior: 'instant' })
+    wrapper.style.scrollMarginBottom = margin
   })
 }
 async function requestContextReport() {
@@ -3666,6 +3688,13 @@ async function checkCacheStaleness(key, msg) {
 
 /** 出处卡片与历史记录共用原文预览。 */
 let sourcePreviewRequest = 0
+const visibleCitations = computed(() => messages.value.flatMap((msg, index) => {
+  if (msg.role !== 'assistant' || msg.answer_withheld) return []
+  return (readTurn(sourceReads, msg, index) || msg.sources)?.rows?.map(row => row.filename).filter(Boolean) || []
+}))
+watch(activeId, closeSourcePreview)
+onDeactivated(closeSourcePreview)
+onUnmounted(closeSourcePreview)
 
 async function openSourcePreview(row) {
   const filename = typeof row?.filename === 'string' ? row.filename.trim() : ''
@@ -3726,9 +3755,19 @@ async function openSourcePreview(row) {
   }
 }
 
+// Unmount denied content immediately, without retaining it through the leave transition.
+const previewAccessKey = ref(0)
+function revokeSourcePreview() {
+  previewAccessKey.value++
+  closeSourcePreview()
+}
+
 function closeSourcePreview() {
   sourcePreviewRequest++
   preview.open = false
+  preview.text = ''
+  preview.filename = ''
+  preview.rowScope = null
   if (preview.blobUrl) {
     URL.revokeObjectURL(preview.blobUrl)
     preview.blobUrl = ''
@@ -3751,6 +3790,10 @@ async function downloadSourcedFile() {
     link.click()
     setTimeout(() => URL.revokeObjectURL(url), 60000)
   } catch (err) {
+    if ([403, 404].includes(err?.response?.status) && preview.filename === filename) {
+      revokeSourcePreview()
+      await reconcileAuthoritativeBody()
+    }
     note(`原文没能下载：${errorDetail(err, '文件下载失败')}`, 'error')
   }
 }
@@ -4047,13 +4090,13 @@ function renderMd(raw) {
            data-state="reading" data-testid="deep-link-note">
           正在打开原分析…
         </p>
-        <div v-else-if="deepFace" class="deep-link-note" :data-tone="deepFace.tone"
+        <div v-else-if="deepFace && (deepFace.blocking || !(preparedReturn || analysisTemplate || templatePickerOpen))" class="deep-link-note" :data-tone="deepFace.tone"
              :role="deepFace.tone === 'error' ? 'alert' : 'status'" :data-face="deepLink.face"
              :data-session="deepLink.session || null" :data-request="deepLink.request || null"
              data-testid="deep-link-note">
           <span class="deep-link-text">{{ deepFace.text }}</span>
           <UiButton v-if="deepFace.retry" class="deep-link-retry" size="sm"
-                    data-testid="deep-link-retry" @click="applyDeepLink()">重试</UiButton>
+                    data-testid="deep-link-retry" @click="applyDeepLink()">{{ deepLink.face === 'answerPending' ? '检查原结果' : '重试' }}</UiButton>
         </div>
         <div v-if="!deepBlocked && (showTemplateWelcome || templatePickerOpen)" class="welcome-screen">
           <div class="welcome-glow"></div>
@@ -4213,6 +4256,11 @@ function renderMd(raw) {
                     <summary><strong>查看本次问题</strong><span>{{ questionText(msg) }}</span></summary>
                     <div class="msg-content">{{ questionText(msg) }}</div>
                   </details>
+                  <div v-if="i === messages.length - 1 && !deepFace && !sessionLocked && !preparedReturn && !analysisTemplate && !templatePickerOpen"
+                       class="question-scope" role="status">
+                    {{ sessionBodyFault?.id === activeId ? sessionBodyFault.text : '历史里暂时没有这次回答。检查原结果不会重新提问。' }}
+                    <UiButton size="sm" variant="secondary" :loading="openingSession === activeId" @click="openSession(activeId)">检查原结果</UiButton>
+                  </div>
                   <p v-if="documentNamesFromQuestion(msg.content).length" class="question-scope">
                     本次限定资料 · {{ documentNamesFromQuestion(msg.content).join('、') }}
                   </p>
@@ -4487,9 +4535,10 @@ function renderMd(raw) {
             v-model="input"
             aria-label="输入问题" :placeholder="hitl ? '处理上方确认后可继续提问' : '请输入你的问题…'"
             @keydown="handleKeydown"
-            @input="analysisDraftOpen = true"
+            @focus="keepMobileInputVisible"
+            @input="analysisDraftOpen = true; keepMobileInputVisible()"
             :disabled="loading || !!hitl"
-            :rows="input.length > 100 || input.includes('\n') ? 6 : 1"
+            :rows="input.length > 100 || input.includes('\n') ? 6 : input.length > 12 ? 3 : 1"
           />
           <div v-if="!loading && !hitl" class="ask-tools">
             <UiButton v-if="analysisTemplate" variant="ghost" data-testid="template-pick-documents" @click="sourcePicker = 'documents'">
@@ -4539,6 +4588,7 @@ function renderMd(raw) {
     </div>
     <NumberSource v-if="numberSource" :target="numberSource" @close="closeNumber" />
     <DocumentPreviewModal
+      :key="previewAccessKey"
       :open="preview.open"
       :filename="preview.filename"
       :document-version="preview.error ? null : preview.version || null"
@@ -5111,8 +5161,13 @@ function renderMd(raw) {
   border-color: #409eff;
   box-shadow: 0 0 0 3px rgba(64,158,255,0.08);
 }
+.app-root .assistant-task.chat-studio.has-conversation .analysis-draft .input-wrapper [data-testid="chat-send"] :deep(svg) {
+  display: block;
+}
 .input-wrapper textarea {
   flex: 1;
+  field-sizing: content;
+  overflow-y: auto;
   border: none;
   outline: none;
   font-size: 14px;

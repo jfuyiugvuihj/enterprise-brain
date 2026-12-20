@@ -90,14 +90,17 @@ const items = computed(() => {
       <RecordFinder v-slot="{ rows }" :key="String(health)" :items="items" :describe="describe"
         :state="health ? healthState : runState" @update:state="health ? healthState=$event : runState=$event"
         :chronological="!health" label="查找巡检结果" placeholder="任务、文件、指标或日期">
-        <article v-for="row in rows" :key="row.id" :class="{ issue: row.status !== 'completed' || row.missing }">
+        <article v-for="row in rows" :key="row.id" :class="{ issue: row.status !== 'completed' || row.missing || row.breached }">
           <div class="history-head"><strong>{{ row.name }}</strong><b>{{ row.label }}</b></div>
-          <p>{{ row.filename }}　{{ datasetVersionLabel(row.version_id) }}　{{ row.date }}
+          <p><template v-if="!health && row.status === 'completed'">检查完成 · </template>{{ row.filename }}　{{ datasetVersionLabel(row.version_id) }}　{{ row.date }}
             {{ row.scheduled == null ? '' : row.scheduled ? '定时' : '手动' }}</p>
           <p v-if="row.reason">{{ row.reason }}</p>
-          <p v-if="row.rows != null">检查 {{ row.rows }} 条 · {{ row.metric }}
+          <p v-if="row.status === 'completed' && row.rows != null">
+            <template v-if="row.scanned_rows != null">检查 {{ row.scanned_rows }} 行，</template>纳入 {{ row.rows }} 行 · {{ row.metric }}
+            <template v-if="health && row.breached"> · 发现异常</template>
+            <template v-if="row.checked_count != null"> · 核对 {{ row.checked_count }} {{ row.mode === 'row' ? '笔' : '组' }}</template>
             <template v-if="row.hits != null"> · {{ row.hits }} {{ row.mode === 'row' ? '笔' : '组' }}符合条件</template>
-            <template v-else> · 结果 {{ row.current }}</template>
+            <template v-else> {{ row.current }}</template>
             <template v-if="row.missing"> · 缺失 {{ row.missing }} 条</template></p>
           <UiButton size="sm" v-if="row.status==='completed'" :aria-expanded="open===row.id" @click="show(row)">{{open===row.id?'收起明细':'查看本次明细'}}</UiButton>
           <div v-if="open===row.id" class="run-detail">

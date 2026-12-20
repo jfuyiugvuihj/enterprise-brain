@@ -3,6 +3,23 @@ import zipfile
 import pytest
 
 
+def test_workspace_does_not_duplicate_database_or_previous_backups(tmp_path):
+    from app.common.backup import create_backup, restore_backup
+
+    data = tmp_path / "data"
+    out = data / "backups"
+    out.mkdir(parents=True)
+    (data / "records.csv").write_bytes(b"amount\n0")
+    (out / "brain.dump").write_bytes(b"database")
+    (out / "brain.globals.sql").write_bytes(b"roles")
+    create_backup(tmp_path, out / "first.zip")
+    create_backup(tmp_path, out / "next.zip")
+    restored = tmp_path / "restored"
+    restore_backup(out / "next.zip", restored)
+    assert (restored / "data" / "records.csv").read_bytes() == b"amount\n0"
+    assert not (restored / "data" / "backups").exists()
+
+
 def test_backup_round_trip_includes_manifest_and_files(tmp_path):
     from app.common.backup import create_backup, restore_backup
 

@@ -287,7 +287,7 @@ defineExpose({ start })
             <span :data-kind="row.kind"><component :is="icons[row.kind]" :size="22" /><span class="type-name">{{ row.kind }}</span></span>
             <div><strong>{{ row.title }}</strong><small>{{ [row.meta, row.why].filter(Boolean).join(' · ') }}</small></div>
             <div class="links">
-              <a :href="row.href" target="_blank" rel="noopener" :aria-label="'在新标签页打开' + row.title">{{ row.usable ? '查看' : '打开' }}</a>
+              <a :href="row.href" target="_blank" rel="noopener" :aria-label="'在新标签页打开' + row.title">在新页{{ row.usable ? '查看' : '打开' }}</a>
               <UiButton custom-layout v-if="row.usable && !browse" type="button" :disabled="disabled || checking" :aria-pressed="selected?.href === row.href"
                 @click="toggle(row)">{{ selected?.href === row.href ? '撤销' : '选用' }}</UiButton>
             </div>

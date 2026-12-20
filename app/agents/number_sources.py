@@ -104,7 +104,25 @@ def calculation_frames(record, mapping, principal, run):
     scope = result["analysis_scope"]
     _require(scope == _calculation_scope(subset, question) and len(subset) == result["rows"])
     facts = _report_data_facts(record.filename, subset, question)
+    if facts.get("audit_answer") and result.get("answer") == [facts["audit_answer"]]:
+        facts["amount_checks"] = _verified_amount_checks(subset, question)
     return visible, locations, restricted, subset, facts
+
+
+def _verified_amount_checks(subset, question):
+    from collections import Counter
+    from itertools import islice
+    from app.agents.table_audits import _amount_columns, _row_labels, amount_review_rows, table_audit_intent
+
+    fields = _amount_columns(subset)
+    if len(fields) != 1 or table_audit_intent(question) not in {"anomaly_review", "amount_exceptions"}:
+        return []
+    # PDF text may collapse spaces. Reject ambiguous or multi-line identifiers.
+    keys = Counter("".join(str(label).split()) for label in _row_labels(subset))
+    checks = islice(amount_review_rows(subset, fields[0]), 100)
+    return [(i, str(label), fields[0], shown, reason) for i, label, shown, reason in checks
+            if str(label).strip() and keys["".join(str(label).split())] == 1
+            and not any(c in str(label) + reason for c in ("|", "\r", "\n"))]
 
 
 def _week_rows(subset, question, week):
@@ -128,6 +146,14 @@ def source_rows(record, mapping, principal, run, kind, field, shown, dimension="
     if kind == "count":
         _require(not receipt and str(len(subset)) == shown and not field)
         title, method = "记录数", "按筛选后的记录逐行计数，空白字段不影响计数。"
+    elif kind == "amount_check":
+        rows = [(i, reason) for i, key, col, value, reason in facts.get("amount_checks", [])
+                if (key, col, value) == (label, field, shown)]
+        _require(not dimension and len(rows) == 1)
+        index, reason = rows[0]
+        used = subset.iloc[[index]]
+        title = field + "核对"
+        method = f"{label} · {reason}。按原表记录核对，空白不计作零，冲销需与原单核实。"
     elif kind == "receipt":
         _require(receipt and len(subset) == 1 and field == receipt["amount"]
                  and facts["audit_answer"] == options["receipt"])
@@ -250,7 +276,12 @@ def detail_workbook(source):
                 continue
             values = list(row["values"])
             if index is not None and values[index] is not None:
-                values[index] = float(values[index])
+                try:
+                    number = float(values[index])
+                except ValueError:
+                    number = None
+                if number is not None and math.isfinite(number):
+                    values[index] = number
             sheet.append([row["line"], *map(literal, values)])
     sheet = book.create_sheet("计算依据")
     for title, key in (("文件", "filename"), ("版本", "version"), ("工作表", "sheet"), ("日期", "period"),

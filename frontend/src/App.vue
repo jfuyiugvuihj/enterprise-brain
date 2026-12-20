@@ -752,14 +752,14 @@ onUnmounted(() => {
         <header class="workspace-head" data-testid="topbar">
           <h1>{{ route.name === 'chat' && !compactScreen ? '企业 AI 工作平台' : activeMeta.title }}</h1>
           <div class="workspace-tools">
-            <a class="workspace-help-link" href="/help" target="_blank" rel="noopener" title="在新窗口打开使用帮助" @click="openWorkspaceHelp">使用帮助</a>
+            <a class="workspace-help-link" href="/help" target="_blank" rel="noopener" title="在新窗口打开使用帮助" @click="openWorkspaceHelp">使用帮助（新页）</a>
             <NotificationBell ref="notificationBell" :sidebar-target="compactScreen ? null : sidebarInbox" />
             <UiButton custom-layout ref="mobileProfileTrigger" class="mobile-profile-trigger" type="button" data-testid="mobile-profile-trigger"
                     :aria-expanded="mobileProfileOpen" aria-controls="mobile-profile-menu"
                     @click="mobileMenuOpen = false; mobileProfileOpen = !mobileProfileOpen">我的</UiButton>
             <div v-if="mobileProfileOpen" id="mobile-profile-menu" class="mobile-profile-menu" data-testid="mobile-profile-menu">
               <UiButton custom-layout type="button" @click="openScreen('profile')">个人资料</UiButton>
-              <a href="/help" target="_blank" rel="noopener" @click="openWorkspaceHelp">使用帮助</a>
+              <a href="/help" target="_blank" rel="noopener" @click="openWorkspaceHelp">使用帮助（新页）</a>
               <UiButton custom-layout type="button" @click="doLogout">退出登录</UiButton>
               <InstallShortcut />
             </div>

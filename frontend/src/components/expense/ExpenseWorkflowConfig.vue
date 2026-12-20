@@ -1,4 +1,5 @@
 <script setup>
+import { useRoute, useRouter } from 'vue-router'
 import RecordFinder from '../ui/RecordFinder.vue'
 import { computed, onMounted, reactive, shallowRef, watch } from 'vue'
 import { errorDetail, http, isPermissionDenied } from '../../lib/http'
@@ -7,6 +8,8 @@ import { reviewerOptions, departmentChoices } from './reviewer-options'
 import ExpenseApprovalGrants from './ExpenseApprovalGrants.vue'
 import ExpenseBlockedRequests from './ExpenseBlockedRequests.vue'
 
+const route = useRoute()
+const router = useRouter()
 const config = shallowRef(null)
 const loading = shallowRef(false)
 const saving = shallowRef(false)
@@ -77,6 +80,9 @@ async function reload() {
       throw new Error('不完整的规则回包')
     }
     denied.value = false
+    if (!config.value && data.departments.some(item => item.key === route?.query?.department)) {
+      reviewer.department = route.query.department
+    }
     config.value = data
     process.expected_revision = data.process?.revision || 0
     process.approver = assignedFinance.value
@@ -131,7 +137,13 @@ async function save(section) {
   }
 }
 
-watch(() => reviewer.department, loadReviewer)
+watch(() => reviewer.department, department => {
+  loadReviewer()
+  // Keep the configured department on browser Back too. Never store an unsaved approver in the URL.
+  if (route?.name === 'expense-approval-settings' && route.query.department !== department) {
+    router.replace({ name: route.name, query: { ...route.query, department: department || undefined } })
+  }
+})
 onMounted(reload)
 
 function describeAssignment(row) {
@@ -183,7 +195,7 @@ function describeAssignment(row) {
               </fieldset>
               <p v-if="!reviewer.department" class="workflow-config__hint">先选择部门，再指定该部门的一审人员。</p>
               <p v-else-if="!availableForDepartment.length" class="workflow-config__hint">
-                该部门暂无可选人员。请在 <RouterLink :to="{ name: 'admin' }">员工账号</RouterLink> 核对部门归属和账号状态。
+                该部门暂无可选人员。请在 <RouterLink :to="{ name: 'admin', query: { expenseDepartment: reviewer.department } }">员工账号</RouterLink> 核对部门归属和账号状态。
               </p>
               <p v-else-if="needsDepartmentGrant" class="workflow-config__hint">保存时同时授予本部门的一审资格。</p>
               <p v-else-if="savedReviewer && !reviewer.approver" class="workflow-config__hint">

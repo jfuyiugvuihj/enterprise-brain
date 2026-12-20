@@ -320,8 +320,9 @@ function openForm() {
   nextTick(() => formElement.value?.querySelector('input')?.focus())
 }
 
+const copyBlocked = computed(() => Boolean(pendingSubmission.value) || hasDraft.value || creating.value || checkingSubmission.value)
 function copyRejectedRequest(request) {
-  if (request.status !== 'rejected' || reviewer.value || !access.value.canUpload || pendingSubmission.value || hasDraft.value) return
+  if (request.status !== 'rejected' || reviewer.value || !access.value.canUpload || copyBlocked.value) return false
   if (assistantExpense?.value?.browse && assistantExpense.value.request?.id === request.id) {
     origin.value = { session: assistantExpense.value.session, source: '' }
   }
@@ -335,6 +336,7 @@ function copyRejectedRequest(request) {
     description: request.description,
   })
   openForm()
+  return true
 }
 
 function closeForm() {
@@ -570,6 +572,7 @@ async function decide(request, decision) {
       receipt.value = decision === 'approve' && data.status === 'pending' && nextStage
         ? `已批准${stage}，单据已转${nextStage}。`
         : decision === 'approve' ? '已批准该单据。' : '已驳回该单据。'
+      receipt.value += ' 单号尾号 ' + request.id.slice(-8) + '，可在“已处理”查看。'
       await reload()
       state.note = ''
       await nextTick()
@@ -599,7 +602,7 @@ async function refresh() {
   await reload()
   if (!reviewer.value && !creating.value) await reconcileSubmission()
 }
-defineExpose({ refresh })
+defineExpose({ refresh, copyRejectedRequest, copyBlocked })
 
 async function openTarget(target) {
   if (!reviewer.value || !target) return
@@ -744,7 +747,7 @@ onActivated(() => {
           <li v-for="request in requests" :key="request.id">
             <UiButton custom-layout type="button" class="expense-list__row" data-testid="expense-request-row"
               :aria-pressed="selectedId === request.id" :data-expense-request-id="request.id" @click="selectRequest(request.id)">
-              <span class="expense-list__name">{{ request.expense_type }}</span>
+              <span class="expense-list__name">{{ request.expense_type }} <small>尾号 {{ request.id.slice(-8) }}</small></span>
               <strong class="expense-list__amount">¥{{ expenseAmount(request.amount) }}</strong>
               <span class="expense-list__context">
                 {{ reviewer ? request.applicant + ' · ' : '' }}{{ request.department_name || request.department }} · {{ request.expense_date }}
@@ -767,7 +770,7 @@ onActivated(() => {
       </section>
       <div v-if="selected" ref="detailRegion" tabindex="-1" class="expense-workspace__detail">
         <ExpenseRequestDetail :request="selected" :view="listView" :decision="decisions[selected.id] || blankDecision"
-          :loading="loading" :copy-blocked="Boolean(pendingSubmission) || hasDraft"
+          :loading="loading" :copy-blocked="copyBlocked"
           @back="returnToList" @copy="copyRejectedRequest(selected)" @note="editNote(selected.id, $event)"
           @refresh="refresh" @decide="decide(selected, $event)" />
       </div>
@@ -804,6 +807,7 @@ onActivated(() => {
 .expense-list__row[aria-pressed='true'] { background: color-mix(in srgb, var(--accent) 8%, var(--surface-2)); border-inline-start-color: var(--accent); }
 .expense-list__row:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
 .expense-list__name { font-weight: 650; overflow-wrap: anywhere; }
+.expense-list__name small { display: inline-block; color: var(--text-2); font-weight: 400; font-size: .78rem; }
 .expense-list__amount { font-size: .92rem; font-variant-numeric: tabular-nums; }
 .expense-list__context, .expense-list__status { font-size: .78rem; color: var(--text-2); overflow-wrap: anywhere; }
 .expense-list__status { text-align: end; }

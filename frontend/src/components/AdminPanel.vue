@@ -230,9 +230,15 @@ const displayRows = computed(() => rows.value.map(row => ({
 import UiSearchSuggestions from './ui/UiSearchSuggestions.vue'
 import { sortSuggestions } from '../composables/useSearchSuggestions'
 const searchTerm = computed(() => rosterSearch.value.trim().toLocaleLowerCase('zh-CN'))
+const scopedRows = computed(() => {
+  if (!departmentFilter.value) return displayRows.value
+  return displayRows.value.filter((row, index) =>
+    (!activeOnly.value || row.status === 'active') &&
+    (rows.value[index].department === departmentFilter.value || secondaryMembers.value.has(row.username)))
+})
 const filteredRows = computed(() => {
-  if (!searchTerm.value) return displayRows.value
-  return displayRows.value.filter(row =>
+  if (!searchTerm.value) return scopedRows.value
+  return scopedRows.value.filter(row =>
     [row.username, departmentText(row.department), row.jobRole, userRoleLabel(row.role)]
       .some(value => String(value ?? '').toLocaleLowerCase('zh-CN').includes(searchTerm.value)))
 })
@@ -256,7 +262,7 @@ const departmentOptions = computed(() => [
   })),
 ])
 const canSetDepartment = computed(() => ['ready', 'legacy'].includes(departmentStatus.value))
-const targetOptions = computed(() => displayRows.value.map(row => ({
+const targetOptions = computed(() => scopedRows.value.map(row => ({
   value: row.username,
   label: `${row.username} · ${userRoleLabel(row.role)} · ${departmentText(row.department)}`,
 })))
@@ -274,6 +280,35 @@ const router = inject(routerKey, null)
 const localQuery = ref({})
 const query = computed(() => router?.currentRoute.value.query ?? localQuery.value)
 const section = computed(() => tabs.find(([key]) => key === query.value.section)?.[0] || 'accounts')
+const fromApprovals = computed(() => section.value === 'accounts' && typeof query.value.expenseDepartment === 'string'
+  ? query.value.expenseDepartment : '')
+const allDepartments = ref(false)
+const activeOnly = ref(true)
+const departmentFilter = computed(() => allDepartments.value ? '' : fromApprovals.value)
+const secondaryMembers = ref(new Set())
+const membershipState = ref('')
+watch(fromApprovals, () => {
+  allDepartments.value = false
+  activeOnly.value = true
+  rosterSearch.value = ''
+  targetName.value = ''
+})
+watch([departmentFilter, rows], async ([key, accounts], _, onCleanup) => {
+  secondaryMembers.value = new Set()
+  membershipState.value = ''
+  if (!key || !accounts.length) return
+  const controller = new AbortController()
+  onCleanup(() => controller.abort())
+  membershipState.value = 'loading'
+  try {
+    const { data } = await http.get('/admin/department-memberships', { signal: controller.signal })
+    if (controller.signal.aborted) return
+    secondaryMembers.value = new Set(data.assignments.filter(item => item.department_ids?.includes(key)).map(item => item.username))
+    membershipState.value = 'ready'
+  } catch {
+    if (!controller.signal.aborted) membershipState.value = 'unavailable'
+  }
+})
 const jobFilter = ref('')
 const fromJob = computed(() => section.value === 'accounts' && typeof query.value.fromJob === 'string'
   && query.value.fromJob)
@@ -291,7 +326,10 @@ watch([member, canAct], ([name, ready], old) => {
 const departmentMembers = computed(() => assignments.value.map(row => ({
   ...row, department: departmentText(departmentLabel(row.department)),
 })))
-const chosenRow = computed(() => rows.value.find(row => row.username === targetName.value) || null)
+const chosenRow = computed(() => {
+  if (departmentFilter.value && !scopedRows.value.some(row => row.username === targetName.value)) return null
+  return rows.value.find(row => row.username === targetName.value) || null
+})
 const hasTarget = computed(() => Boolean(chosenRow.value))
 const currentAssignment = computed(() => jobRoleStatus.value === 'ready'
   ? assignmentsByUser.value.get(targetName.value)
@@ -479,6 +517,17 @@ function confirmDelete() {
       </UiButton>
     </nav>
     <template v-if="section === 'accounts'">
+    <div v-if="fromApprovals" class="accounts-workspace__header-actions">
+      <UiButton label="返回费用审批设置" variant="ghost"
+        @click="router.push({ name: 'expense-approval-settings', query: { department: fromApprovals } })" />
+      <template v-if="canAct">
+        <strong v-if="departmentFilter">{{ departmentLabels.get(departmentFilter) || '所选部门' }}</strong>
+        <UiButton v-if="departmentFilter" :label="activeOnly ? '显示全部状态' : '仅看启用账号'" size="sm"
+          @click="activeOnly = !activeOnly; targetName = ''" />
+        <UiButton :label="allDepartments ? '返回所选部门' : '查看全部部门'" size="sm"
+          @click="allDepartments = !allDepartments; targetName = ''" />
+      </template>
+    </div>
     <UiButton v-if="fromRole" class="organization-back" label="返回角色权限" variant="ghost" @click="go('roles', { role: query.fromRole })" />
     <UiButton v-if="fromJob" class="organization-back" label="返回岗位详情" variant="ghost" @click="go('jobs', { job: fromJob })" />
     <header v-if="!member || !canAct" class="admin-page-intro">
@@ -511,7 +560,13 @@ function confirmDelete() {
         <div class="accounts-workspace__roster-head">
           <div>
             <h2>账号名册</h2>
-            <p v-if="searchTerm" role="status">匹配 {{ filteredRows.length }} 个账号</p>
+            <p v-if="departmentFilter && canAct" role="status">
+              {{ activeOnly ? '启用账号' : '全部状态' }} · {{ filteredRows.length }} 人。
+              {{ membershipState === 'loading' ? '正在核对兼任部门…' :
+                membershipState === 'unavailable' ? '暂时只能查看主部门成员，请刷新名册核对兼任成员。' :
+                '包含兼任人员，是否可一审请回审批设置确认。' }}
+            </p>
+            <p v-else-if="searchTerm" role="status">匹配 {{ filteredRows.length }} 个账号</p>
             <p v-else-if="canAct && !isEmpty">点击账号名查看可用操作。</p>
           </div>
           <UiSearchSuggestions v-if="canAct && !isEmpty" v-model="rosterSearch" label="搜索账号"
@@ -534,8 +589,9 @@ function confirmDelete() {
         <div v-else-if="isEmpty" data-testid="admin-users-empty">
           <UiEmptyState :title="view.title" :description="view.description" dense />
         </div>
+        <UiLoadingState v-else-if="membershipState === 'loading' && !filteredRows.length" label="正在核对部门成员…" dense />
         <UiEmptyState v-else-if="!filteredRows.length" title="没有匹配的账号"
-          description="换一个关键词，或清空搜索查看全部账号。" dense />
+          :description="departmentFilter ? '请核对部门和账号状态，或查看全部部门。' : '换一个关键词，或清空搜索查看全部账号。'" dense />
         <div v-else data-testid="admin-users-rows">
           <UiTable :columns="rosterColumns" :rows="filteredRows" row-key="id" aria-label="账号名册" dense>
             <template #cell-status="{ value, column }">
@@ -559,7 +615,7 @@ function confirmDelete() {
           {{ displayRows.find(row => row.username === member)?.jobRole }}
         </p>
         <UiSelect
-          v-if="!isEmpty && !member"
+          v-if="!isEmpty && !member && targetOptions.length"
           v-model="targetName" searchable
           label="操作对象"
           :options="targetOptions"

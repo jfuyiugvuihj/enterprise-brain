@@ -8,17 +8,18 @@ import { UiButton } from './ui'
 const props = defineProps({
   target: { type: Object, default: null },
   disabled: { type: Boolean, default: false },
+  receipt: { type: Object, default: null },
 })
-const emit = defineEmits(['completed', 'refresh'])
+const emit = defineEmits(['completed', 'refresh', 'clear-receipt'])
 
 const fileInput = ref(null)
 const targetSnapshot = ref(null)
 const replacementFile = ref(null)
 const busy = ref(false)
 const errorMessage = ref('')
-const resultMessage = ref('')
+const resultMessage = ref(props.receipt?.message || '')
 const needsRefresh = ref(false)
-const changeSummary = ref(null)
+const changeSummary = ref(props.receipt?.changes || null)
 watch(() => props.target, next => {
   if (busy.value) return
   needsRefresh.value = false
@@ -67,6 +68,7 @@ function chooseReplacement() {
   resultMessage.value = ''
   changeSummary.value = null
   if (fileInput.value) fileInput.value.value = ''
+  if (props.receipt) emit('clear-receipt')
   fileInput.value?.click()
 }
 
@@ -132,7 +134,9 @@ async function confirmUpdate() {
       ? '文件内容没有变化，当前版本保持不变。'
       : '版本已更新，旧报告仍可查看。'
     replacementFile.value = null
-    emit('completed', target.filename)
+    emit('completed', target.filename, {
+      version: data.version_id, message: resultMessage.value, changes: changeSummary.value,
+    })
   } catch (error) {
     needsRefresh.value = error?.response?.status === 409 || !error?.response
     errorMessage.value = failureMessage(error)

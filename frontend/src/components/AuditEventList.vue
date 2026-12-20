@@ -27,7 +27,34 @@ const tone = row => {
   if (['success','succeeded','completed'].includes(row.outcomeRaw)) return 'normal'
   return row.outcomeRaw === 'allowed' && auditOperationResult(row) !== '访问获准' ? 'normal' : ''
 }
-const active = computed(() => selected.value || (props.selected === '' ? null : props.rows[0]))
+// Keep totals, paging, original order and export at event granularity. Only collapse
+// adjacent automatic checks with a known common request and actor on this page.
+const groups = computed(() => {
+  const result = []
+  props.rows.forEach((row, index) => {
+    const previous = result.at(-1)
+    const same = row.catalogFilter && previous?.row.catalogFilter &&
+      previous.row.username === row.username && previous.row.action === row.action &&
+      (row.catalogBatch ? previous.row.catalogBatch === row.catalogBatch :
+        !previous.row.catalogBatch && row.requestId && previous.row.requestId === row.requestId)
+    if (same) previous.entries.push({ row, index })
+    else result.push({ row, index, entries: [{ row, index }] })
+  })
+  return result
+})
+const expanded = ref(new Set())
+function toggle(group) {
+  if (expanded.value.has(group.index)) {
+    expanded.value.delete(group.index)
+    if (group.entries.some(e => e.row === selected.value)) emit('select', '')
+  } else expanded.value.add(group.index)
+}
+watch(() => props.rows, () => expanded.value.clear())
+watch([selected, groups], () => {
+  const group = groups.value.find(g => g.entries.some(e => e.row === selected.value))
+  if (group) expanded.value.add(group.index)
+}, { immediate:true })
+const active = computed(() => selected.value || (props.selected === '' || groups.value[0]?.entries.length > 1 ? null : props.rows[0]))
 const relatedPanel = ref(null)
 const recentOnly = ref(false)
 const pageSize = 5
@@ -121,14 +148,22 @@ async function back() {
   const index = props.rows.indexOf(selected.value)
   emit('select', '')
   await nextTick()
-  list.value?.querySelectorAll('button')[index]?.focus()
+  list.value?.querySelectorAll('[data-testid="audit-record"]')[index]?.focus()
 }
 </script>
 
 <template>
   <div class="audit-split" :class="{ inspecting: selected, collapsed: !active }" @keydown.esc="back">
     <div class="audit-directory" ref="list" data-testid="audit-events-table">
-      <UiButton custom-layout v-for="(row,i) in rows" :key="row.eventId || i" type="button" data-testid="audit-record"
+      <template v-for="group in groups" :key="group.row.eventId || group.index">
+        <UiButton v-if="group.entries.length > 1" custom-layout class="checks" :aria-expanded="expanded.has(group.index)"
+          @click="toggle(group)">
+          <strong>系统自动筛选 · 本页 {{ group.entries.length }} 条</strong>
+          <small>{{ actor(group.row) }} · {{ time(group.row) }}</small>
+          <span>{{ expanded.has(group.index) ? '收起' : '展开' }}</span>
+        </UiButton>
+        <UiButton custom-layout v-for="{ row, index:i } in group.entries" :key="row.eventId || i"
+          v-show="group.entries.length === 1 || expanded.has(group.index)" type="button" data-testid="audit-record"
         :aria-pressed="row === active" @click="open(row,i)">
         <span class="icon"><component :is="row.alertId ? Bell : row.action === 'users:manage' ? UserRound : FileText" :size="18" /></span>
         <span class="main"><strong>{{ auditOperationName(row) }}</strong>
@@ -136,7 +171,8 @@ async function back() {
           <small>{{ actor(row) }}{{ row.actorDepartments ? ' · ' + row.actorDepartments : '' }}</small>
         </span>
         <span class="end"><b :class="tone(row)">{{ auditOperationResult(row) }}</b><time>{{ time(row) }}</time></span>
-      </UiButton>
+        </UiButton>
+      </template>
     </div>
     <section v-if="active" ref="detail" class="audit-detail-view" tabindex="-1" data-testid="audit-detail">
       <div class="heading"><strong>操作详情</strong>
@@ -198,6 +234,9 @@ async function back() {
 .audit-directory { max-height:max(490px,65dvh); overflow-y:auto; }
 button { border:0; background:transparent; font:inherit; color:var(--accent); cursor:pointer; }
 .audit-directory button { display:grid; grid-template-columns:auto minmax(0,1fr) auto; align-items:center; gap:10px; text-align:left; padding:14px 10px; color:var(--text-1); width:100%; border-bottom:1px solid var(--border-1); }
+.audit-directory button.checks { grid-template-columns:minmax(0,1fr) auto; overflow-wrap:anywhere; background:var(--surface-3); }
+.checks small { grid-column:1; }
+.checks span { grid-column:2; grid-row:1/3; color:var(--accent); }
 .audit-directory button:hover { background:var(--surface-3); }
 .audit-directory button[aria-pressed=true] { border-radius:8px; box-shadow:inset 3px 0 var(--accent); background:#eaf2ff; }
 .icon { display:grid; place-items:center; height:34px; width:34px; border-radius:50%; background:#f4f8ff; color:var(--accent); }

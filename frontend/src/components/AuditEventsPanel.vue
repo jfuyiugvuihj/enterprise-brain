@@ -174,6 +174,11 @@ const categories = [
   {value:'risk',label:'重点操作'}, {value:'reviews',label:'核实记录'},
   {value:'assistant',label:'助手确认与执行'}, {value:'alert',label:'异常处理'},
 ]
+const quickCategories = [
+  {value:'exclude_catalog', label:'排除自动筛选'},
+  {value:'catalog', label:'只看自动筛选'},
+  ...categories.filter(c => ['risk','reviews'].includes(c.value)),
+]
 const filterNames = {
   category:'业务范围',
   keyword:'关键词', department:'所属部门', username: '操作账号', action: '操作类型', outcome: '处理结果', resource: '操作对象',
@@ -289,10 +294,11 @@ function textOrUnrecorded(value) {
       <UiButton label="返回上一页" variant="secondary" @click="leaveTarget" />
       <span>查看原始操作及核实记录</span>
     </div>
-    <div v-else class="review-nav" role="group" aria-label="风险核实">
-      <UiButton custom-layout v-for="opt in categories.filter(c=>['risk','reviews'].includes(c.value))" :key="opt.value"
+    <div v-else class="review-nav" role="group" aria-label="常用审计范围">
+      <UiButton custom-layout v-for="opt in quickCategories" :key="opt.value"
         type="button" :disabled="busy" :aria-pressed="form.category===opt.value" @click="riskList(opt.value)">{{ opt.label }}</UiButton>
-      <span>重点操作包括共享、权限变动、资料删除和短时间内多次获准下载。</span>
+      <span v-if="['catalog','exclude_catalog'].includes(form.category)">自动筛选是系统按权限整理资料列表的记录。再次点击可恢复全部范围。</span>
+      <span v-else>重点操作包括共享、权限变动、资料删除和短时间内多次获准下载。</span>
     </div>
     <section v-if="!direct" class="panel-card" data-testid="audit-filters-form" aria-labelledby="audit-filter-title">
       <h3 id="audit-filter-title" class="diagnostic-visually-hidden">查找操作记录</h3>

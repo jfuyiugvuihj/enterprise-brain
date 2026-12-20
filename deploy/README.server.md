@@ -139,6 +139,8 @@ docker compose run --rm backend python scripts/backup_database.py --output /app/
 docker compose run --rm backend python scripts/backup_workspace.py --output /app/data/backups/workspace.zip
 ```
 
+工作区归档排除专用输出目录 `data/backups`。不要在该目录放业务原件。每次在停止业务写入的同一窗口使用独立批次目录，分别保管工作区 zip、数据库 dump 和同批 globals 配套文件。将整批另存到限制访问的备份介质，核对清单和校验值。仅还原 zip 无法恢复数据库、审批记录和向量。
+
 数据库口令只通过容器环境变量传递，不会出现在命令行或日志里。
 
 向量存储统一使用 PostgreSQL + PGVector，上传、检索和删除都访问 PostgreSQL。

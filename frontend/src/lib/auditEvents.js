@@ -354,6 +354,7 @@ export function auditEventRow(event) {
     pathsCapped: summary.paths_capped === true,
     credential: textOf(summary.credential),
     expenseStatus: textOf(summary.status),
+    catalogBatch: textOf(summary.catalog_batch),
     catalogFilter: summary.origin === 'catalog_filter' && source.outcome === 'denied',
     document: source.resource_scope?.resource_type === 'document' ? textOf(source.resource) : '',
     version: source.resource_scope?.resource_type === 'document' && /^\d+$/.test(source.resource_scope.version_id)

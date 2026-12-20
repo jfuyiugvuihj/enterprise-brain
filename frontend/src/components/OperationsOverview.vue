@@ -6,12 +6,61 @@ import { http } from '../lib/http'
 import { durationText } from '../lib/traces'
 import { UiButton, UiLoadingState } from './ui'
 
+import HistorySearch from './ui/HistorySearch.vue'
 import ServiceFollowup from './ServiceFollowup.vue'
 const followup = ref(null)
 const route = useRoute()
 const router = useRouter()
-const periods = [1, 7, 30]
-const days = computed(() => periods.includes(Number(route?.query.days)) ? Number(route.query.days) : 1)
+const periods = [1, 'yesterday', 7, 30]
+const query = computed(() => route?.query || {})
+const value = key => typeof query.value[key] === 'string' ? query.value[key] : ''
+const range = computed(() => value('since') && value('until') ? 'custom' :
+  value('days') === 'yesterday' ? 'yesterday' : [7,30].includes(Number(value('days'))) ? Number(value('days')) : 1)
+const label = d => d === 'yesterday' ? '昨天' : d === 1 ? '今天' : '近' + d + '天'
+const positive = (key, fallback) => /^[1-9]\d{0,7}$/.test(value(key)) ? Number(value(key)) : fallback
+const startDay = ref('')
+const lastDay = ref('')
+const dateError = ref('')
+const dateOpen = ref(false)
+const search = ref('')
+const seconds = ref(30)
+const selectedPerson = computed(() => value('person_trace'))
+const pageKey = computed(() => selectedPerson.value ? 'task_page' : 'people_page')
+const page = computed(() => positive(pageKey.value, 1))
+const params = computed(() => ({
+  days: typeof range.value === 'number' ? range.value : 1,
+  yesterday: range.value === 'yesterday',
+  since:value('since'), until:value('until'), slow_seconds:positive('slow_seconds',30),
+  slow_search:value('slow_search'), people_page:positive('people_page',1),
+  person_trace:selectedPerson.value, task_page:positive('task_page',1),
+}))
+const today = () => new Intl.DateTimeFormat('sv-SE', { timeZone:'Asia/Shanghai' }).format(new Date())
+function setDates() {
+  if (!startDay.value || !lastDay.value || startDay.value > lastDay.value || lastDay.value > today()) {
+    dateError.value = '请填写起止日期，结束日不能早于开始日或晚于今天。'
+    return
+  }
+  dateError.value = ''
+  dateOpen.value = false
+  setPeriod(1, startDay.value, lastDay.value)
+}
+function setPeriod(days, since, until) {
+  dateOpen.value = false
+  dateError.value = ''
+  change({ days, since, until, person_trace:undefined, people_page:undefined, task_page:undefined })
+}
+function findPeople(term) {
+  change({ slow_search:term || undefined, people_page:undefined, person_trace:undefined, task_page:undefined })
+}
+async function suggestPeople(term, signal) {
+  const { data } = await http.get('/operations/activity', { signal, params:{
+    ...params.value, slow_search:term, people_page:1, person_trace:'', task_page:1,
+  } })
+  if (!data.activity) throw new Error()
+  return (data.activity.slow_people || []).map(p => ({
+    value:p.username, label:p.username, category:'发起人', detail:p.tasks + ' 次',
+  }))
+}
 const chosen = computed(() => route?.query.show === 'longest' ? 'longest' : 'issues')
 const results = ref(null)
 const system = ref(null)
@@ -19,13 +68,15 @@ const activityState = ref('loading')
 const systemState = ref('loading')
 const activity = computed(() => results.value?.activity)
 const busy = computed(() => [activityState.value, systemState.value].includes('loading'))
-const rows = computed(() => activity.value?.[chosen.value] || [])
+const rows = computed(() => (chosen.value === 'longest' && selectedPerson.value
+  ? activity.value?.selected_tasks : activity.value?.[chosen.value]) || [])
+const matches = computed(() => (selectedPerson.value ? activity.value?.selected_total : activity.value?.matched_people) || 0)
 const comparison = computed(() => {
   const a = activity.value
   if (!a?.timed) return ''
   const prior = a.previous
   if (!prior?.timed) return '上一时段没有可比较的耗时。'
-  const period = days.value === 1 ? '昨天同期' : '前' + days.value + '天同一时段'
+  const period = range.value === 1 ? '昨天同期' : '上一个等长时段'
   const diff = a.mean_ms - prior.mean_ms
   const change = diff === 0 ? '持平' : (diff > 0 ? '多用 ' : '少用 ') + durationText(Math.abs(diff))
   return '比' + period + '（' + prior.timed + '次）平均' + change + '。任务类型不同也会影响用时。'
@@ -57,7 +108,7 @@ async function readActivity() {
   activityState.value = 'loading'
   results.value = null
   try {
-    const { data } = await http.get('/operations/activity', { params:{ days:days.value } })
+    const { data } = await http.get('/operations/activity', { params:params.value })
     if (serial !== lastRead) return
     results.value = data
     activityState.value = data.activity ? 'ok' : 'missing'
@@ -75,28 +126,41 @@ async function readSystem() {
     systemState.value = 'ok'
   } catch { systemState.value = 'error' }
 }
-watch(days, readActivity, { immediate: true })
+watch(params, options => {
+  startDay.value = options.since
+  lastDay.value = options.until
+  seconds.value = options.slow_seconds
+  search.value = options.slow_search
+  readActivity()
+}, { immediate: true })
 readSystem()
-function change(params) {
-  router.replace({ query: { days:days.value, show:chosen.value, ...params } })
+function change(updates) {
+  router.replace({ query: { ...query.value, ...updates } })
 }
 function destination(row) {
-  return { name:'traces', query:{ from:'slo', days:days.value, show:chosen.value, trace:row?.trace_id } }
+  return { name:'traces', query:{ ...query.value, from:'slo', show:chosen.value, trace:row?.trace_id } }
 }
 </script>
 
 <template>
   <div class="operations" data-testid="operations">
     <header>
-      <div><h2>系统运行概览</h2><small v-if="results?.end">统计截至 {{ date(results.end) }} · 北京时间</small>
+      <div><h2>系统运行概览</h2><small v-if="results?.end">{{ date(results.start) }} 起，至 {{ date(results.end) }} 前 · 北京时间</small>
         <small v-else>{{ activityState === 'loading' ? '正在读取任务统计…' : '暂时没有可用的统计时间' }}</small></div>
       <div class="range">
         <div class="switch">
-          <UiButton custom-layout v-for="d in periods" :key="d" :aria-pressed="days === d" @click="change({days:d})">{{ d === 1 ? '今天' : '近' + d + '天' }}</UiButton>
+          <UiButton custom-layout v-for="d in periods" :key="d" :aria-pressed="range === d" @click="setPeriod(d)">{{ label(d) }}</UiButton>
         </div>
+        <UiButton custom-layout :aria-expanded="dateOpen" :aria-pressed="range === 'custom'" @click="dateOpen = !dateOpen">自选日期</UiButton>
         <UiButton custom-layout class="refresh" aria-label="刷新概览" :disabled="busy" @click="readActivity();readSystem();followup?.refresh()"><RefreshCw :size="18" /></UiButton>
       </div>
     </header>
+    <form v-if="dateOpen" class="filters" @submit.prevent="setDates">
+      <label>开始日 <input v-model="startDay" type="date" required :max="today()"></label>
+      <label>结束日（含） <input v-model="lastDay" type="date" required :max="today()"></label>
+      <UiButton type="submit" label="应用日期" />
+      <small v-if="dateError" role="alert">{{ dateError }}</small>
+    </form>
     <UiLoadingState v-if="activityState === 'loading'" label="正在统计任务" :rows="1" />
     <div v-else-if="!activity" class="box" role="alert">
       {{ activityState === 'missing' ? '未启用历史记录，不能按时段统计。' : '暂时无法加载任务记录。' }}
@@ -123,7 +187,34 @@ function destination(row) {
           </div>
         </header>
         <template v-if="activity">
-          <small v-if="chosen === 'longest'">{{ activity.timed ? '有耗时记录的 ' + activity.timed + ' 次完成任务，平均 ' + durationText(activity.mean_ms) + '。按耗时取前 5 条。' + comparison : '暂无已完成任务的耗时记录。' }}</small>
+          <template v-if="chosen === 'longest'">
+            <small>{{ activity.timed ? '有耗时记录的 ' + activity.timed + ' 次完成任务，平均 ' + durationText(activity.mean_ms) + '。' + comparison : '暂无已完成任务的耗时记录。' }}</small>
+            <form class="filters" @submit.prevent="change({ slow_seconds:seconds, people_page:undefined, task_page:undefined, person_trace:undefined })">
+              <label>耗时至少 <input v-model.number="seconds" type="number" min="1" max="86400" required> 秒</label>
+              <UiButton type="submit" label="应用时长" />
+            </form>
+            <p>按开始时间统计，完成用时至少 {{ params.slow_seconds }} 秒的任务共 {{ activity.slow_total }} 次，涉及 {{ activity.slow_users }} 个账号。<span v-if="activity.slow_unassigned">其中 {{ activity.slow_unassigned }} 次未记录账号，不计入人数。</span></p>
+            <template v-if="!selectedPerson">
+              <HistorySearch v-model="search" label="查找慢任务发起人" placeholder="输入发起人账号" :suggest="suggestPeople"
+                :applied="params.slow_search" @search="findPeople" @select="findPeople($event.value)" />
+              <small v-if="params.slow_search">匹配 {{ matches }} 个账号。上方合计不受账号搜索影响。</small>
+              <UiButton v-for="person in activity.slow_people" :key="person.sample" custom-layout class="person"
+                @click="change({ person_trace:person.sample, task_page:undefined })">
+                <strong>{{ person.username || '原账号已不可查 · 任务尾号 ' + person.sample.slice(-8) }}</strong>
+                <span>{{ person.tasks }} 次 · 最长 {{ durationText(person.peak) }} ›</span>
+              </UiButton>
+            </template>
+            <template v-else>
+              <UiButton label="返回发起人列表" @click="change({ person_trace:undefined, task_page:undefined })" />
+              <p class="account">{{ activity.selected_user || '账号已不可查或任务不在此范围内' }} · {{ matches }} 次</p>
+            </template>
+            <div v-if="page > 1 || matches > 10" class="filters">
+              <UiButton label="上一页" :disabled="page <= 1" @click="change({ [pageKey]:page - 1 })" />
+              <span>第 {{ page }} 页</span>
+              <UiButton label="下一页" :disabled="page * 10 >= matches" @click="change({ [pageKey]:page + 1 })" />
+            </div>
+            <h4 v-if="!selectedPerson">全部已完成任务中用时最长的 5 条</h4>
+          </template>
           <small v-else>最近 5 条失败或超时记录，点击查看处理经过。</small>
           <div v-if="rows.length" class="records" data-testid="operation-tasks">
             <div class="line caption"><span>任务</span><span>开始时间</span><span>耗时</span><span>结果</span></div>
@@ -172,6 +263,14 @@ function destination(row) {
 .operations small,.scope,.quiet { color:#536782; font-size:13px; line-height:1.65; }
 .scope { margin:-5px 0 0; }
 .operations button { cursor:pointer; color:inherit; border:1px solid #d6e0f2; background:white; border-radius:8px; font:inherit; font-weight:600; min-height:36px; padding:0 14px; }
+.filters,.operations .range { display:flex; flex-wrap:wrap; gap:8px; align-items:center; }
+.filters { margin:10px 0; }
+.filters label { display:flex; flex-wrap:wrap; align-items:center; gap:5px; }
+.filters input { min-width:0; padding:6px; min-height:38px; border:1px solid var(--border-1); border-radius:8px; font:inherit; }
+.filters input[type=number] { width:82px; }
+.operations .person { display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap; width:100%; text-align:left; padding:8px; margin:4px 0; min-height:44px; }
+.person strong,.account { overflow-wrap:anywhere; }
+.person span { color:var(--accent); }
 .operations .refresh { display:grid; place-items:center; padding:0 10px; }
 .switch { gap:0; }
 .switch button { border-radius:0; margin-left:-1px; }
@@ -225,7 +324,7 @@ a.line:hover { background:#f7faff; color:var(--accent); }
   .line svg { grid-column:3; }
   .line time,.elapsed { font-size:13px; color:#536782; }
   .devices { grid-template-columns:1fr; }
-  .operations .range .switch { flex:1; }
-  .operations .range .switch button { flex:1; }
+  .operations .range .switch { flex:1 0 100%; }
+  .operations .range .switch button { flex:1; padding:0 2px; min-height:44px; }
 }
 </style>

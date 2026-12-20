@@ -735,7 +735,9 @@ async function openDocument(filename, version = null, { pageNumber = null, secti
       preview.blobUrl = URL.createObjectURL(blob)
     }
   } catch (err) {
-    if (request === previewRequest) preview.error = errorDetail(err, '文件预览失败')
+    if (request !== previewRequest) return
+    preview.error = errorDetail(err, '文件预览失败')
+    if ([403, 404].includes(err?.response?.status)) await loadDocs(true)
   } finally {
     if (request === previewRequest) preview.loading = false
   }
@@ -756,8 +758,25 @@ function resetDocumentPreview() {
   }
 }
 
+function openRow(row, event) {
+  const button = event?.currentTarget || document.activeElement
+  const element = button?.closest?.('[data-testid="doc-row"]')
+  returnAnchor = element && { element, filename: row.filename, version: row.version }
+  openDocument(row.filename, row.version)
+}
+let returnAnchor
 function closeDocumentPreview() {
+  const anchor = returnAnchor
+  returnAnchor = null
   resetDocumentPreview()
+  if (anchor && anchor.filename === preview.filename && anchor.version === preview.version) {
+    requestAnimationFrame(() => {
+      if (preview.open || !anchor.element.isConnected ||
+          !pageDocs.value.some(row => row.filename === anchor.filename && row.version === anchor.version)) return
+      anchor.element.scrollIntoView({ block: 'center', behavior: 'instant' })
+      anchor.element.querySelector('[data-testid="document-open"]')?.focus({ preventScroll: true })
+    })
+  }
   if (route?.query.document !== preview.filename || preview.version === null) return
   const back = router.options?.history?.state?.back
   const via = route.query.via
@@ -806,6 +825,7 @@ async function downloadDocument(filename, version = null) {
     setTimeout(() => URL.revokeObjectURL(url), 60000)
   } catch (err) {
     raiseNotice('文件没能下载', errorDetail(err, '文件下载失败'), false)
+    if ([403, 404].includes(err?.response?.status)) await loadDocs(true)
   }
 }
 
@@ -1560,7 +1580,7 @@ onDeactivated(stopUploadPoll)
               size="sm"
               :label="/\.(csv|xlsx)$/i.test(row.filename) ? '查看与下载' : '打开'"
               data-testid="document-open"
-              @click.stop="openDocument(row.filename, row.version)"
+              @click.stop="openRow(row, $event)"
             />
             <UiButton
               v-if="!/\.(csv|xlsx)$/i.test(row.filename)"
@@ -1797,6 +1817,7 @@ onDeactivated(stopUploadPoll)
   border: 1px solid transparent;
 }
 .doc-row:hover { background: color-mix(in srgb, var(--legacy-ep-primary) 3%, transparent); }
+.doc-row:has([data-testid="document-open"]:focus) { outline: 2px solid var(--accent); outline-offset: -2px; }
 .doc-row.selected { background: color-mix(in srgb, var(--legacy-ep-primary) 6%, transparent); border-color: color-mix(in srgb, var(--legacy-ep-primary) 15%, transparent); }
 
 .check-box { font-size: 14px; flex-shrink: 0; color: var(--legacy-ink-soft); }

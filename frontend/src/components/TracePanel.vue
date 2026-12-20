@@ -126,7 +126,12 @@ const stages = computed(() => [
 const sourceOverview = computed(() => route?.query?.from === 'slo')
 const fromAudit = computed(() => route?.query?.from === 'audit')
 const fromLink = computed(() => sourceOverview.value || fromAudit.value)
-const backToOverview = computed(() => ({ name: 'slo', query: { days: route.query.days, show: route.query.show } }))
+const backToOverview = computed(() => {
+  const query = { ...route.query }
+  delete query.trace
+  delete query.from
+  return { name:'slo', query }
+})
 const listedTasks = computed(() => {
   if (roster.value.scope === 'persisted') return runRows.value
   const batch = runRows.value.slice(0, listedCount.value)

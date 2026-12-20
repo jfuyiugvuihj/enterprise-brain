@@ -211,7 +211,7 @@ def calculate_finding(frame, rule, *, filename, dataset_id, version_id, sha256, 
         **({'department_mapping_revision': dept_mapping['revision']} if dept_mapping and 'revision' in dept_mapping else {}),
         'finding_key': hashlib.sha256(json.dumps(key, ensure_ascii=False, sort_keys=True).encode()).hexdigest(),
         'metric': metric, 'current': current, 'threshold': threshold, 'op': op, 'breached': breached,
-        'rows': len(selected), 'non_null': non_null, 'missing': len(selected) - non_null,
+        'scanned_rows': len(visible), 'rows': len(selected), 'non_null': non_null, 'missing': len(selected) - non_null,
         'unit': unit, 'period': period,
         'query': query, 'filter': selected.attrs.get('filter_note') or '未指定分类筛选',
         'dimension': group, 'contributions': contributions,
@@ -228,9 +228,11 @@ def calculate_finding(frame, rule, *, filename, dataset_id, version_id, sha256, 
 def explain_finding(evidence):
     compare = {'gt': '大于', 'gte': '大于等于', 'lt': '小于', 'lte': '小于等于'}[evidence['op']]
     filter_summary = evidence['filter'].rstrip().rstrip('。.')
+    if not filter_summary.startswith('实际筛选：'):
+        filter_summary = '筛选：' + filter_summary
     result = [f"阈值提醒：{evidence['metric']}={evidence['current']:g}（{evidence['unit']}），"
               f"规则为{compare}{evidence['threshold']:g}；纳入{evidence['rows']}条记录。",
-              f"期间：{evidence['period']}；筛选：{filter_summary}。"]
+              f"期间：{evidence['period']}；{filter_summary}。"]
     if evidence.get('check_mode'):
         unit_name = '笔' if evidence['check_mode'] == 'row' else '组'
         label = '每笔' if unit_name == '笔' else '按' + evidence['dimension'] + '分组'

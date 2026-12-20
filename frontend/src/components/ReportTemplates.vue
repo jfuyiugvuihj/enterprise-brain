@@ -24,6 +24,15 @@ const errors = {
   template_changed: '模板已在其他窗口保存，请重新打开核对。',
   unreadable: '无法读取这张表，请核对日期和数值列。',
 }
+function fail(e) {
+  const code = e?.response?.data?.detail
+  blocked.value = busy.value === 'load' || code === 'template_changed' || code === 'source_changed'
+  error.value = typeof code === 'string' && Object.hasOwn(errors, code)
+    ? errors[code]
+    : busy.value === 'load' ? '未能读取报告模板，请重新读取。'
+      : busy.value === 'fields' ? '未能读取表格内容，请检查资料权限或重新选表。'
+        : '未能确认操作结果，请先在成果中心核对报告和已存模板。'
+}
 const recipes = computed(() => templates.value.map(r => ({ value: r.id,
   label: r.settings.name + ' · ' + r.settings.start + ' 至 ' + r.settings.end })))
 const choices = computed(() => tables.value.map(d => ({ value: d.id, label: d.filename })))

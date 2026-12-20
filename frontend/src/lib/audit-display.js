@@ -33,7 +33,7 @@ export function description(row) {
 const reviewStates = { pending:'待核实', normal:'已核实正常', resolved:'已处理', '':'未核实' }
 export function changes(snapshot, action) {
   const details = []
-  const visibility = { private:'仅个人', enterprise_shared:'企业共享', department_shared:'部门共享' }
+  const visibility = { private:'未向全企业共享，实际可见范围取决于部门、密级和权限', enterprise_shared:'企业共享', department_shared:'部门共享' }
   if (Object.hasOwn(visibility, snapshot.visibility)) details.push(visibility[snapshot.visibility])
   if (snapshot.deleted === true) details.push('已删除')
   if (snapshot.username && typeof snapshot.enabled === 'boolean') {

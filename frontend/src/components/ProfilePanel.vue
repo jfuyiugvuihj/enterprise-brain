@@ -185,9 +185,10 @@ onUnmounted(() => { profileToken += 1 })
           <dd class="profile-value">{{ view.row.additional_departments.map(dept => dept.name).join('、') }}</dd>
         </div>
         <div class="profile-cell" data-testid="cell-clearance">
-          <dt>文档访问级别</dt>
+          <dt>文档密级上限</dt>
           <dd class="profile-value" data-testid="cell-clearance-value">{{ cells.clearance.text }}</dd>
-          <dd v-if="!cells.clearance.known" class="profile-note">{{ cells.clearance.note }}</dd>
+          <dd v-if="cells.clearance.known" class="profile-note">实际可见资料还取决于部门、共享范围和账号权限。</dd>
+          <dd v-else class="profile-note">{{ cells.clearance.note }}</dd>
         </div>
       </dl>
 

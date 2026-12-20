@@ -280,7 +280,7 @@ def match_expense_type(text: str) -> str:
 
 def requested_expense_standard(question: str) -> str:
     """Only narrow a single-category policy lookup, never a mixed or actuals question."""
-    if (not re.search(r"上限|标准|限额|最高|每晚|每次能报|能报多少", question)
+    if (not re.search(r"上限|标准|限额|最高|每晚|每次能报|能报多少|全额报销|能全报|可以全报", question)
             or re.search(r"台账|明细|凭证|票据|发票|汇总|合计|实际|超标|超额|对照|核查|对比|比较|差异|审批|提交|报表|预算", question)):
         return ""
     matches = [name for name, aliases in _EXPENSE_TYPES.items()

@@ -1,6 +1,7 @@
 <script setup>
 import { computed, onActivated, onBeforeUnmount, onDeactivated, ref, watch } from 'vue'
 import { FileText, Image } from 'lucide-vue-next'
+import PdfPages from '../PdfPages.vue'
 import { http } from '../../lib/http'
 import { UiButton, UiDialog } from '../ui'
 import { formatBytes } from '../ui/upload-rules'
@@ -10,6 +11,8 @@ const endpoint = computed(() => '/expense-workflows/requests/' + encodeURICompon
 const files = ref([])
 const loading = ref(false)
 const error = ref('')
+const count = computed(() => loading.value || error.value ? null : files.value.length)
+defineExpose({ count, error })
 const current = ref(null)
 const preview = ref('')
 const visible = ref(false)
@@ -84,7 +87,7 @@ onActivated(() => { if (inactive) { inactive = false; void load() } })
     <UiDialog :model-value="visible" size="lg" :title="current?.filename" @update:model-value="clearPreview">
       <p v-if="previewError" role="alert">{{ previewError }}</p>
       <p v-else-if="!preview" role="status">正在读取原件…</p>
-      <iframe v-else-if="current.mime === 'application/pdf'" :src="preview" :title="current.filename" class="receipts__pdf" />
+      <PdfPages v-else-if="current.mime === 'application/pdf'" :src="preview" :aria-label="current.filename" class="receipts__pdf" />
       <img v-else :alt="current.filename" :src="preview" class="receipts__photo" />
       <template #footer>
         <a v-if="preview" :href="preview" :download="current.filename">下载原件</a>
@@ -98,7 +101,7 @@ onActivated(() => { if (inactive) { inactive = false; void load() } })
 .receipts { display: grid; gap: 10px; min-width: 0; }
 .receipts__item { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; align-items: center; gap: 10px; padding: 10px 12px; background: var(--surface-2); border-radius: var(--r-sm); overflow-wrap: anywhere; }
 .receipts__item small { display: block; }
-.receipts__pdf { display: block; width: 100%; height: 60dvh; border: 0; }
+.receipts__pdf { height: 60dvh; }
 .receipts__photo { display: block; max-width: 100%; max-height: 60dvh; margin: auto; object-fit: contain; }
 @media (max-width: 600px) {
   .receipts__item { gap: 8px; padding: 6px 0; }

@@ -169,6 +169,7 @@ onBeforeUnmount(() => {
                       <p v-if="formula">计算方式　{{ formula }}</p>
                       <p v-if="calculation.result?.filter_note">筛选条件　{{ calculation.result.filter_note }}</p>
                       <p v-if="calculation.result?.rows != null">参与计算　{{ calculation.result.rows }} 行</p>
+                      <p v-if="calculation.result?.answer?.[0]?.includes?.('检查范围为零金额')">逐行检查零金额、缺失、格式异常、负金额和已标注的冲销。同一笔可能命中多项，空白不作零，冲销需核对原单。</p>
                       <p v-if="metric?.value != null"><strong>当时结果　{{ metric.value }} {{ binding?.unit }}</strong></p>
                       <p v-if="metric?.missing">跳过 {{ metric.missing }} 条空值</p>
                       <p v-if="!formula && !calculation.parameters?.query">未记录可说明计算方式的内容，请核对原始数据。</p>

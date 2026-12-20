@@ -109,7 +109,8 @@ services:
       # Backend and worker are separate processes, so their local semaphores do not
       # enforce one machine-wide generation slot. Keep Ollama itself to one request.
       OLLAMA_NUM_PARALLEL: ${OLLAMA_NUM_PARALLEL:-1}
-      OLLAMA_MAX_LOADED_MODELS: ${OLLAMA_MAX_LOADED_MODELS:-1}
+      # Keep the retriever resident alongside generation during a grounded answer.
+      OLLAMA_MAX_LOADED_MODELS: ${OLLAMA_MAX_LOADED_MODELS:-2}
     volumes:
       - ollama:/root/.ollama
     healthcheck:
@@ -161,6 +162,8 @@ services:
 
   backend:
     <<: *runtime
+    stop_grace_period: 120s
+    command: ["python", "-m", "deploy.start_backend"]
     image: enterprise-brain:local
     environment:
       <<: *storage-env
@@ -170,6 +173,7 @@ services:
       EMBEDDING_MODEL: ${EMBEDDING_MODEL}
       # The API must not own scheduled side effects while workers are scaled.
       SCHEDULER_ENABLED: "false"
+      LOCAL_MODEL_PRELOAD: ${LOCAL_MODEL_PRELOAD:-true}
       LOCAL_MODEL_BASE_URL: http://ollama:11434/v1
       OLLAMA_BASE_URL: http://ollama:11434
       MODEL_MAX_CONCURRENCY: ${MODEL_MAX_CONCURRENCY:-1}
@@ -191,6 +195,7 @@ services:
 
   worker:
     <<: *runtime
+    stop_grace_period: 120s
     image: enterprise-brain:local
     command: ["python", "deploy/queue_worker.py"]
     # This service never opens the API port, so the healthcheck inherited from the
@@ -226,6 +231,8 @@ services:
 
   scheduler:
     <<: *runtime
+    stop_signal: SIGINT
+    stop_grace_period: 60s
     image: enterprise-brain:local
     command: ["python", "deploy/scheduler.py"]
     # This service never opens the API port, so the healthcheck inherited from the

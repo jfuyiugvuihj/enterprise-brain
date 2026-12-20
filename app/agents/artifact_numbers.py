@@ -163,13 +163,22 @@ def _anchors(run, facts):
 
 def _appendix_numbers(page, run, facts):
     """Wrapped labels may span lines. Require the header and every cell of a unique row."""
-    headers = facts["record_columns"]
-    columns = {headers.index(m["column"]): m["column"] for m in _metrics(run, facts)
-               if m["column"] in headers}
-    if not columns or not facts["records"] or not page.lines:
+    checks = facts.get("amount_checks")
+    if checks:
+        # A report may contain the same missing amount in two tables. Identify
+        # the amount table by all headers and the record by all three cells.
+        headers = ["单号或行号", checks[0][2], "核对原因"]
+        records = [(key, shown, reason) for _, key, _, shown, reason in checks]
+        columns = {0: headers[1]}
+    else:
+        headers = facts["record_columns"]
+        records = facts["records"]
+        columns = {headers.index(m["column"]): m["column"] for m in _metrics(run, facts)
+                   if m["column"] in headers}
+    if not columns or not records or not page.lines:
         return
     rows = {}
-    for i, values in enumerate(facts["records"]):
+    for i, values in enumerate(records):
         key = tuple(map(_plain, values))
         rows[key] = None if key in rows else i
     for table in page.find_tables():
@@ -183,16 +192,19 @@ def _appendix_numbers(page, run, facts):
             if index is None:
                 continue
             for j, field in columns.items():
-                value = facts["records"][index][j]
-                if not cells.cells[j] or not re.fullmatch(r"-?\d+(?:\.\d+)?", value):
+                value = records[index][j]
+                if not cells.cells[j] or (not checks and not re.fullmatch(r"-?\d+(?:\.\d+)?", value)):
                     continue
                 chars = page.within_bbox(cells.cells[j]).chars
-                if not chars or _plain("".join(c["text"] for c in chars)) != value:
+                if not chars or _plain("".join(c["text"] for c in chars)) != _plain(value):
+                    continue
+                if checks and _plain(value) != value:
                     continue
                 region = [min(c["x0"] for c in chars)/page.width, min(c["top"] for c in chars)/page.height,
                           max(c["x1"] for c in chars)/page.width, max(c["bottom"] for c in chars)/page.height]
                 yield dict(page=page.page_number, region=region, shape="number",
-                           target=_number(run, "record", value, field, label=index+1))
+                           target=(_number(run, "amount_check", records[index][1], field, label=value)
+                                   if checks else _number(run, "record", value, field, label=index+1)))
 
 
 def _report_numbers(path, run, facts, charts):

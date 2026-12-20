@@ -605,6 +605,11 @@ def _supervisor_answer_tap(state: AgentState, config):
     sink = configurable.get(STREAM_PIECE_SINK_KEY)
     if not callable(sink):
         return None, None
+    # For selected-table analysis, even the first supervisor call can
+    # emit prose before dispatching. Only the authorized tool can know
+    # which rows are visible. Keep routing text out of the answer stream.
+    if state.get("data_filename") and declared_lane_from_config(config) != LANE_QA:
+        return None, None
     if state.get("worker_results"):
         return None, None
     _question, turn_messages = _current_turn(state)
@@ -629,6 +634,13 @@ def _answer_leg_publishes_tail(resp) -> bool:
     )
 
 
+def _calculation_stopped(state: AgentState) -> bool:
+    calculation = (state.get("agent_results") or {}).get("data") or {}
+    return calculation.get("status") in {
+        "failed", "rejected", "timeout", "model_unavailable", "retrieval_unavailable", "cancelled",
+    }
+
+
 def main_agent_node(state: AgentState, config=None) -> dict:
     from app.agents.policy_deadlines import expense_date_question
     from app.agents.task_review import is_scoped_period_review, turn_clarification
@@ -638,6 +650,10 @@ def main_agent_node(state: AgentState, config=None) -> dict:
     conf = (config or {}).get('configurable') or {}
     report_context = state.get('task_context') or state.get('data_context') or {}
     completed = state.get('worker_results') or {}
+    # Routing already ends this turn. Do not expose speculative supervisor
+    # tokens before synthesis replaces them with the authoritative failure.
+    if _calculation_stopped(state):
+        return {"messages": [AIMessage(content=completed.get("data") or "")]}
     from app.agents.nodes import saved_report_delivered
     if 'export' in completed and report_context.get('report_body') and (
         not state.get('redo') or saved_report_delivered(state, completed['export'])
@@ -658,6 +674,15 @@ def main_agent_node(state: AgentState, config=None) -> dict:
             and receipt_lookup(question)):
         return {"messages": [AIMessage(content="", tool_calls=[{
             "name": "dispatch", "args": {"workers": ["data"]}, "id": f"receipt-{uuid4().hex}",
+        }])]}
+    # Only route the initial document question. The worker still applies
+    # permissions, version pins and retrieval before synthesis.
+    if (conf.get("require_document_lookup") and not completed and not state.get("redo")
+            and not state.get("data_filename") and not state.get("task_context")
+            and not _current_turn(state)[1]
+            and [task.get("worker") for task in state.get("plan") or ()] == ["doc"]):
+        return {"messages": [AIMessage(content="", tool_calls=[{
+            "name": "dispatch", "args": {"workers": ["doc"]}, "id": f"source-check-{uuid4().hex}",
         }])]}
     if not state.get('data_filename') and expense_date_question(question)[0]:
         return {"messages": [AIMessage(content="", tool_calls=[{
@@ -879,10 +904,7 @@ def route_main(state: AgentState, config=None):
         return 'synthesize'
     # A failed data step has no verified inputs to chart or export. Stop before
     # dispatch so neither interactive nor queued turns offer an unusable action.
-    calculation = (state.get("agent_results") or {}).get("data") or {}
-    if calculation.get("status") in {
-        "failed", "rejected", "timeout", "model_unavailable", "retrieval_unavailable", "cancelled",
-    }:
+    if _calculation_stopped(state):
         return "synthesize"
     last = state["messages"][-1]
     tools = getattr(last, "tool_calls", None) or []
@@ -1033,7 +1055,17 @@ def route_main(state: AgentState, config=None):
     # A selected table's plain calculation has no document to cite. Likewise,
     # comparing two selected policies has no table to calculate. Extra model
     # dispatches can otherwise put unsupported claims into the final answer.
-    if (declared != LANE_QA and state.get("data_filename") and not selected_docs
+    # A chart requested alongside a single-table calculation uses only the
+    # authorized rows. Keep mixed document, policy and report requests intact.
+    if (declared != LANE_QA and state.get("data_filename")
+            and not (selected_docs or state.get("document_selection") or state.get("task_context"))
+            and not preserving_report
+            and re.search(r"合计|总计|统计|汇总|平均|均值|记录数|总数", intent_text)
+            and re.search(r"柱状图|折线图|饼图", intent_text)
+            and not any(marker in intent_text for marker in KB_CALIBER_MARKERS)
+            and not re.search(r"制度|规定|政策|依据|合规|核验|文档|材料|审批|凭证|报告|简报|PDF|导出|下载|知识库|参考|文件内容", intent_text, re.I)):
+        workers = ["data", "chart"]
+    elif (declared != LANE_QA and state.get("data_filename") and not selected_docs
             and re.search(r"合计|总计|统计|多少|平均|均值|记录数|总数", intent_text)
             and not re.search(r"制度|规定|依据|合规|核验|文档|材料|审批|凭证|图|报告|简报|PDF|pdf|导出|下载", intent_text)):
         workers = ["data"]
@@ -1906,8 +1938,16 @@ def _make_worker_wrapper(graph, name: str):
                 probe_bag = new_evidence_bag()
                 probe_cfg = {**child_cfg, "configurable": {**child_conf, "evidence_bag": probe_bag}}
                 probe = analyze_data.invoke({"query": child_conf["data_question"]}, config=probe_cfg)
-                if any(row.get("error_code") == "validation_error" for row in probe_bag["tool_statuses"]):
-                    filter_failure = str(probe)
+                # A definitive visibility decision cannot be repaired by model rephrasing.
+                failures = {row.get("error_code") for row in probe_bag["tool_statuses"]}
+                if failures & {"validation_error", "row_scope_denied", "no_visible_rows"}:
+                    if "row_scope_denied" in failures:
+                        filter_failure = ("查询未完成：当前账号没有可见数据行。请联系管理员核对账号所属部门"
+                                          "和这份表格的部门标注，再重新分析。")
+                    elif "no_visible_rows" in failures:
+                        filter_failure = "查询未完成：本次没有可供分析的数据行。请核对所选表格和筛选条件。"
+                    else:
+                        filter_failure = str(probe)
                     evidence_bag["tool_statuses"].extend(probe_bag["tool_statuses"])
                 elif ((binding_from_config(child_cfg) or table_summary_intent(child_conf['data_question'], contextual=bool(
                         child_conf.get('task_context') or child_conf.get('data_context', {}).get('alert_id'))))
@@ -2007,9 +2047,18 @@ def _make_worker_wrapper(graph, name: str):
                     and not child_conf.get("document_selection") and not child_conf.get("task_context")):
                 from app.approval.assistant import requested_expense_standard
                 from app.rag.retrieval_pipeline import focused_reference_query
-                if requested_expense_standard(child_conf["data_question"]):
+                standard = requested_expense_standard(child_conf["data_question"])
+                if standard:
                     user_msg = _doc_question_with_evidence(user_msg, child_cfg)
-                    if not evidence_bag.get("documents"):
+                    if standard == "住宿费" and re.search(
+                            r"(?:没(?:有)?|未|不)(?:填|写|说明|注明|提供|知道|清楚)(?:写|明)?(?:住宿|出差)?城市|城市(?:未知|不详|未填|没写)",
+                            child_conf["data_question"]):
+                        table_answer = ("暂时不能确认能否全额报销。请补充住宿城市，并核对费用日期、人员类别、"
+                                        "人数、住宿晚数和实际房费。请在费用申请中点“核对报销标准”，"
+                                        "按费用发生时适用的制度和每人每晚金额核对。")
+                        if not evidence_bag.get("documents"):
+                            table_answer += "本次未能核实适用的制度条款，请向财务确认。"
+                    elif not evidence_bag.get("documents"):
                         table_answer = ("暂时无法读取制度，请稍后重试。" if evidence_bag["tool_statuses"]
                                         else "当前可查看的制度中没有找到明确适用的标准，请核对费用日期和制度版本。")
                 elif focused_reference_query(child_conf["data_question"]):

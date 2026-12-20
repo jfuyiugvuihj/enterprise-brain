@@ -302,9 +302,15 @@ async function loadDataFiles(preferredFilename = '') {
   }
 }
 
-async function reloadUpdatedDataFile(filename) {
+// Rebuilding the preview unmounts the version panel. Only restore its receipt
+// for the exact version returned by this upload, never for another selection.
+const versionReceipt = shallowRef(null)
+watch(dataFile, () => { versionReceipt.value = null }, { flush: 'sync' })
+async function reloadUpdatedDataFile(filename, receipt) {
+  if (filename !== dataFile.value) return
+  versionReceipt.value = receipt
   await loadDataFiles(filename)
-  await selectDataFile(filename)
+  if (filename === dataFile.value && selectedDataFile.value) await selectDataFile(filename)
 }
 
 async function selectDataFile(filename) {
@@ -799,6 +805,8 @@ onUnmounted(() => {
       <DatasetVersionPanel
         v-if="canUpload"
         :target="selectedDataFile"
+        :receipt="versionReceipt?.version === previewVersionId ? versionReceipt : null"
+        @clear-receipt="versionReceipt = null"
         :disabled="selectingFile || filesLoading || uploading || deletingFile"
         @completed="reloadUpdatedDataFile"
         @refresh="loadDataFiles"

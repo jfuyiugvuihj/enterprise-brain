@@ -625,7 +625,11 @@ async def retrieval_debug(payload: RetrievalDebugRequest, request: Request) -> d
 
 
 @router.get("/operations/activity", responses=_ERROR_RESPONSES)
-def operations_activity(request: Request, response: Response, days: int = 1) -> dict[str, Any]:
+def operations_activity(
+    request: Request, response: Response, days: int = 1, yesterday: bool = False,
+    since: str = "", until: str = "", slow_seconds: int = 30, slow_search: str = "",
+    people_page: int = 1, person_trace: str = "", task_page: int = 1,
+) -> dict[str, Any]:
     from datetime import timedelta
     from app.common.runtime_overview import activity_bounds
     from app.trace.run_reader import TraceDatabaseUnavailable
@@ -633,15 +637,35 @@ def operations_activity(request: Request, response: Response, days: int = 1) -> 
     _require_action(request, ACTION_AUDIT, "traces")
     _require_admin(request, ACTION_AUDIT, "traces")
     response.headers.update(NO_STORE_HEADERS)
-    if days not in (1, 7, 30):
-        _fail(400, "validation_error", "Unsupported period.")
+    if (days not in (1, 7, 30) or not 1 <= slow_seconds <= 86400
+            or not 1 <= people_page <= 214748364 or not 1 <= task_page <= 214748364
+            or len(person_trace) > MAX_TRACE_ID_CHARS or len(slow_search) > 160):
+        _fail(400, "validation_error", "Invalid activity filter.")
     database = _trace_store().database
     if database is None:
         return {"activity": None}
     start, end = activity_bounds(days, datetime.now(timezone.utc))
+    offset = timedelta(days=days)
+    if yesterday:
+        if since or until or days != 1:
+            _fail(400, "validation_error", "Conflicting periods.")
+        start, end = start - offset, start
+    elif since or until:
+        try:
+            start = datetime.strptime(since, "%Y-%m-%d").replace(tzinfo=end.tzinfo)
+            last = datetime.strptime(until, "%Y-%m-%d").replace(tzinfo=end.tzinfo)
+            if start > last or last > end:
+                raise ValueError
+            offset = last + timedelta(days=1) - start
+            end = min(last + timedelta(days=1), end)
+            start - offset  # Validate that the comparison window is also representable.
+        except (ValueError, OverflowError):
+            _fail(400, "validation_error", "Invalid date range.")
     try:
-        result = database.activity_window(start, end)
-        offset = timedelta(days=days)
+        result = database.activity_window(
+            start, end, slow_seconds=slow_seconds, slow_search=slow_search.strip(),
+            people_offset=(people_page - 1) * 10, person_trace=person_trace, task_offset=(task_page - 1) * 10,
+        )
         previous = database.activity_window(start - offset, end - offset)
         result["previous"] = {key: previous[key] for key in ("timed", "mean_ms")}
     except TraceDatabaseUnavailable:

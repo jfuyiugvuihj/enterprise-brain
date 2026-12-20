@@ -633,9 +633,12 @@ def record_answer_sources(principal, rows, *, request_id, trace_id):
 def record_resource_denials(principal, action: str, denials: list[tuple[str, str]]) -> None:
     """Persist catalogue denials together while retaining one event per resource."""
     if denials:
+        # One catalog evaluation can produce many decisions. Keep its identity
+        # separate from any upstream request ID, including a missing one.
+        batch = uuid4().hex
         _record_events([
             _new_event(principal, action, "denied", resource, reason,
-                       after_summary={"origin": "catalog_filter"})
+                       after_summary={"origin": "catalog_filter", "catalog_batch": batch})
             for resource, reason in denials
         ])
 

@@ -193,7 +193,7 @@ onBeforeUnmount(() => {
     </div>
     <div v-if="artifactId && !loading && !error" class="claims">
       <template v-if="state==='ready'">
-        <span>点蓝色数字查看来源</span>
+        <span>{{ claim?.target?.kind === 'amount_check' ? '点蓝色单号核对原表' : '点蓝色数字查看来源' }}</span>
         <select v-model="selected" aria-label="选择报告数字" @change="reveal">
           <option v-for="(mark,i) in marks" :key="i" :value="i">{{ description(mark) }}</option>
         </select>
@@ -201,7 +201,7 @@ onBeforeUnmount(() => {
       </template>
       <span v-else-if="state==='loading'" role="status">正在核对报告中的数字…</span>
       <template v-else-if="state==='error'"><span>暂时无法核对来源。</span><UiButton size="sm" @click="retry">重新查看</UiButton></template>
-      <span v-else>这份报告没有可直接核对的数字。</span>
+      <span v-else>本报告暂不支持点击数字定位。请在成果列表查看计算依据或原始资料。</span>
     </div>
     <div ref="root" class="pdf-sheet-scroll" data-testid="pdf-sheet-scroll" @scroll.passive="followPage">
       <p v-if="loading" role="status">正在打开 PDF…</p>
