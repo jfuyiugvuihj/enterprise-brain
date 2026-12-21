@@ -313,6 +313,7 @@ import {
   messages,
   newSession,
   persist,
+  rememberSessionDraft,
   rememberScroll,
   mergeServerSessions,
   pullBackendMessages,
@@ -443,13 +444,18 @@ function historyDate(session) {
   if (Number.isNaN(date.getTime())) return ''
   return date.toLocaleDateString('sv-SE')
 }
+function historyDraft(row) {
+  const value = row.id === activeId.value
+    ? (analysisTemplate.value ? questionBeforeTemplate?.input : input.value)
+    : questionDrafts.get(row.id)?.input
+  return value?.trim()
+}
+const visibleSessions = computed(() => sessions.value.filter(row => !isLocalDraft(row) || historyDraft(row)))
 function historyTitle(row) {
   if (row.title) return row.title
   if (!isLocalDraft(row)) return '新对话'
-  const draft = row.id === activeId.value
-    ? (analysisTemplate.value ? questionBeforeTemplate?.input : input.value)
-    : questionDrafts.get(row.id)?.input
-  return draft?.trim() ? '草稿 · ' + draft.trim().slice(0, 40) : '新对话'
+  const text = historyDraft(row)
+  return text ? '草稿 · ' + text.slice(0, 40) : '新对话'
 }
 function historyStamp(row) {
   const day = historyDate(row)
@@ -461,7 +467,7 @@ const historyChoices = computed(() => historyRows.value.flatMap(([group, rows]) 
   rows.map(row => ({ id: row.id, label: historyTitle(row), detail: group + ' · ' + historyStamp(row) }))))
 const repeatedTitles = computed(() => {
   const seen = new Set(), repeated = new Set()
-  for (const row of sessions.value) {
+  for (const row of visibleSessions.value) {
     const title = historyTitle(row)
     if (seen.has(title)) repeated.add(title)
     seen.add(title)
@@ -476,7 +482,7 @@ const historyRows = computed(() => {
   const monday = new Date(today)
   monday.setDate(today.getDate() - (today.getDay() + 6) % 7)
   const groups = new Map()
-  for (const session of sessions.value) {
+  for (const session of visibleSessions.value) {
     const date = new Date(session.updatedAt)
     const group = date >= today ? '今天' : date >= monday ? '本周' : '更早'
     if (needle) {
@@ -1180,9 +1186,11 @@ async function openSession(id) {
   closeChatTools()
   changeQuestionSession(id)
   deepLink.value = null
-  const next = { session: id }
+  const entry = sessions.value.find(row => row.id === id)
+  // 本页草稿在服务器上没有地址。刷新时不要对一个未发送过的编号请求正文。
+  const next = entry && isLocalDraft(entry) ? {} : { session: id }
   if (selectedLane.value) next.lane = selectedLane.value
-  if (route?.query?.session !== id || route?.query?.request) {
+  if (route?.query?.session !== next.session || route?.query?.request || route?.query?.lane !== next.lane) {
     openingHistoryId = id
     try {
       await router?.push({ name: 'chat', query: next })
@@ -1608,12 +1616,11 @@ function restoreQuestion(question) {
 function rememberQuestion() {
   const id = activeId.value
   if (!id) return
-  if (preparedReturn.value?.sessionId === id) {
-    questionDrafts.set(id, preparedReturn.value.draft)
-    return
-  }
-  if (analysisTemplate.value) leaveAnalysisTemplate(false)
-  if (input.value) questionDrafts.set(id, captureQuestion())
+  const original = preparedReturn.value?.sessionId === id ? preparedReturn.value.draft : null
+  if (!original && analysisTemplate.value) leaveAnalysisTemplate(false)
+  const draft = original || captureQuestion()
+  rememberSessionDraft(Boolean(draft.input?.trim()))
+  if (draft.input?.trim()) questionDrafts.set(id, draft)
   else questionDrafts.delete(id)
 }
 

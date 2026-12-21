@@ -2234,6 +2234,12 @@ def reflect_node(state, config=None) -> dict:
                     final = m.content
                     break
 
+        from app.agents.analysis_checks import unverified_answer, MISMATCH
+        if unverified_answer(state, q):
+            return {"redo": False, "review_result": {
+                "passed": False, "issues": [MISMATCH], "recommended_action": "retry_analysis",
+                "missing_evidence": [], "conflicting_evidence": [], "confidence": 0.0}}
+
         # A declined side effect is a settled decision, not a missing deliverable.
         if any(worker in ('chart', 'export') and isinstance(result, dict)
                and result.get('status') == 'rejected' for worker, result in raw_results.items()):
@@ -3177,6 +3183,9 @@ def synthesize(state, config=None) -> dict:
         q = _last_user(state)
         final = state.get("final_answer") or ""
         worker_results = state.get("worker_results") or {}
+        from app.agents.analysis_checks import unverified_answer, MISMATCH
+        if unverified_answer(state, q):
+            return {"final_answer": MISMATCH, "worker_results": {"data": MISMATCH}}
         doc_update = _reconcile_document_chart_refusal(state, worker_results)
         if doc_update is not None:
             worker_results = doc_update

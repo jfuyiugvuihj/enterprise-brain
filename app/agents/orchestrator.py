@@ -644,6 +644,11 @@ def _calculation_stopped(state: AgentState) -> bool:
 def main_agent_node(state: AgentState, config=None) -> dict:
     from app.agents.policy_deadlines import expense_date_question
     from app.agents.task_review import is_scoped_period_review, turn_clarification
+    scope = state.get("task_context") or state.get("data_context") or {}
+    if "explain_request" in scope:
+        from app.agents.analysis_checks import explain_calculation
+        explanation = explain_calculation(config or {}, scope)
+        return {"messages": [AIMessage(content=explanation)], "final_answer": explanation}
     clarification = turn_clarification(state)
     if clarification:
         return {'messages': [AIMessage(content=clarification)], 'final_answer': clarification}
@@ -1753,6 +1758,14 @@ def _numbered_data_answer(subtasks, question, child_cfg, *, mixed: bool, require
             else:
                 body = str(result) if bag['tool_statuses'] else '未得到可核实的计算结果。'
 
+            if facts and not query_mode and not (compare or explain or attribution):
+                from app.agents.analysis_checks import missing_result, MISMATCH
+                if missing_result(scoped, body, facts):
+                    if require_verified:
+                        raise ValueError(MISMATCH)
+                    body = MISMATCH
+                    record_tool_status(child_conf['evidence_bag'], tool='analyze_data', status='failed',
+                                       error_code='validation_error')
             current_match = re.search(DATE_RANGE, scoped)
             period = current_match.group() if current_match else ''
             bounds = exact_date_bounds(period)
@@ -1916,6 +1929,7 @@ def _make_worker_wrapper(graph, name: str):
         logger.info(f"[{name}] 开始执行...")
         try:
             filter_failure = ""
+            numbered = []
             table_answer = None
             if name == "data" and child_conf.get("data_filename"):
                 from app.agents.task_review import independent_period_questions
@@ -2103,6 +2117,13 @@ def _make_worker_wrapper(graph, name: str):
             # Persist only the actionable message in the business conversation.
             final = re.sub(r"[（(]error_code=[a-z_]+[）)]", "", final)
 
+        if name == "data" and child_conf.get("data_filename") and not numbered and not filter_failure and evidence_bag.get("datasets"):
+            from app.agents.analysis_checks import missing_result, MISMATCH
+            from app.semantics.execution import binding_from_config
+            if (not binding_from_config(child_cfg) and
+                    missing_result(child_conf["data_question"], final, evidence_bag.get("report_facts", []))):
+                final = MISMATCH
+                record_tool_status(evidence_bag, tool="query_data", status="failed", error_code="validation_error")
         duration_ms = int((time.monotonic() - started) * 1000)
         agent_result = build_agent_result(
             worker=name,
@@ -2779,8 +2800,11 @@ def run_with_stream(
         task_context.pop('report_body', None)
         if raw_question.startswith('请将以下已完成的分析原文排版导出') and same_owner:
             task_context['report_body'] = str(previous_context.get('report_body') or previous.get('final_answer') or '')
-    if (filename and not task_context and (not data_context
-            or (not data_context.get('version_policy') and TARGETED_EDIT.search(raw_question)))):
+    # A preview version is an input constraint, not a replacement for the user's
+    # earlier request. Keep refresh, alert and reviewed-example semantics separate.
+    if (filename and not task_context and not data_context.get('version_policy')
+            and not data_context.get('metric_from_example') and not data_context.get('alert_id')
+            and not preserving_previous):
         from app.storage.datasets import dataset_registry
         dataset = dataset_registry.get_active_by_filename(filename)
         prior_data = previous_data
@@ -2790,6 +2814,9 @@ def run_with_stream(
             'version_id': data_context.get('version_id') or getattr(dataset, 'version_id', ''),
             'sha256': data_context.get('sha256') or getattr(dataset, 'content_sha256', ''),
         })
+        if (data_context.get('version_id') and resolved.get('version_id')
+                and data_context['version_id'] != resolved['version_id']):
+            resolved['clarification'] = "本次选择的版本与上次统计不同，请确认要使用的版本并重新说明统计范围。"
         data_context = {**data_context, **resolved, 'query': resolved['analysis_question']}
     if filename:
         prior = (previous_data or previous_context) if same_owner else {}
@@ -2804,6 +2831,23 @@ def run_with_stream(
             data_context = {**data_context, 'metric_binding': binding}
         if task_context:
             task_context['metric_binding'] = binding
+        from app.agents.task_review import is_result_explanation
+        previous_scope = (previous_context or previous_data) if same_owner and owner_id else {}
+        target = task_context or data_context
+        target.pop("explain_request", None)
+        if (not regenerate_turn and not preserving_previous and not target.get("alert_id")
+                and is_result_explanation(raw_question) and not scoped_question_items(raw_question)
+                and not expected_documents):
+            prior_result = (previous.get("agent_results") or {}).get("data") or {}
+            request = ""
+            if (previous_scope.get("filename") == filename and not target.get("clarification")
+                    and previous_scope.get("version_id") == target.get("version_id")):
+                if prior_result.get("status") == "success":
+                    request = prior_result.get("request_id")
+                elif not prior_result:
+                    request = previous_scope.get("explain_request")
+            target["explain_request"] = request or ""
+            target["execution_question"] = raw_question
     initial_state = _initial_execution_state(
         user_message,
         thread_id=thread_id,

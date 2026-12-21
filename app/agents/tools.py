@@ -2083,7 +2083,14 @@ def _analyze_data(query: str, config: RunnableConfig) -> str:
                     df, _ = calculate_metric(df, binding, question or query,
                         dimension=_named_dimension_column(question or query, list(map(str, df.columns))))
                 else:
-                    _requested_report_columns(df, question or query)
+                    chosen = _requested_report_columns(df, question or query)
+                    from app.agents.analysis_checks import requested_operations, needs_definition
+                    if question and (reason := needs_definition(question)):
+                        raise ValueError(reason)
+                    if (question and requested_operations(question) and len(chosen) > 1
+                            and not any(str(c) in question for c in chosen)
+                            and not re.search(r'各项|全部字段|所有数值|每个指标', question)):
+                        raise ValueError("表中有多个可计算字段，请指定要统计的字段。")
             except ValueError as exc:
                 _fail_calculation(calculation_id, "validation_error")
                 return _denial_text(config, tool="analyze_data", code="validation_error",
@@ -2134,6 +2141,11 @@ def _analyze_data(query: str, config: RunnableConfig) -> str:
                     "chart_series": series, "answer": ai_parts,
                     **({'metric_result': df.attrs['metric_result']} if df.attrs.get('metric_result') else {}),
                 }
+                if question and not binding and not receipt:
+                    basis = _report_data_facts(fname, df, question)
+                    result['calculation_basis'] = [
+                        {k: m[k] for k in ('column', 'non_null', 'sum', 'mean', 'dimension', 'groups',
+                                           'group_means', 'blocked') if k in m} for m in basis['metrics']]
                 _finish_calculation(calculation_id, result)
                 store_result(cache_key, result)
                 parts.extend(ai_parts)
@@ -2416,22 +2428,37 @@ def _query_data(query: str, config: RunnableConfig, *, expression: str | None = 
             return f"{df.attrs.get('filter_note', '')}筛选后没有符合条件的记录。"
         attempted += 1
         try:
+            from app.agents.analysis_checks import needs_definition
+            if reason := needs_definition(question or query):
+                _fail_calculation(calculation_id, 'validation_error')
+                return _denial_text(config, tool="query_data", code="validation_error", head=reason)
             if expression is not None:
                 code = expression
             else:
-                code = compile_explicit_aggregate(df, question or query) or _llm_pandas_code(df, query)
-            res = safe_query(df, code)
-            if res.get('error') is not None and expression is None and not res.get('ambiguous_excel_merge'):
+                code = compile_explicit_aggregate(df, question or query) or _llm_pandas_code(df, question or query)
+            from app.agents.analysis_checks import expression_matches
+            def checked_query(candidate):
+                if not expression_matches(df, question or query, candidate):
+                    return {"error": "表达式与原问题指定的指标、筛选或公式不一致", "unverified": True}
+                return safe_query(df, candidate)
+
+            res = checked_query(code)
+            if (res.get('error') is not None and expression is None
+                    and not res.get('ambiguous_excel_merge') and not res.get('unverified')):
                 access_error = _require_current_principal(
                     config, tool="query_data", calculation_id=calculation_id
                 )
                 if access_error:
                     return access_error
-                correction = (query + '\n\n上一次表达式：' + code
+                correction = ((question or query) + '\n\n上一次表达式：' + code
                     + '\n执行错误：' + str(res['error'])
                     + '\n请修正表达式并保持原问题的指标与条件；布尔比较各自用括号。df已应用权限及显式筛选，不得扩大范围。')
                 code = _llm_pandas_code(df, correction)
-                res = safe_query(df, code)
+                res = checked_query(code)
+            if res.get('unverified'):
+                _fail_calculation(calculation_id, 'validation_error')
+                return _denial_text(config, tool="query_data", code="validation_error",
+                    head="未执行未经核实的计算。请明确字段、筛选条件和计算方式，或选择已核实的指标。")
         except RequestCancelled:
             _fail_calculation(calculation_id, "task_cancelled")
             raise
@@ -2456,7 +2483,7 @@ def _query_data(query: str, config: RunnableConfig, *, expression: str | None = 
             _finish_calculation(calculation_id, {"rows": int(len(df)),
                 "columns": list(map(str, df.columns)),
                 "analysis_scope": dict(_calculation_scope(df, ''), kind='query_input'),
-                "query_result": result, "expression": code,
+                "query_result": result, "expression": code, "verified_operation": bool(question),
                 "query_chart": res.get('chart_series'),
                 "filter_note": df.attrs.get("filter_note", ""), "sheet_name": df.attrs.get("sheet_name", "")})
             if not isinstance(result, str):
@@ -2470,6 +2497,13 @@ def _query_data(query: str, config: RunnableConfig, *, expression: str | None = 
             # R122：裁出来那一截的正文不够门槛也不交——"📊 x.xlsx 查询结果:"加三个字不是答案。
             sheet = f" 工作表「{df.attrs['sheet_name']}」" if df.attrs.get("sheet_name") else ""
             query_text = f"📊 {fname}{sheet} 查询结果:\n{result}"
+            if question and conf.get("data_filename") and conf.get("execution_question"):
+                from app.agents.analysis_checks import requested_operations
+                names = {"mean": "平均值", "median": "中位数", "sum": "合计", "min": "最小值", "max": "最大值"}
+                labels = "、".join(names[k] for k in sorted(requested_operations(question))) or "查询结果"
+                if factor := re.search(r"(?:乘以?|除以|[×÷*])\s*[-+]?\d+(?:\.\d+)?", question):
+                    labels += factor.group() + "的结果"
+                query_text = f"{labels}：{result}\n\n统计范围：{question}\n\n来源：{fname}{sheet}"
             if df.attrs.get("filter_note"):
                 query_text += f"\n{df.attrs['filter_note']}"
             fitted = _pack_into_prompt_room(

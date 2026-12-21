@@ -28,7 +28,7 @@ import UiButton from '../ui/UiButton.vue'
 import ChatPanel from '../ChatPanel.vue'
 import { routes } from '../../router/index.js'
 import { TOKEN_KEY, http } from '../../lib/http'
-import { SESSIONS_KEY, activeId, messages, resetSessions, sessions } from '../../lib/sessions'
+import { SESSIONS_KEY, activeDataFilename, activeId, loadSessions, messages, resetSessions, restoreActive, sessions, syncActive } from '../../lib/sessions'
 
 const read = rel => readFileSync(new URL(rel, import.meta.url), 'utf8').replace(/\r\n/g, '\n')
 const panel = read('../ChatPanel.vue')
@@ -146,9 +146,10 @@ async function mountPanel(rows) {
   app.config.errorHandler = err => errors.push(err)
   app.provide(SSR_CONTEXT_KEY, {})
   app.provide(routeLocationKey, reactive({ name: 'chat', path: '/chat', query: {}, params: {}, meta: {}, fullPath: '/chat', hash: '' }))
-  app.provide(routerKey, { push: () => Promise.resolve(), replace: () => Promise.resolve() })
+  const pushed = []
+  app.provide(routerKey, { push: async route => { pushed.push(route) }, replace: () => Promise.resolve() })
   app.mount(node('#root'))
-  mounted = { app, errors, state: instance.setupState }
+  mounted = { app, errors, state: instance.setupState, pushed }
   await settle()
   return mounted
 }
@@ -172,6 +173,68 @@ afterEach(() => {
   http.get.mockReset()
   http.post.mockReset()
   http.delete.mockReset()
+})
+
+describe('空白编辑区与历史对话分开', () => {
+  it('连点新对话不产生空行，未发送的草稿可切回，首问只保存一次', async () => {
+    const { state } = await mountPanel([row('keep', '其他对话')])
+    await state.startNewTask()
+    await state.startNewTask()
+    const draftId = activeId.value
+    expect(ids()).toEqual(['keep'])
+    state.input = '汇总研发部金额'
+    await state.startNewTask()
+    expect(state.historyChoices.map(item => item.label)).toEqual(['草稿 · 汇总研发部金额', '其他对话'])
+    expect(JSON.parse(localStorage.getItem(SESSIONS_KEY)).sessions.map(s => s.id)).toEqual(['keep'])
+    await state.openSession(draftId)
+    expect(state.input).toBe('汇总研发部金额')
+    state.input = ''
+    expect(state.historyChoices.map(item => item.label)).toEqual(['其他对话'])
+    messages.value.push({ role: 'user', content: '平均金额是多少？' })
+    syncActive()
+    syncActive()
+    expect(state.historyChoices.map(item => item.label)).toEqual(['平均金额是多少？', '其他对话'])
+    loadSessions()
+    expect(ids()).toEqual([draftId, 'keep'])
+  })
+
+  it('删除当前旧空行后编辑区仍可输入，不回填同名空记录，也不删服务端历史', async () => {
+    const { state } = await mountPanel([row('empty', '', { messages: [], msgCount: 0 }), row('keep', '保留')])
+    await state.deleteSession('empty')
+    await state.deleteSession('empty')
+    expect(deleteCalls()).toEqual([])
+    expect(activeId.value).not.toBe('empty')
+    expect(ids()).toEqual(['keep'])
+    loadSessions()
+    expect(ids()).toEqual(['keep'])
+  })
+
+  it('打开本地草稿不会写入刷新后无效的服务端链接，选表可恢复', async () => {
+    const { state, pushed } = await mountPanel([row('keep', '保留')])
+    await state.startNewTask()
+    state.chooseDataTable('费用.xlsx')
+    state.input = '按部门汇总'
+    const id = activeId.value
+    await state.openSession('keep')
+    expect(pushed.at(-1).query.session).toBe('keep')
+    await state.openSession(id)
+    expect(pushed.every(route => route.query.session !== id)).toBe(true)
+    activeDataFilename.value = ''
+    restoreActive(loadSessions())
+    expect(activeDataFilename.value).toBe('费用.xlsx')
+    expect(ids()).toEqual(['keep'])
+  })
+
+  it('重新进入过滤旧版空行，服务端未读正文仍可打开', async () => {
+    await mountPanel([row('keep', '保留')])
+    localStorage.setItem(SESSIONS_KEY, JSON.stringify({ activeId: 'blank', sessions: [
+      { id: 'blank', title: '', msgCount: 0 },
+      { id: 'server', fromServer: true, msgCount: 0 },
+      { id: 'pending', msgCount: 1 },
+    ] }))
+    loadSessions()
+    expect(ids()).toEqual(['server', 'pending'])
+  })
 })
 
 describe('甲 · G15 删一条会话是两步，而且用的是仓里已有的那一套状态机', () => {
@@ -294,8 +357,9 @@ describe('乙 · G20 这一屏的按钮一律接原语，控件不再各写各�
         new RegExp(`<UiButton[\\s\\S]{0,320}?data-testid="${testId}"`),
       )
     }
-    // 新增动作不应让已有入口重复出现。
-    for (const id of required.filter(id => id !== 'new-session')) expect(panel.split(`data-testid="${id}"`)).toHaveLength(2)
+    // 只计模板里的入口。样式表也会按发送按钮的 testid 定位图标。
+    const template = panel.slice(panel.indexOf('<template>'), panel.lastIndexOf('</template>'))
+    for (const id of required.filter(id => id !== 'new-session')) expect(template.split(`data-testid="${id}"`), id).toHaveLength(2)
     for (const expanded of [true, false]) {
       const html = await renderHistory(expanded)
       expect(html.match(/data-testid="new-session"/g)).toHaveLength(1)

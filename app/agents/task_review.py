@@ -147,7 +147,7 @@ def requires_query_calculation(question: str) -> bool:
         return False
     if whole_row_dedup_requested(intent):
         intent = _WHOLE_ROW_DEDUP.sub('', intent)
-    return bool(re.search(r'同比|环比|预算|预测|SQL|相关性|中位|标准差|方差|分位|去重|唯一|排序|降序|升序|排名|排行|前\s*[\d一二三四五六七八九十]+', intent, re.I))
+    return bool(re.search(r'(?:乘以?|除以|[×÷*])\s*[-+]?\d|同比|环比|预算|预测|SQL|相关性|中位|标准差|方差|分位|去重|唯一|排序|降序|升序|排名|排行|前\s*[\d一二三四五六七八九十]+', intent, re.I))
 
 
 def table_summary_intent(question: str, *, contextual: bool = False) -> bool:
@@ -225,6 +225,16 @@ def turn_clarification(state: dict) -> str:
         return ''
     question = context.get('analysis_question') or context.get('query') or latest
     items = question_items(question)
+    if "explain_request" in context:
+        from app.agents.analysis_checks import NO_BASIS
+        return NO_BASIS
+    if state.get("data_filename") and not items and not context.get('metric_binding') and not context.get('alert_id'):
+        from app.agents.analysis_checks import needs_definition, NO_BASIS
+        if (not state.get('document_selection') and not state.get('task_context')
+                and is_result_explanation(context.get("execution_question") or latest)):
+            return NO_BASIS
+        if reason := needs_definition(question):
+            return reason
     if not items and not state.get('data_filename'):
         from app.agents.policy_deadlines import EXPENSE_DATE_REQUIRED, expense_date_question
 
@@ -432,6 +442,9 @@ def _revise_question_item(original: str, replacement: str) -> str:
             return original[:match.start()] + replacement + original[match.end():]
         return ''
     if re.fullmatch(status, replacement):
+        # “统计已支付的金额” embeds a condition in the metric. Do not append
+        # a second, conflicting status to that same metric.
+        original = re.sub(r'(?<=统计)(?:已批准|已支付|待审批|已驳回)的(?=金额|费用|记录)', '', original)
         prior = re.sub(rf'{status}|{_BARE_PAYMENT_STATUS}', lambda _: replacement, original)
         return prior if prior != original or replacement in prior else prior + '，' + replacement
     # A scoped edit may name a table value without knowing its exact column label.
@@ -493,10 +506,66 @@ def _review_calendar_query(question: str, filename: str) -> tuple[str, list[re.M
     return "".join(normalized), calendar_query_periods("".join(scope))
 
 
+_NEW_TASK = re.compile(r"新任务|重新发起|改用新版本|换个问题|另一个问题|新问题|换个话题|不接上文")
+_AGGREGATE = r"平均[值数]?|均值|合计|总计|求和|中位数"
+_CHANGE = r"换成|改成|改为|换为|调整为|改算|再算"
+_PAYMENT = r"(?:已批准|已支付|待审批|已驳回)"
+
+
+def is_result_explanation(question: str) -> bool:
+    """An explanation reads the last verified result. Never absorb a second action."""
+    text, _ = output_constraints(question.strip())
+    text = re.sub(r"(?:不要|不必|不用|无需|不需要|别)(?:再|重新)*(?:重算|计算|统计|分析|算)(?:一遍|一下)?", "", text)
+    text = text.strip(" ，,。？?")
+    if (_NEW_TASK.search(text) or TARGETED_EDIT.search(text) or question_items(question)
+            or re.match(r"^(?:请问)?(?:怎么|如何)计算(?:这张|本|该|下|另)", text)
+            or re.search(rf"{_CHANGE}|重算|(?:重新|再|另外|接着|同时|并|顺便|请|帮我)(?:按.+?)?(?:算|计算|统计|分析|汇总)"
+                         r"|生成|导出|下载|绘制|画图|列出|查找|找出|查询|(?<!为什么)(?<!为何)[只仅]统计|对比|比较"
+                         r"|(?:计算|统计|汇总).+?(?:并|再|然后|且)解释", text)):
+        return False
+    return bool(re.search(
+        r"为什么|为何|原因(?:是什么|呢|[？?]|$)|怎么(?:算|计算|统计|得|来|推导|汇总)|如何(?:算|计算|得|推导)"
+        r"|(?:公式|算法|计算(?:过程|方法|方式|口径|步骤|逻辑)|依据|来源)(?:是|呢|在哪|从哪|[？?]|$)"
+        r"|(?:解释|说明|讲解|说说).*(?:它|上[一轮次]|刚才|这|结果|数字|数值|结论|合计|均值|平均|公式|依据|原因|计算过程)"
+        r"|^(?:请|能否|能不能|可以)?解释(?:一下)?(?:吗)?$", text))
+
+
+def _aggregate_edit(text: str) -> str:
+    match = re.fullmatch(
+        rf"(?:请|那|那么|那就|再|如果|还是|把(?:{_AGGREGATE}|汇总))*(?:{_CHANGE}|算一下|看一下|计算|看)?"
+        rf"({_AGGREGATE})(?:是多少|多少|呢|吧|吗)?", text)
+    if not match:
+        return ""
+    return {"平均": "平均值", "平均数": "平均值", "均值": "平均值",
+            "总计": "合计", "求和": "合计"}.get(match[1], match[1])
+
+
+def _change_aggregate(original: str, operation: str, filename: str) -> str:
+    """Change one operation in place, protecting titles, filenames and quoted values."""
+    protected = rf"{REPORT_TITLE.pattern}|《[^》]+》|[「“\"][^」”\"]+[」”\"]"
+    if filename:
+        protected += "|" + re.escape(filename)
+    scope = re.sub(protected, lambda m: " " * len(m[0]), original)
+    matches = list(re.finditer(_AGGREGATE, scope)) or list(re.finditer("汇总", scope))
+    if len(matches) != 1 or re.search(r"同比|环比|占比|排名|排序|方差|标准差|比例", scope):
+        return ""
+    start, end = matches[0].span()
+    # Both “汇总金额” and “金额合计” are accepted by the table tools. A verb
+    # before the column becomes “计算金额平均值”, preserving the group prefix.
+    field = re.match(r"([\w（）()％%]+?)(?:是多少|多少|并|以及|同时|且|，|,|。|？|\?|；|;|\s|$)", scope[end:])
+    if field and not field[1].startswith(("是", "为", "多少", "并", "且", "及")):
+        return original[:start] + "计算" + field[1] + operation + original[end + len(field[1]):]
+    prefix = original[:start]
+    if operation != "合计" and "汇总" in scope[:start]:
+        group = scope.rindex("汇总", 0, start)
+        prefix = prefix[:group] + "计算" + prefix[group + 2:]
+    return prefix + operation + original[end:]
+
+
 def _continues_analysis(question: str) -> bool:
     """Only carry criteria across an edit, a reference or a change of presentation."""
     text = question.strip()
-    if re.search(r"新任务|重新发起|改用新版本|换个问题|另一个问题|新问题|换个话题|不接上文", text):
+    if _NEW_TASK.search(text):
         return False
     if text.startswith('请将以下已完成的分析原文排版导出') or TARGETED_EDIT.search(text):
         return True
@@ -517,16 +586,35 @@ def _continues_analysis(question: str) -> bool:
 def review_context(question: str, filename: str, previous: dict, dataset: dict,
                    *, documents: list[dict] | None = None) -> dict:
     """Follow-ups retain the user's input criteria, never criteria inferred by a model."""
-    same = previous and previous.get("filename") == filename
+    same = bool(previous and previous.get("filename") == filename and previous.get("analysis_question")
+                and not _NEW_TASK.search(question))
+    explain = is_result_explanation(question)
+    edit = re.split(r"[，,]?(?:其他|其余)(?:条件)?不变", question, maxsplit=1)[0].strip(" ，,。？?")
+    clauses = [item.strip() for item in re.split(r"[，,；;]", edit)]
+    edits = [_aggregate_edit(item) for item in clauses]
+    operations = [item for item in edits if item]
+    operation = operations[0] if operations else ""
+    payment = re.fullmatch(rf"(?:请)?(?:把)?(?:状态|{_PAYMENT})?(?:{_CHANGE})({_PAYMENT})(?:的?记录)?", edit)
+    grouping = re.fullmatch(rf"(?:请)?(?:{_CHANGE})?按([\w（）()]{{1,18}}?)(?:统计|分组|汇总)", edit)
+    if not same and not _NEW_TASK.search(question) and (
+            payment or (operation and re.search(rf"{_CHANGE}|那|呢", question))):
+        return _with_document_selection({"filename": filename, "analysis_question": question,
+            "execution_question": question, "clarification": "请选择原表，并说明要统计的字段与范围。"}, documents)
     status_clause = r"(?:仅|只)(?:统计|计算|包含|保留|分析|汇总)[^，。；;\n]+"
-    if same and _continues_analysis(question):
+    metric_question = (same and previous.get('metric_binding')
+                       and re.search(r'按.+(?:统计|汇总|计算)|(?:计算|统计).*(?:合计|均值|平均|记录数|最大|最小)|'
+                                     r'(?:合计|均值|平均值|最大值|最小值).*(?:多少|是)', question))
+    if same and (operation or payment or grouping or metric_question or explain or _continues_analysis(question)):
         saved = dict(previous)
         saved.pop('clarification', None)
+        saved.pop('explain_request', None)
         saved['execution_question'] = question
         if question.startswith('请将以下已完成的分析原文排版导出'):
             return _with_document_selection(saved, documents)
         for key in ('report_body', 'report_source_documents', 'report_calculation_request_id', 'mixed_report_sources'):
             saved.pop(key, None)
+        if explain:
+            return _with_document_selection(saved, documents)
         target = TARGETED_EDIT.search(question)
         if target:
             numerals = dict(zip('一二三四五六七八九十', range(1, 11)))
@@ -542,8 +630,32 @@ def review_context(question: str, filename: str, previous: dict, dataset: dict,
             else:
                 saved['clarification'] = '请明确该题要修改的期间、筛选字段及实际取值，或补充完整统计问题。其他题尚未改动。'
             return _with_document_selection(saved, documents)
-        if saved.get('metric_binding') and re.search(
-                r'按.+(?:统计|汇总|计算)|(?:计算|统计).*(?:合计|均值|平均|记录数|最大|最小)|(?:合计|均值|平均值|最大值|最小值).*(?:多少|是)', question):
+        prior = saved["analysis_question"]
+        if question_items(prior) and (operation or payment or grouping or re.search(status_clause, edit)):
+            saved["clarification"] = "原任务有多个问题，请说明要修改哪一题。其他题尚未改动。"
+            return _with_document_selection(saved, documents)
+        if operation:
+            remainder = [part for part, action in zip(clauses, edits) if not action]
+            if (len(operations) > 1 or len(remainder) > 1
+                    or (remainder and not re.fullmatch(status_clause, remainder[0]))):
+                saved["clarification"] = "请确认要更改的统计方式与筛选条件，原问题尚未改动。"
+                return _with_document_selection(saved, documents)
+            revised = _change_aggregate(prior, operation, filename)
+            if revised:
+                saved["analysis_question"] = revised if not remainder else _revise_question_item(revised, remainder[0])
+            if not revised or not saved["analysis_question"]:
+                saved["analysis_question"] = prior
+                saved["clarification"] = f"请说明要对哪个字段计算{operation}，并确认原来的统计范围。"
+            return _with_document_selection(saved, documents)
+        if grouping:
+            groups = list(re.finditer(r"按([\w（）()]{1,18}?)(?:统计|分组|汇总|计算)", prior))
+            if len(groups) == 1:
+                start, end = groups[0].span(1)
+                saved["analysis_question"] = prior[:start] + grouping[1] + prior[end:]
+            else:
+                saved["clarification"] = "请确认要更改的分组字段和需要统计的指标。"
+            return _with_document_selection(saved, documents)
+        if metric_question:
             # A complete new metric question changes the goal, while keeping the
             # already selected input version and server-side definition snapshot.
             saved['analysis_question'] = question
@@ -572,23 +684,22 @@ def review_context(question: str, filename: str, previous: dict, dataset: dict,
             saved["clarification"] = str(exc)
             return _with_document_selection(saved, documents)
         # Replace only the explicitly changed condition, not the entire task.
-        changed = re.search(status_clause, question)
+        changed = re.search(status_clause, "仅统计" + payment[1] if payment else edit)
         if changed:
             clause = changed.group()
-            statuses = r"已批准|已支付|待审批|已驳回"
             prior = saved["analysis_question"]
-            if re.search(statuses, clause):
-                prior = re.sub(rf'{status_clause}|{_BARE_PAYMENT_STATUS}',
-                               lambda match: clause if re.search(statuses, match[0]) else match[0], prior)
-            if clause not in prior:
-                prior += "，" + clause
-            saved["analysis_question"] = prior
+            revised = _revise_question_item(prior, clause)
+            saved["analysis_question"] = revised or (prior if clause in prior else prior + "，" + clause)
         sheet = r'工作表\s*[「“"]([^」”"]+)[」”"]|[「“"]([^」”"]+)[」”"]\s*工作表'
         changed_sheet = re.search(sheet, question)
         if changed_sheet:
             prior = saved["analysis_question"]
             saved["analysis_question"] = (re.sub(sheet, changed_sheet.group(), prior)
                 if re.search(sheet, prior) else prior + "，" + changed_sheet.group())
+        if (not (periods or changed or changed_sheet)
+                and re.search(r"^(?:请)?(?:把.+?改[成为到]|换成|改成|改为|改到|调整为)|呢[？?]?$", question)
+                and not re.search(r"报告|导出|画图|图表|明细|解释|依据", question)):
+            saved["clarification"] = "请明确要改的字段和取值，或补充完整统计问题。原来的筛选条件尚未改动。"
         return _with_document_selection(saved, documents)
     return _with_document_selection({"filename": filename, "version_id": dataset.get("version_id", ""),
             "sha256": dataset.get("sha256", ""), "analysis_question": question,

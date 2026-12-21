@@ -43,8 +43,12 @@ export function titleOf(list) {
   return (documentQuestion(original, []).trim() || original).slice(0, 30)
 }
 
+function hasHistory(entry) {
+  return Boolean(entry.fromServer || entry.msgCount || entry.messages?.length || entry.title)
+}
+
 export function persist() {
-  const slim = sessions.value.map(s => {
+  const slim = sessions.value.filter(hasHistory).map(s => {
     try {
       localStorage.setItem(MESSAGE_KEY(s.id), JSON.stringify(s.messages || []))
     } catch (_) { /* 配额满时保留内存态 */ }
@@ -52,7 +56,9 @@ export function persist() {
     return rest
   })
   try {
-    localStorage.setItem(SESSIONS_KEY, JSON.stringify({ activeId: activeId.value, sessions: slim }))
+    const selection = !messages.value.length && (activeDataFilename.value || referenceDocuments.value.length)
+      ? { dataFilename: activeDataFilename.value, documentFilenames: referenceDocuments.value } : undefined
+    localStorage.setItem(SESSIONS_KEY, JSON.stringify({ activeId: activeId.value, sessions: slim, selection }))
   } catch (_) { /* 同上 */ }
 }
 
@@ -66,6 +72,8 @@ export function flush() {
 
 export function syncActive() {
   if (!activeId.value) return
+  // 编辑区先有请求编号，首次发送才产生历史。切换时也不能用空正文覆盖未读的服务端条目。
+  if (!messages.value.length) return persist()
   const entry = {
     id: activeId.value,
     title: titleOf(messages.value),
@@ -76,23 +84,33 @@ export function syncActive() {
     messages: [...messages.value],
   }
   const existing = sessions.value.find(s => s.id === activeId.value)
-  if (existing) Object.assign(existing, entry)
+  if (existing) sessions.value = sessions.value.map(row => row === existing ? { ...existing, ...entry } : row)
   else sessions.value = [entry, ...sessions.value]
   persist()
 }
 
 export function ensureSession() {
   if (!activeId.value) activeId.value = genId()
-  if (!sessions.value.find(s => s.id === activeId.value)) {
+  if (messages.value.length && !sessions.value.some(row => row.id === activeId.value)) syncActive()
+}
+
+// 未发送的文字由面板保管。离开时只给有内容的草稿留一个本页可切回的入口。
+export function rememberSessionDraft(hasText) {
+  if (!activeId.value || messages.value.length) return
+  const entry = sessions.value.find(row => row.id === activeId.value)
+  if (entry && hasHistory(entry)) return
+  if (hasText && !entry) {
     sessions.value = [{
       id: activeId.value,
-      title: titleOf(messages.value),
+      title: '',
       msgCount: 0,
       updatedAt: Date.now(),
       dataFilename: activeDataFilename.value,
       documentFilenames: [...referenceDocuments.value],
-      messages: [...messages.value],
+      messages: [],
     }, ...sessions.value]
+  } else if (!hasText && entry) {
+    sessions.value = sessions.value.filter(row => row !== entry)
   }
 }
 
@@ -104,7 +122,7 @@ export function loadSessions() {
   if (!raw) return ''
   try {
     const data = JSON.parse(raw)
-    sessions.value = (data.sessions || []).map(s => {
+    const rows = (data.sessions || []).map(s => {
       let msgs = []
       try {
         const mr = localStorage.getItem(MESSAGE_KEY(s.id))
@@ -118,6 +136,7 @@ export function loadSessions() {
       const title = s.title?.startsWith('仅依据以下文件《') ? titleOf(msgs) || s.title : s.title
       return { ...s, title, messages: msgs }
     })
+    sessions.value = rows.filter(hasHistory)
     return data.activeId || ''
   } catch (_) {
     return ''
@@ -143,15 +162,22 @@ export function hasCachedDocumentEvidence(id) {
 
 export function restoreActive(id) {
   const entry = sessions.value.find(s => s.id === id)
+  let selection = entry
+  if (!entry && id) {
+    try {
+      const stored = JSON.parse(localStorage.getItem(SESSIONS_KEY))
+      if (stored?.activeId === id) selection = stored.selection || stored.sessions?.find(row => row.id === id)
+    } catch (_) { /* 本地缓存不可读时仍可开始新对话 */ }
+  }
   messages.value = entry
     ? entry.messages.map(message => {
       settleReportStepFromContent(message)
       return message
     })
     : []
-  activeDataFilename.value = entry?.dataFilename || ''
-  referenceDocuments.value = Array.isArray(entry?.documentFilenames)
-    ? normalizeDocumentNames(entry.documentFilenames)
+  activeDataFilename.value = selection?.dataFilename || ''
+  referenceDocuments.value = Array.isArray(selection?.documentFilenames)
+    ? normalizeDocumentNames(selection.documentFilenames)
     : documentNamesFromQuestion(messages.value.findLast(message => message.role === 'user')?.content)
   restoreRestrictedTaskSelection()
   scrollOffset.value = readNumber(entry?.scrollTop)
@@ -169,7 +195,6 @@ function startEmptySession() {
   referenceDocuments.value = []
   hitl.value = null
   scrollOffset.value = 0
-  ensureSession()
   persist()
 }
 
@@ -225,7 +250,7 @@ export function resetSessions({ memoryOnly = false } = {}) {
 }
 
 export function isLocalDraft(entry) {
-  return !entry.fromServer && !entry.msgCount && !entry.messages?.length
+  return !hasHistory(entry)
     && (entry.id !== activeId.value || !messages.value.length)
 }
 
