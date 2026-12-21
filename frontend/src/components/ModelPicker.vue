@@ -86,7 +86,7 @@ async function apply() {
 <template>
   <UiButton variant="secondary" size="sm" class="model-trigger" data-testid="model-picker"
             :disabled="disabled || pending" :aria-label="'选择模型，当前' + label" :title="label" @click="load">
-    <span>{{ label }}</span><ChevronDown :size="15" aria-hidden="true" />
+    <span><template v-if="label.includes(':')">{{ label.slice(0, label.indexOf(':') + 1) }}<wbr>{{ label.slice(label.indexOf(':') + 1) }}</template><template v-else>{{ label }}</template></span><ChevronDown :size="15" aria-hidden="true" />
   </UiButton>
   <UiDialog :model-value="open" @update:model-value="close" layout="chat-model" :close-on-backdrop="!editing"
             :title="editing ? '模型管理' : '选择模型'">
@@ -165,7 +165,8 @@ async function apply() {
   .model-trigger span { max-width: 88px; }
 }
 @media (max-width: 355px) {
-  .model-trigger span { max-width: 66px; }
+  .model-trigger span { max-width: 66px; white-space: normal; overflow-wrap: break-word; line-height: 1.2;
+    display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; }
   .model-trigger :deep(svg) { display: none; }
 }
 </style>

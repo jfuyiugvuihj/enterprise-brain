@@ -5618,10 +5618,16 @@ function renderMd(raw) {
 
 <style>
 @import './chat-studio.css';
+.chat-studio .assistant-task__head { container-type: inline-size; }
+@container (max-width: 700px) {
+  .app-root .assistant-task.chat-studio .assistant-task__tools { gap: 2px; }
+  .app-root .assistant-task.chat-studio .assistant-task__tools .ui-button { padding-inline: 6px; min-height: 44px; font-size: 13px; }
+  .chat-studio .assistant-task__tools .assistant-model-status { order: 1; flex-basis: 100%; }
+  .chat-studio .assistant-task__tools :is([data-testid="workspace-search"],[data-testid="sidebar-toggle"],[data-testid="new-session"]) svg { display: none; }
+}
 @media (max-width: 450px) {
   .app-root .assistant-task.chat-studio .assistant-task__head { gap: 4px; }
   .app-root .assistant-task.chat-studio .assistant-task__tools .ui-button { min-width: 44px; padding-inline: 4px; }
-  .chat-studio .assistant-task__tools :is([data-testid="workspace-search"],[data-testid="sidebar-toggle"],[data-testid="new-session"]) svg { display: none; }
 }
 @media (max-width: 355px) {
   .app-root .assistant-task.chat-studio .assistant-task__tools .ui-button { padding-inline: 2px; }

@@ -178,7 +178,7 @@ export function restoreActive(id) {
       return message
     })
     : []
-  modelChoice.value = selection?.modelChoice || ''
+  modelChoice.value = selection?.modelChoice ?? previousChoice(messages.value)
   activeDataFilename.value = selection?.dataFilename || ''
   referenceDocuments.value = Array.isArray(selection?.documentFilenames)
     ? normalizeDocumentNames(selection.documentFilenames)
@@ -902,6 +902,10 @@ function classifySessionReadError(err) {
  * 后端真的带上 request_id 时才存在；带不上就不写这一格，并整份标记 turnIds:false ——
  * 面板据此说「这一轮定位不到，因为后端读到的正文里没有轮号」，而不是说「没有这一轮」。
  */
+function previousChoice(list) {
+  return list.findLast(message => message.role === 'user')?.modelChoice || ''
+}
+
 export function backendSessionMessages(payload) {
   const list = Array.isArray(payload?.messages) ? payload.messages : null
   if (!list) return { ok: false, messages: [], turnIds: false }
@@ -931,6 +935,15 @@ export function backendSessionMessages(payload) {
   // Older history stores the server's approval notice as assistant text.
   // Recover its queue receipt so polling can restore the decision and real answer.
   const restored = messages.flatMap((message, index) => {
+    const route = message.role === 'user' && message.steps.find(step => step?.type === 'chat_model')
+    if (route) {
+      message.steps = message.steps.filter(step => step?.type !== 'chat_model')
+      const answer = messages[index + 1]
+      if (!message.answer_withheld && !answer?.answer_withheld) {
+        message.modelChoice = textOf(route.choice)
+        if (answer?.role === 'assistant') answer.modelRoute = textOf(route.name)
+      }
+    }
     const receipt = message.role === 'user' && !message.answer_withheld
       ? message.steps.find(step => step?.type === 'queue_receipt' && textOf(step.request_id)) : null
     if (!receipt) return [message]
@@ -1020,8 +1033,7 @@ export function adoptBackendSession(id, list = []) {
   const local = sessions.value.find(entry => entry.id === sessionId)
   messages.value = (Array.isArray(list) ? list : []).map(item => ({ ...item }))
   activeId.value = sessionId
-  const last = messages.value.findLast(message => message.role === 'user')
-  modelChoice.value = local?.modelChoice ?? last?.steps?.find(step => step.type === 'chat_model')?.choice ?? ''
+  modelChoice.value = local?.modelChoice ?? previousChoice(messages.value)
   const selection = messages.value.findLast(message => message.taskSelection)?.taskSelection
   activeDataFilename.value = selection?.dataFilename || ''
   referenceDocuments.value = Array.isArray(local?.documentFilenames)
@@ -1163,6 +1175,7 @@ export async function pullBackendMessages(id, isCurrent = () => true) {
   }
   if (activeId.value === sessionId) {
     messages.value = [...(read.messages || [])]
+    modelChoice.value = entry?.modelChoice ?? previousChoice(messages.value)
     restoreRestrictedTaskSelection()
     scrollOffset.value = 0
   }
