@@ -2855,7 +2855,18 @@ function displayStepLabel(step) {
   const label = step.label?.trim()
   return label && label !== step.tool ? label : stepLabels.get(step.tool) || '处理任务'
 }
+// Historical messages can lack step metadata. Match only the service's
+// clarification and explanation notices, never a general mention of a formula.
+function analysisNotice(msg) {
+  const text = (msg?.content || '').trim()
+  if (text.startsWith('沿用上次结果，没有重新计算。')) return 'explanation'
+  if (/^(请先说明怎样判定异常|请先选择已核实的指标|请说明要计算的字段|未找到这段对话中可核实|未能核对结果与原问题|未执行未经核实的计算|请选择原表，并说明|原任务有多个问题，请说明|请明确要改的字段|请确认要更改的|本次选择的版本与上次统计不同|请说明要对哪个字段计算)/.test(text)) return 'clarification'
+  return ''
+}
+const contextNotice = computed(() => analysisNotice(contextTurn.value?.msg))
+const canReportAnswer = computed(() => access.value.canAnalyze && !contextHasReport.value && !contextNotice.value)
 const contextHasAnswer = computed(() => {
+  if (contextNotice.value === 'clarification') return false
   const msg = contextTurn.value?.msg
   if (parkedText.test(msg?.content || '')) return false
   if (!msg?.content || msg.answer_withheld || contextIncomplete.value || loading.value || hitl.value) return false
@@ -3011,6 +3022,8 @@ const taskStatus = computed(() => {
   if (queue === 'queued') return { label: '已排队', tone: 'working' }
   if (queue === 'cancel_requested') return { label: '正在取消', tone: 'working' }
   if (loading.value || queue === 'processing') return { label: '正在处理', tone: 'working' }
+  if (contextNotice.value === 'clarification') return { label: '请补充统计条件', tone: 'attention' }
+  if (contextNotice.value === 'explanation') return { label: '上次计算说明', tone: 'ready' }
   if (calculationFailed.value) return { label: '计算未完成，请核对筛选条件后重新提问', tone: 'attention' }
   if (metricConflict.value) return { label: '请选择计算规则', tone: 'attention' }
   if (metricBinding.value?.fromChoice && metricBinding.value.explicit && metricBinding.value.definition_id) return { label: '已选规则，请确认后发送', tone: 'ready' }
@@ -3071,7 +3084,7 @@ function keepMobileInputVisible() {
   })
 }
 async function requestContextReport() {
-  if (loading.value || hitl.value || !contextHasAnswer.value) return
+  if (!canReportAnswer.value || loading.value || hitl.value || !contextHasAnswer.value) return
   const turn = contextTurn.value
   const question = messages.value.slice(0, turn.index).findLast(msg => msg.role === 'user')?.content || ''
   const filename = contextUsedData.value
@@ -3142,7 +3155,7 @@ function sourceFaceOf(msg, index) {
   if (msg.answer_withheld) return null
   const face = sourcesFace(readTurn(sourceReads, msg, index) || msg.sources,
     { answerFailed: msg.terminalState === 'failed', answer: msg.content })
-  if (face?.kind === 'none' && hasCalculationError(msg)) return null
+  if (face?.kind === 'none' && (hasCalculationError(msg) || analysisNotice(msg))) return null
   const filename = readTurn(serverDataReads, msg, index) || msg.serverDataFilename
   if (face?.kind === 'none' && typeof filename === 'string' && filename) {
     return { ...face, headline: '本轮依据数据表', reason: `统计来自「${filename}」，可到“资料中心”的“经营数据”页面核对原始内容。` }
@@ -4344,7 +4357,7 @@ function renderMd(raw) {
           </div>
         </TransitionGroup>
         <footer v-if="contextHasAnswer && (!activeReportCard || replayableRender || refreshableCalculation)" class="analysis-result-actions">
-          <p v-if="access.canAnalyze && !contextHasReport">报告将保留本次分析内容、计算结果与引用依据。</p>
+          <p v-if="canReportAnswer">报告将保留本次分析内容、计算结果与引用依据。</p>
           <UiButton v-if="access.canAnalyze && refreshableCalculation" variant="secondary" size="sm" data-testid="context-refresh-data"
             :disabled="Boolean(hitl) || Boolean(input.trim())" @click="refreshResult">刷新数据</UiButton>
           <UiButton v-if="access.canAnalyze && replayableRender" variant="secondary" size="sm" data-testid="context-regenerate-render"
@@ -4352,7 +4365,7 @@ function renderMd(raw) {
           <ReportTemplates v-if="reportSource" :key="activeId" :seed="reportSource" />
           <UiButton v-if="inspectionSource" variant="secondary" size="sm" @click="startInspection">设为巡检</UiButton>
           <UiButton v-if="!activeReportCard" variant="secondary" size="sm" @click="focusQuestion">继续追问</UiButton>
-          <UiButton v-if="access.canAnalyze && !contextHasReport" variant="primary" size="sm" data-testid="context-generate-report" @click="requestContextReport">生成本次报告</UiButton>
+          <UiButton v-if="canReportAnswer" variant="primary" size="sm" data-testid="context-generate-report" @click="requestContextReport">生成本次报告</UiButton>
           <UiButton v-if="!activeReportCard && contextReportIds.length === 1" variant="primary" size="sm" data-testid="result-open-report"
                     @click="reportPreviewId = contextReportIds[0]">打开报告</UiButton>
         </footer>

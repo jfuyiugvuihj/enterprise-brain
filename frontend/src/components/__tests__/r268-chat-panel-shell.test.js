@@ -391,3 +391,19 @@ describe('丙 · G17 页内屏名与路由名同源（router 一行未动）', (
     expect(panel).toMatch(/data-testid="chat-screen-name"/)
   })
 })
+describe('数据问题待补充与上次计算说明', () => {
+  it.each([
+    ['请先说明怎样判定异常，例如要检查哪个字段、阈值是多少。计算占比时也请说明分母范围。本轮未计算。', '请补充统计条件', false],
+    ['请说明要计算的字段、统计方式和筛选范围。本轮未计算。', '请补充统计条件', false],
+    ['沿用上次结果，没有重新计算。原问题为“金额均值”。', '上次计算说明', true],
+  ])('待补充的答复不能生成报告或提示缺少文档 %s', async (content, label, hasAnswer) => {
+    const { state } = await mountPanel([row('one', '费用统计')])
+    const msg = { role: 'assistant', content, steps: [] }
+    messages.value = [{role: 'user', content: '统计费用'}, msg]
+    await settle()
+    expect(state.taskStatus.label).toBe(label)
+    expect(state.contextHasAnswer).toBe(hasAnswer)
+    expect(state.sourceFaceOf(msg, 1)).toBeNull()
+    expect(state.canReportAnswer).toBe(false)
+  })
+})
