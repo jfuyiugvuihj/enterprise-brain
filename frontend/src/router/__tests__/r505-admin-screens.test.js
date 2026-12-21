@@ -31,9 +31,9 @@ import {
 } from '../../router/index.js'
 
 const SCREENS = [
-  { path: '/slo', name: 'slo', title: '响应速度', component: SloPanel, key: 'slo-panel' },
-  { path: '/evaluations', name: 'evaluations', title: '回答评测', component: EvaluationsPanel, key: 'evaluations-panel' },
-  { path: '/audit/events', name: 'audit-events', title: '操作审计', component: AuditEventsPanel, key: 'audit-panel' },
+  { path: '/slo', name: 'slo', title: '系统运行概览', component: SloPanel, key: 'slo-panel' },
+  { path: '/evaluations', name: 'evaluations', title: 'AI回答质量', component: EvaluationsPanel, key: 'evaluations-panel' },
+  { path: '/audit/events', name: 'audit-events', title: '操作记录与风险管理', component: AuditEventsPanel, key: 'audit-panel' },
 ]
 const SCREEN_NAMES = SCREENS.map(item => item.name)
 const routeByName = name => routes.filter(route => route.name === name)
@@ -85,7 +85,7 @@ describe('R505 · 三条路由的形状（字面量、壳、meta、非重定向�
       expect(elder.meta.primary, name + ' 的先例被改写了').toBe(false)
       expect(elder.meta.administratorOnly, name + ' 的先例被改写了').toBe(true)
     }
-    expect(administratorNavigation.map(item => item.id)).toEqual(['admin', 'expense-approval-settings', 'traces', ...SCREEN_NAMES])
+    expect(administratorNavigation.map(item => item.id)).toEqual(['admin', 'model-management', 'expense-approval-settings', 'traces', ...SCREEN_NAMES])
   })
 })
 
@@ -150,9 +150,9 @@ describe('R505 · 入口只由路由表派生：管理员看到三枚，审计�
     const forAdmin = navigationForRole(ADMINISTRATOR_ROLE)
     expect(forAdmin.map(item => item.id)).toEqual([
       'overview', 'feed', 'chat', 'project-graph', 'insights', 'approval', 'expense-approval', 'artifacts',
-      'admin', 'expense-approval-settings', 'traces', 'slo', 'evaluations', 'audit-events',
+      'admin', 'model-management', 'expense-approval-settings', 'traces', 'slo', 'evaluations', 'audit-events',
     ])
-    expect(forAdmin).toHaveLength(navigation.length + 6)
+    expect(forAdmin).toHaveLength(navigation.length + 7)
     expect(forAdmin.slice(0, navigation.length)).toEqual(navigation)
     for (const { name, title } of SCREENS) {
       const entry = forAdmin.find(item => item.id === name)
@@ -174,6 +174,6 @@ describe('R505 · 壳层没有第二套导航清单', () => {
 
   it('这三枚屏都不在派生之外另开口子：路由表里带这三枚名字的记录总数就是三', () => {
     expect(routes.filter(route => SCREEN_NAMES.includes(String(route.name)))).toHaveLength(3)
-    expect(routes.filter(route => route.meta?.administratorOnly === true)).toHaveLength(5)
+    expect(routes.filter(route => route.meta?.administratorOnly === true)).toHaveLength(6)
   })
 })

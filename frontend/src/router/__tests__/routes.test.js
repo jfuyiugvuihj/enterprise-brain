@@ -25,7 +25,7 @@
  */
 import { readFileSync, readdirSync } from 'node:fs'
 import { describe, expect, it } from 'vitest'
-import { h } from 'vue'
+import { createSSRApp } from 'vue'
 import { createMemoryHistory } from 'vue-router'
 import { renderToString } from '@vue/server-renderer'
 import AdminPanel from '../../components/AdminPanel.vue'
@@ -43,6 +43,7 @@ import FeedPanel from '../../components/FeedPanel.vue'
 import GraphPanel from '../../components/GraphPanel.vue'
 import ProjectGraphPanel from '../../components/project-graph/ProjectGraphPanel.vue'
 import InsightPanel from '../../components/InsightPanel.vue'
+import ModelManagement from '../../components/ModelManagement.vue'
 import ProfilePanel from '../../components/ProfilePanel.vue'
 import SloPanel from '../../components/SloPanel.vue'
 import TracePanel from '../../components/TracePanel.vue'
@@ -86,6 +87,7 @@ const SCREENS = [
   // R316 追加一枚屏（判据⑤：只准加不许减）——下面两条精确名单里那个数组各多一项，
   // 断言强度一分未降：仍然是逐字 toEqual 的定长名单，多一枚少一枚都红。
   ['/admin', 'admin', AdminPanel],
+  ['/admin/models', 'model-management', ModelManagement],
   ['/admin/expense-approval', 'expense-approval-settings', ExpenseWorkflowConfig],
   // R399 判据①（甲案）再加一枚屏：与 /admin 同一条形状（是一屏、不是一级入口、只长进管理员那一份
   // 入口清单）。写法不变：仍然只往同一枚定长名单里加一项，多一枚少一枚都红。
@@ -149,7 +151,7 @@ describe('R104 判据 1 · 一级屏一屏一路由，导航是它的派生视�
     // 管理员屏都不派生一级入口）；屏之外的入口（老屏名）不许被当成屏。原断言 = ['graph', ...LEGACY]，
     // 新断言只是往同一枚定长名单里加项，toEqual 的逐字相等与「不许多一枚」都还在。
     expect(screenRouteIds.filter(id => !screenIds.includes(id))).toEqual(
-      ['profile', 'graph', 'admin', 'expense-approval-settings', 'traces', 'slo', 'evaluations', 'audit-events', ...LEGACY_FEED_NAMES],
+      ['profile', 'graph', 'admin', 'model-management', 'expense-approval-settings', 'traces', 'slo', 'evaluations', 'audit-events', ...LEGACY_FEED_NAMES],
     )
     expect(LEGACY_FEED_NAMES).toEqual(['docs', 'data'])
     // 一屏一条路由：地址、组件、标题都不许多也不许少
@@ -235,8 +237,8 @@ describe('R104 判据 3 · 深链直达解析并渲染同一屏', () => {
       const mounted = resolved.matched[resolved.matched.length - 1].components.default
       expect(mounted, `${path} 挂的不是 ${name} 的面板`).toBe(panel)
       expect(resolved.meta.title).toBeTruthy()
-      const viaRoute = await renderToString(h(mounted))
-      const direct = await renderToString(h(panel))
+      const viaRoute = await renderToString(createSSRApp(mounted).use(router))
+      const direct = await renderToString(createSSRApp(panel).use(router))
       expect(viaRoute.length).toBeGreaterThan(50)
       expect(viaRoute).toBe(direct)
     })
@@ -312,10 +314,10 @@ describe('R104 判据 2 · 面板 @goto 目标可达，且 App.vue 不留第二�
 })
 
 describe('R104 判据 3 · 切屏不丢会话，也不改别人家的重挂载语义', () => {
-  it('对话及申请草稿切走不卸载，keep-alive 名单对得上组件自己的名字', () => {
+  it('对话、申请及模型设置草稿切走不卸载，keep-alive 名单对得上组件自己的名字', () => {
     const alive = routes.filter(route => route.meta?.screen && route.meta.keepAlive)
-    expect(alive.map(route => String(route.name))).toEqual(['chat', 'expense-approval'])
-    expect(cachedScreens).toEqual(['ChatPanel', 'ExpenseRequestPage'])
+    expect(alive.map(route => String(route.name))).toEqual(['chat', 'expense-approval', 'model-management'])
+    expect(cachedScreens).toEqual(['ChatPanel', 'ExpenseRequestPage', 'ModelManagement'])
     // keep-alive 的 include 匹配的是组件名；<script setup> 的名字由文件名推断成 __name，
     // 名单必须真能从 ChatPanel 身上取到，否则 :include 静默失效、会话照丢。
     expect(ChatPanel.name || ChatPanel.__name).toBe('ChatPanel')
@@ -328,8 +330,8 @@ describe('R104 判据 3 · 切屏不丢会话，也不改别人家的重挂载�
     // R315 加 ArtifactsPanel、R399 加 TracePanel —— 同样只往同一枚定长名单里加一项，没换成包含式：
     // 壳改名、多一枚、少一枚，这条都会红（顺序 = 路由表顺序）。
     // R505 再往这枚定长名单里加三项（顺序 = 路由表顺序），仍然逐字相等，没降成包含式。
-    expect(names).toEqual(['DashboardPanel', 'FeedPanel', 'ChatPanel', 'ProjectGraphPanel', 'InsightPanel', 'ApprovalPanel', 'ExpenseRequestPage', 'ArtifactsPanel', 'ProfilePanel', 'GraphPanel', 'AdminPanel', 'ExpenseWorkflowConfig', 'TracePanel', 'SloPanel', 'EvaluationsPanel', 'AuditEventsPanel'])
-    expect(names.filter(name => cachedScreens.includes(name))).toEqual(['ChatPanel', 'ExpenseRequestPage'])
+    expect(names).toEqual(['DashboardPanel', 'FeedPanel', 'ChatPanel', 'ProjectGraphPanel', 'InsightPanel', 'ApprovalPanel', 'ExpenseRequestPage', 'ArtifactsPanel', 'ProfilePanel', 'GraphPanel', 'AdminPanel', 'ModelManagement', 'ExpenseWorkflowConfig', 'TracePanel', 'SloPanel', 'EvaluationsPanel', 'AuditEventsPanel'])
+    expect(names.filter(name => cachedScreens.includes(name))).toEqual(['ChatPanel', 'ExpenseRequestPage', 'ModelManagement'])
   })
 })
 

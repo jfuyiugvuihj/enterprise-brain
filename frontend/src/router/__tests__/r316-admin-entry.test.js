@@ -23,6 +23,7 @@ import AdminPanel from '../../components/AdminPanel.vue'
 import {
   ADMINISTRATOR_ROLE,
   administratorNavigation,
+  canVisit,
   createAppRouter,
   navigation,
   navigationForRole,
@@ -72,15 +73,29 @@ describe('R316④ · 入口该由谁派生', () => {
   // administratorOnly 声明；R505 判据 A/B/C 再交出三枚（目标账 / 评测报告 / 审计事件），形状一字未改。
   // 断言强度未降：名单仍是定长 toEqual（顺序 = 路由表顺序），
   // 多一枚、少一枚、把别人的入口混进来都当场红，没换成包含式。
-  it('管理员有六个管理入口，入口名称与对应页面一致', () => {
-    expect(administratorNavigation).toHaveLength(6)
-    expect(administratorNavigation.map(item => item.id)).toEqual(['admin', 'expense-approval-settings', 'traces', 'slo', 'evaluations', 'audit-events'])
+  it('管理员有七个管理入口，入口名称与对应页面一致', () => {
+    expect(administratorNavigation).toHaveLength(7)
+    expect(administratorNavigation.map(item => item.id)).toEqual(['admin', 'model-management', 'expense-approval-settings', 'traces', 'slo', 'evaluations', 'audit-events'])
     const item = administratorNavigation[0]
     expect(item).toEqual({ id: 'admin', label: '账号与组织', icon: adminRoute.meta.icon })
     expect(item.label, '入口没有可及名称').toBeTruthy()
     expect(item.icon).toMatch(/^M/)
     const traceRoute = routes.find(route => route.name === 'traces')
-    expect(administratorNavigation.find(item => item.id === 'traces')).toEqual({ id: 'traces', label: '任务排查', icon: traceRoute.meta.icon })
+    expect(administratorNavigation.find(item => item.id === 'traces')).toEqual({ id: 'traces', label: '任务运行记录', icon: traceRoute.meta.icon })
+  })
+
+  it('只有管理员可通过菜单或直接访问地址进入模型管理', () => {
+    const route = createAppRouter({ history: createMemoryHistory() }).resolve('/admin/models')
+    expect(route.name).toBe('model-management')
+    expect(route.meta.title).toBe('模型管理')
+    expect(route.meta.administratorOnly).toBe(true)
+    expect(administratorNavigation[1]).toEqual({ id: route.name, label: route.meta.title, icon: route.meta.icon })
+    expect(route.meta.icon).toMatch(/^M/)
+    expect(canVisit(route.meta, 'admin')).toBe(true)
+    for (const role of ['staff', 'manager', 'auditor', 'Admin', undefined]) {
+      expect(canVisit(route.meta, role)).toBe(false)
+      expect(navigationForRole(role).map(item => item.id)).not.toContain(route.name)
+    }
   })
 
   it('非管理员看不到管理入口，经理可以查看异常', () => {
@@ -97,12 +112,12 @@ describe('R316④ · 入口该由谁派生', () => {
     }
   })
 
-  it('系统管理员保留业务入口并看到六个管理入口', () => {
+  it('系统管理员保留业务入口并看到七个管理入口', () => {
     // R399 与 R505 往同一份清单里加入口：写法不变，仍是定长 toEqual 与「navigation 那一截原样在前」。
     const forAdmin = navigationForRole(ADMINISTRATOR_ROLE)
-    expect(forAdmin.map(item => item.id)).toEqual([...screenIds, 'admin', 'expense-approval-settings', 'traces', 'slo', 'evaluations', 'audit-events'])
+    expect(forAdmin.map(item => item.id)).toEqual([...screenIds, 'admin', 'model-management', 'expense-approval-settings', 'traces', 'slo', 'evaluations', 'audit-events'])
     expect(forAdmin.slice(0, navigation.length)).toEqual(navigation)
-    expect(forAdmin).toHaveLength(navigation.length + 6)
+    expect(forAdmin).toHaveLength(navigation.length + 7)
   })
 
   it('ADMINISTRATOR_ROLE 就是后端那枚角色名，不是前端新造的词', () => {

@@ -25,6 +25,7 @@
 import { createRouter, createWebHistory } from 'vue-router'
 
 import AdminPanel from '../components/AdminPanel.vue'
+import ModelManagement from '../components/ModelManagement.vue'
 import ApprovalPanel from '../components/ApprovalPanel.vue'
 import ExpenseRequestPage from '../components/expense/ExpenseRequestPage.vue'
 import ExpenseWorkflowConfig from '../components/expense/ExpenseWorkflowConfig.vue'
@@ -58,7 +59,7 @@ export const DEFAULT_SCREEN = 'overview'
  *   tabs      「喂料」这类一屏多标签才有：标签清单，值就是 feed-tabs.js 那张表
  *   primary   false = 不进一级导航。只有图谱这一条，理由写在它下面
  *   navigationRoles 可见此附加导航的角色；数据权限由服务端校验。
- *   keepAlive 切走不卸载。对话和费用申请保留草稿，理由见 cachedScreens
+ *   keepAlive 切走不卸载。对话、费用申请和模型管理保留草稿，理由见 cachedScreens
  *   legacyScreenOf 挂在老地址上（下面那组派生 redirect），值是它现在真正落到的屏
  */
 export const routes = [
@@ -167,6 +168,15 @@ export const routes = [
     name: 'admin',
     component: AdminPanel,
     meta: { screen: true, title: '账号与组织', icon: 'M8 11a3 3 0 1 0 0-6 3 3 0 0 0 0 6ZM3 20c0-3 2.2-4.8 5-4.8s5 1.8 5 4.8M15 8h6M15 12h6M15 16h4', primary: false, administratorOnly: true },
+  },
+  {
+    path: '/admin/models',
+    name: 'model-management',
+    component: ModelManagement,
+    meta: {
+      screen: true, title: '模型管理', icon: 'M5 5h14v14H5zM9 9h6v6H9zM9 2v3m6-3v3M9 19v3m6-3v3M2 9h3m-3 6h3M19 9h3m-3 6h3',
+      primary: false, administratorOnly: true, keepAlive: true,
+    },
   },
   {
     path: '/admin/expense-approval',
