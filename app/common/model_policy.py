@@ -130,6 +130,21 @@ def save(edit: Policy, installed: dict[str, int]) -> Policy:
         raise ValueError("默认、日常问答和深入分析都需要选择已启用的模型。")
     if _allowed(edit, installed) != edit.enabled:
         raise ValueError(_UNAVAILABLE)
+    return _persist(edit)
+
+
+def preserve_selection(installed: dict[str, int]) -> Policy:
+    """Freeze implicit discovery before Ollama changes listing order on create."""
+    policy = _read()
+    if policy is not None:
+        return policy
+    initial = _initial(installed)
+    if _configured():
+        return initial
+    return _persist(initial)
+
+
+def _persist(edit: Policy) -> Policy:
     target = _file()
     try:
         target.parent.mkdir(parents=True, exist_ok=True)

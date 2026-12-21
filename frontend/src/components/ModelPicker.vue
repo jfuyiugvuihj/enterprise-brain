@@ -1,7 +1,8 @@
 <script setup>
 import { computed, nextTick, ref } from 'vue'
-import { ChevronDown, Settings2 } from 'lucide-vue-next'
+import { ChevronDown, FilePlus2, Settings2 } from 'lucide-vue-next'
 import { http } from '../lib/http'
+import ModelImport from './ModelImport.vue'
 import { UiButton, UiDialog } from './ui'
 
 const props = defineProps({ modelValue: String, disabled: Boolean })
@@ -9,6 +10,25 @@ const emit = defineEmits(['update:modelValue', 'change'])
 const open = ref(false), editing = ref(false), pending = ref(false), saving = ref(false)
 const catalog = ref(null), edit = ref(null), search = ref(''), draft = ref(''), field = ref(null)
 const error = ref(''), notice = ref(''), reload = ref(false), limit = ref(6)
+const importing = ref(false), importButton = ref(null)
+function returnFromImport(result) {
+  importing.value = false
+  // UiDialog initially focuses its close control when the parent reopens.
+  nextTick(() => nextTick(() => (result ? field : importButton).value?.focus()))
+  if (!result) {
+    return
+  }
+  const { name, size_bytes, policy, previous_revision } = result
+  if (previous_revision === edit.value.revision && !edit.value.revision && policy?.revision) {
+    // The first import can freeze an implicit default. Keep unsaved edits.
+    edit.value.revision = policy.revision
+    catalog.value.policy = policy
+  }
+  catalog.value.models.unshift({ name, size_bytes })
+  search.value = error.value = ''
+  notice.value = result.sha256 ? name + ' 已导入，勾选并保存设置后员工才能使用。' :
+    '已找到同名模型 ' + name + '，请确认来源后再启用。'
+}
 const roles = { default: '默认模型', fast: '日常问答', deep: '深入分析' }
 const label = computed(() => props.modelValue === 'auto' ? '智能选择' : props.modelValue || '默认模型')
 const valid = computed(() => {
@@ -88,12 +108,19 @@ async function apply() {
             :disabled="disabled || pending" :aria-label="'选择模型，当前' + label" :title="label" @click="load">
     <span><template v-if="label.includes(':')">{{ label.slice(0, label.indexOf(':') + 1) }}<wbr>{{ label.slice(label.indexOf(':') + 1) }}</template><template v-else>{{ label }}</template></span><ChevronDown :size="15" aria-hidden="true" />
   </UiButton>
-  <UiDialog :model-value="open" @update:model-value="close" layout="chat-model" :close-on-backdrop="!editing"
+  <ModelImport v-if="importing" :catalog="catalog" @back="returnFromImport" />
+  <UiDialog :model-value="open && !importing" @update:model-value="close" layout="chat-model" :close-on-backdrop="!editing"
             :title="editing ? '模型管理' : '选择模型'">
     <div v-if="pending" role="status">正在读取本地模型…</div>
     <div v-if="catalog" class="model-form">
       <p>{{ editing ? '勾选可供员工使用的本地模型。保存后对全员生效。' : '仅应用于当前对话，可随时切换。' }}</p>
-      <input ref="field" type="search" v-model="search" @input="limit = 6" placeholder="搜索本机模型名称" aria-label="搜索模型" />
+      <div class="model-tools">
+        <input ref="field" type="search" v-model="search" @input="limit = 6" placeholder="搜索本机模型名称" aria-label="搜索模型" />
+        <UiButton v-if="editing && catalog.admin" ref="importButton" :disabled="saving || reload" @click="importing = true">
+          <template #icon><FilePlus2 :size="16" aria-hidden="true" /></template>导入模型文件
+        </UiButton>
+      </div>
+      <p v-if="editing && notice" role="status" class="imported">{{ notice }}</p>
       <div class="model-list">
         <template v-if="!editing && !search.trim()">
           <label v-if="catalog.policy.default" :class="{chosen: !draft}">
@@ -111,7 +138,7 @@ async function apply() {
           <span>{{ row.name }}<small v-if="!editing">{{ purpose(row.name) }}</small></span>
           <small>{{ (row.size_bytes / 1e9).toFixed(2) }} GB</small>
         </label>
-        <p v-if="!filtered.length" role="status">{{ search.trim() ? '没有匹配的模型，请更换搜索词。' : '暂无可用模型，请联系管理员检查本机安装与设置。' }}</p>
+        <p v-if="!filtered.length" role="status">{{ search.trim() ? '没有匹配的模型，请更换搜索词。' : editing ? '暂无对话模型，请导入本地 GGUF 文件。' : '暂无可用模型，请联系管理员检查本机安装与设置。' }}</p>
         <UiButton v-if="filtered.length > limit" variant="ghost" size="sm" @click="limit += 6">显示更多模型</UiButton>
       </div>
       <template v-if="editing">
@@ -129,7 +156,7 @@ async function apply() {
         <Settings2 :size="17" aria-hidden="true" /> 管理模型
       </UiButton>
     </div>
-    <p v-if="notice" role="status">{{ notice }}</p>
+    <p v-if="notice && !editing" role="status">{{ notice }}</p>
     <template #footer>
       <div v-if="problem || error" role="alert" class="issue">{{ error || problem }}</div>
       <UiButton variant="secondary" :disabled="saving" @click="editing ? resetView() : close()">{{ editing ? '返回选择' : '取消' }}</UiButton>
@@ -147,6 +174,11 @@ async function apply() {
 .model-form { display: grid; padding: 4px; gap: 10px; grid-template-columns: minmax(0, 1fr); }
 .model-form p, .issue { margin: 0; }
 .model-form small, .model-form p { display: block; color: var(--text-2); font-weight: 400; font-size: 13px; }
+.model-tools { display: flex; gap: 8px; align-items: center; }
+.model-form .imported { color: var(--green); overflow-wrap: anywhere; }
+@media (max-width: 460px) {
+  .model-tools { display: grid; grid-template-columns: minmax(0, 1fr); }
+}
 .model-form input[type=search], .setting select, .setting input {
   background: var(--surface-2); color: var(--text-1); font: inherit; height: 40px; border: 1px solid var(--border-2);
   padding: 0 10px; border-radius: 8px; flex: 1; min-width: 0; width: 100%;
@@ -173,6 +205,10 @@ async function apply() {
 <style>
 .ui-dialog[data-layout="chat-model"] .ui-dialog__foot { flex-wrap: wrap; }
 .ui-dialog[data-layout="chat-model"] .ui-dialog__panel { gap: 16px; padding: 22px; max-height: 92dvh; }
+@media (max-height: 440px) {
+  .ui-dialog[data-layout="chat-model"] .ui-dialog__panel { gap: 8px; padding: 12px; }
+  .ui-dialog[data-layout="chat-model"] .ui-dialog__body { flex: 1 1 auto; }
+}
 @media (max-width: 600px) {
   .ui-dialog[data-layout="chat-model"] { padding: 8px 8px max(12px, env(safe-area-inset-bottom)); align-items: flex-end; }
   .ui-dialog[data-layout="chat-model"] .ui-dialog__panel { gap: 12px; padding: 14px; }
