@@ -1068,6 +1068,21 @@ def process_one():
 
 
 def _process_reserved(queue: ReliableQueue, message: QueueMessage) -> bool:
+    from app.common.model_guard import using_model
+    from app.common.model_policy import resolve_model, ModelServiceError
+
+    name = (message.payload or {}).get("resolved_model") or ""
+    if name:
+        try:
+            name = resolve_model(name, False)
+        except ValueError as exc:
+            queue.fail_or_retry(message.request_id, "model_unavailable", retryable=isinstance(exc, ModelServiceError))
+            return True
+    with using_model(name):
+        return _run_reserved(queue, message)
+
+
+def _run_reserved(queue: ReliableQueue, message: QueueMessage) -> bool:
     """领到任务之后那一段：判身份、定线程、跑图、发布结果。
 
     从 `process_one` 拆出来只为划清心跳的作用域——`complete()` 必须落在心跳里面,

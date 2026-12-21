@@ -109,8 +109,10 @@ services:
       # Backend and worker are separate processes, so their local semaphores do not
       # enforce one machine-wide generation slot. Keep Ollama itself to one request.
       OLLAMA_NUM_PARALLEL: ${OLLAMA_NUM_PARALLEL:-1}
-      # Keep the retriever resident alongside generation during a grounded answer.
-      OLLAMA_MAX_LOADED_MODELS: ${OLLAMA_MAX_LOADED_MODELS:-2}
+      # Limit simultaneous weight sets, bound backpressure and leave GPU headroom.
+      OLLAMA_MAX_LOADED_MODELS: ${OLLAMA_MAX_LOADED_MODELS:-1}
+      OLLAMA_GPU_OVERHEAD: ${OLLAMA_GPU_OVERHEAD:-536870912}
+      OLLAMA_MAX_QUEUE: ${OLLAMA_MAX_QUEUE:-8}
     volumes:
       - ollama:/root/.ollama
     healthcheck:

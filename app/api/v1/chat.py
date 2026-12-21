@@ -26,6 +26,10 @@ from datetime import datetime, timezone, timedelta
 from fastapi import APIRouter, UploadFile, File, Form, Request as FastAPIRequest, Response as FastAPIResponse, HTTPException
 from fastapi.responses import FileResponse, StreamingResponse
 from app.common.no_store import NO_STORE_HEADERS
+from app.common.model_guard import using_model
+from app.common.model_policy import ModelServiceError, configured_default, resolve_model
+from app.common.model_route import needs_analysis
+from urllib.parse import quote as quote_model
 from pydantic import BaseModel, Field, PrivateAttr
 
 from app.agents.contracts import AuthorizationDecision, ErrorEnvelope, Principal
@@ -1271,6 +1275,20 @@ def _settled_history_steps(previous, steps, sources):
     return _steps_with_history_sources([*steps, *retained_sources], sources)
 
 
+def _approval_model(session_id, anchor):
+    """A later conversation choice must never retarget an earlier pending task."""
+    if not isinstance(anchor, int):
+        return ""
+    with _sess_conn() as conn:
+        row = conn.execute(
+            "SELECT steps FROM session_messages WHERE session_id=%s AND id < %s "
+            "AND role='user' ORDER BY id DESC LIMIT 1", (session_id, anchor)
+        ).fetchone()
+    steps = json.loads(row["steps"] or "[]") if row else []
+    return next((step["name"] for step in steps if isinstance(step, dict)
+                 and step.get("type") == "chat_model" and step.get("name")), "")
+
+
 def _approval_history_anchor(session_id: str, message_id: int | None = None):
     """Identify the assistant message currently associated with the interruption."""
     if not _session_database_available():
@@ -1649,7 +1667,25 @@ def _rewrite_followup(session_id: str, user_msg: str, config: Any = None) -> str
 
 # ==================== Pydantic ====================
 
+async def _resolve_choice(choice: str, *, deep=False):
+    try:
+        # No new catalog dependency on the original, unmanaged single-model path.
+        if not choice and not await asyncio.to_thread(configured_default):
+            return ""
+        return await asyncio.to_thread(resolve_model, choice, deep)
+    except ValueError as exc:
+        raise HTTPException(503 if isinstance(exc, ModelServiceError) else 409,
+                            {"code": "model_unavailable", "message": str(exc)}) from exc
+
+
+def _model_headers(request):
+    if not request._resolved_model:
+        return {}
+    return {"X-Chat-Model": quote_model(request._resolved_model, safe=":")}
+
+
 class ChatRequest(BaseModel):
+    model_choice: str = Field(default="", max_length=256)
     message: str
     # R141 判据②：这一格今天就被 _require_no_lane_on_chat 硬拒（任何值都拒）。加它不是
     # 为了支持，而是为了**把静默忽略变成当场报错**：pydantic 默认丢弃未知字段，于是给
@@ -1659,6 +1695,8 @@ class ChatRequest(BaseModel):
 
 
 class AskRequest(BaseModel):
+    model_choice: str = Field(default="", max_length=256)
+    _resolved_model: str = PrivateAttr(default="")
     message: str
     session_id: str = ""
     data_filename: str = ""
@@ -2132,6 +2170,7 @@ async def chat(request: ChatRequest, http_request: FastAPIRequest):
     # R141 判据②：与 /ask 同一条次序裁定（tests/test_r32_lane_contract.py 的
     # test_the_gate_answers_401_before_it_answers_400）——先验身份，再验档位，最后才碰检索。
     _require_no_lane_on_chat(request)
+    chosen = await _resolve_choice(request.model_choice, deep=request.model_choice == "auto" and needs_analysis(request.message))
     retrieval_filter = scope.filters
 
     # R670：这一腿以前打完模型不落一行 ``model_calls`` —— 端点从不打开 span，也没有任何 trace
@@ -2189,13 +2228,14 @@ async def chat(request: ChatRequest, http_request: FastAPIRequest):
             span = start_model_call(
                 span_config,
                 provider="local",
-                model_name=str(getattr(model_handler, "local_model", "") or ""),
+                model_name=chosen or str(getattr(model_handler, "local_model", "") or ""),
             )
-            stream = model_handler.chat(
-                messages=[{"role": "user", "content": prompt}],
-                source=ModelSource.LOCAL,
-                stream=True,
-            )
+            with using_model(chosen):
+                stream = model_handler.chat(
+                    messages=[{"role": "user", "content": prompt}],
+                    source=ModelSource.LOCAL,
+                    stream=True,
+                )
             for chunk in stream:
                 # 计量的落点是末片，不是应答片：兼容腿只在服务端被要求报数时才带这一格
                 # （``stream_options.include_usage``，R31 现读），今天这条道没开那一格，所以
@@ -3129,6 +3169,8 @@ def _enqueue_ask_turn(
         "username": username,
         "principal": principal.model_dump(mode="json") if principal is not None else None,
     }
+    if request._resolved_model:
+        payload["resolved_model"] = request._resolved_model
     if lane:
         # worker 靠这两个字段决定走能挂起的图，以及跑完要不要补写会话历史。
         payload["lane"] = lane
@@ -3190,6 +3232,7 @@ def _enqueue_ask_turn(
         headers={
             "Cache-Control": "no-cache",
             "X-Accel-Buffering": "no",
+            **_model_headers(request),
             **_lane_readout_headers(lane_readout or {}),
         },
     )
@@ -3220,6 +3263,12 @@ async def ask(request: AskRequest, http_request: FastAPIRequest = None):
     # R32：先验取值再动手。这一行必须在建表、绑会话、落库、入队、模型之前，
     # 非法档位留下的是零副作用，而不是"跑了一半再告诉调用方字段写错了"。
     _require_valid_lane(request)
+    deep = request.model_choice == "auto" and needs_analysis(
+        request.message, lane=_declared_lane(request), documents=len(request.document_filenames or ()),
+        has_data=bool(request.data_filename or request.alert_id or request.weekly_data_only
+                      or request.regenerate_calculation_id or request.refresh_calculation_id),
+    )
+    request._resolved_model = await _resolve_choice(request.model_choice, deep=deep)
     if request.refresh_scoped_answer:
         from app.agents.task_review import refreshable_scoped_answer
 
@@ -3421,15 +3470,19 @@ async def ask(request: AskRequest, http_request: FastAPIRequest = None):
             from app.agents.orchestrator import report_body_from_export_prompt
 
             completed_report = bool(report_body_from_export_prompt(request.message))
-        rewritten_msg = (orchestration_msg if request.regenerate_calculation_id or request.refresh_scoped_answer
-                         or metric_from_example or targeted_edit or completed_report
-                         else _rewrite_followup(thread_id, orchestration_msg))
+        with using_model(request._resolved_model):
+            rewritten_msg = (orchestration_msg if request.regenerate_calculation_id or request.refresh_scoped_answer
+                             or metric_from_example or targeted_edit or completed_report
+                             else _rewrite_followup(thread_id, orchestration_msg))
     finally:
         reset_turn_identity(turn_identity_token)
+    user_steps = []
     if request.document_filenames and request_principal and not request.data_filename:
-        user_message_id = _save_message(thread_id, "user", request.message, [
-            {"type": "document_question", "request_id": request_id},
-        ])
+        user_steps.append({"type": "document_question", "request_id": request_id})
+    if request._resolved_model:
+        user_steps.append({"type": "chat_model", "choice": request.model_choice, "name": request._resolved_model})
+    if user_steps:
+        user_message_id = _save_message(thread_id, "user", request.message, user_steps)
     else:
         user_message_id = _save_message(thread_id, "user", request.message)
 
@@ -3532,6 +3585,8 @@ async def ask(request: AskRequest, http_request: FastAPIRequest = None):
     from app.knowledge_graph.project_retrieval import graph_retrieval_enabled_for
     from app.approval.assistant import requested_expense_standard
     authorization_scope = answer_cache_scope(request_principal, username=username)
+    if authorization_scope and request._resolved_model:
+        authorization_scope += ":chat-model:" + quote_model(request._resolved_model, safe="")
     # Never serve older free-form answers for identifier-based fact checks.
     if authorization_scope and focused_reference_query(rewritten_msg):
         authorization_scope += ":reference-v2"
@@ -3648,6 +3703,7 @@ async def ask(request: AskRequest, http_request: FastAPIRequest = None):
             headers={
                 "Cache-Control": "no-cache",
                 "X-Accel-Buffering": "no",
+                **_model_headers(request),
                 **_lane_readout_headers(
                     _turn_lane_readout(rewritten_msg, declared, routed=False)
                 ),
@@ -3720,11 +3776,9 @@ async def ask(request: AskRequest, http_request: FastAPIRequest = None):
             if not review_claim and (not policy or getattr(piece, "worker", "") == "doc"):
                 result_queue.put(("piece", piece))
 
+        @using_model(request._resolved_model)
         def _run():
-            # R536：检索留痕的身份必须在**这一枚工作线程的执行上下文**里挂：
-            # chat.py 把图跑在 loop.run_in_executor(_executor, ...) 那枚普通线程池上，它不
-            # 复制调用方的 contextvar ⇒ 在端点函数体里挂等于没挂。理由与整套口径写在
-            # app/rag/retrieval_pipeline.py 末节（本单唯一的产品道发射实现）。
+            # 检索与模型选择都必须在工作线程绑定。
             from app.rag.retrieval_pipeline import arm_retrieval_trace, reset_retrieval_trace
 
             trace_token = arm_retrieval_trace(
@@ -4308,6 +4362,7 @@ async def ask(request: AskRequest, http_request: FastAPIRequest = None):
         headers={
             "Cache-Control": "no-cache",
             "X-Accel-Buffering": "no",
+            **_model_headers(request),
             **_lane_readout_headers(lane_readout),
         },
     )
@@ -4657,6 +4712,10 @@ async def approve(request: ApproveRequest, http_request: FastAPIRequest):
         if parked.history_message_id is not None and history_anchor is None:
             _decide_pending_approval(request.session_id, pending_approvals.STALE, approval_id=approval_id)
             raise HTTPException(status_code=409, detail="conflict")
+        resumed_model = ""
+        if request.approved:
+            remembered = await asyncio.to_thread(_approval_model, request.session_id, history_anchor)
+            resumed_model = await _resolve_choice(remembered, deep=True)
         claimed = await asyncio.to_thread(pending_approvals.claim_approval,
             request.session_id, str(principal.user_id), approval_id, request_id,
             execution_timeout=timedelta(seconds=budget.timeout_seconds + 60))
@@ -4958,7 +5017,7 @@ async def approve(request: ApproveRequest, http_request: FastAPIRequest):
             task_id=task_id,
         )
         loop = asyncio.get_running_loop()
-        agent_future = loop.run_in_executor(_executor, _run)
+        agent_future = loop.run_in_executor(_executor, using_model(resumed_model)(_run))
         approve_worker_started.set()
         _reap_agent_worker(agent_future, session_id=request.session_id, stage="approve")
 

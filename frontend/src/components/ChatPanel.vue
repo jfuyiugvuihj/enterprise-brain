@@ -293,9 +293,11 @@ import { fetchRuntimeHealth, healthForRole, modelState, modelStatusText, runtime
 // R268 · G15：删会话那一步不再问浏览器。状态机不新建第三套 —— 取的是产物列表里那份既有实现
 // （advanceDelete：第一次点击只把按钮改成确认文案，同一目标第二次点击才真的 execute），
 // 与告警规则删除同一条行为口径：一次错位的点击删不掉没点过的那一行。
+import ModelPicker from './ModelPicker.vue'
 import { advanceDelete, deleteButtonLabel, isPendingDelete } from './ArtifactList.vue'
 import {
   abortStream,
+  modelChoice,
   activeDataFilename,
   referenceDocuments,
   activeId,
@@ -2085,6 +2087,7 @@ async function send(dataFilename = activeDataFilename.value, refreshRecord = nul
     }
     text = priorScope + '。' + text
   }
+  const choiceForSend = modelChoice.value
   const bindingForSend = metricBinding.value?.session_id === activeId.value
     && metricBinding.value?.filename === dataFilename
     ? metricBinding.value : null
@@ -2154,6 +2157,7 @@ async function send(dataFilename = activeDataFilename.value, refreshRecord = nul
       body: JSON.stringify({
         message: text,
         session_id: activeId.value,
+        ...(choiceForSend ? { model_choice: choiceForSend } : {}),
         idempotency_key: `${activeId.value}:${aiMsg.mid}`,
         ...(renderRequest?.documents?.length ? {
           refresh_scoped_answer: true, data_filename: dataFilename, document_filenames: selectedDocuments,
@@ -2176,6 +2180,19 @@ async function send(dataFilename = activeDataFilename.value, refreshRecord = nul
       }),
     })
     receivedResponse = true
+    if ([409, 503].includes(response.status)) {
+      const detail = (await response.clone().json().catch(() => ({}))).detail
+      if (detail?.code === 'model_unavailable') {
+        aiMsg.content = detail.message
+        aiMsg.terminalState = 'failed'
+        if (sessionId === activeId.value && !input.value) input.value = draft || text
+        repaint()
+        syncActive()
+        return
+      }
+    }
+    const routedName = response.headers?.get?.('X-Chat-Model')
+    if (routedName) aiMsg.modelRoute = decodeURIComponent(routedName)
 
     if (reusePin?.week && [403, 404, 409].includes(response.status)) {
       const problem = await response.clone().json().catch(() => ({}))
@@ -2852,6 +2869,7 @@ function visibleSteps(msg) {
     ? { ...step, status: 'skipped', noChart: true } : step)
 }
 function displayStepLabel(step) {
+  if (step.tool === 'answer_correction') return '核对并更新回答'
   const label = step.label?.trim()
   return label && label !== step.tool ? label : stepLabels.get(step.tool) || '处理任务'
 }
@@ -4042,6 +4060,7 @@ function renderMd(raw) {
     <div class="chat-panel">
   <header v-if="!analysisTemplate || messages.length || sidebarOpen || modelStateValue !== 'ready'" class="assistant-task__head">
     <h2><Sparkle :size="20" fill="currentColor" /><span data-testid="chat-screen-name">智能助手</span></h2>
+    <ModelPicker :key="sessionId" v-model="modelChoice" :disabled="sessionLocked" @change="syncActive" />
     <div class="assistant-task__tools">
       <span v-if="modelStateValue !== 'ready'" class="assistant-model-status" :data-state="modelStateValue" data-testid="model-status">{{ modelStateText }}</span>
       <UiButton v-if="hasChatEvidence" variant="ghost" size="sm" :aria-expanded="evidenceOpen" @click="evidenceOpen = !evidenceOpen; sidebarOpen = !evidenceOpen && Boolean(desktopChat?.matches)">{{ evidenceOpen ? '收起依据' : '依据' }}</UiButton>
@@ -4215,6 +4234,7 @@ function renderMd(raw) {
                   <UiButton v-if="contextSources.length" variant="secondary" @click="jumpToAnswerPart(i, 'source')">核对依据</UiButton>
                   <UiButton variant="secondary" @click="jumpToAnswerPart(i, 'followup')">继续提问</UiButton>
                 </nav>
+                <small v-if="msg.modelRoute" class="model-route">本轮选用 {{ msg.modelRoute }}</small>
                 <!-- 进度卡片 -->
                 <div v-if="msg.steps && msg.steps.length" class="steps-bar">
                   <div v-for="(st, si) in visibleSteps(msg)" :key="si"
@@ -4814,6 +4834,7 @@ function renderMd(raw) {
   box-shadow: 0 0 6px var(--green);
 }
 .chat-dot--down { background: var(--amber); }
+.model-route { display: block; margin-bottom: 6px; color: var(--text-secondary, #52647d); overflow-wrap: anywhere; }
 .chat-title { font-size: 15px; font-weight: 600; }
 
 .model-status {
@@ -5597,4 +5618,12 @@ function renderMd(raw) {
 
 <style>
 @import './chat-studio.css';
+@media (max-width: 450px) {
+  .app-root .assistant-task.chat-studio .assistant-task__head { gap: 4px; }
+  .app-root .assistant-task.chat-studio .assistant-task__tools .ui-button { min-width: 44px; padding-inline: 4px; }
+  .chat-studio .assistant-task__tools :is([data-testid="workspace-search"],[data-testid="sidebar-toggle"],[data-testid="new-session"]) svg { display: none; }
+}
+@media (max-width: 355px) {
+  .app-root .assistant-task.chat-studio .assistant-task__tools .ui-button { padding-inline: 2px; }
+}
 </style>

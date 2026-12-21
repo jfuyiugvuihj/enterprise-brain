@@ -18,6 +18,7 @@ const MESSAGE_KEY = id => `${MESSAGE_KEY_PREFIX}${id}`
 
 export const sessions = shallowRef([])
 export const activeId = shallowRef('')
+export const modelChoice = shallowRef('')
 export const messages = shallowRef([])
 export const activeDataFilename = shallowRef('')
 export const referenceDocuments = shallowRef([])
@@ -56,8 +57,8 @@ export function persist() {
     return rest
   })
   try {
-    const selection = !messages.value.length && (activeDataFilename.value || referenceDocuments.value.length)
-      ? { dataFilename: activeDataFilename.value, documentFilenames: referenceDocuments.value } : undefined
+    const selection = !messages.value.length && (modelChoice.value || activeDataFilename.value || referenceDocuments.value.length)
+      ? { modelChoice: modelChoice.value, dataFilename: activeDataFilename.value, documentFilenames: referenceDocuments.value } : undefined
     localStorage.setItem(SESSIONS_KEY, JSON.stringify({ activeId: activeId.value, sessions: slim, selection }))
   } catch (_) { /* 同上 */ }
 }
@@ -79,6 +80,7 @@ export function syncActive() {
     title: titleOf(messages.value),
     msgCount: messages.value.filter(m => m.role === 'user').length,
     updatedAt: Date.now(),
+    modelChoice: modelChoice.value,
     dataFilename: activeDataFilename.value,
     documentFilenames: [...referenceDocuments.value],
     messages: [...messages.value],
@@ -105,6 +107,7 @@ export function rememberSessionDraft(hasText) {
       title: '',
       msgCount: 0,
       updatedAt: Date.now(),
+      modelChoice: modelChoice.value,
       dataFilename: activeDataFilename.value,
       documentFilenames: [...referenceDocuments.value],
       messages: [],
@@ -175,6 +178,7 @@ export function restoreActive(id) {
       return message
     })
     : []
+  modelChoice.value = selection?.modelChoice || ''
   activeDataFilename.value = selection?.dataFilename || ''
   referenceDocuments.value = Array.isArray(selection?.documentFilenames)
     ? normalizeDocumentNames(selection.documentFilenames)
@@ -190,6 +194,7 @@ export function newSession() {
 
 function startEmptySession() {
   activeId.value = genId()
+  modelChoice.value = ''
   messages.value = []
   activeDataFilename.value = ''
   referenceDocuments.value = []
@@ -240,6 +245,7 @@ export function resetSessions({ memoryOnly = false } = {}) {
   }
   activeId.value = ''
   sessions.value = []
+  modelChoice.value = ''
   messages.value = []
   activeDataFilename.value = ''
   referenceDocuments.value = []
@@ -1014,6 +1020,8 @@ export function adoptBackendSession(id, list = []) {
   const local = sessions.value.find(entry => entry.id === sessionId)
   messages.value = (Array.isArray(list) ? list : []).map(item => ({ ...item }))
   activeId.value = sessionId
+  const last = messages.value.findLast(message => message.role === 'user')
+  modelChoice.value = local?.modelChoice ?? last?.steps?.find(step => step.type === 'chat_model')?.choice ?? ''
   const selection = messages.value.findLast(message => message.taskSelection)?.taskSelection
   activeDataFilename.value = selection?.dataFilename || ''
   referenceDocuments.value = Array.isArray(local?.documentFilenames)

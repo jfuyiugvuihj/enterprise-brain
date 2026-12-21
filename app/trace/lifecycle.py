@@ -98,9 +98,11 @@ def resolve_run_status(
         # counted -- "silently ignored" and "never happened" are different claims.
         return current, REFUSAL_TERMINAL_REGRESSION
 
+    if not current and event_type == "stage.finished":
+        # Rewrite can finish before request.started. A stage ending is not
+        # a verdict about the whole request (unlike an agent result).
+        return "running", ""
     if terminal_event or not current:
-        # A terminal event states the verdict; the first event of a trace seeds the row.
-        # Anything else leaves an already-recorded verdict alone.
         return requested, ""
     return current, ""
 

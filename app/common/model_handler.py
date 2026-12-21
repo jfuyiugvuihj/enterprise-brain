@@ -721,7 +721,10 @@ class ModelHandler:
         its values are the ones that go out.
         """
         client = self.ollama_client
-        model = self.local_model
+        from app.common.model_guard import acquire_slot, selected_model
+        from app.common.model_policy import configured_default, validate_model
+
+        model = selected_model() or configured_default() or self.local_model
         from app.common.model_budget import ModelBudgetExhausted
 
         budget = self._call_budget(stream)
@@ -742,7 +745,7 @@ class ModelHandler:
         # and the reasons both ways are written there.
         slot_wait = 0.0 if stream else REWRITE_SLOT_WAIT_SECONDS
         try:
-            slot = self._budget.acquire(wait_seconds=slot_wait)
+            slot = acquire_slot(self._budget, wait_seconds=slot_wait)
         except ModelBudgetExhausted as exc:
             if not stream:
                 record_rewrite_slot_refusal(exc.wait_ms)
@@ -756,6 +759,11 @@ class ModelHandler:
             else:
                 logger.warning("[Model] local model concurrency budget exhausted")
             return self._rate_limited_response(stream)
+        try:
+            validate_model(model)
+        except BaseException:
+            slot.release()
+            raise
         if not stream:
             record_rewrite_slot_grant(slot.wait_ms)
         keep_alive = self._keep_alive()
