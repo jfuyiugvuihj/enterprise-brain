@@ -241,7 +241,7 @@ describe('G5 · 三条腿的取数端点（源码级：SSR 不跑 onMounted，no
 
   it('排队答完把 result 补回这条回答，且已有正文时不覆盖', () => {
     expect(panel).toMatch(/if \(read\.status === 'done' && read\.result\) applyQueuedAnswer\(key, read\.result\)/)
-    expect(panel).toMatch(/function applyQueuedAnswer\(key, answer\) \{[\s\S]*?if \(msg\.content\) return/)
+    expect(panel).toMatch(/function applyQueuedAnswer\(key, answer\) \{[\s\S]*?if \(msg\.content && !msg\.pieceDraft\) return\s+msg\.content = answer\s+msg\.pieceDraft = false/)
   })
 
   it('色值纪律：新加的这块样式零裸色，可读性不靠 text-shadow', () => {
@@ -251,4 +251,14 @@ describe('G5 · 三条腿的取数端点（源码级：SSR 不跑 onMounted，no
     expect(panel).not.toMatch(/text-shadow:\s*var\(--/)
     expect(panel).not.toMatch(/text-shadow:[^n]/)
   })
+})
+
+it('文字推演明确不要引用制度时不提示上传文档，也不掩盖实际检索故障', async () => {
+  const question = { role: 'user', content: '深入分析供应风险，不要引用制度。' }
+  const answer = { content: '建议寻找备选供应商。', sources: { rows: [], hitCount: 0, hiddenCount: 0 } }
+  const html = await renderWith([question, assistantTurn(answer)])
+  expect(html).not.toContain('请先确认文档已上传')
+  expect(html).toContain('本轮未引用文档')
+  answer.sources.scopeReasonCode = 'retrieval_unavailable'
+  expect(await renderWith([question, assistantTurn(answer)])).toContain('知识库检索暂不可用')
 })

@@ -3181,6 +3181,12 @@ function sourceFaceOf(msg, index) {
   if (face?.kind === 'none' && parseCharts(msg.content).length) {
     return { ...face, headline: '本轮图表没有文档引用', reason: '图表已附在回答中，可打开核对，也可到“成果”查看和下载。' }
   }
+  if (face?.kind === 'none' && msg.terminalState !== 'failed') {
+    const question = messages.value[index - 1]
+    if (question?.role === 'user' && /(?:不需要|不要|无需|不必|不用)(?:再)?引用(?:企业|公司|相关)?(?:制度|政策|规定|文档|资料)(?=[，。！？；、\s]|$)/.test(question.content)) {
+      return { ...face, headline: '本轮未引用文档', reason: '以上回答仅供参考，不能作为公司制度依据。' }
+    }
+  }
   return face
 }
 
@@ -5599,7 +5605,7 @@ function renderMd(raw) {
 </style>
 
 <style scoped>
-.search-picks { display:flex; flex-wrap:wrap; align-items:center; gap:6px; padding:8px; background:#eff5ff; border-radius:10px; overflow-wrap:anywhere; }
+.search-picks { display:flex; flex-wrap:wrap; align-items:center; gap:6px; padding:8px; background:var(--bg-panel-2); border-radius:10px; overflow-wrap:anywhere; }
 .search-picks :deep(.ui-button) { max-width:100%; white-space:normal; }
 .current-table { display:flex; width:100%; align-items:center; gap:6px; border:0; border-radius:8px; padding:9px 10px; background:var(--surface-3); color:var(--accent); font:inherit; font-size:.85rem; cursor:pointer; }
 .current-table span { flex:1; color:var(--text-1); text-align:start; overflow:hidden; white-space:nowrap; text-overflow:ellipsis; }
@@ -5610,7 +5616,7 @@ function renderMd(raw) {
   .metric-choice { padding: .25rem; font-size: .88rem; gap: .35rem; }
   .metric-choice .metric-option { padding: .55rem; }
 }
-.metric-choice .metric-option { display: grid; gap: .3rem; padding: .8rem; color: var(--text-1); text-align: left; font: inherit; cursor: pointer; overflow-wrap: anywhere; border: 1px solid var(--line,#dae5f4); border-radius: .7rem; background: var(--surface-1); }
+.metric-choice .metric-option { display: grid; gap: .3rem; padding: .8rem; color: var(--text-1); text-align: left; font: inherit; cursor: pointer; overflow-wrap: anywhere; border: 1px solid var(--line); border-radius: .7rem; background: var(--surface-1); }
 .metric-choice .metric-option :deep(.ui-button__label) { display: grid; gap: .3rem; white-space: normal; }
 .metric-choice button:hover { border-color: var(--accent); }
 .metric-choice small { color: var(--text-2); }
