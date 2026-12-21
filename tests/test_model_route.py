@@ -21,3 +21,11 @@ def test_rewrite_before_first_model_turn_is_not_a_completed_request():
                                     ("request.completed", "completed", "completed")):
         state, reason = resolve_run_status(run_id="ask", current_status=state, event_type=event, event_status=status)
         assert (state, reason) == (expected, "")
+
+
+def test_reasoning_without_a_table_is_still_a_deep_task():
+    assert not needs_analysis("什么是风险分析？")
+    assert not needs_analysis("无需深入分析，简单介绍一下即可。")
+    assert needs_analysis("请深入分析只保留一家供应商的风险，给出一条建议。")
+    assert needs_analysis("根据以下前提逐步推理，判断方案是否可行。")
+    assert needs_analysis("评估两种实施方案的利弊，推荐一种。")
