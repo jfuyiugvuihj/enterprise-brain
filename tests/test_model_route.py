@@ -29,3 +29,27 @@ def test_reasoning_without_a_table_is_still_a_deep_task():
     assert needs_analysis("请深入分析只保留一家供应商的风险，给出一条建议。")
     assert needs_analysis("根据以下前提逐步推理，判断方案是否可行。")
     assert needs_analysis("评估两种实施方案的利弊，推荐一种。")
+
+
+def test_qualitative_risk_question_produces_only_one_answer():
+    from app.agents.planner import build_task_plan
+
+    def workers(question):
+        return [task["worker"] for task in build_task_plan(question)]
+
+    assert workers("请深入分析只保留一家供应商的风险，给出一条建议。限一句话，不要引用制度。") == ["doc"]
+    assert workers("评估履约风险并深入分析供应商数据，按日期汇总订单金额并核对制度") == ["data", "doc"]
+    assert workers("请深入分析表格中逾期金额的风险并核对制度") == ["data", "doc"]
+
+
+def test_negated_policy_citation_does_not_force_lookup_after_reasoning():
+    from langchain_core.messages import AIMessage, HumanMessage
+    from app.agents.planner import build_task_plan
+    from app.agents.orchestrator import route_main
+
+    def route(q):
+        return route_main({"messages": [HumanMessage(content=q), AIMessage(content="建议增加备选供应商以分散风险。")],
+                           "plan": build_task_plan(q)})
+
+    assert route("请深入分析单一供应商的风险，不要引用制度。") == "reflect"
+    assert any(getattr(item, "node", None) == "doc" for item in route("请深入分析单一供应商的风险，参考采购制度。"))

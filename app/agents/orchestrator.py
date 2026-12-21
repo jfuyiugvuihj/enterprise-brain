@@ -48,7 +48,7 @@ from app.agents.tools import (
     generate_chart,
     export_report,
 )
-from app.agents.planner import build_task_plan
+from app.agents.planner import build_task_plan, reasoning_intent
 from app.agents.nodes import (
     DECLARED_LANE_KEY,
     KB_CALIBER_MARKERS,
@@ -957,6 +957,10 @@ def route_main(state: AgentState, config=None):
     raw_intent_text = _intent_text(execution_question)
     intent_text, _ = output_constraints(raw_intent_text)
     ai_answer_text = str(getattr(last, "content", "") or "").strip()
+    if ai_answer_text and not any(state.get(key) for key in (
+        "data_filename", "document_selection", "task_context", "data_context"
+    )) and not ((config or {}).get("configurable") or {}).get("document_filenames"):
+        intent_text = reasoning_intent(intent_text)
     # supervisor 既没派发也没给出正文时，确定性计划就是本轮契约。旧版本只在
     # len(planned_workers) > 1 时才尊重计划，单步计划被关键词规则整组覆盖。
     abstained = not workers and not ai_answer_text

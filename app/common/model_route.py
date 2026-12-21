@@ -19,5 +19,9 @@ def needs_analysis(question: str, *, lane="", has_data=False, documents=0) -> bo
 
     if resolve_turn_lane(question, lane).lane != LANE_QA:
         return True
+    return reasoning_request(question)
+
+
+def reasoning_request(question: str) -> bool:
     return any(_REASONING.search(part) and not _SIMPLE.search(part)
                for part in re.split(r"[。！？；\n]", question))

@@ -28,7 +28,7 @@ from fastapi.responses import FileResponse, StreamingResponse
 from app.common.no_store import NO_STORE_HEADERS
 from app.common.model_guard import using_model
 from app.common.model_policy import ModelServiceError, configured_default, resolve_model
-from app.common.model_route import needs_analysis
+from app.common.model_route import needs_analysis, reasoning_request
 from urllib.parse import quote as quote_model
 from pydantic import BaseModel, Field, PrivateAttr
 
@@ -3587,6 +3587,9 @@ async def ask(request: AskRequest, http_request: FastAPIRequest = None):
     authorization_scope = answer_cache_scope(request_principal, username=username)
     if authorization_scope and request._resolved_model:
         authorization_scope += ":chat-model:" + quote_model(request._resolved_model, safe="")
+    # Older reasoning answers can contain duplicate data and document replies.
+    if authorization_scope and reasoning_request(rewritten_msg):
+        authorization_scope += ":reasoning-v2"
     # Never serve older free-form answers for identifier-based fact checks.
     if authorization_scope and focused_reference_query(rewritten_msg):
         authorization_scope += ":reference-v2"

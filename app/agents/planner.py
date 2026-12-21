@@ -4,6 +4,17 @@ import re
 from uuid import uuid4
 
 from app.agents.task_review import is_expense_precheck_request
+from app.common.model_route import reasoning_request
+
+
+def reasoning_intent(question: str) -> str:
+    """Do not treat an opt-out as a standalone request for a policy citation."""
+    if not reasoning_request(question):
+        return question
+    return re.sub(
+        r"(?:不需要|不要|无需|不必|不用)(?:再)?引用(?:企业|公司|相关)?(?:制度|政策|规定)(?=[，。！？；、\s]|$)",
+        "", question,
+    )
 
 
 def _task(worker: str, objective: str, depends_on: list[str] | None = None) -> dict:
@@ -36,7 +47,6 @@ def build_task_plan(question: str) -> list[dict]:
             "订单",
             "排名",
             "统计",
-            "分析",
             "最高",
             "最低",
             "平均",
@@ -50,9 +60,14 @@ def build_task_plan(question: str) -> list[dict]:
             "比较",
         ]
     )
-    intent = q
+    # An analysis of risks alone has no rows to calculate.
+    if "分析" in q and not has_data:
+        has_data = not reasoning_request(q) or bool(re.search(
+            r"金额|数量|指标|表格|表中|表内|明细|汇总|均值|总计|同比|环比|计算|[.]xlsx?\b|[.]csv\b", q, re.I
+        ))
+    intent = reasoning_intent(q)
     if has_data:
-        intent = re.sub(r"已批准|未批准|待审批|审批中|已审批|已支付|已驳回|审批状态", "", q)
+        intent = re.sub(r"已批准|未批准|待审批|审批中|已审批|已支付|已驳回|审批状态", "", intent)
     has_doc = any(
         k in intent
         for k in [
