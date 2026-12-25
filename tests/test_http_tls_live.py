@@ -1,4 +1,5 @@
 """Exercise the transport against a private-interface TLS peer."""
+
 import base64
 import datetime
 import ipaddress
@@ -20,9 +21,21 @@ from app.integrations.connectors.http_transport import TransportError, execute
 
 @pytest.fixture
 def peer(tmp_path, monkeypatch):
-    networks = [ipaddress.ip_network(n) for n in ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16")]
-    addresses = socket.getaddrinfo(socket.gethostname(), None, socket.AF_INET, socket.SOCK_STREAM)
-    ip = next((a[4][0] for a in addresses if any(ipaddress.ip_address(a[4][0]) in n for n in networks)), None)
+    networks = [
+        ipaddress.ip_network(n)
+        for n in ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16")
+    ]
+    addresses = socket.getaddrinfo(
+        socket.gethostname(), None, socket.AF_INET, socket.SOCK_STREAM
+    )
+    ip = next(
+        (
+            a[4][0]
+            for a in addresses
+            if any(ipaddress.ip_address(a[4][0]) in n for n in networks)
+        ),
+        None,
+    )
     if not ip:
         pytest.skip("A private IPv4 interface is required")
 
@@ -30,28 +43,48 @@ def peer(tmp_path, monkeypatch):
         key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
         subject = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, name)])
         now = datetime.datetime.now(datetime.timezone.utc)
-        builder = (x509.CertificateBuilder().subject_name(subject)
-                   .issuer_name(issuer.subject if issuer else subject)
-                   .public_key(key.public_key()).serial_number(x509.random_serial_number())
-                   .not_valid_before(now - datetime.timedelta(minutes=5))
-                   .not_valid_after(now + datetime.timedelta(days=1))
-                   .add_extension(x509.BasicConstraints(ca=issuer is None, path_length=None), critical=True))
+        builder = (
+            x509.CertificateBuilder()
+            .subject_name(subject)
+            .issuer_name(issuer.subject if issuer else subject)
+            .public_key(key.public_key())
+            .serial_number(x509.random_serial_number())
+            .not_valid_before(now - datetime.timedelta(minutes=5))
+            .not_valid_after(now + datetime.timedelta(days=1))
+            .add_extension(
+                x509.BasicConstraints(ca=issuer is None, path_length=None),
+                critical=True,
+            )
+        )
         if usage:
-            builder = builder.add_extension(x509.ExtendedKeyUsage([usage]), critical=False)
+            builder = builder.add_extension(
+                x509.ExtendedKeyUsage([usage]), critical=False
+            )
         if usage == ExtendedKeyUsageOID.SERVER_AUTH:
-            builder = builder.add_extension(x509.SubjectAlternativeName(
-                [x509.IPAddress(ipaddress.ip_address(ip))]), critical=False)
+            builder = builder.add_extension(
+                x509.SubjectAlternativeName([x509.IPAddress(ipaddress.ip_address(ip))]),
+                critical=False,
+            )
         cert = builder.sign(signer or key, hashes.SHA256())
         certfile = tmp_path / (name + ".pem")
         keyfile = tmp_path / (name + ".key")
         certfile.write_bytes(cert.public_bytes(serialization.Encoding.PEM))
-        keyfile.write_bytes(key.private_bytes(serialization.Encoding.PEM,
-            serialization.PrivateFormat.PKCS8, serialization.NoEncryption()))
+        keyfile.write_bytes(
+            key.private_bytes(
+                serialization.Encoding.PEM,
+                serialization.PrivateFormat.PKCS8,
+                serialization.NoEncryption(),
+            )
+        )
         return cert, key, str(certfile), str(keyfile)
 
     ca, ca_key, ca_file, _ = make_cert("ca")
-    _, _, server_cert, server_key = make_cert("server", ca, ca_key, ExtendedKeyUsageOID.SERVER_AUTH)
-    _, _, client_cert, client_key = make_cert("client", ca, ca_key, ExtendedKeyUsageOID.CLIENT_AUTH)
+    _, _, server_cert, server_key = make_cert(
+        "server", ca, ca_key, ExtendedKeyUsageOID.SERVER_AUTH
+    )
+    _, _, client_cert, client_key = make_cert(
+        "client", ca, ca_key, ExtendedKeyUsageOID.CLIENT_AUTH
+    )
     state = {"tokens": 0, "reject": False, "requests": 0}
 
     class Handler(BaseHTTPRequestHandler):
@@ -66,20 +99,35 @@ def peer(tmp_path, monkeypatch):
             self.wfile.write(body)
 
         def do_POST(self):
-            form = parse_qs(self.rfile.read(int(self.headers["Content-Length"])).decode())
-            if self.path != "/token" or form.get("grant_type") != ["client_credentials"]:
+            form = parse_qs(
+                self.rfile.read(int(self.headers["Content-Length"])).decode()
+            )
+            if self.path != "/token" or form.get("grant_type") != [
+                "client_credentials"
+            ]:
                 return self.reply(400, {})
             state["tokens"] += 1
-            self.reply(200, {"access_token": "token-" + form["client_secret"][0"],
-                             "expires_in": 120, "token_type": "Bearer"})
+            self.reply(
+                200,
+                {
+                    "access_token": "token-" + form["client_secret"][0],
+                    "expires_in": 120,
+                    "token_type": "Bearer",
+                },
+            )
 
         def do_GET(self):
             state["requests"] += 1
             if state["reject"]:
                 return self.reply(401, {})
-            self.reply(200, {"authorization": self.headers.get("Authorization"),
-                             "api_key": self.headers.get("X-Api-Key"),
-                             "client_cert": bool(self.connection.getpeercert())})
+            self.reply(
+                200,
+                {
+                    "authorization": self.headers.get("Authorization"),
+                    "api_key": self.headers.get("X-Api-Key"),
+                    "client_cert": bool(self.connection.getpeercert()),
+                },
+            )
 
     server = ThreadingHTTPServer((ip, 0), Handler)
     context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
@@ -92,8 +140,12 @@ def peer(tmp_path, monkeypatch):
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
     try:
-        yield ({"origin": f"https://{ip}:{server.server_port}", "ca": ca_file},
-               state, client_cert, client_key)
+        yield (
+            {"origin": f"https://{ip}:{server.server_port}", "ca": ca_file},
+            state,
+            client_cert,
+            client_key,
+        )
     finally:
         server.shutdown()
         server.server_close()
@@ -103,10 +155,18 @@ def peer(tmp_path, monkeypatch):
 def test_private_tls_auth_and_rotation(peer):
     target, state, cert, key = peer
     op = {"method": "GET", "path": "/orders"}
-    assert execute(dict(target, auth="basic"), "user:pass", op, {})["authorization"] == (
-        "Basic " + base64.b64encode(b"user:pass").decode())
-    assert execute(dict(target, auth="api_key", header="X-Api-Key"), "key", op, {})["api_key"] == "key"
-    assert execute(dict(target, auth="mtls", cert=cert, key_file=key), "", op, {})["client_cert"]
+    assert execute(dict(target, auth="basic"), "user:pass", op, {})[
+        "authorization"
+    ] == ("Basic " + base64.b64encode(b"user:pass").decode())
+    assert (
+        execute(dict(target, auth="api_key", header="X-Api-Key"), "key", op, {})[
+            "api_key"
+        ]
+        == "key"
+    )
+    assert execute(dict(target, auth="mtls", cert=cert, key_file=key), "", op, {})[
+        "client_cert"
+    ]
     oauth = dict(target, auth="oauth2", token_path="/token", client_id="client")
     assert execute(oauth, "old", op, {})["authorization"] == "Bearer token-old"
     execute(oauth, "old", op, {})
