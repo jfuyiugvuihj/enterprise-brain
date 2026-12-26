@@ -2,7 +2,7 @@
  * R174 判据② · 「可回看」由后端决定，不由这台浏览器决定
  *
  * 要补的病（R168 交工时具名申报的三格之一）：旧口径判的是本机 localStorage 里的会话历史，
- * 于是员工把待办链接发给同事，同事换台机器打开就说「这一笔没有可回看的对话」—— 那句是假话，
+ * 于是员工把待办链接发给同事，同事换台机器打开就说「暂时无法回看原对话。」—— 那句是假话，
  * 正文明明好好待在服务端。改完之后：能不能回看 = 后端还留着这一条会话吗。
  *
  * 三条腿（沿用 r168 的口径）：
@@ -36,7 +36,7 @@ import HitlPendingPanel, {
   READ_FAILED_TITLE,
   REPLAY_READ_FAILED,
   REPLAY_BASIS_LOCAL_NOTE,
-  STORAGE_DESCRIPTION,
+  pendingFailureView,
   STORAGE_TITLE,
   canReplayTurn,
   replayVerdicts,
@@ -118,7 +118,7 @@ describe('R174② · 判定表：四格各判各的，一句不许多、一句�
     expect(v['sess-1']).toMatchObject({ canOpen: false, note: REPLAY_LOCAL_ONLY, basis: 'backend' })
   })
 
-  it('后端与本机都没有：才是那句「这一笔没有可回看的对话」', () => {
+  it('后端与本机都没有：才是那句「暂时无法回看原对话。」', () => {
     const v = replayVerdicts([row], { known: true, ids: ['other'] }, ['another'])
     expect(v['sess-1']).toMatchObject({ canOpen: false, note: REPLAY_NONE })
   })
@@ -154,7 +154,7 @@ describe('R174② · 真面板：后端说了算（反证①的靶心）', () =>
     expect(bindings.canOpen(bindings.rows.value[0])).toBe(true)
     const html = await renderState(HitlPendingPanel, bindings)
     expect(html).toContain('data-testid="hitl-open"')
-    expect(text(html)).not.toContain('这一笔没有可回看的对话')
+    expect(text(html)).not.toContain('暂时无法回看原对话。')
     // 🔴 反证①：把 refreshReplayBasis 或 readBackendSessionIds 那一腿摘掉，上面三条红。
   })
 
@@ -166,8 +166,8 @@ describe('R174② · 真面板：后端说了算（反证①的靶心）', () =>
     await bindings.refreshReplayBasis()
     expect(bindings.canOpen(bindings.rows.value[0])).toBe(false)
     const html = await renderState(HitlPendingPanel, bindings)
-    expect(text(html)).toContain('这一条只在这台浏览器里')
-    expect(text(html)).not.toContain('后端说没有这一条会话，这台浏览器里也翻不到')
+    expect(text(html)).toContain('此浏览器留有记录')
+    expect(text(html)).not.toContain('暂时无法回看原对话。')
     expect(html).not.toContain('data-testid="hitl-open"')
   })
 
@@ -248,8 +248,28 @@ describe('R174② · 接线与判据④的旧账', () => {
       .match(/rows\.value = [^\n]*/g) || []
     expect(assigns).toEqual([
       'rows.value = []',
-      'rows.value = append ? rows.value.concat(mapped) : mapped',
       'rows.value = []',
+      'rows.value = Array.from(byId.values())',
+      'rows.value = []',
+      'rows.value = []',
+    ])
+  })
+
+  it('翻页遇到重复确认编号只保留一张卡，同会话的新操作独立显示', async () => {
+    const first = ledger(pendingRow())
+    first.items[0].approval_id = 'approval-a'
+    first.has_more = true
+    route({ '/hitl/pending': first, '/sessions': list('sess-1', 'not-pending') })
+    const bindings = await mountBindings(HitlPendingPanel)
+    await bindings.loadPending()
+    await bindings.refreshReplayBasis()
+    const next = ledger(pendingRow(), pendingRow())
+    next.items[0].approval_id = 'approval-a'
+    next.items[1].approval_id = 'approval-b'
+    route({ '/hitl/pending': next })
+    await bindings.loadPending({ append: true })
+    expect(bindings.rows.value.map(row => [row.sessionId, row.approvalId])).toEqual([
+      ['sess-1', 'approval-a'], ['sess-1', 'approval-b'],
     ])
   })
 
@@ -262,7 +282,7 @@ describe('R174② · 接线与判据④的旧账', () => {
       EMPTY_TITLE,
       EMPTY_DESCRIPTION,
       STORAGE_TITLE,
-      STORAGE_DESCRIPTION,
+      pendingFailureView({ detail: 'storage_schema_missing' }).description,
       READ_FAILED_TITLE,
       REPLAY_BASIS_LOCAL_NOTE,
       REPLAY_NONE,

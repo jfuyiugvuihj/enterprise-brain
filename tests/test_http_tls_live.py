@@ -180,3 +180,35 @@ def test_private_tls_auth_and_rotation(peer):
     state["reject"] = False
     execute(oauth, "new", op, {})
     assert state["tokens"] == 3
+
+
+def test_client_choice_and_read(peer, tmp_path, monkeypatch):
+    from pathlib import Path
+    from fastapi import HTTPException
+    from app.integrations.connections import http_certificates as certificates
+    from app.integrations.workflows import http_pipeline as pipeline
+
+    target, state, cert, key = peer
+    (tmp_path / "master").write_bytes(b"Z" * 32)
+    monkeypatch.setenv("EB_CONNECTION_KEY", str(tmp_path / "master"))
+    for label in ("ca", "client", "server"):
+        (tmp_path / (label + ".crt")).write_bytes((tmp_path / (label + ".pem")).read_bytes())
+    (tmp_path / "unpaired.crt").write_bytes(Path(cert).read_bytes())
+    (tmp_path / "wrong.crt").write_bytes(Path(cert).read_bytes())
+    (tmp_path / "wrong.key").write_bytes((tmp_path / "server.key").read_bytes())
+    trust, clients = certificates.choices()
+    assert trust == ["ca.crt"]
+    assert [item["name"] for item in clients] == ["client.crt"]
+    assert set(clients[0]) == {"name", "valid_until"}
+    cfg = dict(target, auth="mtls", ca="ca.crt", **certificates.client_identity("client.crt"))
+    row = dict(config=cfg, id="report", credential=pipeline.seal("report", ""))
+    op = dict(method="GET", path="/orders")
+    assert pipeline.request(row, op, {})["client_cert"]
+    cfg["certificate_id"] = "retired"
+    with pytest.raises(HTTPException) as e:
+        pipeline.request(row, op, {})
+    assert e.value.status_code == 403
+    for bad in ("wrong.crt", "unpaired.crt", "server.crt", "ca.crt", "../client.crt"):
+        with pytest.raises(HTTPException):
+            certificates.client_identity(bad)
+    assert state["requests"] == 1

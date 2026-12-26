@@ -203,12 +203,14 @@ describe('R315 判据⑥ · 六枚一级屏真的可达', () => {
   // R505 再往同一档加三枚（服务等级目标 / 评测报告 / 审计事件）：走的还是上面那条先例 ——
   // 加长的是名单本身，断言一字不降（仍是定长逐字相等 + 定长计数 + 逐枚 not.toContain），
   // 没有一枚换成包含式；非管理员那一档仍然一枚管理员屏都拿不到。
-  const ADMIN_ONLY_SCREEN_IDS = ['admin', 'expense-approval-settings', 'traces', 'slo', 'evaluations', 'audit-events']
-  it('按角色派生入口那把尺子带上它：其余角色就这六枚，管理员那一档只多管理员屏那一族', () => {
-    for (const role of ['staff', 'manager', 'editor', '', undefined, null]) {
-      expect(navigationForRole(role).map(item => item.id), '角色 ' + String(role) + ' 看到的入口不是这六枚').toEqual(PRIMARY_IDS)
+  const ADMIN_ONLY_SCREEN_IDS = ['admin', 'model-management', 'external-apps', 'expense-approval-settings', 'traces', 'slo', 'evaluations', 'audit-events']
+  it('成果中心对各角色可见，异常提醒仅对部门负责人和管理员可见', () => {
+    const regular = ['overview', 'feed', 'chat', 'project-graph', 'approval', 'expense-approval', 'artifacts']
+    for (const role of ['staff', 'editor', '', undefined, null]) {
+      expect(navigationForRole(role).map(item => item.id), String(role)).toEqual(regular)
     }
-    expect(navigationForRole('auditor').map(item => item.id)).toEqual([...PRIMARY_IDS, 'audit-events'])
+    expect(navigationForRole('manager').map(item => item.id)).toEqual(PRIMARY_IDS)
+    expect(navigationForRole('auditor').map(item => item.id)).toEqual([...regular, 'audit-events'])
     const forAdmin = navigationForRole(ADMINISTRATOR_ROLE)
     expect(forAdmin.map(item => item.id)).toEqual([...PRIMARY_IDS, ...ADMIN_ONLY_SCREEN_IDS])
     expect(forAdmin).toHaveLength(navIds.length + ADMIN_ONLY_SCREEN_IDS.length)
@@ -240,13 +242,13 @@ describe('R315 判据⑥ · 六枚一级屏真的可达', () => {
     expect(head[1].trim()).toBe(artifactsRoute.meta.title)
   })
 
-  it('老屏名那一族没被当成新屏重复登记：docs / data 仍是入口不是屏，非一级的定长名单一枚未增', () => {
+  it('老屏名那一族没被当成新屏重复登记：docs / data 仍是入口不是屏，非一级入口的顺序与名单准确', () => {
     expect(LEGACY_FEED_NAMES).toEqual(['docs', 'data'])
     expect(LEGACY_FEED_NAMES).not.toContain('artifacts')
     expect(routes.filter(route => route.meta?.screen && LEGACY_FEED_NAMES.includes(String(route.name)))).toHaveLength(0)
-    // 屏的全集里，非一级的只有图谱、「账号与角色」、R399 的「运行留痕」与 R505 的三枚管理员屏，
+    // 屏的全集里，非一级的包含图谱、账号与组织、模型管理、费用审批设置、R399 的「运行留痕」与 R505 的三枚管理员屏，
     // 再加上那两枚老屏名 —— 定长逐字相等，多一枚少一枚都红。
-    expect(screenRouteIds.filter(id => !screenIds.includes(id))).toEqual(['profile', 'graph', 'admin', 'expense-approval-settings', 'traces', 'slo', 'evaluations', 'audit-events', 'docs', 'data'])
+    expect(screenRouteIds.filter(id => !screenIds.includes(id))).toEqual(['profile', 'graph', 'admin', 'model-management', 'external-apps', 'expense-approval-settings', 'traces', 'slo', 'evaluations', 'audit-events', 'docs', 'data'])
     expect(artifactsRoute.redirect, '「成果中心」不该是重定向，它是一屏').toBeUndefined()
   })
 

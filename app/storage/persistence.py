@@ -16,7 +16,8 @@ needs the PostgreSQL backend.
 from __future__ import annotations
 
 from collections.abc import Mapping
-from contextlib import closing
+from contextlib import closing, contextmanager, ExitStack
+from contextvars import ContextVar
 from dataclasses import dataclass, replace
 from datetime import datetime, timezone
 import json
@@ -463,6 +464,39 @@ for _name in ("agent_runs", "agent_steps", "tool_calls", "model_calls"):
     _TABLES[_name] = replace(_TABLES[_name], order_column="started_at")
 
 
+_readers: ContextVar[dict | None] = ContextVar("persistence_readers", default=None)
+
+
+@contextmanager
+def persistence_read_scope():
+    """Reuse a connection per store for one synchronous listing, never its results."""
+    with ExitStack() as stack:
+        token = _readers.set({"stack": stack, "connections": {}})
+        try:
+            yield
+        finally:
+            _readers.reset(token)
+
+
+@contextmanager
+def read_connection(factory):
+    scope = _readers.get()
+    if scope is None:
+        connection = factory()
+        try:
+            yield connection
+        finally:
+            if hasattr(connection, "close"):
+                connection.close()
+        return
+    connections = scope["connections"]
+    if factory not in connections:
+        connection = scope["stack"].enter_context(closing(factory()))
+        connection.autocommit = True  # each permission check sees current committed data
+        connections[factory] = connection
+    yield connections[factory]
+
+
 class PostgresPersistenceAdapter:
     """Small DB-API adapter with deterministic SQL and explicit error propagation."""
 
@@ -628,38 +662,122 @@ class PostgresPersistenceAdapter:
         definition = _TABLES.get(collection)
         if definition is None:
             raise ValueError(f"unsupported PostgreSQL collection: {collection}")
-        connection = None
         try:
-            connection = self.connection_factory()
-            row = connection.execute(
-                f"SELECT {', '.join(definition.columns)} FROM {definition.table} WHERE {definition.id_column} = %s",
-                (record_id,),
-            ).fetchone()
-            return self._as_record(definition, row) if row else None
+            with read_connection(self.connection_factory) as connection:
+                row = connection.execute(
+                    f"SELECT {', '.join(definition.columns)} FROM {definition.table} WHERE {definition.id_column} = %s",
+                    (record_id,),
+                ).fetchone()
+                return self._as_record(definition, row) if row else None
         except Exception as exc:
             raise PersistenceWriteError(f"{collection} read failed: {exc}") from exc
+
+    def audit_page(self, *, fields, category, start, end, keyword, department, alert_id, limit, offset,
+                   oldest, trace_id="", confirmation="", document=""):
+        """Search the retained journal. Only read event payloads for the requested page."""
+        conditions, args = [], []
+
+        def add(sql, *values):
+            conditions.append(sql)
+            args.extend(values)
+
+        for name, column in (("username", "actor_username"), ("action", "action"),
+                             ("outcome", "outcome"), ("resource", "resource")):
+            if name in fields:
+                add(column + " = %s", fields[name])
+        if start:
+            add("created_at >= %s", start)
+        if end:
+            add("created_at < %s", end)
+        categories = {
+            "catalog": "after_summary->>'origin' = 'catalog_filter'",
+            "exclude_catalog": "after_summary->>'origin' IS DISTINCT FROM 'catalog_filter'",
+            "expense": "starts_with(reason_code, 'expense_approval_')",
+            "assistant": "starts_with(reason_code, 'operation_')",
+            "alert": "resource = 'alert_disposal'",
+        }
+        if category == "risk":
+            from app.common.audit_review import TITLES
+            add("""outcome IN ('allowed','completed','succeeded') AND (
+                (action='users:manage' AND reason_code=ANY(%s)) OR
+                (action='resource:delete' AND after_summary->>'deleted'='true' AND
+                  (after_summary ? 'versions_before' OR reason_code='dataset_deleted')) OR
+                (action='resource:download' AND (EXISTS (
+                  SELECT 1 FROM audit_events r WHERE r.action='audit:review'
+                  AND r.resource=audit_events.event_id) OR (SELECT count(DISTINCT d.resource)
+                  FROM audit_events d WHERE d.actor_username=audit_events.actor_username
+                  AND d.action='resource:download' AND d.outcome='allowed' AND d.resource<>''
+                  AND d.created_at BETWEEN audit_events.created_at - interval '10 minutes'
+                  AND audit_events.created_at) >= 3)))""", list(TITLES))
+        elif category == "reviews":
+            add("action='audit:review'")
+        elif category:
+            add(categories[category])
+        if trace_id:
+            add("starts_with(reason_code, 'operation_') AND after_summary->>'trace_id' = %s", trace_id)
+        if confirmation:
+            add("starts_with(reason_code, 'operation_') AND after_summary->>'approval_id' = %s", confirmation)
+        if document:
+            add("resource = %s AND resource_scope->>'resource_type' = 'document'", document)
+        if alert_id:
+            add("resource = 'alert_disposal' AND after_summary->>'alert_id' = %s", alert_id)
+        if department:
+            add("""(payload->'actor_departments' ? %s OR payload->'actor_departments' ?| ARRAY(
+                SELECT scope_key FROM department_directory WHERE display_name = %s))""", department, department)
+        if keyword:
+            add("""(strpos(lower(concat_ws(' ', actor_username, resource, event_id,
+                        after_summary->>'name', before_summary->>'name',
+                        after_summary->>'filename', before_summary->>'filename',
+                        after_summary->>'username', before_summary->>'username',
+                        CASE WHEN action='audit:review' THEN concat_ws(' ', after_summary->>'title',
+                            after_summary->>'note', CASE after_summary->>'status'
+                            WHEN 'pending' THEN '待核实' WHEN 'normal' THEN '已核实正常'
+                            WHEN 'resolved' THEN '已处理' END) END,
+                        CASE WHEN resource='alert_disposal' THEN '异常提醒 ' || (after_summary->>'alert_id') END)), %s)>0
+                    OR payload->'actor_departments' ?| ARRAY(
+                        SELECT scope_key FROM department_directory WHERE strpos(lower(display_name), %s)>0)
+                    OR EXISTS (SELECT 1 FROM jsonb_array_elements_text(
+                        CASE WHEN jsonb_typeof(payload->'actor_departments')='array'
+                        THEN payload->'actor_departments' ELSE '[]'::jsonb END) AS dept(name)
+                        WHERE NOT starts_with(name, 'dept-') AND strpos(lower(name), %s)>0))""",
+                keyword.lower(), keyword.lower(), keyword.lower())
+        where = " WHERE " + " AND ".join(conditions) if conditions else ""
+        order = "ASC" if oldest else "DESC"
+        definition = _TABLES["audit_events"]
+        connection = self.connection_factory()
+        try:
+            connection.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")
+            recorded, earliest, latest = connection.execute(
+                "SELECT count(*), min(created_at), max(created_at) FROM audit_events"
+            ).fetchone()
+            total = connection.execute("SELECT count(*) FROM audit_events" + where, tuple(args)).fetchone()[0] if where else recorded
+            offset = min(offset, max(0, (total - 1) // limit * limit))
+            rows = connection.execute(
+                f"SELECT {', '.join(definition.columns)} FROM audit_events{where} "
+                f"ORDER BY created_at {order}, event_id {order} LIMIT %s OFFSET %s",
+                (*args, limit, offset),
+            ).fetchall()
+            return dict(rows=[self._as_record(definition, row) for row in rows], total=total,
+                        recorded=recorded, earliest=earliest, latest=latest, offset=offset)
+        except Exception as exc:
+            raise PersistenceWriteError("audit history search failed") from exc
         finally:
-            if connection is not None and hasattr(connection, "close"):
-                connection.close()
+            connection.close()
 
     def list(self, collection: str, *, limit: int | None = None) -> list[dict[str, Any]]:
         definition = _TABLES.get(collection)
         if definition is None:
             raise ValueError(f"unsupported PostgreSQL collection: {collection}")
-        connection = None
         try:
-            connection = self.connection_factory()
-            query = f"SELECT {', '.join(definition.columns)} FROM {definition.table} ORDER BY {definition.order_column} DESC"
-            if limit is None:
-                rows = connection.execute(query).fetchall()
-            else:
-                rows = connection.execute(f"{query}, {definition.id_column} DESC LIMIT %s", (limit,)).fetchall()
-            return [self._as_record(definition, row) for row in rows]
+            with read_connection(self.connection_factory) as connection:
+                query = f"SELECT {', '.join(definition.columns)} FROM {definition.table} ORDER BY {definition.order_column} DESC"
+                if limit is None:
+                    rows = connection.execute(query).fetchall()
+                else:
+                    rows = connection.execute(f"{query}, {definition.id_column} DESC LIMIT %s", (limit,)).fetchall()
+                return [self._as_record(definition, row) for row in rows]
         except Exception as exc:
             raise PersistenceWriteError(f"{collection} list failed: {exc}") from exc
-        finally:
-            if connection is not None and hasattr(connection, "close"):
-                connection.close()
 
 
 def build_persistence_adapter(

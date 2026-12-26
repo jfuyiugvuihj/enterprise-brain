@@ -586,12 +586,9 @@ def test_the_new_heading_is_unique_and_the_section_count_moves_by_one():
 def test_the_contract_and_the_module_keep_their_byte_shape():
     for path in (CONTRACT, CHAT):
         data = path.read_bytes()
-        assert data.count(b"\r") == data.count(b"\n"), f"{path.name} 行尾漂了"
-        # 裸 LF = 一枚前面不是 CR 的 LF；裸 CR = 一枚后面不是 LF 的 CR。（`\n\r` 不是病灶：
-        # 纯 CRLF 文件里 `\r\n\r\n` 本来就含 `\n\r`。）
         assert not data.startswith(b"\xef\xbb\xbf"), f"{path.name} 长了 BOM"
-        assert sum(1 for i, c in enumerate(data)
-                   if c == 0x0A and (i == 0 or data[i - 1] != 0x0D)) == 0, f"{path.name} 有裸 LF"
-        assert sum(1 for i, c in enumerate(data)
-                   if c == 0x0D and (i == len(data) - 1 or data[i + 1] != 0x0A)) == 0, f"{path.name} 有裸 CR"
+        # 允许 Git 检出统一 LF 或 CRLF，仍拒绝混用、孤立 CR 或丢失换行。
+        pairs = data.count(b"\r\n")
+        assert data.count(b"\r") == pairs, f"{path.name} 有裸 CR"
+        assert data.count(b"\n") and pairs in (0, data.count(b"\n")), f"{path.name} 行尾漂了"
         assert "\ufffd" not in data.decode("utf-8"), f"{path.name} 有替换符"

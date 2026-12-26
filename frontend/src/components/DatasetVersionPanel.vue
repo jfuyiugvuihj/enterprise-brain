@@ -2,23 +2,38 @@
 import { computed, ref, watch } from 'vue'
 import { errorDetail, http } from '../lib/http'
 import { fileAccessLabel } from '../lib/file-access'
+import VersionImpact from './VersionImpact.vue'
 import { UiButton } from './ui'
 
 const props = defineProps({
   target: { type: Object, default: null },
   disabled: { type: Boolean, default: false },
+  receipt: { type: Object, default: null },
 })
-const emit = defineEmits(['completed', 'refresh'])
+const emit = defineEmits(['completed', 'refresh', 'clear-receipt'])
 
 const fileInput = ref(null)
 const targetSnapshot = ref(null)
 const replacementFile = ref(null)
 const busy = ref(false)
 const errorMessage = ref('')
-const resultMessage = ref('')
+const resultMessage = ref(props.receipt?.message || '')
 const needsRefresh = ref(false)
-const changeSummary = ref(null)
-watch(() => props.target, () => { if (!busy.value) needsRefresh.value = false })
+const changeSummary = ref(props.receipt?.changes || null)
+watch(() => props.target, next => {
+  if (busy.value) return
+  needsRefresh.value = false
+  const previous = targetSnapshot.value
+  if (!previous) return
+  if (next?.dataset_id !== previous.dataset_id) {
+    cancelUpdate()
+    resultMessage.value = ''
+    changeSummary.value = null
+  } else if (!resultMessage.value && (next?.version_id !== previous.version_id || fileAccessLabel(next) !== fileAccessLabel(previous))) {
+    cancelUpdate()
+    errorMessage.value = '目标文件或权限已变化，请重新选择新文件。'
+  }
+})
 const targetExtension = computed(() => extensionOf(targetSnapshot.value?.filename || ''))
 
 function extensionOf(filename) {
@@ -29,7 +44,7 @@ function extensionOf(filename) {
 function chooseReplacement() {
   if (props.disabled || busy.value || needsRefresh.value || !props.target) return
   if (!props.target.version_id) {
-    errorMessage.value = '当前文件缺少版本标识，请刷新数据文件列表后再试。'
+    errorMessage.value = '暂时无法确认当前版本，请刷新文件列表后再试。'
     resultMessage.value = ''
     return
   }
@@ -42,6 +57,7 @@ function chooseReplacement() {
 
   targetSnapshot.value = {
     filename: props.target.filename,
+    dataset_id: props.target.dataset_id,
     version_id: props.target.version_id,
     classification: props.target.classification,
     owner_id: props.target.owner_id,
@@ -52,12 +68,13 @@ function chooseReplacement() {
   resultMessage.value = ''
   changeSummary.value = null
   if (fileInput.value) fileInput.value.value = ''
+  if (props.receipt) emit('clear-receipt')
   fileInput.value?.click()
 }
 
 function handleFileChange(event) {
   const file = event.target.files?.[0]
-  if (!file || busy.value) return
+  if (!file || busy.value || !targetSnapshot.value) return
   const incomingExtension = extensionOf(file.name)
   if (!['.csv', '.xlsx'].includes(incomingExtension) || incomingExtension !== targetExtension.value) {
     replacementFile.value = null
@@ -73,7 +90,7 @@ function cancelUpdate() {
   if (busy.value) return
   replacementFile.value = null
   targetSnapshot.value = null
-  errorMessage.value = ''
+  if (!needsRefresh.value) errorMessage.value = ''
   if (fileInput.value) fileInput.value.value = ''
 }
 
@@ -83,7 +100,7 @@ function failureMessage(error) {
   if (status === 503) return '版本更新暂不可用；上一版本仍保留，请稍后重试。'
   if (status === 403) return '当前账号无权更新此数据文件，请联系管理员核对权限。'
   if (!error?.response || ['ECONNABORTED', 'ETIMEDOUT', 'ERR_NETWORK'].includes(error?.code)) {
-    return '请求结果暂时无法确认。请先查看当前数据文件列表，确认版本后再决定是否重试。'
+    return '暂时无法确认是否已更新。请先查看文件的最新版本，避免重复上传。'
   }
   return errorDetail(error, '数据版本更新失败，请稍后重试。')
 }
@@ -103,21 +120,23 @@ async function confirmUpdate() {
     const response = await http.post('/upload-excel', form)
     if (response.status !== 200) {
       needsRefresh.value = true
-      errorMessage.value = '服务器未确认版本更新。请刷新数据文件列表核对当前版本。'
+      errorMessage.value = '暂时无法确认是否已更新。请刷新文件列表核对当前版本。'
       return
     }
     const data = response.data || {}
     if (!data.version_id) {
       needsRefresh.value = true
-      errorMessage.value = '更新回执缺少版本信息，结果暂时无法确认。请先刷新列表核对。'
+      errorMessage.value = '暂时无法确认文件是否已更新，请刷新列表核对版本。'
       return
     }
     changeSummary.value = data.version_change || null
     resultMessage.value = data.version_unchanged
       ? '文件内容没有变化，当前版本保持不变。'
-      : `版本已更新：${data.version_id || data.version || '新版本'}`
+      : '版本已更新，旧报告仍可查看。'
     replacementFile.value = null
-    emit('completed', target.filename)
+    emit('completed', target.filename, {
+      version: data.version_id, message: resultMessage.value, changes: changeSummary.value,
+    })
   } catch (error) {
     needsRefresh.value = error?.response?.status === 409 || !error?.response
     errorMessage.value = failureMessage(error)
@@ -147,20 +166,9 @@ async function confirmUpdate() {
       @change="handleFileChange"
     >
 
-    <div v-if="replacementFile && targetSnapshot" class="dataset-version__confirmation" data-testid="dataset-version-confirmation">
-      <p><strong>目标文件：</strong><span class="dataset-version__value">{{ targetSnapshot.filename }}</span></p>
-      <p><strong>当前版本：</strong><span class="dataset-version__value">{{ targetSnapshot.version_id }}</span></p>
-      <p><strong>新文件：</strong><span class="dataset-version__value">{{ replacementFile.name }}</span></p>
-      <p><strong>原权限：</strong>{{ fileAccessLabel(targetSnapshot) }}</p>
-      <p class="dataset-version__permissions">确认后保留原文件名，文件密级、负责人和部门权限不变。</p>
-      <p class="dataset-version__permissions">旧任务和报告保留原版本。现有阈值提醒在下次巡检时使用当前版本，请在确认前核对相关规则。</p>
-      <div class="dataset-version__actions">
-        <UiButton variant="ghost" type="button" data-testid="dataset-version-cancel" :disabled="busy" @click="cancelUpdate">取消</UiButton>
-        <UiButton type="button" data-testid="dataset-version-confirm" :disabled="busy || disabled || needsRefresh" @click="confirmUpdate">
-          {{ busy ? '正在更新…' : '确认更新' }}
-        </UiButton>
-      </div>
-    </div>
+    <VersionImpact v-if="replacementFile && targetSnapshot" kind="dataset" :source="targetSnapshot"
+      :incoming="replacementFile.name" :access="fileAccessLabel(targetSnapshot)" :busy="busy"
+      :disabled="disabled || needsRefresh" :error="errorMessage" @cancel="cancelUpdate" @confirm="confirmUpdate" />
     <p v-if="errorMessage" class="dataset-version__message dataset-version__message--error" role="alert" data-testid="dataset-version-error">{{ errorMessage }}</p>
     <UiButton v-if="needsRefresh" variant="secondary" type="button" data-testid="dataset-version-refresh" @click="emit('refresh', targetSnapshot?.filename)">刷新列表核对</UiButton>
     <p v-if="resultMessage" class="dataset-version__message" role="status" data-testid="dataset-version-result">{{ resultMessage }}</p>
@@ -181,53 +189,6 @@ async function confirmUpdate() {
   display: none;
 }
 
-.dataset-version__confirmation {
-  width: 100%;
-  max-width: 420px;
-  box-sizing: border-box;
-  margin-top: 8px;
-  padding: 10px;
-  border: 1px solid var(--line-strong);
-  border-radius: 7px;
-  background: var(--legacy-paper);
-  color: var(--text);
-  overflow-wrap: anywhere;
-}
-
-.dataset-version__confirmation p {
-  margin: 0 0 6px;
-  font-size: 13px;
-}
-
-.dataset-version__value {
-  overflow-wrap: anywhere;
-}
-
-.dataset-version__permissions {
-  color: var(--muted);
-}
-
-.dataset-version__actions {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 6px;
-  margin-top: 8px;
-}
-
-.dataset-version__actions button {
-  min-width: 0;
-  min-height: 40px;
-  padding: 4px 8px;
-  border: 1px solid var(--line-strong);
-  border-radius: 5px;
-  background: transparent;
-  color: var(--text);
-  cursor: pointer;
-  font: inherit;
-  font-size: 13px;
-}
-
-.dataset-version__actions button:disabled,
 .dataset-version__start:disabled {
   cursor: not-allowed;
   opacity: 0.6;

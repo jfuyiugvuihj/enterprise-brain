@@ -12,6 +12,7 @@ Playwright 开真浏览器打真栈，逐环取**可失败读数**并把截图�
 from __future__ import annotations
 
 import argparse
+import os
 import json
 import re
 import subprocess
@@ -43,14 +44,14 @@ ANSWER_TIMEOUT_S = 420.0
 
 PRIMARY_USER_KEY = "AUTH_USERNAME"
 PRIMARY_PASS_KEY = "DEMO_ADMIN_PASSWORD"
-SECOND_USER = "dataowner"
+SECOND_USER = os.getenv("EB_SEED_OWNER_USERNAME", "dataowner")
 SECOND_PASS_KEY = "EB_SEED_OWNER_PASSWORD"
 #: 环 7／环 8 的属主账号。首任管理员故意不带部门（见 deploy/workspace-seed.json 的 _comment
 #: 与 app/api/v1/data.py 同一条口径），而数据集注册缺省是 internal（2 级，
 #: app/storage/datasets.py::DatasetRegistry.register），staff 档位只有 1 级——连自己名下那枚都读不到
 #: （app/common/policy.py::authorization_decision 的 clearance_insufficient）。所以「当场出图、当场
 #: 导出」这一件事，真环境里做的是部门里的经理档账号，不是没有部门的超级管理员。
-ARTIFACT_USER_DEFAULT = "reportowner"
+ARTIFACT_USER_DEFAULT = os.getenv("EB_SEED_MANAGER_USERNAME", "reportowner")
 ARTIFACT_PASS_KEY = "EB_SEED_MANAGER_PASSWORD"
 
 #: SSE 取帧器。挂在 fetch 上，把 ``text/event-stream`` 的响应 tee 一份自己解析；
@@ -270,6 +271,10 @@ class Walk:
         context.add_init_script(SSE_TAP)
         page = context.new_page()
         seen: list[str] = []
+        def remember_question(request):
+            if request.method == "POST" and request.url.split("?")[0].endswith("/ask"):
+                self.state["asked_session"] = (request.post_data_json or {}).get("session_id")
+        page.on("request", remember_question)
         page.on("request", lambda r: seen.append(r.url))
         page.on("requestfailed", lambda r: seen.append("FAILED " + r.url))
         page.context.__setattr__("r694_requests", seen)
@@ -580,6 +585,10 @@ class Walk:
         name = self.args.fixture_name or self.state.get("uploaded") or Path(self.args.fixture).name
         self.open_screen("nav-feed", "documents-panel")
         page.wait_for_timeout(800)
+        search = page.get_by_placeholder("文件名、上传人、部门或日期")
+        if search.count():
+            search.fill(name)
+            search.press("Escape")
         row = page.locator("[data-testid=doc-row]").filter(has_text=name)
         present = row.count() > 0
         fields = {}
@@ -622,30 +631,31 @@ class Walk:
 
     # ------------------------------------------------------------- 问答三兄弟
     def _pick_table(self, page: Page, wanted: str) -> None:
-        """选一张数据表：清单是 lazy 的，伸手（focus／改选／点重读）才发那一枪。
-
-        读数把「屏上选项名册」与「最终选中那一枚」都记下来；wanted 匹配不到时
-        取第一枚真实选项，并把这一格照记，不冒充命中。
-        """
+        """从任务设置选表，记录可选项、实际选择及文件提示。"""
         select = page.locator("[data-testid=chat-data-table-select]")
         choice: dict[str, Any] = {"wanted": wanted, "select_present": select.count()}
         if not select.count():
             self.state["table_choice"] = choice
             return
-        select.first.scroll_into_view_if_needed()
-        select.first.focus()
-        page.wait_for_timeout(600)
-        if page.locator("[data-testid=chat-data-table-reload]").count():
-            page.click("[data-testid=chat-data-table-reload]")
-            page.wait_for_timeout(2000)
-        labels = select.first.evaluate(
-            "el => Array.from(el.options).map(o => (o.textContent || '').trim()).filter(Boolean)"
-        )
+        if not select.first.is_visible():
+            page.get_by_role("button", name="设置", exact=True).click()
+        picker = select.first
+        reload_button = page.locator("[data-testid=chat-data-table-reload]")
+        if reload_button.count():
+            with page.expect_response(lambda r: r.url.split("?")[0].endswith("/data-files")):
+                reload_button.click()
+        picker.get_by_role("combobox").click()
+        options = picker.get_by_role("option")
+        labels = [label.strip() for label in options.all_inner_texts() if label.strip()]
         real = [x for x in labels if x != "不指定"]
-        hit = next((x for x in real if wanted in x), real[0] if real else None)
+        hit = next((x for x in real if wanted in x), None)
+        if not hit:
+            raise ValueError("指定数据表不在可用列表")
         if hit:
-            select.first.select_option(label=hit)
-            page.wait_for_timeout(400)
+            picker.get_by_role("searchbox").fill(hit)
+            picker.get_by_role("option", name=hit, exact=True).click()
+        else:
+            page.keyboard.press("Escape")
         choice.update({
             "options_on_screen": labels,
             "chosen": hit,
@@ -677,6 +687,8 @@ class Walk:
             settings = page.locator("details.analysis-input-settings")
             if settings.count() and settings.first.get_attribute("open") is None:
                 settings.first.locator("summary").click()
+            if not page.locator("#chat-lane-select").is_visible():
+                page.get_by_role("button", name="设置", exact=True).click()
             if lane:
                 lane_value = {"问答档": "qa", "分析档": "analysis", "报告档": "report"}.get(lane, lane)
                 page.locator("#chat-lane-select").scroll_into_view_if_needed()
@@ -707,6 +719,7 @@ class Walk:
         page.keyboard.type(question, delay=18)
         started = epoch()
         # 取帧器是跨轮累积的：不清掉上一轮那几段，第一枚取样就会把旧帧当「本轮已闭」判错。
+        self.state.pop("asked_session", None)
         page.evaluate("() => { window.__r694.streams.length = 0; }")
         page.click("[data-testid=chat-send]")
         samples: list[dict[str, Any]] = []
@@ -1131,7 +1144,7 @@ class Walk:
         index = None
         matched = None
         for name in names:
-            index = next((i for i, t in enumerate(texts) if name in t), None)
+            index = next((i for i, t in enumerate(texts) if name in t and rows.nth(i).get_attribute("data-session") == self.state.get("asked_session") and self.state.get("asked_session")), None)
             if index is not None:
                 matched = name
                 break
@@ -1153,7 +1166,15 @@ class Walk:
         server_before = self.pending_api()
         before = rows.count()
         decided_at = epoch()
-        button.first.click()
+        if action == "reject":
+            # The row leaves the pending list when claimed, before the final audit event.
+            with page.expect_event("requestfinished", predicate=lambda r: (
+                r.method == "POST" and r.url.endswith("/approve")
+                and (r.post_data_json or {}).get("session_id") == self.state["asked_session"]
+            ), timeout=decide_s * 1000):
+                button.first.click()
+        else:
+            button.first.click()
         left = wait_for(lambda: self.pending_api()["count"] < server_before["count"], decide_s, poll_s=1.0)
         if page.locator("[data-testid=hitl-reload]").count():
             page.click("[data-testid=hitl-reload]")
@@ -1264,7 +1285,7 @@ class Walk:
     def artifact_leg_error(self) -> list[str] | None:
         """从后端日志里现读那一行产物登记失败的读数——只读，不改任何东西。"""
         proc = subprocess.run(
-            ["docker", "logs", "--since", "%dm" % LOG_LOOKBACK_MIN, "enterprise-brain-backend-1"],
+            ["docker", "logs", "--since", "%dm" % LOG_LOOKBACK_MIN, os.getenv("COMPOSE_PROJECT_NAME", "enterprise-brain") + "-backend-1"],
             capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=60,
         )
         blob = (proc.stdout or "") + (proc.stderr or "")
@@ -1275,7 +1296,7 @@ class Walk:
     def container_newest_export(self) -> dict[str, Any]:
         """容器里 static/exports 最新一枚 PDF 的文件名与字节数（盘上态，与 API 态分开记）。"""
         proc = subprocess.run(
-            ["docker", "exec", "enterprise-brain-backend-1", "sh", "-c",
+            ["docker", "exec", os.getenv("COMPOSE_PROJECT_NAME", "enterprise-brain") + "-backend-1", "sh", "-c",
              "cd /app/static/exports && ls -t | head -1 | xargs -I{} stat -c '%n %s %y' {}"],
             capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=60,
         )
@@ -1337,6 +1358,13 @@ class Walk:
             menu.click()
         self.open_screen("nav-audit-events", "audit-panel")
         wait_for(lambda: not self.page.locator("[data-testid=audit-loading]").count(), 20)
+        self.page.get_by_role("button", name="更多条件", exact=True).click()
+        self.page.get_by_placeholder("输入名称或编号").fill(self.state["asked_session"])
+        self.page.keyboard.press("Escape")
+        self.page.get_by_test_id("audit-query").click()
+        records = self.page.get_by_test_id("audit-record")
+        records.filter(has_text="已按选择停止任务").first.wait_for()
+        records.filter(has_text="拒绝执行任务").first.wait_for()
         scope = self.page.get_by_text("查询范围", exact=True)
         if scope.count():
             scope.click()
@@ -1344,7 +1372,7 @@ class Walk:
             """() => {
                 const grab = (t) => { const n = document.querySelector('[data-testid=' + t + ']');
                                       return n ? n.innerText.trim().slice(0, 160) : null; };
-                const rows = Array.from(document.querySelectorAll('[data-testid=audit-record] summary'));
+                const rows = Array.from(document.querySelectorAll('[data-testid=audit-record]'));
                 return {
                     face: (document.querySelector('[data-testid=audit-panel]') || {}).dataset?.face || null,
                     event_count: grab('audit-event-count'),
@@ -1396,7 +1424,7 @@ class Walk:
         readings["chart_refusal_on_screen"] = refusal.group(0) if refusal else ""
         shots.append(self.shot("r694-r7-chart-face.png"))
         readings["artifact_leg_error"] = self.artifact_leg_error()
-        readings["department_probe"] = self.department_probe()
+        readings["department_probe"] = {"skipped": "保留首个偏差，不跨账号重发"}
         #: 判据那一行写的是「图当场显示、可下载」——两半都要。以前只按"或"判，13:21 那一轮
         #: 就是靠台账里那枚件判了达，而屏上其实一张图都没有（charts_on_screen=0）。
         piece = readings.get("chart_piece") or {}
@@ -1456,15 +1484,41 @@ class Walk:
         """环 8 报告导出：报告档问一句，批掉「导出报告」，取导出件字节数（API 腿与盘上腿分开记）。"""
         self.ask_as_owner()
         self.open_screen("nav-chat", "chat-panel")
+        if self.page.locator(".msg-row").count():
+            self.page.get_by_test_id("new-session").first.click()
         self.state["mid_shot_slot"] = "r8"
         ids_before_ask = _artifact_ids(self.artifacts())
-        readings = self.ask(self.args.report_question, approve_in_chat=False,
-                            table=self.args.data_table, lane="报告档")
-        shots = [r for r in [readings.pop("mid_shot")] if r]
+        resume = os.getenv("EB_SMOKE_RESUME_EXPORT")
+        shots = []
+        if resume:
+            session, request = resume.split("/")
+            self.state["asked_session"] = session
+            self.open_screen("nav-approval", "hitl-pending")
+            match = self.page.get_by_test_id("hitl-row").and_(self.page.locator(
+                f'[data-session="{session}"][data-request="{request}"]'))
+            match.get_by_test_id("hitl-inspect").click()
+            match.get_by_text(self.args.report_question, exact=False).first.wait_for(timeout=8000)
+            readings = {"resumed": resume, "question": self.args.report_question}
+        else:
+            readings = self.ask(self.args.report_question, approve_in_chat=False,
+                                table=self.args.data_table, lane="报告档")
+            shots.extend(r for r in [readings.pop("mid_shot")] if r)
+            readings["table_choice"] = self.state.get("table_choice")
+            button = self.page.get_by_test_id("hitl-approve-chat")
+            if button.is_visible() and button.inner_text().strip() == "生成图表":
+                shots.append(self.shot("r694-r8-chart-confirm.png"))
+                button.click()
+                self.page.get_by_role("button", name="确认导出", exact=True).wait_for(timeout=90000)
         shots.append(self.shot("r694-r8-report-parked.png"))
-        readings["table_choice"] = self.state.get("table_choice")
         readings["artifacts_before"] = self.artifacts()
-        readings["decision"] = self.decide_parked("导出报告", "approve")
+        if resume:
+            match.get_by_test_id("hitl-approve").click()
+            readings["decision"] = {"clicked": True, "source": "pending"}
+        elif self.page.get_by_test_id("hitl-approve-chat").is_visible():
+            self.page.get_by_test_id("hitl-approve-chat").click()
+            readings["decision"] = {"clicked": True, "source": "chat"}
+        else:
+            readings["decision"] = self.decide_parked("导出报告", "approve")
         shots.append(self.shot("r694-r8-approval-face.png"))
         report = self.wait_for_artifact(("report", "document", "export", "pdf"),
                                         exclude_ids=ids_before_ask)
@@ -1498,7 +1552,7 @@ class Walk:
 
     def ring9(self) -> None:
         """环 9 HITL／审计：再挂一枚待批，先按驳回取两态，再读审计事件面。"""
-        self.ensure_login()
+        self.ask_as_owner()
         self.open_screen("nav-chat", "chat-panel")
         # 上一发的回答还挂着时输入框不松开，这一环要的是自己那一枚待批，先另开一枚会话。
         opened = {"clicked": False, "testid": "new-session"}
@@ -1525,7 +1579,8 @@ class Walk:
         shots = [r for r in [ask.pop("mid_shot")] if r]
         readings["rejection"] = self.decide_parked(["生成图表", "导出报告"], "reject")
         shots.append(self.shot("r694-r9-hitl-rejected.png"))
-        readings["approval_screen_after_reject"] = self.approve_pending(click=False)
+        readings["approval_screen_after_reject"] = self.pending_api()
+        self.ensure_login()
         readings["audit"] = self.read_audit_screen()
         shots.append(self.shot("r694-r9-audit-events.png"))
         readings["after_reject"] = self.read_chat_screen()
@@ -1533,6 +1588,7 @@ class Walk:
         status = "达" if (
             rej["pending_rows_before"] > 0 and rej["decided"]
             and rej["row_left_pending"] and rej["pending_rows_after"] < rej["pending_rows_before"]
+            and readings["audit"]["row_count"] >= 2
         ) else "未达"
         note = (
             "批准那一腿的凭据在环 7 与环 8（各自批掉自己挂起的那一枚）；这一环补的是驳回那一腿与审计面。"
@@ -1549,7 +1605,15 @@ class Walk:
     def _goto(self, path: str, wait_testid: str) -> dict[str, Any]:
         """按地址栏进一屏（history 模式深链在交付环境里落得到 index.html）。"""
         assert self.page is not None
-        self.page.goto(self.args.base_url.rstrip("/") + path, wait_until="load")
+        menu = {"/data":"feed", "/docs":"feed", "/overview":"overview", "/artifacts":"artifacts",
+                "/insights":"insights", "/traces":"traces", "/admin":"admin", "/evaluations":"evaluations",
+                "/slo":"slo", "/graph":"graph"}.get(path)
+        if menu and self.page.get_by_test_id("nav-" + menu).is_visible():
+            self.page.get_by_test_id("nav-" + menu).click()
+            if menu == "feed":
+                self.page.get_by_text("经营数据" if path == "/data" else "知识文档", exact=True).first.click()
+        else:
+            self.page.goto(self.args.base_url.rstrip("/") + path, wait_until="load")
         found = wait_for(lambda: self.page.locator("[data-testid=%s]" % wait_testid).count() > 0, 20)
         self.page.wait_for_timeout(800)
         return {"path": path, "panel": wait_testid, "panel_found": bool(found)}
@@ -1576,7 +1640,7 @@ class Walk:
         value = str(900000 + int(self.nonce))
         fixture = self.out / "fixtures" / ("v2-table-" + self.nonce + ".csv")
         fixture.parent.mkdir(parents=True, exist_ok=True)
-        grid = ["部门,项目,数值"]
+        grid = ["业务组,项目,数值"]
         grid += ["市场部,月度差旅%s-%02d,%d" % (self.nonce, index, index * 3) for index in range(1, 41)]
         grid.append("市场部," + marker + "," + value)
         # B18：表里再放一枚比被点名的那一行更大的数。少了这一枚，兜底预览按数值降序恰好把
@@ -1729,186 +1793,64 @@ class Walk:
         self.finish(11, "总览真实数据", status, readings, shots, note)
 
     def ring12(self) -> None:
-        """V2 环 12 告警闭环：确认／转派／关闭，每一态都要在屏上真落一次并留下台账行。
-
-        巡检是同步的一发慢请求（每条命中都要过一次 AI 归因，10-07 19:1x 实测 5 枚规则
-        跑了 15 s），上一版点完「立即巡检」只等 4 s 就去数行，那会儿屏上站的是
-        「正在读取告警列表」那张 loading 脸，`alert-rows` 容器整块不存在，于是把
-        「还在跑」读成「屏上没有告警」。这一版按名字等那条告警真落账，再看屏。
-        """
-        self.ensure_login()
-        assert self.page is not None
-        nav = self._goto("/insights", "alerts-panel")
-        page = self.page
-        rows = page.locator("[data-testid=alert-rows] .record-item")
-        face = "[data-testid=alert-action-receipt], [data-testid=alert-action-failure]"
-
-        def _face() -> list[str]:
-            return page.locator(face).all_inner_texts()[:1]
-
-        def _panel_face() -> dict[str, Any]:
-            """这一会儿告警区站的是哪张脸：加载中／读不到／空／有列表。"""
-            card = page.locator("[data-testid=alerts-card]")
-            return {
-                "data_face": card.first.get_attribute("data-face") if card.count() else None,
-                "error": page.locator("[data-testid=ui-error-state]").all_inner_texts()[:1],
-                "empty": page.locator("[data-testid=ui-empty-state]").all_inner_texts()[:1],
-                "list_rows": rows.count(),
-            }
-
-        def _body(path: str) -> Any:
-            call = self.api(path)
-            return call.get("body") if isinstance(call, dict) else None
-
-        def _alert_landed(name: str) -> bool:
-            items = (_body("/alerts") or {}).get("alerts") or []
-            return any(name in str(item.get("message") or "")
-                       and str(item.get("status")) == "open" for item in items)
-
-        def _rule_exists(name: str) -> bool:
-            items = (_body("/alerts/rules") or {}).get("rules") or []
-            return any(str(item.get("name")) == name for item in items)
-
-        def _enabled_row(name: str, testid: str) -> int:
-            """挑一枚这一态还点得动的告警行：上一笔走查推过终态的行，按钮带着理由 disable。"""
-            pool = rows.filter(has_text=name) if name else rows
-            for index in range(pool.count()):
-                button = pool.nth(index).locator("[data-testid=%s]" % testid)
-                if button.count() and button.first.is_enabled():
-                    return index
-            return -1
-
-        def _mint() -> dict[str, Any]:
-            """自己长出一枚可闭环的告警：走屏上那枚「告警规则」入口登记一条必然越界的规则，
-            再按「立即巡检」，等这一条真落进服务端账本，才回屏上看。"""
-            name = "走查闭环" + self.nonce
-            out: dict[str, Any] = {"rule_name": name, "form_fields": 0, "rule_created": False,
-                                   "check_clicked": False, "alert_landed": False}
-            fields = page.locator("[data-testid=rule-form] input")
-            out["form_fields"] = fields.count()
-            if out["form_fields"] < 3:
-                return out
-            form = page.locator("[data-testid=rule-form]")
-            visible_files = (_body("/data-files") or {}).get("files") or []
-            names = [str(row.get("filename") or "") for row in visible_files if isinstance(row, dict)]
-            preferred = self.args.data_table.strip()
-            data_filename = next((name for name in names if name == preferred), None)
-            if data_filename is None:
-                data_filename = next((name for name in names if preferred and preferred in name), None)
-            out["data_filename"] = data_filename
-            if data_filename:
-                form.get_by_label("数据文件（可选）").fill(data_filename)
-            form.get_by_label("规则名称").fill(name)
-            form.get_by_label("指标列名").fill("金额")
-            trigger = page.locator("[data-testid=rule-form] [data-testid=ui-select-trigger]")
-            if trigger.count():
-                trigger.first.click()
-                page.wait_for_timeout(400)
-                gt = page.locator("[data-testid=ui-select-list] li, [data-testid=ui-select-list] button")
-                for index in range(gt.count()):
-                    if "大于" in (gt.nth(index).inner_text() or ""):
-                        gt.nth(index).click()
-                        break
-            form.get_by_label("阈值").fill("0")
-            save = page.locator("[data-testid=create-rule]")
-            if save.count():
-                save.first.click(timeout=8000)
-                out["rule_created"] = bool(wait_for(lambda: _rule_exists(name), 20))
-                out["save_errors"] = form.locator("[data-testid=ui-error-state], .ui-field__error").all_inner_texts()[:3]
-            own_rule = page.locator("[data-testid=rule-rows] .rule-item").filter(has_text=name)
-            if out["rule_created"]:
-                wait_for(lambda: own_rule.count() > 0, 20)
-            if out["rule_created"] and own_rule.locator("[data-testid=check-rule]").count():
-                own_rule.locator("[data-testid=check-rule]").first.click()
-                out["check_clicked"] = True
-                wait_for(lambda: page.locator("[data-testid=check-receipt], [data-testid=ui-error-state]").count() > 0, 40)
-                out["check_receipt"] = page.locator("[data-testid=check-receipt]").all_inner_texts()[:1]
-                out["alert_landed"] = bool(wait_for(lambda: _alert_landed(name), 40, poll_s=2.0))
-            if out["alert_landed"] and page.locator("[data-testid=reload-alerts]").count():
-                page.click("[data-testid=reload-alerts]")
-                wait_for(lambda: rows.count() > 0, 30, poll_s=1.0)
-            return out
-
-        shots = [self.shot("v2-r12-alerts-before.png")]
-        face_before = _panel_face()
-        ledger_before = page.locator("[data-testid=alert-ledger-line]").count()
-        status_before = page.locator("[data-testid=alert-status-line]").all_inner_texts()[:1]
-        minted = _mint()
-        name = str(minted.get("rule_name") or "")
-        states: dict[str, Any] = {}
-        for action, testid, fill_first in (("ack", "alert-ack", False),
-                                           ("assign", "alert-assign", True),
-                                           ("close", "alert-close", False)):
-            index = _enabled_row(name, testid)
-            if index < 0:
-                states[action] = {"rows_on_screen": rows.count(), "enabled_row": -1,
-                                  "why": "屏上没有这一态还点得动的告警行",
-                                  "panel_face": _panel_face()}
-                continue
-            row = rows.filter(has_text=name).nth(index)
-            button = row.locator("[data-testid=%s]" % testid).first
-            before_face = _face()
+        """只检查本次指定的表和新规则。两人实际办理后，以原负责人复核关闭为准。"""
+        self.ask_as_owner()
+        p = self.page
+        admin = env_key(self.args.env_file, PRIMARY_USER_KEY)
+        name = "走查闭环" + self.nonce
+        self.open_screen("nav-insights", "alerts-panel")
+        resume = os.getenv("EB_SMOKE_REVIEW")
+        if resume:
+            if not re.fullmatch(r"走查闭环\d{6}", resume):
+                raise ValueError("不是本轮巡检")
+            name = resume
+            p.locator("article.record-item").filter(has_text=name).get_by_test_id("open-followup").click()
+            p.get_by_text("待复核", exact=True).first.wait_for()
+            shots = [self.shot("v2-r12-before-close.png")]
+        else:
+            p.get_by_text("巡检任务", exact=True).first.click()
+            p.get_by_text("新建巡检", exact=True).first.click()
+            form = p.get_by_test_id("rule-form")
+            form.get_by_placeholder("例如，订单逾期检查").fill(name)
+            form.get_by_test_id("rule-data-file-select").get_by_role("combobox").click()
+            p.get_by_role("option").filter(has_text=self.args.data_table).click()
+            form.get_by_placeholder("输入列名或从表头选择").first.fill("金额")
+            p.keyboard.press("Escape")
+            form.get_by_placeholder("可填小数").fill("490")
+            p.get_by_text("保存巡检", exact=True).click()
+            p.locator("article.rule-item").filter(has_text=name).get_by_test_id("check-rule").click()
+            p.get_by_text("异常事项", exact=True).first.click()
+            def detail(page):
+                row = page.locator("article.record-item").filter(has_text=name)
+                row.get_by_test_id("open-followup").click()
+                page.get_by_text(name, exact=False).first.wait_for()
+            detail(p)
+            p.get_by_text("我来处理", exact=True).click()
+            p.get_by_text("转交", exact=True).click()
+            p.get_by_text("选择接手人", exact=True).click()
+            p.get_by_role("option").filter(has_text=admin).click()
+            p.get_by_placeholder("转交说明（选填）").fill("请核对本次明细是否超过提醒值。")
+            p.get_by_text("确认转交", exact=True).click()
+            p.get_by_text("已交给负责人处理。", exact=True).wait_for()
+            shots = [self.shot("v2-r12-transfer.png")]
+            other = self.new_principal(admin,env_key(self.args.env_file,PRIMARY_PASS_KEY))
             try:
-                button.click(timeout=8000)
-                if testid == "alert-close":
-                    # 关闭是终态，产品按两下：第一下只把这一行点亮成「确认关闭？」，第二下才真发 POST。
-                    page.wait_for_timeout(400)
-                    button.click(timeout=8000)
-            except Exception as exc:  # noqa: BLE001 - 点不动只记账，不许把整轮带走
-                states[action] = {"enabled_row": index, "click_error": str(exc)[:150]}
-                continue
-            if fill_first:
-                form = row.locator("[data-testid=assign-form]")
-                if form.count() == 0:
-                    form = page.locator("[data-testid=assign-form]")
-                if form.count():
-                    inputs = form.locator("input, select")
-                    if inputs.count():
-                        # 转派对象得自己管得了告警、且这一条在他的可见范围里；派给不存在的账号是
-                        # 这条尺子不周，不是产品坏：用在册的财务部经理档。
-                        inputs.first.fill("reportowner")
-                    send = page.locator("[data-testid=alert-assign-send]")
-                    if send.count():
-                        send.first.click(timeout=8000)
-            # 回执与拒绝句是面板级的一枚：不等它换掉上一态留下的那一句，就会把 assign 的失败
-            # 记成 close 的失败（10-07 18:1x 实测就串了这一次）。
-            changed = bool(wait_for(lambda: bool(_face()) and _face() != before_face, 20))
-            after_face = _face()
-            states[action] = {
-                "clicked": True,
-                "enabled_row": index,
-                "face_changed": changed,
-                "status_line": row.locator("[data-testid=alert-status-line]").all_inner_texts()[:1],
-                "receipt": after_face,
-            }
-            shots.append(self.shot("v2-r12-after-%s.png" % action))
-        ledger_after = page.locator("[data-testid=alert-ledger-line]").count()
-        receipts = sum(1 for value in states.values() if value.get("face_changed")
-                       and "failure" not in str(value.get("receipt") or "").lower())
-        refusals = {key: value.get("receipt") for key, value in states.items()
-                    if not value.get("face_changed")}
-        status_after = page.locator("[data-testid=alert-status-line]").all_inner_texts()[:1]
-        readings = {
-            "nav": nav,
-            "principal": self.principal,
-            "alert_rows": rows.count(),
-            "panel_face_before_mint": face_before,
-            "panel_face_after": _panel_face(),
-            "mint": minted,
-            "ledger_lines_before": ledger_before,
-            "ledger_lines_after": ledger_after,
-            "status_line_before": status_before,
-            "status_line_after": status_after,
-            "receipts": receipts,
-            "refusals": refusals,
-            "states": states,
-        }
-        status = "达" if receipts >= 3 else "未达"
-        note = "" if status == "达" else (
-            "未达差在某一态没能当场成立（拿到回执 %d 态；被拒那一态连着它自己的原因句记在 states 与 "
-            "refusals 两格，屏上站的是哪张脸记在 panel_face_after 与 mint 两格）。" % receipts
-        )
-        self.finish(12, "告警闭环", status, readings, shots, note)
+                other.get_by_test_id("nav-insights").click()
+                detail(other)
+                other.get_by_placeholder("填写处理结果").fill("已核对本次明细及提醒值，请复核。")
+                other.get_by_text("选择复核人", exact=True).click()
+                other.get_by_role("option").filter(has_text=self.args.artifact_user).click()
+                other.get_by_text("提交复核", exact=True).click()
+                other.get_by_text("待复核", exact=True).first.wait_for()
+                other.screenshot(path=str(self.out/"v2-r12-review.png"))
+            finally:
+                other.context.close()
+            p.get_by_test_id("reload-alerts").click()
+        p.get_by_placeholder("写下复核意见，退回时请说明需要补充什么").fill("已复核本次异常及处理记录。")
+        p.get_by_text("复核关闭",exact=True).click()
+        p.get_by_text("已关闭",exact=True).first.wait_for()
+        shots.append(self.shot("v2-r12-closed.png"))
+        self.finish(12,"告警处置闭环","达",{"name":name,"detail":p.locator("body").inner_text()},shots)
 
     def ring13(self) -> None:
         """V2 环 13 通知中心：角标能点开、列表有内容、标一次已读要看见角标真的动。"""
@@ -1942,12 +1884,14 @@ class Walk:
             rows = page.locator("[data-testid=notification-row]").count()
             shots.append(self.shot("v2-r13-notification-panel.png"))
             unread_before = _unread_count()
-            mark = page.locator("[data-testid=notification-mark-read]")
+            mark = page.locator("[data-testid=notification-row]").filter(has_text=os.getenv("EB_SMOKE_NOTICE", "v2-table-" + self.nonce + ".csv")).locator("[data-testid=notification-mark-read]")
             if mark.count():
                 mark.first.click()
                 wait_for(lambda: _unread_count() != unread_before, 12)
                 unread_after = _unread_count()
                 marked = True
+                shots.append(self.shot("v2-r13-notification-after.png"))
+            page.get_by_test_id("notification-close").click()
         badge_after = page.locator("[data-testid=notification-badge]").all_inner_texts()
         readings = {
             "trigger_on_screen": trigger.count(),
@@ -2149,15 +2093,19 @@ class Walk:
                     " return i ? { natural: i.naturalWidth + 'x' + i.naturalHeight,"
                     " src_head: (i.currentSrc || i.src || '').slice(0, 48) } : null; }")
                 shots.append(self.shot("v2-r17-chart-preview.png"))
+                page.get_by_role("dialog").get_by_text("关闭",exact=True).click()
         two_step = False
         cancelled = False
         if rows:
-            items.first.locator("[data-testid=artifact-delete]").first.click()
+            candidate = items.filter(has_text=self.args.data_table).first
+            candidate.get_by_test_id("artifact-delete").click()
+            shots.append(self.shot("v2-r17-cancel-choice.png"))
             cancel = page.locator("[data-testid=artifact-delete-cancel]")
             two_step = bool(wait_for(lambda: cancel.count() > 0, 8))
             if two_step:
                 cancel.first.click()
                 cancelled = bool(wait_for(lambda: cancel.count() == 0, 8))
+                shots.append(self.shot("v2-r17-after-cancel.png"))
         rows_after = items.count()
         readings = {
             "nav": nav,
@@ -2212,6 +2160,7 @@ class Walk:
         if read_back == marker:
             page.locator("[data-testid=profile-edit] input").first.fill(original)
             page.locator("[data-testid=profile-edit] .profile-actions button").first.click()
+            page.get_by_test_id("profile-saved").wait_for()
             page.reload(wait_until="load")
             page.wait_for_selector("[data-testid=profile-panel]", timeout=20000)
             wait_for(lambda: page.locator("[data-testid=profile-edit] input").count() > 0, 20)
@@ -2247,8 +2196,10 @@ class Walk:
         nav = self._goto("/admin", "admin-panel")
         rows = page.locator("[data-testid=admin-users-rows]")
         wait_for(lambda: rows.count() > 0, 25)
-        account = "walk" + self.nonce
-        password = "Walk!" + self.nonce + "9"
+        import secrets
+        account = "walk" + secrets.token_hex(6)
+        assert not rows.filter(has_text=account).count()
+        password = "Walk!" + secrets.token_urlsafe(14) + "9"
         shots = [self.shot("v2-r19-admin-roster.png")]
         page.click("[data-testid=open-create]")
         page.wait_for_timeout(500)
@@ -2257,36 +2208,38 @@ class Walk:
         if fields.count():
             fields.first.fill(account)
             page.locator("[data-testid=create-password] input").first.fill(password)
-            self._select_option("[data-testid=create-role]", "员工")
-            page.locator("[data-testid=create-department] input").first.fill("市场部")
+            if page.get_by_test_id("create-role").count():
+                assert self._select_option("[data-testid=create-role]", "员工")
+            assert self._select_option("[data-testid=create-department]", os.getenv("EB_SMOKE_FROM","市场部"))
             page.click("[data-testid=submit-create]")
             created = bool(wait_for(lambda: rows.filter(has_text=account).count() > 0, 25))
         shots.append(self.shot("v2-r19-created.png"))
         dept_moved = False
         department_read = []
         if created:
-            self._select_option("[data-testid=pick-target]", account)
+            page.get_by_role("button",name="管理 "+account,exact=True).click()
             opener = page.locator("[data-testid=open-department]")
             if opener.count():
                 opener.first.click()
                 page.wait_for_timeout(500)
-                box = page.locator("[data-testid=department-value] input")
-                if box.count():
-                    box.first.fill("财务部")
+                dept = os.getenv("EB_SMOKE_TO","财务部")
+                assert page.get_by_test_id("department-username").locator("input").input_value() == account
+                if self._select_option("[data-testid=department-value]",dept):
                     page.click("[data-testid=submit-department]")
                     dept_moved = bool(wait_for(
-                        lambda: "财务部" in " ".join(rows.filter(has_text=account).all_inner_texts()), 25))
-                department_read = rows.filter(has_text=account).all_inner_texts()[:1]
+                        lambda: dept in rows.get_by_role("row").filter(has_text=account).inner_text(), 25))
+                department_read = rows.get_by_role("row").filter(has_text=account).all_inner_texts()[:1]
         shots.append(self.shot("v2-r19-department.png"))
         deleted = False
         if created:
-            self._select_option("[data-testid=pick-target]", account)
+            page.get_by_role("button",name="管理 "+account,exact=True).click()
             opener = page.locator("[data-testid=open-delete]")
             if opener.count():
                 opener.first.click()
                 page.wait_for_timeout(500)
                 confirm = page.locator("[data-testid=confirm-delete]")
                 if confirm.count():
+                    assert page.get_by_role("dialog").locator("strong").all_text_contents() == [account]
                     confirm.first.click()
                     deleted = bool(wait_for(lambda: rows.filter(has_text=account).count() == 0, 25))
         reload_button = page.locator("[data-testid=reload-users]")
@@ -2320,6 +2273,7 @@ class Walk:
         assert self.page is not None
         page = self.page
         nav = self._goto("/slo", "slo-panel")
+        page.get_by_text("按任务类型查看等待时间和目标", exact=True).click()
         tiers = page.get_by_test_id("slo-tier")
         settled = wait_for(lambda: tiers.count() > 0 or page.get_by_test_id("slo-failure").count() > 0, 25)
         results = []
@@ -2328,6 +2282,7 @@ class Walk:
             observed = tier.get_by_test_id("slo-observed").inner_text()
             tier.click()
             result = page.get_by_test_id("slo-numbers").inner_text()
+            self.shot("v2-r20-tier-%d.png" % len(results))
             if "总耗时达标" in choice or "总耗时超出目标" in choice:
                 clear_result = "约每 20 次中有 19 次" in result and "目标在" in result
             elif "记录太少" in choice:
@@ -2339,7 +2294,7 @@ class Walk:
             })
         explanation = ""
         if results:
-            tiers.first.click()
+            page.locator('[data-testid=slo-tier][data-lane="qa"]').click()
             details = page.get_by_test_id("slo-explanation")
             details.locator("summary").click()
             explanation = details.inner_text()
@@ -2387,7 +2342,15 @@ class Walk:
         empty = page.locator("[data-testid=evaluations-empty]").all_inner_texts()[:1]
         shots = [self.shot("v2-r21-evaluations.png")]
         digits = [x for x in __import__("re").findall(r"\d+", " ".join(total))]
-        ok = sets_rows > 0 and not failures and bool(digits)
+        saved = page.locator(".answer-test__metrics")
+        if saved.count():
+            saved.scroll_into_view_if_needed()
+            metrics = saved.all_inner_texts()
+            shots.append(self.shot("v2-r21-saved.png"))
+        progress = page.get_by_test_id("evaluation-progress").all_inner_texts()
+        completed = any(re.search(r"已完成.*已处理\s*([1-9]\d*)/\1\s*题", v) for v in progress)
+        ok = sets_rows > 0 and not failures and bool(metrics) and (
+            (reports_rows > 0 and digits and int(digits[0]) > 0) or completed)
         status = "达" if ok else "未达"
         note = "" if status == "达" else (
             "未达差在屏上列不出题集或读不出总数：题集行数、报告行数、总数格、失败脸、空脸分别记在 "
@@ -2396,6 +2359,7 @@ class Walk:
         readings = {
             "nav": nav,
             "principal": self.principal,
+            "saved_progress": progress,
             "sets_rows": sets_rows,
             "reports_rows": reports_rows,
             "total_cell": [t.replace("\n", " | ")[:80] for t in total],
@@ -2414,7 +2378,7 @@ def _ordered(items: Any) -> list[Any]:
 
 
 def _row_is_retrievable(text: str) -> bool:
-    return "已可检索" in (text or "")
+    return any(line.strip() in {"已可检索", "可用于问答"} for line in (text or "").splitlines())
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -2427,8 +2391,8 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--fixture-name", default="")
     parser.add_argument("--question", default="费用报销需要经过哪些审批环节？")
     parser.add_argument("--analysis-question", default="按月份统计报销金额，并画一张柱状图")
-    parser.add_argument("--report-question", default="请生成一份 2026 年上半年经营情况分析报告，并导出成报告文件")
-    parser.add_argument("--data-table", default="报销")
+    parser.add_argument("--report-question", default=os.getenv("EB_SMOKE_REPORT","请生成一份 2026 年上半年经营情况分析报告，并导出成报告文件"))
+    parser.add_argument("--data-table", default=os.getenv("EB_SMOKE_TABLE","报销"))
     parser.add_argument(
         "--fresh",
         action="store_true",
@@ -2496,7 +2460,15 @@ def main(argv: list[str] | None = None) -> int:
     }
     with Walk(args) as walk:
         for ring in rings:
-            getattr(walk, methods[ring])()
+            try:
+                if ring in (3, 4, 6) and not walk.page:
+                    walk.ensure_login()
+                getattr(walk, methods[ring])()
+            except Exception as exc:
+                shots = [walk.shot(f"r{ring}-first-error.png")] if walk.page and not walk.page.is_closed() else []
+                walk.finish(ring, methods[ring], "未达", {"error": str(exc)[:600]}, shots)
+                walk.page = walk.context = None
+                walk.principal = ""
         walk.ledger.set_root("finished_at", stamp())
     print(json.dumps({"rings": rings, "out": str(Path(args.out))}, ensure_ascii=False))
     return 0

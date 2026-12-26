@@ -7,7 +7,7 @@
  *      所以喂进去的是一条真 SSE 字节流（new Response(ReadableStream)），界面自己从事件里读出
  *      terminal / error_code / awaiting_hitl，不是在测试里手填一个「成功」字。
  *   ② 真产物：读回的状态交回组件 ssrRender 画整屏，按钮在不在、disabled 在不在、
- *      「这一笔没有可回看的对话」那句话在不在，都由真 HTML 说话。
+ *      「暂时无法回看原对话。」那句话在不在，都由真 HTML 说话。
  *   ③ 会话 store 也是真身（lib/sessions.js 的 sessions / activeId / messages）：判据④
  *      要钉的是「切过去的是那一份、且没有多出一份」，只有动真 store 才作数。
  *
@@ -59,7 +59,7 @@ const codeText = html => html.replace(/<!--[\s\S]*?-->/g, ' ').replace(/<[^>]*>/
 function pendingRow(overrides) {
   return Object.assign({
     session_id: 'sess-1',
-    approval_id: 'park-sess-1',
+    approval_id: 'park-' + (overrides?.session_id || 'sess-1'),
     owner_user_id: 'u-1',
     parked_steps: ['chart'],
     labels: ['📈 生成图表'],
@@ -267,14 +267,17 @@ describe('R168 判据② · 这一屏上批准与驳回都是活的', () => {
     /** 枚一枚数按钮：取它自己的 data-testid 与开标签上的 disabled，不整屏扫字符串。 */
     const buttons = async () => {
       const html = await renderState(HitlPendingPanel, bindings)
-      return (html.match(/<button[\s\S]*?<\/button>/g) || []).map(tag => ({
+      const search = html.match(/<button[^>]*>搜索<\/button>/g) || []
+      expect(search).toHaveLength(1)
+      expect(search[0].includes('disabled')).toBe(Boolean(bindings.busyId.value))
+      return (html.match(/<button[\s\S]*?<\/button>/g) || []).filter(tag => tag !== search[0]).map(tag => ({
         testid: (/data-testid=\"([^\"]+)\"/.exec(tag) || [, ''])[1],
         pressed: /\bdisabled\b/.test(tag.split('>')[0]),
       }))
     }
 
     const idle = await buttons()
-    expect(idle.map(item => item.testid).sort()).toEqual(['hitl-approve', 'hitl-open', 'hitl-reject', 'hitl-reload'])
+    expect(idle.map(item => item.testid).sort()).toEqual(['hitl-approve', 'hitl-inspect', 'hitl-open', 'hitl-reject', 'hitl-reload'])
     expect(idle.filter(item => item.pressed)).toEqual([])
 
     bindings.busyId.value = 'sess-1'
@@ -354,7 +357,11 @@ describe('R168 判据② · 这一屏上批准与驳回都是活的', () => {
     expect(bindings.rows.value).toHaveLength(1)
     const html = await renderState(HitlPendingPanel, bindings)
     expect(html).toContain('data-face="failed"')
-    expect(outcomeText(html)).toMatch('确认已记录，任务执行失败')
+    const receipt = html.match(/data-testid="hitl-decision-receipt"[\s\S]*?<\/aside>/)?.[0]
+    expect(receipt).toContain('确认已记录，任务执行失败')
+    expect(html.match(/确认已记录，任务执行失败/g)).toHaveLength(1)
+    bindings.latestDecision.value = null
+    expect(outcomeText(await renderState(HitlPendingPanel, bindings))).toContain('确认已记录，任务执行失败')
     expect(html).not.toContain('data-testid="hitl-approve"')
     await bindings.decide({ row: rowOf(bindings), approved: true })
     expect(authedFetch).toHaveBeenCalledTimes(1)
@@ -368,7 +375,7 @@ describe('R168 判据② · 这一屏上批准与驳回都是活的', () => {
     expect(http.get.mock.calls.map(call => call[0])).toEqual([PENDING_PATH, PENDING_PATH, PENDING_PATH])
     expect(bindings.rows.value).toEqual([])
     const after = await renderState(HitlPendingPanel, bindings)
-    expect(codeText(after)).toContain('现在没有等你拍板的事')
+    expect(codeText(after)).toContain('暂无待确认操作')
     // 成功后待办行按服务端真账本退出，但这次决定仍需有一份不依赖行生命周期的回执。
     expect(outcomeText(after)).toBe('')
     expect(after).toContain('data-testid="hitl-decision-receipt"')
@@ -382,7 +389,7 @@ describe('R168 判据② · 这一屏上批准与驳回都是活的', () => {
     const rejected = decisionView({ approved: false, ok: true, terminal: 'completed' })
     expect(rejected.title).toBe('已驳回，这一步不会执行')
     expect(rejected.title).not.toBe(approved.title)
-    expect(rejected.description).toMatch('确实没有执行')
+    expect(rejected.description).toMatch('已从待办中移除。')
     expect(rejected.face).toBe('ok')
   })
 
@@ -393,8 +400,8 @@ describe('R168 判据② · 这一屏上批准与驳回都是活的', () => {
     authedFetch.mockResolvedValue(cancelledStream())
     const view = await bindings.decide({ row: rowOf(bindings), approved: true })
     expect(view.face).toBe('unknown')
-    expect(view.description).toMatch('既不算驳回')
-    expect(view.description).toMatch('不能断定')
+    expect(view.description).toMatch('已请求取消后续处理，已完成的操作不会撤销。')
+    expect(view.description).toMatch('请打开原对话核对结果。')
     expect(http.get.mock.calls).toHaveLength(1)
   })
 
@@ -406,7 +413,7 @@ describe('R168 判据② · 这一屏上批准与驳回都是活的', () => {
     http.get.mockResolvedValue({ data: pendingPage([pendingRow({ parked_steps: ['export'], labels: ['📋 导出报告'] })]) })
     const view = await bindings.decide({ row: rowOf(bindings), approved: true })
     expect(view.face).toBe('ok')
-    expect(view.title).toMatch('下一件事')
+    expect(view.title).toMatch('还有操作需要确认')
     expect(http.get.mock.calls).toHaveLength(2)
     expect(bindings.rows.value[0].labels).toEqual(['📋 导出报告'])
   })
@@ -419,7 +426,7 @@ describe('R168 判据② · 这一屏上批准与驳回都是活的', () => {
     const view = await bindings.decide({ row: rowOf(bindings), approved: true })
     expect(view.face).toBe('failed')
     expect(view.title).toBe('批准没有送出去')
-    expect(view.description).toMatch('HTTP 403')
+    expect(view.description).not.toMatch(/HTTP 403/)
     expect(view.description).toMatch('当前账号没有这项权限')
     expect(view.description).not.toMatch(/permission_denied/) // 码名只走 codeLabel 那条独立通道
   })
@@ -467,7 +474,7 @@ describe('R168 判据④ · 待办行回到那一轮对话', () => {
 
     const html = await renderState(HitlPendingPanel, bindings)
     expect(html).toContain('data-testid="hitl-open"')
-    expect(html).not.toContain('这一笔没有可回看的对话')
+    expect(html).not.toContain('暂时无法回看原对话。')
 
     expect(bindings.openTurn(rowOf(bindings))).toBe(true)
     expect(activeId.value).toBe('sess-1')
@@ -475,7 +482,7 @@ describe('R168 判据④ · 待办行回到那一轮对话', () => {
     expect(messages.value.map(m => m.content)).toEqual(['把上季度销售额画成图'])
   })
 
-  it('本地没有那一份：明写「这一笔没有可回看的对话」，不给按钮、不新开一份', async () => {
+  it('本地没有那一份：明写「暂时无法回看原对话。」，不给按钮、不新开一份', async () => {
     sessions.value = [{ id: 'sess-other', messages: [], msgCount: 0 }]
     activeId.value = 'sess-other'
     http.get.mockResolvedValue({ data: pendingPage([pendingRow({ session_id: 'sess-ghost' })]) })
@@ -484,7 +491,7 @@ describe('R168 判据④ · 待办行回到那一轮对话', () => {
 
     const html = await renderState(HitlPendingPanel, bindings)
     expect(html).toContain('data-testid="hitl-no-turn"')
-    expect(codeText(html)).toContain('这一笔没有可回看的对话')
+    expect(codeText(html)).toContain('暂时无法回看原对话。')
     expect(html).not.toContain('data-testid="hitl-open"')
 
     expect(bindings.openTurn(rowOf(bindings))).toBe(false)
@@ -529,7 +536,11 @@ describe('R168 · 这一屏真的挂上了那一块（真产物 + 源码形状�
       .split('\n')
       .filter(line => !/^\s*\/\//.test(line))
       .join('\n')
-    expect(code.match(/(api|http|axios)\.(get|post|put|patch|delete)\(/g)).toHaveLength(1)
+    expect(code.match(/(api|http|axios)\.(get|post|put|patch|delete)\('[^']+'/g)).toEqual([
+      "api.get('/profile'", "api.get('/admin/departments'", "api.get('/approval/prechecks'",
+      "api.get('/approval/prechecks'", // 输入联想和正式翻页分别读取历史自查
+      "api.get('/approval/prechecks/'", "api.post('/approval/precheck'",
+    ])
     // 屏上「读的是哪两条端点」是可以写在说明里的；判据钉的是这一枚文件自己不动网络层。
     expect(code).not.toMatch(/authedFetch\(|http\.get\(|http\.post\(/)
   })
@@ -539,7 +550,7 @@ describe('R168 · 这一屏真的挂上了那一块（真产物 + 源码形状�
     expect(s).not.toMatch(/端点尚未实现/)
     expect(s).not.toMatch(/要等后端的工单模型建起来/)
     // 而「演示数据」那块牌只圈自查计算器：上方那一屏读的是真账本，不许被一并标成演示。
-    expect(s).toMatch(/<HitlPendingPanel v-if="showPending"\s*\/>/)
+    expect(s).toMatch(/<ExpenseReviewTasks v-if="showPending">\s*<HitlPendingPanel\s*\/>\s*<\/ExpenseReviewTasks>/)
     expect(s).toMatch(/<template v-if="showSelfcheck">/)
   })
 })

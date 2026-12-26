@@ -1,0 +1,11 @@
+x-agent: &agent
+  environment:
+    EB_ZAMMAD_CONFIG: /run/brain-zammad/config.json
+  volumes:
+    - ./zammad-secrets:/run/brain-zammad:ro
+    - zammad-claims:/var/lib/brain-zammad
+services:
+  api: *agent
+  scheduler: *agent
+volumes:
+  zammad-claims: {}

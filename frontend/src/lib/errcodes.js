@@ -86,7 +86,7 @@ export const ERROR_CODES = {
   // 账号被停用：既不是 permission_denied（不是权限不够，重新登录也没用），也不该退化成兜底句。
   account_unavailable: { message: '这个账号已被停用，请联系管理员恢复后再使用。', retryable: false },
   resource_not_found: { message: '要找的内容不存在或已被移除。', retryable: false },
-  validation_error: { message: '提交的内容有不合规之处，请检查后重试。', retryable: false },
+  validation_error: { message: '这次操作未能完成。请根据页面提示核对填写内容或所选资料。', retryable: false },
   conflict: { message: '这条记录已被他人更新，请刷新后重试。', retryable: false },
   rate_limited: { message: '操作太频繁了，请稍等一会儿再试。', retryable: true },
   queue_unavailable: { message: '后台任务暂时排不上队，请稍后重试。', retryable: true },
@@ -134,7 +134,7 @@ export const ERROR_CODES = {
   // 就是在指一格不存在的东西 —— 那正是 R270 判据① G19 踩过的那条缝。
   // 全称律钉子：r368-retryable-source.test.js 拿 r208 那一族正则扫遍三张表 —— 凡字典判
   // retryable:false 的码，句子都不许再承诺「稍后重试」那一族字样（R208 对停表名单裁过的同一条律，只是不限那一族码）。
-  internal_error: { message: '系统内部出现异常，这一发请求没能完成；这一类故障要由服务端排查，请联系管理员。', retryable: false },
+  internal_error: { message: '系统内部出现异常，操作未完成。请联系管理员排查。', retryable: false },
 
   invalid_filename: { message: '文件名不合法，请重命名后再试。', retryable: false },
   unsupported_chart_type: { message: '这种图表类型暂不支持，请换一种图表。', retryable: false },
@@ -208,10 +208,29 @@ export const FRONTEND_ONLY_CODES = []
  * 每条都有 app/api/v1 下的实测出处，不发明码名；message 可按语境覆盖。
  */
 export const LEGACY_ALIASES = {
+  answer_source_required: { code: 'validation_error', message: '请从能核对来源的制度答复或分题分析重新查询。', retryable: false },
+  single_artifact_required: { code: 'validation_error', message: '请从这条计算记录单独重新生成成果。', retryable: false },
+  single_refresh_required: { code: 'validation_error', message: '请从这条计算记录单独刷新数据。', retryable: false },
+  department_directory_unavailable: { code: 'storage_unavailable', message: '部门目录暂时不可用。', retryable: true },
+  expense_check_cancelled: { code: 'validation_error', message: '已停止核对。', retryable: false },
+  invalid_expense_row: { code: 'validation_error', message: '请核对费用类型、住宿城市和每人每晚的金额。', retryable: false },
+  expense_policy_changed: { code: 'conflict', message: '适用制度或可见范围已变化，请重新核对。', retryable: false },
+  inspection_column_missing: { code: 'validation_error', message: '找不到要巡检的列，请重新选择指标列和分组列。', retryable: false },
+  inspection_column_conflict: { code: 'validation_error', message: '指标列与分组列不能相同，请重新选择。', retryable: false },
+  inspection_file_unavailable: { code: 'validation_error', message: '无法读取巡检用表，请检查文件或重新选择。', retryable: false },
+  source_changed: { code: 'conflict', message: '来源已更新，请核对版本后重试。', retryable: false },
+  pending_check_unavailable: { code: 'storage_unavailable', message: '暂时无法核实这张表的待确认操作，请稍后重试。', retryable: true },
+  metric_example_ambiguous: { code: 'conflict', message: '有多条计算规则符合当前问题，请选定一条再提交。', retryable: false },
+  dataset_version_mapping_unavailable: { code: 'conflict', message: '无法确认该版本的部门范围，请核对数据版本和部门对应关系。', retryable: false },
+  dataset_version_bytes_unavailable: { code: 'conflict', message: '该版本的原文件无法核实，请联系管理员核对原件。', retryable: false },
+  invalid_search: { code: 'validation_error', message: '搜索条件无效，请缩短关键词后重试。', retryable: false },
+  expense_approval_unavailable: { code: 'conflict', message: '暂时没有可用的审批人，请保留草稿并联系管理员。', retryable: false },
+  relation_version_changed: { code: 'conflict', message: '关系已更新，请重新打开并核对后再提交。', retryable: false },
+  invalid_notification_filter: { code: 'validation_error', message: '通知筛选条件无效，请重新选择。', retryable: false },
   invalid_notification_source: { code: 'validation_error', message: '此来源筛选项已失效，请重新选择通知来源。', retryable: false },
-  metric_definition_changed: { code: 'conflict', message: '指标口径已更新，请重新选择口径后保存告警规则。', retryable: false },
-  relation_definition_already_published: { code: 'conflict', message: '该关系已经发布口径。如需发布新版，请重新提交关系并复核。', retryable: false },
-  metric_definition_unavailable: { code: 'storage_unavailable', message: '指标口径暂时无法保存，请稍后重试。', retryable: true },
+  metric_definition_changed: { code: 'conflict', message: '计算规则已更新，请重新选择后保存告警规则。', retryable: false },
+  relation_definition_already_published: { code: 'conflict', message: '该关系已发布计算规则。如需发布新版，请重新提交关系并复核。', retryable: false },
+  metric_definition_unavailable: { code: 'storage_unavailable', message: '计算规则暂时无法保存，请稍后重试。', retryable: true },
   application_not_found: { code: 'resource_not_found', message: '找不到要撤销的应用。请刷新应用列表，再选择有效的应用。', retryable: false },
   invalid_date_range: { code: 'validation_error', message: '开始日期不能晚于结束日期。请调整日期范围后重新查询。', retryable: false },
   self_verification_refused: { code: 'permission_denied', message: '请由另一位有审批权限的同事复核这条关系。', retryable: false },
@@ -224,9 +243,9 @@ export const LEGACY_ALIASES = {
   download_unavailable: { code: 'storage_unavailable', message: '暂时无法下载文件，请返回成果列表再试一次。', retryable: true },
   invalid_classification: { code: 'validation_error', message: '请选择系统支持的资料密级。', retryable: false },
   invalid_role: { code: 'validation_error', message: '请选择系统支持的账号角色。', retryable: false },
-  metric_binding_changed: { code: 'conflict', message: '指标定义已更新，请重新选择口径。', retryable: false },
-  metric_binding_invalid: { code: 'validation_error', message: '此指标口径不能用于当前数据，请检查所选口径。', retryable: false },
-  metric_context_required: { code: 'validation_error', message: '请选择指标口径和对应的数据源。', retryable: false },
+  metric_binding_changed: { code: 'conflict', message: '计算规则已更新，请重新选择。', retryable: false },
+  metric_binding_invalid: { code: 'validation_error', message: '所选计算规则不适用于这份数据，请重新选择。', retryable: false },
+  metric_context_required: { code: 'validation_error', message: '请选择计算规则和对应的数据源。', retryable: false },
   owner_mismatch: { code: 'permission_denied', message: '当前账号无法覆盖这份资料，请联系资料负责人。', retryable: false },
   visibility_applied_search_refresh_failed: { code: 'storage_unavailable', message: '共享设置已保存，搜索索引暂未刷新。请联系管理员确认。', retryable: false },
   upload_too_large: { code: 'unsupported_file', message: '文件太大，上传没有成功，请压缩或拆分后再传。' },
@@ -518,7 +537,14 @@ function resolveCode(raw, status) {
   const voice = embedded ? embedded.text : token
   const codeHint = embedded ? embedded.code : token
 
-  const statusKey = STATUS_CODES[status]
+  // 502 is ambiguous for ordinary API failures, but an explicit gateway
+  // response means the model/upstream dependency is unavailable. Keep the
+  // generic status mapping for unknown 502 responses while giving the user a
+  // recoverable, actionable message for the two gateway shapes we can prove.
+  const gateway502 = Number(status) === 502 &&
+    (/^\s*Bad Gateway\s*$/i.test(String(raw ?? '')) ||
+      /<!doctype\s+html|nginx/i.test(String(raw ?? '')))
+  const statusKey = gateway502 ? 'model_unavailable' : STATUS_CODES[status]
   if (token && isCodeShape(token)) {
     // 未知稳定码：走兜底句，码名留在 rawCode（界面小字仍可按「错误码：xxx」报出来）
     return clampResult({
@@ -606,11 +632,14 @@ function fromEnvelope(envelope, status) {
   const resolved = resolveCode(wireCode, status)
   const backendMessage = cleanText(envelope.message)
   const claimed = dictionaryClaims(wireCode)
+  // 只取本次核对的行号，避免覆盖词表里的操作说明。
+  const row = wireCode === 'invalid_expense_row' && /^请核对第 ([1-9]\d*) 笔的/.exec(backendMessage)
   return clampResult({
     code: resolved.code,
     rawCode: cleanText(wireCode) || resolved.rawCode,
     // claimed = true 时 resolved.message 必是字典句（enum / alias / prose / 内嵌码四条分支之一）
-    message: claimed ? resolved.message : backendMessage || resolved.message,
+    message: row ? resolved.message.replace('请核对', `请核对第 ${row[1]} 笔的`)
+      : claimed ? resolved.message : backendMessage || resolved.message,
     rawMessage: backendMessage,
     retryable: typeof envelope.retryable === 'boolean' ? envelope.retryable : resolved.retryable,
   })
@@ -714,8 +743,12 @@ export function normalizeError(err) {
     return fromEnvelope(detail, status)
   }
 
-  const text = cleanText(detail)
-  if (text) return resolveCode(text, status)
+  // Keep the original string for gateway classification. cleanText deliberately
+  // removes HTML, which is correct for the visible message but used to erase
+  // the evidence needed to distinguish a 502 gateway page from an unknown 502.
+  if (typeof detail === 'string' || typeof detail === 'number') {
+    return resolveCode(detail, status)
+  }
   return resolveTransport(err, status)
 }
 

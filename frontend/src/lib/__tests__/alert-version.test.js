@@ -17,6 +17,15 @@ import {
   versionPolicyLabel,
 } from '../alerts'
 
+it('恢复后列表和回执使用当前服务状态，不改写业务提醒', () => {
+  const row = { message: '数据库持续异常', evidence: { kind: 'runtime' } }
+  expect(mapAlertRow(row).message).toBe('数据库持续异常')
+  const recovered = { ...row, recovered_at: '2026-12-17T06:32:13Z' }
+  expect(mapAlertRow(recovered).message).toBe('数据库已恢复')
+  expect(mapAlertRow({ ...recovered, status: 'closed' }).message).toBe('数据库已恢复')
+  expect(mapAlertRow({ ...recovered, evidence: {} }).message).toBe('数据库持续异常')
+})
+
 const validRule = overrides => ({
   name: '收入预警', metric: '收入', op: 'gt', threshold: '100',
   versionPolicy: 'fixed', dataFilename: '销售明细.csv', expectedVersionId: 'version-7',
@@ -59,12 +68,12 @@ describe('告警规则的数据版本策略', () => {
   it('不带新策略的旧请求体保持原形，规则行策略标签按已知与未知值展示', () => {
     expect(ruleRequestBody({ name: '旧规则', metric: '金额', op: 'lt', threshold: '5' }))
       .not.toHaveProperty('version_policy')
-    expect(mapRuleRow({ options: { version_policy: 'fixed', version_id: 'v-9' } }).versionPolicyText)
-      .toBe('固定版本 · v-9')
+    expect(mapRuleRow({ options: { version_policy: 'fixed', version_id: 'example-storage-id:v9' } }).versionPolicyText)
+      .toBe('固定版本 · 第 9 版')
     expect(mapRuleRow({ options: { version_policy: 'follow_latest' } }).versionPolicyText).toBe('跟随最新版')
     expect(mapRuleRow({ options: {} }).versionPolicyText).toBe('跟随最新版（已有规则）')
     expect(mapRuleRow({ options: { version_policy: 'future' } }).versionPolicyText).toBe('无法识别的数据版本策略')
-    expect(versionPolicyLabel('fixed')).toBe('固定版本 · 未记录版本 ID')
+    expect(versionPolicyLabel('fixed')).toBe('固定版本 · 版次未记录')
     expect(mapAlertRow({ evidence: { version_policy: 'follow_latest' } }).evidence.versionPolicyText)
       .toBe('跟随最新版')
   })

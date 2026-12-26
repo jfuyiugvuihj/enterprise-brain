@@ -219,7 +219,7 @@ describe('甲 · 排队中那一轮点得动：按钮给得出、也只给还没
     await mountPanel([turn])
     const html = await renderToString(h(QueueFace, { face: faceOfTurn(turn), stats: null }))
     expect(html).toContain('data-testid="queue-cancel"')
-    expect(html).toContain('不排了')
+    expect(html).toContain('取消任务')
     expect(html, '假控件是这仓点过名的病').not.toMatch(/disabled/)
     expect(html).not.toMatch(BARE_CODE)
   })
@@ -238,15 +238,25 @@ describe('甲 · 排队中那一轮点得动：按钮给得出、也只给还没
     }
   })
 
-  it('挂起等人拍板那一轮不给取消：那一格的出路是去审批那一屏（R260 的账）', async () => {
+  it('待确认时不给取消按钮，只有待办信息完整时能跳转', async () => {
     await mountPanel([queuedTurn()])
     const parked = queuedTurn({
       mid: 'r268-await',
       queue: { requestId: REQUEST_ID, status: 'awaiting_approval', approval: { labels: ['导出报告'] } },
     })
     const face = mounted.state.queueFaceOf(parked, 7)
-    expect(face.kind).toBe('parked-approval')
-    expect(face.cancellable, '对着等人拍板的一轮说「不排了」是第二套出路').toBeFalsy()
+    expect(face.kind).toBe('approval-incomplete')
+    expect(face.action).toBeFalsy()
+    expect(face.cancellable).toBeFalsy()
+    const complete = queuedTurn({
+      mid: 'r268-complete',
+      queue: { requestId: REQUEST_ID, status: 'awaiting_approval',
+        approval: { ledger_status: 'awaiting', session_id: 's', approval_id: 'a', labels: ['导出报告'] } },
+    })
+    const confirmed = mounted.state.queueFaceOf(complete, 8)
+    expect(confirmed.kind).toBe('parked-approval')
+    expect(confirmed.cancellable).toBeFalsy()
+    expect(confirmed.action).toMatchObject({ kind: 'hitl-pending', approvalId: 'a', sessionId: 's' })
   })
 })
 
@@ -293,7 +303,7 @@ describe('乙 · 一键取消走的真就是 POST /queue/{request_id}/cancel', (
     const voice = cancelText(face)
     expect(voice).toContain('取消已登记')
     expect(voice, '人刚按了取消，界面反过来说系统坏了就是判据①点名的那句假话')
-      .not.toContain('这一轮在后台执行失败')
+      .not.toContain('执行失败')
     expect(voice).not.toContain('已取消，')
     expect(mounted.state.streamNote).toContain('不会再产出答案')
   })

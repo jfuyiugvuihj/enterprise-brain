@@ -84,12 +84,12 @@ def _patch_data_leg(monkeypatch, frame) -> None:
     monkeypatch.setattr(tools, "_start_calculation", lambda *args, **kwargs: "test-calculation")
     monkeypatch.setattr(tools, "_finish_calculation", lambda *args, **kwargs: None)
     monkeypatch.setattr(tools, "_fail_calculation", lambda *args, **kwargs: None)
-    monkeypatch.setattr(tools, "_record_dataset_evidence", lambda config, filename, df: None)
+    monkeypatch.setattr(tools, "_record_dataset_evidence", lambda config, filename, df, *, calculation_run_id=None: None)
     monkeypatch.setattr(excel, "load_excel", lambda path: frame)
     monkeypatch.setattr(
         rbac,
         "filter_dataframe_rows_with_scope",
-        lambda df, role=None, department=None: (df, {"rows_in": int(df.shape[0]), "rows_out": int(df.shape[0])}),
+        lambda df, role=None, department=None, *, department_ids=None, dept_mapping=None: (df, {"rows_in": int(df.shape[0]), "rows_out": int(df.shape[0])}),
     )
 
 

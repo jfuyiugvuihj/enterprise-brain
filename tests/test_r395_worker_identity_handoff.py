@@ -52,14 +52,14 @@ class FakePipeline:
         self._hits = hits
 
     def search_for_principal(self, query, principal, top_k, **kwargs):
-        return list(self._hits), ["住宿费限额"]
+        return list(self._hits), ["办公用品限额"]
 
 
 def _hits(count):
-    filler = "差旅报销制度条款：住宿费限额按职级分档，部门负责人标准每日 %s 元。" % KEY_FIGURE
+    filler = "办公用品管理制度条款：办公用品限额按职级分档，部门负责人标准每日 %s 元。" % KEY_FIGURE
     return [
         {
-            "source": "差旅报销制度_%d.pdf" % (index + 1),
+            "source": "办公用品管理制度_%d.pdf" % (index + 1),
             "chunk_index": index,
             "_score": 0.9,
             "content": (filler * 20 + str(index))[:500],
@@ -106,7 +106,7 @@ class _RecordingChild:
 
 def _run_wrapper(child, config):
     node = orchestrator._make_worker_wrapper(child, "doc")
-    node({"messages": [HumanMessage(content="住宿费限额是多少")]}, config)
+    node({"messages": [HumanMessage(content="办公用品限额是多少")]}, config)
     return child.config
 
 
@@ -161,7 +161,7 @@ class _OneShotModel(BaseChatModel):
             answer = "限额读数=%s｜本轮可见串%d字" % (read, len(bodies))
             return ChatResult(generations=[ChatGeneration(message=AIMessage(content=answer))])
         self.issued += 1
-        call = {"name": "search_docs", "args": {"query": "住宿费限额"}, "id": "c%d" % self.issued}
+        call = {"name": "search_docs", "args": {"query": "办公用品限额"}, "id": "c%d" % self.issued}
         return ChatResult(
             generations=[
                 ChatGeneration(message=AIMessage(content="我先查制度原文。", tool_calls=[call]))
@@ -188,7 +188,7 @@ def _nested_turn(caplog, config):
     builder.add_edge("doc", END)
     parent = builder.compile(checkpointer=MemorySaver())
     state = parent.invoke(
-        {"messages": [HumanMessage(content="住宿费限额是多少")]}, config=config
+        {"messages": [HumanMessage(content="办公用品限额是多少")]}, config=config
     )
     pack_lines = [
         record.getMessage()
@@ -227,7 +227,7 @@ def test_an_unsigned_frozen_dict_is_still_refused_by_name():
         tools._tool_principal(config)
     assert "consumption-time" in str(refused.value), str(refused.value)
 
-    text = tools.search_docs.invoke({"query": "住宿费限额"}, config=config)
+    text = tools.search_docs.invoke({"query": "办公用品限额"}, config=config)
     assert text == REFUSAL_TEXT, text
     assert len(text) == REFUSAL_CHARS, len(text)
     assert len(text.encode("utf-8")) == REFUSAL_UTF8_BYTES, len(text.encode("utf-8"))

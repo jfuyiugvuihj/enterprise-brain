@@ -411,6 +411,7 @@ def test_connection_py_imports_no_call_site():
 
 
 MIGRATED_POLICY_CALL_SITES = {
+    "app/common/department_directory.py": ("ConnectPolicy", "connect_with_policy"),
     "app/approval/precheck_history.py": ("ConnectPolicy", "connect_with_policy"),
     "app/quality/evaluation_store.py": ("connect_with_policy",),
     "app/rag/config_store.py": ("ConnectPolicy", "connect_with_policy"),

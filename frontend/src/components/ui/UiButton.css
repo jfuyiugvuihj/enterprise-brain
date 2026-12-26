@@ -1,6 +1,6 @@
 /* UiButton —— 只允许 token，无裸色值 */
 
-.ui-button {
+.ui-button:where(:not(.ui-button-custom)) {
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -25,6 +25,8 @@
     transform var(--motion-fast);
 }
 
+:where(.ui-button-custom:not(:disabled)) { cursor: pointer; }
+:where(.ui-button-custom:disabled) { cursor: not-allowed; }
 .ui-button:focus-visible {
   outline: 2px solid var(--accent);
   outline-offset: 2px;
@@ -104,7 +106,7 @@
   opacity: 0.5;
 }
 
-.ui-button:disabled {
+.ui-button:where(:not(.ui-button-custom)):disabled {
   color: var(--text-3);
   cursor: not-allowed;
 }
@@ -123,7 +125,7 @@
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .ui-button {
+  .ui-button:where(:not(.ui-button-custom)) {
     transition: none;
   }
 

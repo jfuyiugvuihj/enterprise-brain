@@ -206,10 +206,10 @@ describe('R313 格三 甲 · 纯函数判据（屏上那几个字只出自这三
   })
 
   it('parse_status 四个合法值各归各的脸，大小写与空白先归一', () => {
-    expect(stageTruth(row({ parse_status: 'ready' }))).toBe('本版 解析完成')
-    expect(stageTruth(row({ parse_status: '  READY ' }))).toBe('本版 解析完成')
-    expect(stageTruth(row({ parse_status: 'failed' }))).toBe('本版 解析失败')
-    expect(stageTruth(row({ parse_status: 'parsing' }))).toBe('本版 解析中')
+    expect(stageTruth(row({ parse_status: 'ready' }))).toBe('内容已读取')
+    expect(stageTruth(row({ parse_status: '  READY ' }))).toBe('内容已读取')
+    expect(stageTruth(row({ parse_status: 'failed' }))).toBe('本版内容读取失败')
+    expect(stageTruth(row({ parse_status: 'parsing' }))).toBe('正在读取本版内容')
   })
 
   it('🔴 pending 与键缺席都只许说读不到：后端把「没记过」也归成 pending，界面不许装成分得出来', () => {
@@ -228,8 +228,8 @@ describe('R313 格三 乙 · 屏上那一行真跟着行里的值走', () => {
     await openedWith([row({ filename: '甲.pdf', owner_id: 'u-17' }), row({ filename: '乙.pdf', owner_id: 'u-42', size_bytes: 512, parse_status: 'failed' })])
     const lines = await truthLines()
     expect(lines).toHaveLength(2)
-    expect(lines[0]).toBe('上传者 u-17 · 大小 20.0 KB · 本版 解析完成')
-    expect(lines[1]).toBe('上传者 u-42 · 大小 512 B · 本版 解析失败')
+    expect(lines[0]).toBe('第 3 版 · 上传者 u-17 · 大小 20.0 KB · 内容已读取')
+    expect(lines[1]).toBe('第 3 版 · 上传者 u-42 · 大小 512 B · 本版内容读取失败')
     expect(lines[0]).not.toBe(lines[1])
   })
 
@@ -249,7 +249,7 @@ describe('R313 格三 乙 · 屏上那一行真跟着行里的值走', () => {
     await openedWith([row({ size_bytes: 4 * 1024 * 1024, parse_status: 'failed' })])
     const line = (await truthLines())[0]
     expect(line).toContain('大小 4.0 MB')
-    expect(line).toContain('本版 解析失败')
+    expect(line).toContain('本版内容读取失败')
     expect(line).not.toContain('解析完成')
   })
 
@@ -265,13 +265,13 @@ describe('R313 格三 乙 · 屏上那一行真跟着行里的值走', () => {
   it('三句与既有的那两格互不冒充：检索脸说检索，真值行说这版解析到哪一步', async () => {
     await openedWith([row({ index_status: 'indexed', parse_status: 'ready' })])
     let text = await screen()
-    expect(text).toContain('已可检索')
-    expect(text).toContain('本版 解析完成')
+    expect(text).toContain('可用于问答')
+    expect(text).toContain('内容已读取')
     await openedWith([row({ index_status: 'excluded', index_reason: 'no_text_content', parse_status: 'failed' })])
     text = await screen()
-    expect(text).toContain('未索引')
-    expect(text).toContain('本版 解析失败')
-    expect(text).not.toContain('已可检索')
+    expect(text).toContain('暂不能用于问答')
+    expect(text).toContain('本版内容读取失败')
+    expect(text).not.toContain('可用于问答')
   })
 
   it('🔴 零新增请求：三行同屏只发那一发 catalog（本格不为此多开一次请求）', async () => {
@@ -286,11 +286,11 @@ describe('R313 格三 乙 · 屏上那一行真跟着行里的值走', () => {
     expect(http.get.mock.calls.map(call => call[0])).toHaveLength(1)
   })
 
-  it('老部署只回一串文件名 ⇒ 三句都落到「读不到」，不假称无主也不假称 0 B', async () => {
+  it('老部署只回一串文件名 ⇒ 不展示缺少的元数据，不假称无主也不假称 0 B', async () => {
     await openedWith(['裸文件名.pdf'])
     const lines = await truthLines()
     expect(lines).toHaveLength(1)
-    expect(lines[0]).toBe(`上传者${TRUTH_UNREADABLE_SUFFIX} · 大小${TRUTH_UNREADABLE_SUFFIX} · 本版 ${TRUTH_UNREADABLE_SUFFIX}`)
+    expect(lines[0]).toBe('')
     expect(lines[0]).not.toContain('无主')
     expect(lines[0]).not.toContain('0 B')
   })

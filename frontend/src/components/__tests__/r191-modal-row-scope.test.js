@@ -260,8 +260,8 @@ describe('R191 判据② · 两张脸逐字同源（同一次请求、同一份�
   it('被拒的那一屏：面板与弹窗说的都是后端原句，两处不许变成两句话', async () => {
     const preview = previewPayload({ rows: [], rowScope: deniedScope, empty: true })
     const { text, modalText } = await renderPanel({ preview, open: true })
-    expect(text).toContain('当前账号的行级可见范围')
-    expect(modalText).toContain('当前账号的行级可见范围')
+    expect(text).toContain('这些记录不在你的可见范围内')
+    expect(modalText).toContain('这些记录不在你的可见范围内')
     expect(text).not.toContain(DENIED_MESSAGE)
     expect(modalText).not.toContain(DENIED_MESSAGE)
     expect(modalText).not.toContain('暂无数据')

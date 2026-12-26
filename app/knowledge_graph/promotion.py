@@ -131,7 +131,9 @@ def publish_reviewed_definition(graph, relation_id, *, principal, fields, source
 
     if shared and not is_administrator(principal):
         raise PermissionError("shared_metric_admin_required")
-    examples = encode_examples(fields.get("example_questions", ()))
+    terms = fields.get("match_terms", ())
+    examples = registry._dedupe((*(term for term in terms if term.startswith(EXAMPLE_PREFIX)),
+                                 *encode_examples(fields.get("example_questions", ()))))
     formula = _formula_columns(fields["formula"])
     if not formula or (formula[0] == "RATIO" and fields["unit"] not in (_PERCENT_UNITS | {"比例"})):
         raise ValueError("unsupported_metric_formula")
@@ -155,6 +157,11 @@ def publish_reviewed_definition(graph, relation_id, *, principal, fields, source
             if existing.verified_document != verified_document or existing.verified_section != record.verified_section:
                 raise MetricDefinitionConflict("relation_review_changed")
             if (existing.owner_id != owner_id or
+                existing.period_type != fields.get("period_type", "day") or
+                (fields.get("metric_name") and existing.metric_name != fields["metric_name"]) or
+                (fields.get("definition_text") and existing.definition != fields["definition_text"]) or
+                (terms and tuple(term for term in existing.match_terms if not term.startswith(EXAMPLE_PREFIX))
+                 != tuple(term for term in terms if not term.startswith(EXAMPLE_PREFIX))) or
                 (existing.metric_id, existing.definition_version, existing.formula, existing.unit,
                 existing.source_scope, existing.filters,
                 tuple(term for term in existing.match_terms if term.startswith(EXAMPLE_PREFIX))) != (

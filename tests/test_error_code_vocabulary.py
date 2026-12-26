@@ -89,6 +89,103 @@ DEFERRED_CODES = {
 # 但"故意留在外面"和"没人记账"是两件事：R142 之前这 17 枚里连一枚都没有后端侧的登记，
 # 于是新增一枚裸码不需要任何人签字。这张表就是那道签字的格子。
 BARE_CODES_OUTSIDE_THE_ENUM = {
+    "answer_source_required": {
+        "emitter": "app/api/v1/chat.py::ask",
+        "folds_into": "validation_error",
+        "why": "仅允许从有可核对来源的制度或分析答复重新查询。",
+    },
+    "single_artifact_required": {
+        "emitter": "app/api/v1/chat.py::ask",
+        "folds_into": "validation_error",
+        "why": "重新生成成果须单独指定一条计算记录。",
+    },
+    "single_refresh_required": {
+        "emitter": "app/api/v1/chat.py::ask",
+        "folds_into": "validation_error",
+        "why": "刷新数据须单独指定一条计算记录。",
+    },
+    "expense_check_cancelled": {
+        "emitter": "app/api/v1/intelligence.py::check_expenses",
+        "folds_into": "validation_error",
+        "why": "本次核对已停止，保留服务端具体提示。",
+    },
+    "invalid_expense_row": {
+        "emitter": "app/api/v1/intelligence.py::check_expenses",
+        "folds_into": "validation_error",
+        "why": "保留服务端给出的具体笔数和需要核对的字段。",
+    },
+    "expense_policy_changed": {
+        "emitter": "app/api/v1/intelligence.py::check_expenses",
+        "folds_into": "conflict",
+        "why": "制度或可见范围已改变，须重新核对后再下载。",
+    },
+    "department_directory_unavailable": {
+        "emitter": "app/api/v1/intelligence.py::_precheck_department",
+        "folds_into": "storage_unavailable",
+        "why": "部门目录暂不可用，无法核对部门归属。",
+    },
+    "inspection_column_missing": {
+        "emitter": "app/api/v1/alerts.py::create_rule",
+        "folds_into": "validation_error",
+        "why": "找不到要巡检的列，请重新选择指标列和分组列。",
+    },
+    "inspection_column_conflict": {
+        "emitter": "app/api/v1/alerts.py::create_rule",
+        "folds_into": "validation_error",
+        "why": "指标列与分组列不能相同，请重新选择。",
+    },
+    "inspection_file_unavailable": {
+        "emitter": "app/api/v1/alerts.py::create_rule",
+        "folds_into": "validation_error",
+        "why": "无法读取巡检用表，请检查文件或重新选择。",
+    },
+    "source_changed": {
+        "emitter": "app/api/v1/chat.py::dataset_pending_impact",
+        "folds_into": "conflict",
+        "why": "来源已更新，请核对版本后重试。",
+    },
+    "pending_check_unavailable": {
+        "emitter": "app/api/v1/chat.py::dataset_pending_impact",
+        "folds_into": "storage_unavailable",
+        "why": "暂时无法核实这张表的待确认操作，请稍后重试。",
+    },
+    "metric_example_ambiguous": {
+        "emitter": "app/api/v1/chat.py::ask",
+        "folds_into": "conflict",
+        "why": "有多条计算规则符合当前问题，请选定一条再提交。",
+    },
+    "dataset_version_mapping_unavailable": {
+        "emitter": "app/api/v1/data.py::_reconciliation_frame",
+        "also_emitted_by": ["app/api/v1/data.py::_pinned_preview_mapping"],
+        "folds_into": "conflict",
+        "why": "无法确认该版本的部门范围，请核对数据版本和部门对应关系。",
+    },
+    "dataset_version_bytes_unavailable": {
+        "emitter": "app/api/v1/data.py::_pinned_preview_mapping",
+        "folds_into": "conflict",
+        "why": "该版本的原文件无法核实，请联系管理员核对原件。",
+    },
+    "invalid_search": {
+        "emitter": "app/api/v1/data.py::preview_project_rows",
+        "also_emitted_by": ["app/api/v1/project_graph.py::changes"],
+        "folds_into": "validation_error",
+        "why": "搜索条件无效，请缩短关键词后重试。",
+    },
+    "expense_approval_unavailable": {
+        "emitter": "app/api/v1/expense_workflows.py::_run",
+        "folds_into": "conflict",
+        "why": "暂时没有可用的审批人，请保留草稿并联系管理员。",
+    },
+    "relation_version_changed": {
+        "emitter": "app/api/v1/intelligence.py::verify_relation",
+        "folds_into": "conflict",
+        "why": "关系已更新，请重新打开并核对后再提交。",
+    },
+    "invalid_notification_filter": {
+        "emitter": "app/api/v1/notifications.py::list_notifications",
+        "folds_into": "validation_error",
+        "why": "通知筛选条件无效，请重新选择。",
+    },
     "invalid_notification_source": {
         "emitter": "app/api/v1/notifications.py::list_notifications",
         "folds_into": "validation_error",
@@ -115,7 +212,7 @@ BARE_CODES_OUTSIDE_THE_ENUM = {
         "why": "找不到要撤销的应用。请刷新应用列表，再选择有效的应用。",
     },
     "invalid_date_range": {
-        "emitter": "app/api/v1/artifacts.py::list_artifacts",
+        "emitter": "app/api/v1/artifacts.py::_artifact_page",
         "folds_into": "validation_error",
         "why": "开始日期不能晚于结束日期。请调整日期范围后重新查询。",
     },

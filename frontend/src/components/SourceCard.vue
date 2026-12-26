@@ -23,7 +23,7 @@
  * 题号（thread_id）由父级 ChatPanel 把它那枚 turnKey 传进来；缺它就不发——组件自己不知道
  * "这是哪一道题"，猜一个就是把不同轮次的账并成一本。
  */
-import { reactive } from 'vue'
+import { computed, reactive, ref } from 'vue'
 import {
   FEEDBACK_GROUP_LABEL,
   SIGNAL_ACCEPTED,
@@ -46,7 +46,7 @@ import {
   shouldSendEngagement,
   signalLabel,
 } from '../lib/feedback.js'
-import { classificationLabel, formatDayStamp, scoreLabel } from '../lib/provenance.js'
+import { classificationLabel, formatDayStamp, sourceDepartment } from '../lib/provenance.js'
 import { UiButton } from './ui'
 
 const props = defineProps({
@@ -89,6 +89,17 @@ const blockedOf = row => rowFeedbackBlocked(row)
  */
 /** 展开态与「这一发发过没有」：前者按行存，后者按 (题号·文件名·动作) 那枚键存。 */
 const opened = reactive({})
+const showOtherSources = ref(false)
+const displayRows = computed(() => {
+  const { rows = [], primary = [...rows.keys()], extra = [] } = props.face || {}
+  const entry = index => ({ index, row: rows[index] })
+  const items = primary.map(entry)
+  if (extra.length) {
+    items.push({ index: 'toggle' })
+    if (showOtherSources.value) items.push(...extra.map(entry))
+  }
+  return items
+})
 const sentEngagements = reactive(new Set())
 
 const textOf = value => (typeof value === 'string' ? value.trim() : '')
@@ -166,7 +177,15 @@ const effectiveMoment = row => formatDayStamp(row?.effectiveDate)
     <p v-if="face.reason" class="source-reason" data-testid="source-reason">{{ face.reason }}</p>
 
     <ul v-if="face.searchable" class="source-list" data-testid="source-list">
-      <li v-for="(row, index) in face.rows" :key="row.sourceId || `${row.filename}-${index}`" class="source-row">
+      <template v-for="{ index, row } in displayRows" :key="row?.sourceId || index">
+        <li v-if="index === 'toggle'" class="source-more">
+          <UiButton type="button" variant="ghost" size="sm" data-testid="source-more" :aria-expanded="showOtherSources"
+                  @click="showOtherSources = !showOtherSources">
+            {{ showOtherSources ? '收起' : '展开' }}{{ face.primary.length ? '其他搜索结果' : '搜索结果' }}（{{ face.extra.length }} 处）
+          </UiButton>
+          <p v-if="showOtherSources && face.primary.length" class="source-reason">这些文件也被搜到了，回答里没有提到它们。</p>
+        </li>
+        <li v-else class="source-row">
         <UiButton
           class="source-open"
           variant="ghost"
@@ -179,17 +198,7 @@ const effectiveMoment = row => formatDayStamp(row?.effectiveDate)
         <span v-if="row.pageNumber" class="source-meta" data-testid="source-page">第 {{ row.pageNumber }} 页</span>
         <span v-else-if="row.textLocation" class="source-meta" data-testid="source-text-location">{{ row.textLocation.label }}</span>
         <span v-else-if="row.chunkIndex !== null" class="source-meta" data-testid="source-chunk">第 {{ row.chunkIndex + 1 }} 段</span>
-        <span v-if="scoreLabel(row)" class="source-meta" data-testid="source-score">{{ scoreLabel(row) }}</span>
-        <span v-if="classificationLabel(row.classification)" class="source-meta" data-testid="source-classification">{{ classificationLabel(row.classification) }}</span>
-        <span v-if="row.department" class="source-meta" data-testid="source-department">{{ row.department }}</span>
         <span v-if="row.versionId" class="source-meta" data-testid="source-version">版本 {{ row.versionId }}</span>
-        <span v-if="effectiveMoment(row)" class="source-meta" data-testid="source-effective">知识库更新 {{ effectiveMoment(row) }}</span>
-        <p v-if="hitSentence(row)" class="source-excerpt" data-testid="source-excerpt">{{ hitSentence(row) }}</p>
-        <!--
-          R46 差格 a · 展开这一条的详情：第一次展开落一枚 view。
-          看得见的那几格全是这一条命中本来就带着的读数（名次 / 出处号 / 相关度），不新造任何
-          东西，也不含正文——命中句那一行上面已经画着，这里不重复抄一份。
-        -->
         <details
           class="source-detail"
           data-testid="source-detail"
@@ -197,11 +206,13 @@ const effectiveMoment = row => formatDayStamp(row?.effectiveDate)
           @toggle="onDetailToggle(row, index, $event)"
         >
           <summary class="source-detail__summary" data-testid="source-detail-summary">{{ detailLabel(EVENT_VIEW) }}</summary>
-          <span class="source-detail__body">
-            <span class="source-detail__rank" data-testid="source-detail-rank">本轮第 {{ index + 1 }} 名</span>
-            <span v-if="row.sourceId" class="source-detail__id" data-testid="source-detail-id">出处 {{ row.sourceId }}</span>
-            <span v-if="scoreLabel(row)" class="source-detail__score" data-testid="source-detail-score">{{ scoreLabel(row) }}</span>
-          </span>
+          <div class="source-detail__body">
+            <span v-if="classificationLabel(row.classification)" data-testid="source-classification">{{ classificationLabel(row.classification) }}</span>
+            <span v-if="sourceDepartment(row)" data-testid="source-department">{{ sourceDepartment(row) }}</span>
+            <span v-if="effectiveMoment(row)" data-testid="source-effective">知识库更新 {{ effectiveMoment(row) }}</span>
+            <p v-if="hitSentence(row)" class="source-excerpt" data-testid="source-excerpt">{{ hitSentence(row) }}</p>
+            <span v-else>点击文件名查看完整内容。</span>
+          </div>
         </details>
         <!-- R195 · 一处出处一次评价：两枚互斥，点亮只等真回执；没有撤回那一支（后端没这枚出口）。 -->
         <span
@@ -241,7 +252,8 @@ const effectiveMoment = row => formatDayStamp(row?.effectiveDate)
           <span class="source-feedback-state" data-testid="source-feedback-state">{{ blockedOf(row).headline }}</span>
           <span v-if="blockedOf(row).detail" class="source-feedback-detail" data-testid="source-feedback-detail">{{ blockedOf(row).detail }}</span>
         </span>
-      </li>
+        </li>
+      </template>
     </ul>
 
     <p v-if="face.diagnostics && face.diagnostics.length" class="source-diagnostics" data-testid="source-diagnostics">
@@ -296,6 +308,17 @@ const effectiveMoment = row => formatDayStamp(row?.effectiveDate)
   display: flex;
   flex-direction: column;
   gap: var(--s-1);
+}
+
+.source-more button {
+  min-height: 40px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  font: inherit;
+  font-size: var(--t-sm);
+  color: var(--accent);
+  cursor: pointer;
 }
 
 .source-row {

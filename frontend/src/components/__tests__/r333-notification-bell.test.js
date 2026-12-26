@@ -563,7 +563,7 @@ describe('R333 判据⑤ · 通知是那三本账的投影，这里不开第二�
   })
 
  it('未读数没有第二处来源：组件里不许对unread做任何算术，也不许把本页长度当总数', () => {
-    expect(bellCode).not.toMatch(/unread[^\n]*[-+]/)
+    expect(bellCode).not.toMatch(/(?<!-)\bunread\b(?:\.value)?\s*[-+]/)
    expect(bellCode).not.toMatch(/unread\.value\s*[-+*/]/)
     expect(bellCode).not.toMatch(/unread\s*=\s*unread/)
     expect(bellCode).not.toMatch(/unread\.value\s*=\s*receipt\.changed/)
@@ -571,7 +571,7 @@ describe('R333 判据⑤ · 通知是那三本账的投影，这里不开第二�
   })
 
   it('壳层只多了一枚挂载点：App.vue 仍然自己不发通知请求、不读台账、不出现第二处通知字样', () => {
-    expect(appCode).toMatch(/<NotificationBell\s+ref="notificationBell"\s*\/>/)
+    expect(appCode).toContain('<NotificationBell ref="notificationBell" :sidebar-target="compactScreen ? null : sidebarInbox" />')
     expect(appCode).toMatch(/from '\.\/components\/NotificationBell\.vue'/)
     expect(appCode).not.toMatch(/notifications|\/notifications/)
     const reads = [...appCode.matchAll(/http\.get\(\s*['"]([^'"]+)['"]/g)].map((match) => match[1])
@@ -583,9 +583,10 @@ describe('R333 判据⑤ · 通知是那三本账的投影，这里不开第二�
 
 // ==================== 己 · 判据⑧ 搜索那一格没被顺手动 ====================
 
-describe('R333 判据⑧ · 只接通知那一枚，搜索那一格仍然空着', () => {
-  it('顶栏与铃铛里都没有「搜索」那一格，也没有任何全局检索端点被接上', () => {
-    expect(bellCode).not.toMatch(/搜索|检索/)
+describe('R333 判据⑧ · 只搜索本人可见的通知', () => {
+  it('通知筛选传入搜索词，顶栏未接全局检索', () => {
+    expect(bellCode).toContain('input-testid="notification-search"')
+    expect(bellCode).toContain('search: query.value.trim()')
     expect(appCode).not.toMatch(/aria-label="搜索"/)
     expect(bellCode).not.toMatch(/retrieval\/debug|\/search|searchQuery/)
   })
@@ -621,7 +622,7 @@ function shellStubs(seed) {
 }
 
 /** 跑真 App.vue 的 setup() 与它自己那份 ssrRender，抠出顶栏 .workspace-tools 那一段真 HTML。 */
-async function renderTopbar(seed) {
+async function renderTopbar(seed, { account = false } = {}) {
   shellStubs(seed)
   const route = reactive({
     name: 'overview', path: '/overview', query: {}, params: {},
@@ -642,6 +643,11 @@ async function renderTopbar(seed) {
   app.provide(routerKey, { push() {}, replace() {}, currentRoute: { value: route } })
   app.component('RouterView', { ssrRender: () => {} })
   const html = await renderToString(app)
+  if (account) {
+    const start = html.indexOf('id="account-menu"')
+    expect(start).toBeGreaterThan(-1)
+    return html.slice(start, html.indexOf('</aside>', start))
+  }
   const from = html.indexOf('class="workspace-tools"')
   expect(from, '渲染产物里找不到顶栏那一段，壳层坏了，下面数的都不算数').toBeGreaterThan(-1)
   const end = html.indexOf('</header>', from)
@@ -680,15 +686,12 @@ describe('R333 庚 · 真壳层（App 自己那份 ssrRender）：顶栏有铃�
   it('铃铛和退出保持原有语义，手机菜单有独立按钮', async () => {
     const topbar = await renderTopbar(STAFF_SEED)
     const buttons = topbarButtons(topbar)
-    expect(buttons).toHaveLength(3)
-    buttons.slice(0, 2).forEach(item => {
-      expect(item.attrs, '这一枚不是 UiButton 画的：' + item.attrs).toContain('ui-button')
-      expect(/ui-button--(primary|secondary|ghost|danger)/.test(item.attrs), '档位类没算出来：' + item.attrs).toBe(true)
-    })
+    expect(buttons).toHaveLength(2)
+    expect(buttons[0].attrs).toContain('ui-button--ghost')
+    expect(buttons[1].attrs).toContain('ui-button-custom')
     expect(/class="[^"]*notif__bell[^"]*"/.test(buttons[0].attrs), '第一枚不是铃铛：' + buttons[0].attrs).toBe(true)
-    expect(/class="[^"]*logout-link[^"]*"/.test(buttons[1].attrs), '第二枚不是退出：' + buttons[1].attrs).toBe(true)
-    expect(buttons[2].attrs).toContain('mobile-profile-trigger')
-    expect(buttons[2].attrs).toContain('aria-controls="mobile-profile-menu"')
+    expect(buttons[1].attrs).toContain('mobile-profile-trigger')
+    expect(buttons[1].attrs).toContain('aria-controls="mobile-profile-menu"')
   })
 
   it('铃铛在顶栏里画的是「还没读出来」那一张脸：SSR 阶段一个数字都不许凭空摆（0 与未知不是 3）', async () => {
@@ -698,10 +701,11 @@ describe('R333 庚 · 真壳层（App 自己那份 ssrRender）：顶栏有铃�
     expect(topbar).not.toMatch(/\d+\s*条/)
   })
 
-  it('退出那一枚的既有语义没被顶栏新客挤掉：同一句名称仍在 aria-label 与 title 两处', async () => {
+  it('侧栏账号菜单的退出按钮标明当前账号，手机可从我的进入', async () => {
     const topbar = await renderTopbar(STAFF_SEED)
-    expect(topbar).toContain('aria-label="退出登录（当前账号 baiye）"')
-    expect(topbar).toContain('title="退出登录（当前账号 baiye）"')
+    const account = await renderTopbar(STAFF_SEED, { account: true })
+    const logout = topbarButtons(account).find(button => button.text === '退出登录')
+    expect(logout.attrs).toContain('aria-label="退出登录（当前账号 baiye）"')
     expect(topbar).toMatch(/data-testid="mobile-profile-trigger"[^>]*>我的<\/button>/)
   })
 

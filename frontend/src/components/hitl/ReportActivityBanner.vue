@@ -3,7 +3,7 @@ import { computed } from 'vue'
 import { useRoute } from 'vue-router'
 import { reportDownloadIds } from '../../lib/artifacts'
 import { dismissReportActivity, reportActivity } from '../../lib/reportActivity'
-import { activeId, messages } from '../../lib/sessions'
+import { activeId, hitl, messages } from '../../lib/sessions'
 import { UiButton } from '../ui'
 
 const route = useRoute()
@@ -22,22 +22,24 @@ const message = computed(() => running.value
   : labels[reportActivity.value?.phase])
 const handledInChat = computed(() => {
   const activity = reportActivity.value
-  if (route.name !== 'chat' || activity?.phase !== 'ready' || activity.sessionId !== activeId.value) return false
+  if (route.name !== 'chat' || !activity || activity.sessionId !== activeId.value) return false
+  if (hitl.value && ['running', 'unknown', 'review'].includes(activity.phase)) return true
+  if (activity.phase !== 'ready') return false
   for (let index = messages.value.length - 1; index >= 0; index -= 1) {
     const message = messages.value[index]
-    if (message.role === 'assistant') return !message.answer_withheld && reportDownloadIds(message.content).length > 0
+    if (message.role === 'assistant') return !message.answer_withheld && reportDownloadIds(message.content).includes(activity.artifactId)
   }
   return false
 })
 const target = computed(() => {
-  if (reportActivity.value?.phase === 'ready') return { name: 'artifacts' }
+  if (reportActivity.value?.phase === 'ready') return { name: 'artifacts', query: { artifact: reportActivity.value.artifactId } }
   if (reportActivity.value?.phase === 'review') return { name: 'approval' }
   return { name: 'chat', query: { session: reportActivity.value?.sessionId } }
 })
 </script>
 
 <template>
-  <div v-if="reportActivity && !handledInChat" class="report-activity" role="status" data-testid="report-activity-status">
+  <div v-if="reportActivity && !handledInChat && !(route.name === 'artifacts' && reportActivity.artifactId && route.query.artifact === reportActivity.artifactId)" class="report-activity" role="status" data-testid="report-activity-status">
     <span>{{ message }}</span>
     <template v-if="!running">
       <RouterLink :to="target">{{ reportActivity.phase === 'ready' ? '查看成果' : reportActivity.phase === 'review' ? '查看待办' : '查看原对话' }}</RouterLink>

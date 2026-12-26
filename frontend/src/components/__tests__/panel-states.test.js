@@ -27,16 +27,17 @@ const source = f => readFileSync(new URL(`../${f}`, import.meta.url), 'utf8').re
 const render = component => renderToString(h({ render: () => h(component) }))
 
 describe('GraphPanel · V7-1 不变量 + A-3-1 接线', () => {
-  it('SSR 首屏画的是原语空态，不是手搓 div', async () => {
+  it('SSR 首屏尚未取得关系，提示正在读取，不误报没有权限或空结果', async () => {
     const html = await render(GraphPanel)
-    expect(html).toContain('data-testid="ui-empty-state"')
-    expect(html).toContain('知识库里还没有已登记的关系')
-    expect(html).not.toContain('class="empty-state"')
+    expect(html).toContain('data-testid="ui-loading-state"')
+    expect(html).toContain('正在查找你能查看的资料关系')
+    expect(html).not.toContain('当前没有你能查看的关系')
+    expect(html).not.toContain('data-testid="ui-empty-state"')
   })
 
-  it('空态用 role="status"（查询结果，不该像失败那样打断读屏）', async () => {
+  it('关系列表加载中向读屏工具标明忙碌状态', async () => {
     const html = await render(GraphPanel)
-    expect(html).toMatch(/<div class="ui-empty-state[^"]*" role="status"/)
+    expect(html).toMatch(/<div class="ui-loading-state[^"]*" role="status" aria-busy="true"/)
   })
 
   it('关系列表唯一来源是真接口，失败不回落到常量', () => {
@@ -252,7 +253,7 @@ describe('DashboardPanel · 总览的四处状态 + 被吞掉的证据查询失�
 
   it('三处「没有内容」全部改吃原语，且原文案一字不改地保留', () => {
     const s = source('DashboardPanel.vue')
-    for (const copy of ['当前没有异常线索', '上传制度或业务文档后显示在这里', '查询指标口径后显示证据']) {
+    for (const copy of ['当前没有异常线索', '上传制度或业务文档后显示在这里', '查计算规则和依据']) {
       expect(s).toContain(`title="${copy}"`)
     }
     expect(s).not.toContain('class="empty-state"')
@@ -264,7 +265,7 @@ describe('DashboardPanel · 总览的四处状态 + 被吞掉的证据查询失�
     const s = source('DashboardPanel.vue')
     expect(s).not.toMatch(/\}\s*catch\s*\{/)
     expect(s).toMatch(/\} catch \(err\) \{[\s\S]*?evidenceError\.value = [\s\S]*?\}/)
-    expect(s).toMatch(/v-if="evidenceError"[\s\S]*?v-else-if="metricContext"[\s\S]*?v-else title="查询指标口径后显示证据"/)
+    expect(s).toMatch(/v-if="evidenceError"[\s\S]*?v-else-if="metricContext"[\s\S]*?v-else title="查计算规则和依据"/)
   })
 
   it('无权限与真失败分两张脸，且都不把 detail 原样插值上屏', () => {

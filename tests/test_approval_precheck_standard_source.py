@@ -354,6 +354,13 @@ def test_no_category_is_claimed_for_wording_the_alias_table_does_not_know(monkey
     assert result["matched_expense_type"] == ""
 
 
+def test_rent_does_not_inherit_a_hotel_limit():
+    assert assistant.match_expense_type("房租") != "住宿费"
+    assert assistant.match_expense_type("宾馆费") == "住宿费"
+    assert assistant.requested_expense_standard("房租上限是多少？") != "住宿费"
+    assert not assistant._standard_amounts("房租上限 2600 元。", assistant._EXPENSE_TYPES["住宿费"])
+
+
 def test_match_expense_type_recognises_the_alias_table_only():
     assert assistant.match_expense_type("高铁票") == "交通费"
     assert assistant.match_expense_type("") == ""

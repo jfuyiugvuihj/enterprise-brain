@@ -1,8 +1,15 @@
 import { describe, it, expect } from 'vitest'
 import { documentQuestion, documentNamesFromQuestion, normalizeDocumentNames } from './document-selection'
-import { activeId, activeDataFilename, backendSessionMessages, adoptBackendSession, newSession, referenceDocuments, resetSessions, restoreActive, syncActive } from './sessions'
+import { activeId, activeDataFilename, backendSessionMessages, adoptBackendSession, newSession, referenceDocuments, resetSessions, restoreActive, syncActive, titleOf } from './sessions'
 
 describe('selected document scope', () => {
+  it('uses the actual question as title without dropping the selected files from the conversation', () => {
+    const docs = ['【澄川验收】差旅费用管理办法.txt', '补充说明.pdf']
+    const first = { role: 'user', content: documentQuestion('12 月 8 日上海住宿能报多少？', docs) }
+    expect(titleOf([first])).toBe('12 月 8 日上海住宿能报多少？')
+    expect(documentNamesFromQuestion(first.content)).toEqual(docs)
+    expect(titleOf([{ role: 'user', content: '查看《制度》' }])).toBe('查看《制度》')
+  })
   it('restores a queued turn from server history without inventing or duplicating an answer', () => {
     const question = { role: 'user', content: '排队分析', steps: [{ type: 'queue_receipt', request_id: 'queued-task' }] }
     const pending = backendSessionMessages({ messages: [question] }).messages

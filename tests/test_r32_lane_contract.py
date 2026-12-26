@@ -46,6 +46,11 @@ R141_LANE_FRONTEND_SHIPMENTS = (
 #: 零枚档位字面量。名单按「发货／只读」分两张，不是放宽——下面那枚新断言把「读者一旦
 #: 开始序列化请求体或抄出第二套取值表就当场红」钉死，这是旧账完全没有的约束。
 R505_LANE_FRONTEND_READERS = (
+    "frontend/src/components/OperationsOverview.vue",
+    "frontend/src/lib/trace-task.js",
+    "frontend/src/lib/traces.js",
+    "frontend/src/lib/sessions.js",
+    "frontend/src/lib/project-graph-layout.js",  # 同名局部变量，仅用于连线偏移
     "frontend/src/components/SloPanel.vue",
     "frontend/src/lib/slo.js",
 )
@@ -596,7 +601,8 @@ def test_nothing_outside_the_two_lane_functions_reads_the_request_label():
         if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
             continue
         for inner in ast.walk(node):
-            direct = isinstance(inner, ast.Attribute) and inner.attr == "lane"
+            direct = (isinstance(inner, ast.Attribute) and inner.attr == "lane"
+                      and isinstance(inner.ctx, ast.Load))
             via_getattr = (
                 isinstance(inner, ast.Call) and isinstance(inner.func, ast.Name)
                 and inner.func.id == "getattr" and len(inner.args) > 1
@@ -680,6 +686,13 @@ def test_the_tier_selector_is_only_real_while_the_tiers_really_diverge():
     )
     for reader in R505_LANE_FRONTEND_READERS:
         reader_text = (REPO / reader).read_text(encoding="utf-8")
+        if reader.endswith("/sessions.js"):
+            # 会话只读取回执的报告档。序列化的是本地缓存与步骤差异，禁止新增发档请求。
+            mentions = [line.strip() for line in reader_text.splitlines() if re.search(r"\blane\b", line)]
+            assert mentions == ["const reportFlag = receipt.lane === 'report' ? { queuedReport: true } : {}"]
+            assert not re.search(r"""['"]/ask(?:['"?/])""", reader_text)
+            reader_text = "\n".join(line for line in reader_text.splitlines()
+                                    if not line.strip().startswith(("localStorage.setItem(", "const stepsChanged = ")))
         assert "JSON.stringify" not in reader_text, (
             "只读名单上的 %s 开始序列化请求体了——那它就不该再待在只读名单里，"
             "要改投发货名单并过 b 条那枚「引用唯一真源」的审" % reader)
@@ -695,10 +708,13 @@ def test_the_tier_selector_is_only_real_while_the_tiers_really_diverge():
     # Actual request bodies are also exercised by r169-chat-panel.test.js.
     send = re.search(r"^async function send\(.*?^\}", panel, re.MULTILINE | re.DOTALL)
     assert send, "ChatPanel 里找不到发送函数"
-    ask = re.search(r"authedFetch\('/ask', \{.*?body: JSON\.stringify\(\{(.*?)\n\s*\}\)",
+    ask = re.search(r"authedFetch\('/ask', \{.*?body: JSON\.stringify\(\{(.*?)\n      \}\),",
                     send[0], re.DOTALL)
     assert ask, "ChatPanel 里找不到 /ask 请求体"
-    captured_lane = re.search(r"^  const lane = selectedLane\.value$", send[0][:ask.start()], re.MULTILINE)
+    captured_lane = re.search(
+        r"^  const lane = renderRequest\?\.lane \?\? \(refreshRecord \? 'analysis' : selectedLane\.value\)$",
+        send[0][:ask.start()], re.MULTILINE,
+    )
     assert re.search(r"\blane:\s*selectedLane\.value\b", ask[1]) or (
         captured_lane and re.search(r"^\s*lane,\s*$", ask[1], re.MULTILINE)
     ), (

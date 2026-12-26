@@ -27,7 +27,7 @@ def test_document_upload_shows_an_animated_progress_indicator():
         encoding="utf-8"
     )
 
-    assert 'class="sr-only" role="status">正在解析入库<' in source
+    assert 'class="sr-only" role="status">正在读取文档<' in source
     assert 'class="upload-progress-ring"' in source
     assert 'aria-hidden="true"' in source
     assert 'class="upload-progress-ring"\n          aria-hidden="true"' in source
@@ -91,7 +91,10 @@ def test_document_upload_refreshes_the_list_after_each_successful_response():
         encoding="utf-8"
     )
 
-    assert "item.msg = res.data.message || '上传完成'" in source
+    assert "item.msg = uploadMessage(res.data)" in source
+    assert "return data.message || '上传完成'" in source
+    assert "return [version, '已可用于问答']" in source
+    assert "文件已保留，暂不能用于问答" in source
     # 原先钉「await loadDocs() 至少出现 4 次」。loadDocuments→loadDocs 改名后真实值是 3
     # （DocPanel.vue:147 批量收尾 / :177 单文件成功分支 / :230 删除之后）。
     # 次数本身不是不变量，「刷新发生在成功分支内、且不发生在失败分支内」才是，
@@ -101,7 +104,7 @@ def test_document_upload_refreshes_the_list_after_each_successful_response():
     success_path, sep, failure_path = upload_fn.partition("  } catch (err) {")
     assert sep, "uploadSingleFile 的 catch 分支不见了"
     assert "await loadDocs()" in success_path
-    assert success_path.index("item.msg = res.data.message") < success_path.rindex("await loadDocs()")
+    assert success_path.index("item.msg = uploadMessage(res.data)") < success_path.rindex("await loadDocs()")
     assert "await loadDocs()" not in failure_path
     assert source.count("await loadDocs()") >= 3
     assert "params: { _ts: Date.now() }" in source

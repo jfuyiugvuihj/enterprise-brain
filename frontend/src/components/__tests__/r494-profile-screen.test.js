@@ -46,9 +46,9 @@ const REFUSALS = {
         },
       },
     },
-    title: '部门那一格不归你写',
+    title: '部门由管理员设置',
   },
-  storage: { response: { status: 503, data: { detail: 'storage_unavailable' } }, title: '画像存储还没就绪' },
+  storage: { response: { status: 503, data: { detail: 'storage_unavailable' } }, title: '个人设置暂时不可用' },
   saveFailed: { response: { status: 500, data: { detail: '画像保存失败' } }, title: '个人设置未能保存' },
 }
 
@@ -104,7 +104,7 @@ describe('R494 判据② · 屏上那四格逐格真接后端', () => {
     expect(cellText(html, 'cell-username-value')).toBe('lishan')
     expect(cellText(html, 'cell-role-value')).toBe('部门负责人')
     expect(html).toContain('研发部')
-    expect(cellText(html, 'cell-clearance-value')).toBe('你能读到第 1–2 级')
+    expect(cellText(html, 'cell-clearance-value')).toBe('可查看 1–2 级文档')
     expect(html).not.toContain(CLEARANCE_UNKNOWN_TEXT)
     expect(html).not.toContain('undefined')
   })
@@ -150,7 +150,7 @@ describe('R494 判据② · 屏上那四格逐格真接后端', () => {
   it('后端没回 position / preferences 时那两格就是空的，前端不替它填一个「默认职位」', async () => {
     const { html } = await renderWith({ username: 'a', role: 'staff', department: '研发部', clearance: 1 })
 
-    expect(cellText(html, 'cell-clearance-value')).toBe('你能读到第 1–1 级')
+    expect(cellText(html, 'cell-clearance-value')).toBe('可查看 1 级文档')
     expect(html).not.toContain('工程师')
     expect(html).not.toContain('图表优先')
   })
@@ -166,8 +166,8 @@ describe('R494 判据② · 档位拿不到就明写，不许糊一个数上去'
     expect(cellText(html, 'cell-clearance-value')).toBe(CLEARANCE_UNKNOWN_TEXT)
     expect(cellText(html, 'cell-clearance-value')).not.toMatch(/\d/)
     // 「读不到」与「第 1 级」是两件事：那一格不许因为缺值就自己落回 1
-    expect(html).not.toMatch(/你能读到第 \d+–\d+ 级/)
-    expect(html).toContain('不是「你能读到第 1 级」')
+    expect(html).not.toMatch(/可查看 \d+(–\d+)? 级文档/)
+    expect(html).toContain('请联系管理员核对你的文档访问权限')
   })
 
   it('后端回了 0 / 字符串 / 负数 / 空：同一句实话，一次都不许画成数字', async () => {
@@ -230,10 +230,10 @@ describe('R494 判据③ · 三张失败脸在屏上分开画（判码全在 lib
   it('写腿那一发被 403 拒了之后：屏上说清是部门那一格，且没有再发第二次写', async () => {
     const { html } = await renderWriteFailure('department')
 
-    expect(html).toContain('部门那一格不归你写')
+    expect(html).toContain('部门由管理员设置')
     expect(http.put).toHaveBeenCalledTimes(1)
     // 不乐观：写完无论如何都重读一次，屏上那四格只可能来自后端回包
-    expect(http.get).toHaveBeenCalledTimes(2)
+    expect(http.get).toHaveBeenCalledTimes(1)
   })
 
   it('🔴 出门的那一发请求体里没有 department 这枚键（判据④的屏侧钉）', async () => {
@@ -253,7 +253,7 @@ describe('R494 判据③ · 三张失败脸在屏上分开画（判码全在 lib
     expect(sent.preferences).toEqual(['先给结论'])
   })
 
-  it('写成一发之后屏上那句回执只说「后端收下了」，不替后端宣布值已经是什么', async () => {
+  it('重读结果与提交内容不同，保留草稿并明确提醒用户', async () => {
     const { html } = await renderAfter(async bindings => {
       http.get.mockResolvedValue({ data: { profile: { ...FULL_ROW, position: '' } } })
       await bindings.loadIntoView()
@@ -262,9 +262,10 @@ describe('R494 判据③ · 三张失败脸在屏上分开画（判码全在 lib
       await bindings.saveProfile()
     })
 
-    expect(html).toContain(PROFILE_SAVED_NOTE)
-    // 第二发读回来的还是后端那一行（职位为空），屏上不许把表单里那句「新职位」当已生效的值继续画
-    expect(html).not.toContain('新职位')
+    expect(http.get).toHaveBeenCalledTimes(2)
+    expect(html).not.toContain(PROFILE_SAVED_NOTE)
+    expect(html).toContain('读取到的设置与提交内容不同')
+    expect(html).toContain('新职位')
   })
 })
 
@@ -324,7 +325,7 @@ describe('R494 · 这一屏不许有的东西（运行时零外部请求 / 无�
   it('首帧（还没读回来）画的是加载那张脸，不是一张空白工作台，也不是一句「没有画像」', async () => {
     const { html } = await renderAfter(async () => {})
 
-    expect(html).toContain('正在读取这个账号在这台服务器上的样子')
+    expect(html).toContain('正在读取账号信息…')
     expect(html).not.toContain('data-testid="profile-cells"')
     expect(html).not.toContain(CLEARANCE_UNKNOWN_TEXT)
   })

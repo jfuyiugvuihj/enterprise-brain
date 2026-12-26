@@ -289,6 +289,19 @@ def main() -> int:
                         help="只打印将要执行的命令与被减掉的名册，不落一次测试")
     # Anything argparse does not own (paths, -k, -m, --lf, ...) goes straight to pytest, in order.
     opts, extra = parser.parse_known_args()
+    # pytest 会清理指定目录。放在项目内还会让检查副本参与后续源码扫描。
+    for index, arg in enumerate(extra):
+        if arg == "--":
+            break
+        if arg == "--basetemp":
+            value = extra[index + 1] if index + 1 < len(extra) else ""
+        elif arg.startswith("--basetemp="):
+            value = arg.partition("=")[2]
+        else:
+            continue
+        folder = (ROOT / value).resolve()
+        if folder.is_relative_to(ROOT) or ROOT.is_relative_to(folder):
+            parser.error("请将 --basetemp 指向项目之外的独立临时子目录，或省略此参数。")
     if opts.workers <= 0:
         opts.workers, why = fit_workers()
     else:

@@ -4,6 +4,7 @@ import { renderToString } from '@vue/server-renderer'
 vi.mock('../../lib/http', async (original) => ({ ...await original(), authedFetch: vi.fn(), http: { get: vi.fn() } }))
 import { authedFetch, http } from '../../lib/http'
 import { activeId, hitl, loading, messages, reconcileAuthoritativeBody, sessions } from '../../lib/sessions'
+import { reportActivity, resetReportActivity } from '../../lib/reportActivity'
 import ChatPanel from '../ChatPanel.vue'
 import HitlPendingPanel, { decisionView } from '../hitl/HitlPendingPanel.vue'
 async function bindings(component = ChatPanel) {
@@ -13,6 +14,7 @@ async function bindings(component = ChatPanel) {
 }
 beforeEach(() => {
   vi.clearAllMocks()
+  resetReportActivity()
   activeId.value = 'confirm-test'
   sessions.value = []
   loading.value = false
@@ -21,6 +23,20 @@ beforeEach(() => {
   http.get.mockResolvedValue({ data: { ledger_status: 'awaiting' } })
 })
 describe('确认决定不提前冒充后端结果', () => {
+  it('停止、残留半段回答和恢复的中断记录均不能当作可导出的分析', async () => {
+    hitl.value = null
+    const state = await bindings()
+    for (const msg of [
+      { content: '本次回答已中断，未产出结论。' },
+      { content: '临时文字', terminalState: 'cancelled' },
+      { content: '已显示一部分', steps: [{ status: 'interrupted' }] },
+    ]) {
+      messages.value = [{ ...msg, role: 'assistant' }]
+      expect(state.contextHasAnswer.value).toBe(false)
+    }
+    messages.value = [{ role: 'assistant', content: '本月合计 922。' }]
+    expect(state.contextHasAnswer.value).toBe(true)
+  })
   it('从待办返回对话时按服务端终态更新步骤，不保留旧待确认牌', async () => {
     http.get.mockResolvedValue({ data: { messages: [{ role: 'assistant', content: '报告已生成',
       steps: [{ tool: 'export', status: 'completed' }] }] } })
@@ -109,6 +125,27 @@ describe('确认决定不提前冒充后端结果', () => {
     expect(hitl.value.decisionUnknown).toBe(false)
     expect(messages.value[0].steps[0].status).toBe('unknown')
   })
+  it('流提前结束时先查原决定，不能再次确认或把旧报告当成新成果', async () => {
+    const previous = '[下载报告](/api/v1/artifacts/old/download)'
+    messages.value[0].content = previous
+    authedFetch.mockResolvedValue(new Response(''))
+    http.get.mockResolvedValueOnce({ data: { ledger_status: 'processing' } })
+      .mockResolvedValueOnce({ data: { ledger_status: 'resumed' } })
+      .mockResolvedValueOnce({ data: { messages: [{ role: 'assistant', content: previous }] } })
+      .mockResolvedValueOnce({ data: { ledger_status: 'resumed' } })
+      .mockResolvedValueOnce({ data: { messages: [{ role: 'assistant', content: '[下载报告](/api/v1/artifacts/current/download)' }] } })
+    const state = await bindings()
+    await state.approve(true)
+    expect(hitl.value.checkStatus).toBe('processing')
+    await state.checkDecision()
+    expect(hitl.value.decisionUnknown).toBe(true)
+    await state.approve(true)
+    await state.checkDecision()
+    expect(authedFetch).toHaveBeenCalledTimes(1)
+    expect(hitl.value).toBeNull()
+    expect(messages.value.at(-1).content).toContain('current/download')
+    expect(reportActivity.value).toBeNull()
+  })
   it('只有服务端拒绝回执才把导出步骤改成拒绝', async () => {
     authedFetch.mockResolvedValue(new Response('{}', { status: 503 }))
     http.get.mockResolvedValue({ data: { ledger_status: 'refused' } })
@@ -132,6 +169,7 @@ describe('确认决定不提前冒充后端结果', () => {
     const view = await state.decide({ row: { sessionId: 'confirm-test', approvalId: 'park-confirm-test' }, approved: false })
     expect(http.get).toHaveBeenCalledWith('/hitl/decision/confirm-test', { params: { approval_id: 'park-confirm-test' } })
     expect(view.title).toBe('已驳回，这一步不会执行')
-    expect(view.description).toContain('收尾失败')
+    expect(view.description).toContain('更新对话时出了问题')
+    expect(view.description).toContain('你的决定仍然有效')
   })
 })

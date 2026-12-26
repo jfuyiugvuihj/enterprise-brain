@@ -1,7 +1,7 @@
 <script setup>
 import { computed, shallowRef, watch } from 'vue'
 import { errorDetail, http } from '../lib/http'
-import { userRoleLabel } from '../lib/users'
+import { jobOptionLabel, userRoleLabel } from '../lib/users'
 import { UiButton, UiDialog, UiSelect } from './ui'
 
 const props = defineProps({
@@ -16,7 +16,7 @@ const requiresReload = shallowRef(false)
 const selected = computed(() => props.jobRoles.find(item => item.id === jobRoleId.value))
 const options = computed(() => props.jobRoles.map(item => ({
   value: item.id,
-  label: `${item.name} · ${userRoleLabel(item.role)}`,
+  label: `${jobOptionLabel(item.name)} · ${userRoleLabel(item.role)}`,
 })))
 const departmentRequired = computed(() => selected.value?.role === 'manager' && !props.target?.department?.trim())
 const canSave = computed(() => Boolean(props.target && Number.isInteger(props.target.auth_version)
@@ -71,7 +71,7 @@ async function save() {
 <template>
   <UiDialog :model-value="Boolean(target)" title="分配岗位" :description="target?.username || ''" :busy="saving"
     :close-on-backdrop="!saving" :close-on-esc="!saving" @close="close">
-    <UiSelect v-model="jobRoleId" label="岗位" :options="options" :disabled="saving || requiresReload"
+    <UiSelect v-model="jobRoleId" searchable label="岗位" :options="options" :disabled="saving || requiresReload"
       data-testid="assign-job-role" />
     <p v-if="selected && !departmentRequired" class="demo-note">
       保存后使用{{ userRoleLabel(selected.role) }}权限，所属部门保持原归属。

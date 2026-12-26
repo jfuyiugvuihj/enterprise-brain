@@ -70,7 +70,7 @@ const GIVEN_TEXT = {
   elapsed: '本次用时：12.4 秒',
   answer_length: '回答字数：2048 个字符',
 }
-const EMPTY_TEXT = '后端这一格交回的是空值（它开了口，但没给内容）'
+const EMPTY_TEXT = '暂无记录'
 
 // ==================== 乙/丙 用的挂具（与 r415 同一套） ====================
 
@@ -433,7 +433,7 @@ describe('丁 · 两边逐字对齐 + 面板不当第三套判断（源码级）
 
   it('后端两枚终态出口今天确实交出这四枚键（屏侧这句话的全部依据）', () => {
     const src = chat()
-    const exits = [...src.matchAll(/yield canonical_sse_event\(\s*"request\.completed",/g)]
+    const exits = [...src.matchAll(/yield canonical_sse_event\(\s*terminal_event,/g)]
     expect(exits.length, 'request.completed 的 SSE 出口数变了：这一枚取证必须重新看').toBe(2)
     for (const match of exits) {
       const block = src.slice(match.index, match.index + 900)

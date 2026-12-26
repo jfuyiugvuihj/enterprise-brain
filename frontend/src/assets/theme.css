@@ -116,7 +116,7 @@
 
   /* 层级：收掉 ui 里现在裸写的 30 / 60 / 70（UiSelect / UiDialog / UiToastHost） */
   --z-dropdown: 30;
-  --z-dialog: 60;
+  --z-dialog: 120;
   --z-toast: 70;
 
   /* V2 登录页专用：只有"会被重复引用的标量"才进 token，

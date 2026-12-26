@@ -14,7 +14,7 @@ from fastapi.responses import Response
 from fastapi.staticfiles import StaticFiles
 
 from app.api.v1 import expense_workflows, project_graph
-from app.api.v1 import artifacts, calculations, chat, data, auth, alerts, dashboard, feedback, intelligence, open_platform, observability, notifications
+from app.api.v1 import models, answer_corrections, work_preferences, report_templates, artifacts, calculations, chat, data, auth, alerts, dashboard, feedback, intelligence, open_platform, observability, notifications
 
 
 _PRODUCTION_ENVIRONMENTS = {"production", "prod"}
@@ -78,6 +78,7 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
+app.include_router(models.router, prefix="/api/v1")
 app.include_router(auth.router, prefix="/api/v1")
 app.include_router(chat.router, prefix="/api/v1", dependencies=[])
 app.include_router(data.router, prefix="/api/v1", dependencies=[])
@@ -88,9 +89,30 @@ app.include_router(intelligence.router, prefix="/api/v1")
 app.include_router(expense_workflows.router, prefix="/api/v1")
 app.include_router(project_graph.router, prefix="/api/v1")
 app.include_router(dashboard.router, prefix="/api/v1")  # R14-A1 总览聚合（只读）
+from app.api.v1 import publications, open_knowledge, openai_compat, integration_events
+from app.api.v1 import managed
+app.include_router(managed.router, prefix="/api/v1")
+from app.api.v1 import directories
+app.include_router(directories.router, prefix="/api/v1")
+from app.api.v1 import http_operations
+app.include_router(http_operations.router, prefix='/api/v1')
+from app.api.v1 import connections, workflows, workflow_runs, workflow_reviews
+from app.integrations.connections import odoo
+app.include_router(odoo.router, prefix="/api/v1")
+app.include_router(workflow_runs.router, prefix="/api/v1")
+app.include_router(workflow_reviews.router, prefix="/api/v1")
+app.include_router(workflows.router, prefix="/api/v1")
+app.include_router(connections.router, prefix="/api/v1")
+app.include_router(publications.router, prefix="/api/v1")
+app.include_router(open_knowledge.router, prefix="/api/v1")
+app.include_router(openai_compat.router)
+app.include_router(integration_events.router, prefix="/api/v1")
 app.include_router(open_platform.router, prefix="/api/v1")
 app.include_router(observability.router, prefix="/api/v1")
 app.include_router(open_platform.apps_router, prefix="/api/v1")
+app.include_router(answer_corrections.router, prefix="/api/v1")
+app.include_router(report_templates.router, prefix="/api/v1")
+app.include_router(work_preferences.router, prefix="/api/v1")
 app.include_router(feedback.router, prefix="/api/v1")  # R46 活动信号出口（只落计数，不存内容）
 app.include_router(notifications.router, prefix="/api/v1")  # R299 通知中心（三本既有账的投影，不新开一本账）
 
@@ -253,6 +275,13 @@ def _file_anonymous_denial(request: Request, credential: str) -> None:
 class AuthMiddleware(BaseHTTPMiddleware):
     async def dispatch(self, request: Request, call_next):
         open_platform_paths = {
+            "/api/v1/open/knowledge/ask",
+            "/api/v1/integrations/odoo/pair",
+            "/api/v1/integrations/events",
+            "/api/v1/apps/http/events",
+            "/api/v1/integrations/receipts/query",
+            "/v1/models",
+            "/v1/chat/completions",
             "/api/v1/open/query",
             "/api/v1/open/analyze",
             "/api/v1/open/insights",

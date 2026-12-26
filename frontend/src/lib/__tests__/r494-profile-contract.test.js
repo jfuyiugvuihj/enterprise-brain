@@ -13,7 +13,7 @@
  *     500 画像保存失败 各自一张脸、各一句出处，不许塌成一句「保存失败」。夹具形状逐枚照后端真发的
  *     那一枚 detail 抄（FastAPI 的 {code, message} 信封、裸码、裸中文散文三种形状各一枚）。
  *   丁 档位宁缺不猜（判据②）：回执里有正整数才说「第 1–N 级」；缺席 / 0 / 负 / 小数 / 字符串 / 布尔
- *     一律走「这台服务器没把档位告诉我」，那一格不许出现任何数字。
+ *     一律走「暂时无法确认」，那一格不许出现任何数字。
  *
  * 🔴 全程零真实网络：lib/http.js 那枚 axios 实例换成进程内假实现，本屏只有那两条腿。
  */
@@ -65,7 +65,7 @@ import {
   submitProfile,
 } from '../profile'
 
-const CLEARANCE_UNKNOWN_TEXT = '这台服务器没把档位告诉我'
+const CLEARANCE_UNKNOWN_TEXT = '暂时无法确认'
 
 /** 后端 PUT /profile 真发过的三枚 detail 形状（app/api/v1/auth.py，逐字对照，不给它们合并的机会）。 */
 const BACKEND_DEPARTMENT_REFUSAL = {
@@ -182,8 +182,9 @@ beforeEach(() => {
 /* -------------------------------------------------------------------- 甲组 */
 
 describe('R494 甲 · 列名台账与后端源码逐段对上', () => {
-  it('名册那三列 = get_user 现取的三列，一枚不多一枚不少', () => {
-    expect(PROFILE_ROSTER_COLUMNS).toEqual(ROSTER_FROM_SOURCE())
+  it('用户表额外保存登录与部门信息，个人资料使用公开的三列', () => {
+    expect(ROSTER_FROM_SOURCE()).toEqual([...PROFILE_ROSTER_COLUMNS,
+      'auth_version', 'must_change_password', 'status', 'department_ids'])
     expect(PROFILE_ROSTER_COLUMNS).toEqual(['username', 'role', 'department'])
   })
 
@@ -212,7 +213,7 @@ describe('R494 甲 · 列名台账与后端源码逐段对上', () => {
 
     expect(selectColumnsFromText(HEAD_FORM, 'get_user', 'FROM users', '甲形'), '甲形读出来的列名变了').toEqual(['username', 'role', 'department'])
     expect(selectColumnsFromText(DECLARED_FORM, 'get_user', 'FROM users', '乙形'), '乙形读出来的列名与甲形不是同一串').toEqual(['username', 'role', 'department'])
-    expect(selectColumnsFromText(DECLARED_FORM, 'get_user', 'FROM users', '乙形')).toEqual(ROSTER_FROM_SOURCE())
+    expect(selectColumnsFromText(DECLARED_FORM, 'get_user', 'FROM users', '乙形')).toEqual(PROFILE_ROSTER_COLUMNS)
     // 两形都押不中时必须抛，不许退化成一张空账：那枚 marker 指的是别人的表。
     expect(() => selectColumnsFromText(HEAD_FORM, 'get_user', 'FROM sessions', '错表'),
       '读不出列名时本件静默放行，那就是自证的空表').toThrow()
@@ -243,8 +244,8 @@ describe('R494 甲 · 列名台账与后端源码逐段对上', () => {
     expect(http.get).toHaveBeenCalledTimes(1)
     expect(http.get.mock.calls[0][0]).toBe('/profile')
     expect(http.put).not.toHaveBeenCalled()
-    expect(DEPARTMENT_READ_ONLY_NOTE).toContain('/api/v1/users/department')
-    expect(DEPARTMENT_READ_ONLY_NOTE).toContain('users:manage')
+    expect(DEPARTMENT_READ_ONLY_NOTE).toContain('管理员')
+    expect(DEPARTMENT_READ_ONLY_NOTE).not.toMatch(/\/api\/|users:manage/)
   })
 })
 
@@ -329,7 +330,7 @@ describe('R494 丙 · 三张失败脸两两不等，句子各自有出处（判�
     const failedText = profileFaceView(faces.saveFailed).description
 
     expect(departmentText).toContain('部门')
-    expect(storageText).toContain('数据表')
+    expect(storageText).toContain('暂时无法读取或保存内容')
     // 后端那句裸中文散文原样上屏：R383 之后 500 只剩「存储自报就绪却没写成」这一种含义
     expect(failedText).toBe('画像保存失败')
     expect(new Set([departmentText, storageText, failedText]).size).toBe(3)
@@ -388,7 +389,7 @@ describe('R494 丙 · 三张失败脸两两不等，句子各自有出处（判�
     expect(cells.department).toBe('研发部')
     expect(cells.position).toBe('负责人')
     expect(cells.preferences).toBe('先给结论')
-    expect(cells.clearance).toEqual({ known: true, level: 2, text: '你能读到第 1–2 级', note: '' })
+    expect(cells.clearance).toEqual({ known: true, level: 2, text: '可查看 1–2 级文档', note: '' })
   })
 
   it('回包缺列也不替它补一个值：读不到就是空，档位读不到就是那句「没告诉我」', () => {
@@ -414,19 +415,19 @@ describe('R494 丁 · 档位宁缺不猜（判据②）', () => {
     expect(clearanceLevel({})).toBe(0)
   })
 
-  it('拿不到就整格说「这台服务器没把档位告诉我」，那一格不许出现一枚数字', () => {
+  it('档位未知时不猜等级，明确提示联系管理员', () => {
     const view = clearanceView({ username: 'a' })
 
     expect(view.known).toBe(false)
     expect(view.text).toBe(CLEARANCE_UNKNOWN_TEXT)
     expect(view.text).not.toMatch(/\d/)
-    expect(view.note).toContain('不是')
-    expect(view.note).toContain('角色')
+    expect(view.note).toContain('请联系管理员')
+    expect(view.note).toContain('文档访问权限')
   })
 
   it('拿得到才说「第 1–N 级」，N 就是后端给的那一枚数，前端不 +1 也不 -1', () => {
-    expect(clearanceText(1)).toBe('你能读到第 1–1 级')
-    expect(clearanceView({ clearance: 3 }).text).toBe('你能读到第 1–3 级')
+    expect(clearanceText(1)).toBe('可查看 1 级文档')
+    expect(clearanceView({ clearance: 3 }).text).toBe('可查看 1–3 级文档')
     expect(clearanceView({ clearance: 3 }).level).toBe(3)
   })
 })

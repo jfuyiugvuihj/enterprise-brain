@@ -1,9 +1,13 @@
 import json
+from datetime import date
+from decimal import Decimal
 
 from fastapi import APIRouter, HTTPException, Request
+from fastapi.concurrency import run_in_threadpool
 from pydantic import BaseModel, Field
 
 from app.approval.assistant import (
+    IncompletePolicyHistory,
     STANDARD_SOURCE_AUTO,
     build_precheck,
     match_expense_type,
@@ -85,6 +89,9 @@ class ApprovalPreviewRequest(BaseModel):
     expense_type: str
     evidence: list[str] = []
     standard_source: str = STANDARD_SOURCE_AUTO
+    expense_date: str | None = None
+    policy_mode: str | None = None
+    currency: str = "CNY"
 
 
 class ProvenanceRequest(BaseModel):
@@ -176,6 +183,81 @@ async def open_insights(request: Request):
     return {"insights": detect_insights(rows)}
 
 
+def dated_precheck(data: dict, principal) -> dict:
+    """One signed or mapped service expense. The caller authenticates the application."""
+    department = verify_department_self_report(
+        principal, str(data.get("department") or ""), action=ACTION_VIEW,
+        resource_name="open_approval_preview",
+    )
+    if not department:
+        raise HTTPException(status_code=403, detail="请先为应用指定有权查询的部门。")
+    source = resolve_standard_source(data.get("standard_source"), silent_default=STANDARD_SOURCE_AUTO)
+    if source != STANDARD_SOURCE_AUTO or "standard" in data:
+        raise HTTPException(status_code=400, detail="按发生日预审只能使用知识库制度，请勿传入限额。")
+    if data.get("policy_mode", "effective_date") != "effective_date":
+        raise HTTPException(status_code=400, detail="不支持该制度核对方式。")
+    try:
+        amount = to_decimal(data.get("amount"))
+        if (not amount.is_finite() or amount <= 0 or amount.adjusted() > 15
+                or amount.as_tuple().exponent < -2):
+            raise ValueError
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail="金额须为正数，整数部分最多 16 位，小数最多两位。") from exc
+    expense_type = str(data.get("expense_type") or "").strip()
+    currency = str(data.get("currency", "CNY")).strip().upper()
+    raw_date = str(data.get("expense_date") or "")
+    try:
+        day = date.fromisoformat(raw_date)
+        if day.isoformat() != raw_date:
+            raise ValueError
+    except ValueError:
+        day = None
+
+    resolved = {}
+    status = "not_checked"
+    reason = ""
+    if day is None:
+        reason = "缺少有效的费用发生日期，请按年-月-日填写后人工核对。"
+    elif currency != "CNY" or expense_type not in ("市内交通费", "市内交通", "交通费"):
+        reason = "仅支持人民币市内交通费，请人工核对该类费用。"
+    else:
+        try:
+            resolved = resolve_standard_from_knowledge_base(
+                "市内交通", principal, expense_date=day, include_details=True, require_complete_history=True,
+            )
+        except IncompletePolicyHistory as exc:
+            status, reason = "incomplete_history", str(exc)
+        except HTTPException:
+            raise
+        except Exception as exc:
+            logger.warning(f"[OpenPlatform] dated policy lookup failed: {type(exc).__name__}")
+            raise HTTPException(status_code=503, detail="暂时无法查询制度，请人工核对。") from exc
+        else:
+            status = resolved.get("policy_date_status", "no_applicable_policy")
+            if status == "overlapping":
+                reason = "费用发生日存在多份适用制度，日期重叠，请人工核对。"
+            elif status != "matched":
+                reason = "未查到费用发生日适用的制度，请人工核对。"
+            elif (not resolved.get("policy_reference_complete") or len(resolved["policy_documents"]) != 1
+                  or not resolved.get("evidence") or resolved.get("standard") is None):
+                reason = "无法确认唯一的制度版本和限额，请人工核对。"
+
+    evidence = [] if reason else resolved["evidence"]
+    result = build_precheck(
+        amount, None if reason else resolved["standard"], department, expense_type, evidence, currency=currency,
+    )
+    if reason:
+        result["recommendation"] = reason
+    return {
+        **precheck_payload(result, requested_by=str(principal.user_id)),
+        "standard_source": STANDARD_SOURCE_AUTO, "standard_evidence": evidence,
+        "matched_expense_type": match_expense_type(expense_type),
+        "expense_date": day.isoformat() if day else None, "policy_mode": "effective_date",
+        "policy_date_status": status, "policy_versions": [] if reason else resolved["policy_documents"],
+        "manual_review": bool(reason), "reason": reason or "已按费用发生日核对唯一适用的制度版本。",
+    }
+
+
 @router.post("/approval/preview")
 async def open_approval_preview(request: Request):
     """Pre-check one expense for a signed application without letting that application state the terms.
@@ -195,7 +277,20 @@ async def open_approval_preview(request: Request):
     body = await request.body()
     body_text = body.decode("utf-8") if body else "{}"
     principal, app_record = verify_open_request(dict(request.headers), body_text, required_action="approval")
-    data = json.loads(body_text or "{}")
+    try:
+        data = json.loads(body_text or "{}", parse_float=Decimal)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail="费用数据格式错误。") from exc
+    if not isinstance(data, dict):
+        raise HTTPException(status_code=400, detail="请提交一笔费用数据。")
+    if "expense_date" in data or "policy_mode" in data:
+        actor = open_audit_principal(principal, app_record)
+        result = await run_in_threadpool(dated_precheck, data, actor)
+        # Recheck access before releasing any version reference to the caller.
+        current, _ = verify_open_request(dict(request.headers), body_text, required_action="approval")
+        if current.department != actor.department or current.clearance < actor.clearance:
+            raise HTTPException(status_code=403, detail="应用授权已变更，请重新核对。")
+        return result
     department = verify_department_self_report(
         open_audit_principal(principal, app_record),
         str(data.get("department") or ""),
@@ -256,6 +351,8 @@ async def open_approval_preview(request: Request):
     # in explicit mode because no retrieved passage stood behind that number.
     payload["standard_evidence"] = standard_evidence
     payload["matched_expense_type"] = match_expense_type(expense_type)
+    payload["policy_date_status"] = "not_checked"
+    payload["policy_note"] = "未提供费用发生日期，沿用原预审方式，未按发生日核对制度。"
     return payload
 
 
@@ -376,6 +473,13 @@ async def register_open_application(data: ApplicationRegisterRequest, request: R
     """
     principal = _require_admin(request, "open_platform_application")
     try:
+        actions = {action.strip() for action in data.allowed_actions}
+        if {"knowledge.ask", "events"}.intersection(actions) and not any(
+            dept.strip() for dept in data.allowed_departments
+        ):
+            raise ValueError("知识问答和费用事件需要指定授权部门")
+        if "events" in actions and "approval" not in actions:
+            raise ValueError("接收费用事件需要同时授权费用预审")
         issued = register_application(
             data.app_name,
             allowed_actions=list(data.allowed_actions),
@@ -427,8 +531,14 @@ async def list_open_applications(request: Request):
     otherwise indistinguishable from the control it is applied as -- which direction it
     moves a subject, and which tier an unreadable figure falls back to.
     """
-    _require_admin(request, "open_platform_application")
-    return {"applications": list_applications(), "storage": app_registry_storage_state()}
+    actor = _require_admin(request, "open_platform_application")
+    import os
+    from app.api.v1.http_operations import enabled, roles
+    grants = roles(actor) if enabled() else []
+    return {"applications": list_applications(), "storage": app_registry_storage_state(),
+            "features": {"http": enabled(), "http_configure": "configure" in grants,
+                         "http_approval": "approve" in grants, "connections": os.getenv("EB_CONNECTIONS_ENABLED") == "1",
+                         "workflows": os.getenv("EB_CONNECTIONS_ENABLED") == "1" and os.getenv("EB_WORKFLOWS_ENABLED") == "1"}}
 
 
 @apps_router.delete("/apps/{app_id}")

@@ -190,7 +190,22 @@ def test_the_broad_catches_stay_the_pre_existing_ones():
         if "Exception" in _caught_names(handler) or "BaseException" in _caught_names(handler)
     }
 
-    extra = sorted(broad - PREEXISTING_BROAD_CATCHES)
+    # 新增导入失败只允许包住文件读取，不能把 schema 或连接失败转成表格错误。
+    imports = [
+        (node, handler) for node in ast.walk(_functions(tree)["create_rule"])
+        if isinstance(node, ast.Try) for handler in node.handlers
+        if {"Exception", "BaseException"} & _caught_names(handler)
+    ]
+    assert len(imports) == 1
+    block, handler = imports[0]
+    assert ast.unparse(handler.type) == "Exception"
+    assert [ast.unparse(stmt) for stmt in block.body] == [
+        "frame = await run_in_threadpool(load_excel, dataset.storage_path, query=data.query)"
+    ]
+    assert [ast.unparse(stmt) for stmt in handler.body] == [
+        "raise HTTPException(status_code=422, detail='inspection_file_unavailable') from exc"
+    ]
+    extra = sorted(broad - PREEXISTING_BROAD_CATCHES - {"create_rule"})
     assert extra == [], (
         f"多出了宽捕获的函数 {extra}：本单只准接 {FAMILY}，宽捕获等于把真 bug 翻成 503"
     )
@@ -262,7 +277,10 @@ def test_every_schema_probe_call_site_is_accounted_for():
     wrapped_implementations = (WRAPPED_ROUTES - THREADED_ROUTES.keys()) | set(THREADED_ROUTES.values())
     assert callers == (wrapped_implementations - DISPOSAL_ROUTES) | SCHEMA_HELPERS \
         | set(EATEN_ROUTES.values()), sorted(callers)
-    assert wrapped == wrapped_implementations, sorted(wrapped)
+    graph_reads = {"graph_rule_records": "list_rules", "graph_alert_records": "list_alerts"}
+    assert wrapped == wrapped_implementations | graph_reads.keys(), sorted(wrapped)
+    for reader, operation in graph_reads.items():
+        assert _calls_route_with_its_own_name(operation, functions[reader])
     assert DISPOSAL_ROUTES <= wrapped, "三条处置写口不再各自带转换：helper 被当成了出口"
 
 

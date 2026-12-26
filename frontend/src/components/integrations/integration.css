@@ -1,0 +1,33 @@
+.work {color:var(--text-1);font-size:14px;line-height:1.65;overflow-wrap:anywhere}
+.work .box {background:var(--surface-1);border:1px solid var(--line);border-radius:14px;padding:clamp(14px,2vw,24px);min-width:0}
+.work .bar {display:flex;align-items:center;gap:12px;flex-wrap:wrap;justify-content:space-between}
+.work .bar+.bar,.work article,.work details,.work .bar:not(:first-child){margin-top:14px}
+.work .fields {display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,310px),1fr));gap:14px;min-width:0;padding:0;border:0;margin:18px 0}
+.work label {display:grid;gap:6px;min-width:0;font-weight:600}
+.work .picker {border:1px solid var(--line);border-radius:9px;overflow:auto;max-height:245px;margin:14px 0}
+.work .picker label{display:flex;align-items:center;border-bottom:1px solid var(--line);padding:10px;cursor:pointer;font-weight:400}
+.work .picker label:has(:checked) {background:var(--bg-panel-2)}
+.work input[type=checkbox]{width:17px;height:17px;accent-color:var(--cyan);flex:none}
+.work select,.work input:not([type=checkbox]),.work textarea{background:var(--surface-1);border:1px solid var(--line-strong);padding:9px 11px;min-height:40px;border-radius:8px;color:inherit;font:inherit;font-weight:400;box-sizing:border-box;max-width:100%;min-width:0}
+.work .fields :is(input,textarea,select){width:100%}
+.work input[type=search]{width:min(330px,100%)}
+.work h2{font-size:19px;margin:0}
+.work article {border-top:1px solid var(--line);padding:16px 0 6px}
+.work strong svg{vertical-align:middle;margin-right:4px;color:var(--cyan)}
+.work details {color:var(--text-2)}
+.work summary {cursor:pointer}
+.work code{display:block;padding:10px;border-radius:10px;background:var(--bg-panel-2);user-select:all;white-space:pre-wrap}
+.work p,.work small{color:var(--text-2);margin:8px 0}
+.work .live,.work [role=status]{color:var(--green)}
+.work [role=alert]{color:var(--red)}
+.work a{color:var(--cyan);font-weight:600}
+.work :focus-visible{outline:2px solid var(--cyan);outline-offset:2px}
+@media(max-width:520px){.work .bar{gap:8px}.work input[type=search]{flex:1 0 100%}.work .box{padding:14px}.work h2{font-size:17px}}
+.app-root .reference-workbench .workspace:has(.panel-slot .apps) { min-height:0; height:100dvh; overflow:hidden; display:flex; flex-direction:column }
+.app-root .reference-workbench .panel-slot:has(.apps){min-height:0; flex:1; overflow-y:auto;scroll-padding-block:16px}
+.work .fields{grid-template-columns:repeat(2,minmax(0,1fr))}
+.work form .bar:first-child{justify-content:flex-start}
+@media(max-width:760px){
+ .app-root .reference-workbench.enterprise-shell .workspace:has(.panel-slot .apps){height:calc(100dvh - 125px - env(safe-area-inset-bottom))}
+ .work .fields{grid-template-columns:minmax(0,1fr)}
+}

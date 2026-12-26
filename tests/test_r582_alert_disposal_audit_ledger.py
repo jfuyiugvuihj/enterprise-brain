@@ -516,12 +516,14 @@ def test_the_allowed_line_carries_no_foreign_content(scene, action, alert_id):
                         ADMINISTRATOR if action == "assign" else "")
 
     assert response.status_code == 200, response.text
-    for row in _since(before):
+    rows = _since(before)
+    assert len(rows) == 1, rows
+    for row in rows:
         wire = json.dumps(row, ensure_ascii=False, default=str)
         for token in FORBIDDEN_IN_AUDIT:
             assert token not in wire, f"泄漏：审计行把「{token}」抄进了载荷 —— {wire[:400]}"
         assert row["resource_scope"] == {}, row
-        assert row["before_summary"] == {}, row
+        assert row["before_summary"] == {"status": "open", "assignee": ""}, row
 
 
 # ============================================================================ 判据⑤
@@ -553,6 +555,7 @@ KNIVES: dict[str, dict[str, str]] = {
             "        ALERT_DISPOSAL_AUDIT_OUTCOME,\n"
             "        ALERT_DISPOSAL_RESOURCE,\n"
             "        ALERT_DISPOSAL_AUDIT_REASON,\n"
+            "        before_summary=before,\n"
             "        after_summary={\n"
             '            \"actor\": str(getattr(principal, \"username\", \"\") or \"\"),\n'
             '            \"alert_id\": int(alert_id),\n'

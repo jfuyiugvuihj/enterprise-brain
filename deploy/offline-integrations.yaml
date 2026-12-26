@@ -1,0 +1,9 @@
+{
+  "format": "enterprise-brain/integrations-1",
+  "required": ["compose.yaml"],
+  "optional": ["images.tar", "versions.json", ".env.example"],
+  "directories": ["config", "templates", "connectors", "models"],
+  "manifest": "manifest.json",
+  "max_files": 20000,
+  "max_manifest_bytes": 8388608
+}

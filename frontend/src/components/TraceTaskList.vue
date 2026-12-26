@@ -7,6 +7,7 @@ import { taskStates } from '../lib/trace-task'
 const props = defineProps({
   items: { type: Array, required: true },
   picked: { type: String, default: '' },
+  remote: Boolean,
   loadingMore: Boolean,
   more: Boolean,
 })
@@ -15,28 +16,30 @@ const filter = ref('all')
 const choices = [
   { id: 'all', label: '全部' }, { id: 'failed', label: '失败' },
   { id: 'pending', label: '未见结果' }, { id: 'completed', label: '已完成' },
+  { id: 'cancelled', label: '已取消' },
 ]
 const visible = computed(() => props.items.filter(item => filter.value === 'all' || item.summary?.state === filter.value))
 </script>
 
 <template>
   <div class="trace-list">
-    <div class="trace-list__filters" role="group" aria-label="按任务状态筛选">
+    <div v-if="!remote" class="trace-list__filters" role="group" aria-label="按任务状态筛选">
       <UiButton v-for="choice in choices" :key="choice.id" :label="choice.label" size="sm" type="button"
         :variant="choice.id === filter ? 'secondary' : 'ghost'"
         :aria-pressed="choice.id === filter" @click="filter = choice.id" />
     </div>
     <ul v-if="visible.length" class="trace-list__items">
       <li v-for="item in visible" :key="item.traceId" :data-testid="'task-card-' + item.traceId">
-        <button class="trace-list__row" type="button" :aria-pressed="picked === item.traceId"
+        <UiButton custom-layout class="trace-list__row" type="button" :aria-pressed="picked === item.traceId"
           :aria-label="'查看任务 ' + (item.summary?.title || '任务记录') + ' ' + item.traceId" @click="emit('pick', item.traceId)">
           <span class="trace-list__identity">
             <strong>{{ item.summary?.title || '任务记录' }}</strong>
+            <span v-if="item.summary?.owner">发起人 {{ item.summary.owner }}</span>
             <span>{{ item.summary?.startedAt || item.traceId }}</span>
             <span v-if="item.endToEndMs !== null">用时 {{ durationText(item.endToEndMs) }}</span>
           </span>
           <span class="trace-list__state" :data-state="item.summary?.state">{{ item.summary ? taskStates[item.summary.state] : '正在读取状态' }}</span>
-        </button>
+        </UiButton>
       </li>
     </ul>
     <UiEmptyState v-else-if="!loadingMore" title="已读取的任务里没有这一状态"
@@ -65,7 +68,8 @@ const visible = computed(() => props.items.filter(item => filter.value === 'all'
   border-radius: 8px;
   cursor: pointer;
 }
-.trace-list__row:hover, .trace-list__row[aria-pressed='true'] { background: var(--surface-3); border-color: var(--accent); }
+.trace-list__row:hover { background: var(--surface-3); }
+.trace-list__row[aria-pressed='true'] { background: #eaf2ff; border-color: var(--accent); box-shadow: inset 3px 0 var(--accent); }
 .trace-list__row:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 .trace-list__identity { display: grid; gap: 4px; overflow-wrap: anywhere; }
 .trace-list__identity > span { font-size: 12px; color: var(--text-2); }

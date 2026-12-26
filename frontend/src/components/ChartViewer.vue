@@ -2,6 +2,7 @@
 import { computed, onUnmounted, ref, watch } from 'vue'
 import { fetchArtifactBlob, isArtifactRequest } from '../lib/artifacts'
 import { UiButton, UiLoadingState } from './ui'
+import SourceChart from './SourceChart.vue'
 
 const props = defineProps({
   src: String,
@@ -22,6 +23,7 @@ let loadToken = 0
 let activeHandle = null
 
 const displayUrl = computed(() => objectUrl.value)
+const chartId = computed(() => props.src?.match(/(?:^|\/)artifacts\/([\w-]+)\/content(?:\?|$)/)?.[1])
 const downloadUrl = computed(() => objectUrl.value || '')
 
 function releaseBlob() {
@@ -105,8 +107,8 @@ onUnmounted(() => {
     </div>
 
     <!-- 图表图片：只绑定取回后的本地地址 -->
-    <div v-if="loadState === 'ready'" class="chart-img-wrap" @click="previewOpen = true">
-      <img :src="displayUrl" :alt="caption || '图表'" class="chart-img" />
+    <div v-if="loadState === 'ready'" class="chart-img-wrap">
+      <SourceChart :artifact-id="chartId" :src="displayUrl" :caption="caption" @enlarge="previewOpen = true" />
     </div>
 
     <UiLoadingState v-else-if="loadState === 'loading'" label="正在获取图表…" variant="block" dense />
@@ -153,8 +155,7 @@ onUnmounted(() => {
                 @click="closePreview"
               />
             </div>
-            <img :src="displayUrl" :alt="caption || '图表'" class="preview-img"
-                 :style="{ transform: `rotate(${previewRotate}deg)` }" />
+            <SourceChart large :rotate="previewRotate" :artifact-id="chartId" :src="displayUrl" :caption="caption" />
           </div>
         </div>
       </Transition>
@@ -247,6 +248,8 @@ onUnmounted(() => {
 }
 
 .preview-container {
+  width: min(860px, 90vw);
+  overflow: auto;
   max-width: 90vw;
   max-height: 90vh;
   display: flex;
@@ -257,7 +260,15 @@ onUnmounted(() => {
 .preview-toolbar {
   display: flex;
   gap: 8px;
-  margin-bottom: 16px;
+  align-items: center;
+  justify-content: center;
+  position: sticky;
+  z-index: 2;
+  top: 0;
+  width: 100%;
+  padding: 6px;
+  box-sizing: border-box;
+  margin-bottom: 8px;
 }
 
 .tb-btn {
@@ -284,13 +295,6 @@ onUnmounted(() => {
   text-align: center;
 }
 
-.preview-img {
-  max-width: 85vw;
-  max-height: 75vh;
-  border-radius: 8px;
-  transition: transform 0.3s ease;
-  box-shadow: 0 20px 60px color-mix(in srgb, var(--legacy-void) 30%, transparent);
-}
 
 /* ===== 弹窗动画 ===== */
 .modal-enter-active, .modal-leave-active {

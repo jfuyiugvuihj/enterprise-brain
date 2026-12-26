@@ -1,0 +1,22 @@
+import {test,expect} from '@playwright/test'
+import {enter,tab,capture} from './login'
+test('从客服草稿恢复并重新核对原单',async({page:p})=>{
+ test.skip(!process.env.EB_RESUME_TICKET)
+ test.setTimeout(220000)
+ await enter(p);await tab(p,'工作流')
+ await p.locator('.wf article').filter({hasText:'客服内部建议'}).first().getByRole('button',{name:'打开'}).click()
+ const click=name=>p.getByRole('button',{name,exact:true}).last().click()
+ await expect(p.getByLabel('指定复核人')).toHaveValue('deliveryadmin')
+ await p.getByLabel('客户工单').selectOption({label:process.env.EB_RESUME_TICKET})
+ await click('试运行')
+ await p.locator('.preview,.wf [role=alert]').first().waitFor({timeout:185000})
+ await expect(p.locator('.preview')).toContainText('150')
+ await p.locator('.preview').scrollIntoViewIfNeeded()
+ await capture(p,'ticket-trial')
+ await click('发布');await click('确认')
+ await click('运行第 1 版')
+ const run=p.waitForResponse(r=>r.url().endsWith('/run'))
+ await click('确认')
+ expect((await run).status()).toBe(200)
+ await expect(p.getByText('返回记录')).toBeVisible()
+})

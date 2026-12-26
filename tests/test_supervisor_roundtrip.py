@@ -139,10 +139,16 @@ def test_fixture_questions_match_the_deterministic_plans_used_below():
 
 
 def test_second_supervisor_trip_is_triggered_by_unconditional_edges():
-    """判据①：回 supervisor 的边全是硬边，所以派发过就必然有第二发。"""
+    """普通数据分析回到主管，授权的共享示例可直接汇总。"""
     pairs = _normal_edges()
     assert ("main_tools", "supervisor") in pairs
-    for worker in ("doc", "data", "chart", "export", "approval"):
+    branch, = orchestrator._builder.branches["data"].values()
+    assert set(branch.ends.values()) == {"supervisor", "synthesize"}
+    assert orchestrator._after_data({}) == "supervisor"
+    example = {"query": "本月销售额", "metric_from_example": True, "metric_binding": {"sharing": "authorized"}}
+    assert orchestrator._after_data({"data_context": example}) == "synthesize"
+    assert orchestrator._after_data({"data_context": dict(example, report_body=True)}) == "supervisor"
+    for worker in ("doc", "chart", "export", "approval"):
         assert (worker, "supervisor") in pairs
     assert "main_tools" not in orchestrator._builder.branches
 

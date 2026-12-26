@@ -1,6 +1,11 @@
 import { expect, test } from '@playwright/test'
 import { hostDistFromDisk } from './support/static-site.js'
 
+async function capture(page, name) {
+  const folder = process.env.ROLE_SCREENSHOTS
+  if (folder) await page.screenshot({ path: folder + '/' + name + '-' + page.viewportSize().width + '.png' })
+}
+
 const baseRequest = {
   id: 'expense-0123', expense_type: '杭州客户拜访', amount: '1280.50',
   expense_date: '2026-12-07', created_at: '2026-12-08T03:00:00Z',
@@ -71,14 +76,14 @@ test('申请人从单据列表查看进度，新申请不会挤占列表且可�
   await expect(detail.getByText('部门一审', { exact: true })).toBeVisible()
   await expect(detail.getByText('财务复核', { exact: true })).toBeVisible()
   await expect(detail.getByRole('button', { name: '批准' })).toHaveCount(0)
+  await capture(page, 'applicant')
   await detail.screenshot({ path: testInfo.outputPath('expense-detail.png') })
-  if (narrow) {
-    await expect(item).toBeHidden()
-    await detail.getByRole('button', { name: '返回单据列表' }).click()
-    await expect(item).toBeFocused()
-  }
+  await expect(item).toBeHidden()
+  await detail.getByRole('button', { name: '返回单据列表' }).click()
+  await expect(item).toBeFocused()
   await page.getByRole('button', { name: '新建费用申请' }).click()
   await page.getByLabel('费用类型').fill('培训')
+  await capture(page, 'form')
   await page.getByRole('button', { name: '收起表单' }).click()
   await expect(page.getByRole('button', { name: '新建费用申请' })).toBeFocused()
   await page.getByRole('button', { name: '新建费用申请' }).click()
@@ -90,6 +95,8 @@ test('部门一审转交财务后退出待办，审批人能从已处理读回�
   const getDecision = await openWorkspace(page, { reviewer: true, narrow: testInfo.project.name === 'tablet-768' })
   await page.getByRole('button', { name: /杭州客户拜访/ }).click()
   const detail = page.getByTestId('expense-request-detail')
+  await expect(detail.getByText('批准后转交财务复核')).toBeVisible()
+  await capture(page, 'approval')
   await detail.getByRole('button', { name: '驳回' }).click()
   await expect(detail.getByRole('alert')).toHaveText('请填写驳回理由。')
   expect(getDecision()).toBeUndefined()
@@ -100,9 +107,12 @@ test('部门一审转交财务后退出待办，审批人能从已处理读回�
   await expect(page.getByText('已批准部门一审，单据已转财务复核。')).toBeVisible()
   await expect(page.getByRole('button', { name: /杭州客户拜访/ })).toHaveCount(0)
   await page.getByRole('button', { name: '已处理' }).click()
+  await expect(page.getByTestId('expense-request-row')).toContainText('部门一审已通过')
   await page.getByRole('button', { name: /杭州客户拜访/ }).click()
   await expect(detail.getByText('用途已核对')).toBeVisible()
   await expect(detail.getByRole('button', { name: '批准' })).toHaveCount(0)
+  await expect(detail.getByTestId('expense-request-status')).toHaveText('部门一审已通过')
+  await capture(page, 'handled')
   expect(getDecision()).toMatchObject({ decision: 'approve', expected_step: 1, note: '用途已核对' })
 })
 
@@ -164,3 +174,26 @@ for (const alreadySubmitted of [false, true]) {
     expect(submissions[1]).toEqual(submissions[0])
   })
 }
+
+test('最窄手机查看最后一笔撤回申请，返回列表后该行仍在底栏上方', async ({ page }) => {
+  await openWorkspace(page)
+  await page.setViewportSize({ width: 320, height: 650 })
+  await page.route('**/api/v1/expense-workflows/requests**', route => route.fulfill({ json: {
+    requests: Array.from({ length: 12 }, (_, i) => ({ ...baseRequest, id: 'withdrawn-' + i, status: 'withdrawn',
+      current_approver: null, steps: [{ ...baseRequest.steps[0], status: 'withdrawn', decided_at: '2026-12-09T03:00:00Z' },
+        { ...baseRequest.steps[1], status: 'skipped' }] })), next_offset: null,
+  } }))
+  await page.getByTestId('expense-request-refresh').click()
+  await page.getByRole('button', { name: '已结束' }).click()
+  const last = page.getByTestId('expense-request-row').last()
+  await last.click()
+  await expect(page.getByTestId('expense-request-detail')).toContainText('申请人 sales-chen 已撤回')
+  await page.getByRole('button', { name: '返回单据列表' }).click()
+  await expect(last).toBeFocused()
+  await expect.poll(async () => {
+    const row = await last.boundingBox()
+    const bar = await page.getByTestId('mobile-bottom-nav').boundingBox()
+    return row.y + row.height - bar.y
+  }).toBeLessThanOrEqual(0)
+  await capture(page, 'withdrawn-list')
+})

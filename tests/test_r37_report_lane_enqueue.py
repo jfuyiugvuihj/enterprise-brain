@@ -96,7 +96,7 @@ def _install(monkeypatch, tmp_path, *, queue=None, connect=None, allowed=True):
     monkeypatch.setattr(chat, "session_registry", SessionRegistry(tmp_path / "sessions.json"))
     monkeypatch.setattr("app.common.cache.check_rate_limit", lambda *_a, **_k: (allowed, 9))
     monkeypatch.setattr(
-        "app.common.cache.get_cached_answer",
+        "app.common.cache.get_cached_answer_record",
         lambda _question, scope="": ctx.cache_reads.append(scope) or None,
     )
     monkeypatch.setattr("app.common.cache.cache_answer", lambda *_a, **_k: None)
@@ -197,6 +197,7 @@ def test_an_undeclared_request_never_reaches_the_queue(monkeypatch, tmp_path):
     ctx = _install(monkeypatch, tmp_path)
     _switch(monkeypatch, "1")
 
+    monkeypatch.setattr("app.api.v1.answer_corrections.reviewed_answer", lambda *_: (False, None))
     body = _data_objects(_ask(lane=None))
 
     assert ctx.queue.calls == []

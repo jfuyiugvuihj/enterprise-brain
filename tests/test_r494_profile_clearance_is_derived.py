@@ -326,7 +326,8 @@ def test_the_rest_of_the_answer_is_unchanged(client, headers, memory_store):
     assert body["status"] == "active"
     assert body["auth_version"] == 0
     assert body["must_change_password"] is False
-    assert set(body) == {"username", "role", "department", "clearance", "status", "auth_version", "must_change_password"}
+    assert body["department_ids"] == []
+    assert set(body) == {"username", "role", "department", "department_ids", "clearance", "status", "auth_version", "must_change_password"}
 
 
 def test_a_self_reported_department_is_still_refused_whole(client, headers, memory_store):

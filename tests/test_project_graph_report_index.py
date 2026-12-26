@@ -65,7 +65,10 @@ def test_report_index_stays_in_sync_and_never_grants_graph_access(alert_pg, monk
     assert {edge["source"] for edge in result["edges"] if edge["relation"] == "produces_report"} == {
         node_key("calculation", run_id)}
     data_keys = {node_key("dataset", item.dataset_id, item.version_id) for item in (dataset, costs)}
-    assert {edge["source"] for edge in result["edges"] if edge["relation"] == "reads_dataset"} == data_keys
+    data_nodes = {node["key"]: node["href"] for node in result["nodes"] if node["key"] in data_keys}
+    assert data_nodes.keys() == data_keys
+    assert {edge["source"]: edge["evidence"]["href"] for edge in result["edges"]
+            if edge["relation"] == "reads_dataset"} == data_nodes
     assert lineage(revoked) is None
 
     with alert_pg() as conn:

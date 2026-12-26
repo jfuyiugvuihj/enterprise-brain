@@ -1,0 +1,115 @@
+[
+  {
+    "id": "lab",
+    "type": "tab",
+    "label": "\u5185\u7f51\u529e\u516c\u7cfb\u7edf"
+  },
+  {
+    "id": "labget",
+    "type": "http in",
+    "z": "lab",
+    "wires": [
+      [
+        "labsave"
+      ]
+    ],
+    "method": "get",
+    "url": "/office/status",
+    "x": 40,
+    "y": 100
+  },
+  {
+    "id": "labpost",
+    "type": "http in",
+    "z": "lab",
+    "wires": [
+      [
+        "labsave"
+      ]
+    ],
+    "method": "post",
+    "url": "/office/status",
+    "x": 110,
+    "y": 100
+  },
+  {
+    "id": "labsave",
+    "type": "function",
+    "z": "lab",
+    "wires": [
+      [
+        "labreply"
+      ]
+    ],
+    "outputs": 1,
+    "func": "\nconst key=msg.req.headers['idempotency-key']\nif(msg.req.headers.authorization!=='Bearer '+env.get('OA_TOKEN')){msg.statusCode=403;msg.payload={};return msg}\nif(!key&&msg.req.method==='GET'){msg.payload={ready:true};return msg}\nlet data=flow.get('rows')||{}\nif(msg.req.method==='POST'){\n const p=msg.payload\n if(!key||Object.keys(p).sort().join()!=='status,ticket_no'||p.status!=='written'){msg.statusCode=400;return msg}\n if(!data[key])data[key]=p\n flow.set('rows',data)\n node.warn(JSON.stringify({fields:Object.keys(p),number:p.ticket_no,status:p.status,total:Object.keys(data).length}))\n}\nmsg.payload=data[key]||{}\nreturn msg\n",
+    "x": 180,
+    "y": 100
+  },
+  {
+    "id": "labevent",
+    "type": "http in",
+    "z": "lab",
+    "wires": [
+      [
+        "labsign"
+      ]
+    ],
+    "method": "post",
+    "url": "/event",
+    "x": 250,
+    "y": 100
+  },
+  {
+    "id": "labsign",
+    "type": "function",
+    "z": "lab",
+    "wires": [
+      [
+        "labsend"
+      ]
+    ],
+    "outputs": 1,
+    "func": "\nconst ts=String(Math.floor(Date.now()/1000)),id=env.get('OPEN_ID')\nconst body=JSON.stringify(msg.payload)\nmsg.payload=body\nmsg.headers={'content-type':'application/json','x-open-app-id':id,'x-open-timestamp':ts,'x-open-signature':global.get('crypto').createHmac('sha256',env.get('OPEN_KEY')).update(id+'.'+ts+'.'+body).digest('hex')}\nreturn msg\n",
+    "x": 320,
+    "y": 100
+  },
+  {
+    "id": "labsend",
+    "type": "http request",
+    "z": "lab",
+    "wires": [
+      [
+        "labstrip"
+      ]
+    ],
+    "method": "POST",
+    "url": "https://brainlocal/api/v1/integrations/events",
+    "ret": "obj",
+    "paytoqs": "ignore",
+    "x": 390,
+    "y": 100
+  },
+  {
+    "id": "labstrip",
+    "type": "function",
+    "z": "lab",
+    "wires": [
+      [
+        "labreply"
+      ]
+    ],
+    "outputs": 1,
+    "func": "msg.headers={};return msg;",
+    "x": 460,
+    "y": 100
+  },
+  {
+    "id": "labreply",
+    "type": "http response",
+    "z": "lab",
+    "wires": [],
+    "x": 530,
+    "y": 100
+  }
+]

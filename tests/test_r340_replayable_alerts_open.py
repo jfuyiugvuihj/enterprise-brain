@@ -768,11 +768,11 @@ def test_the_screen_and_the_server_changed_their_mouths_in_the_same_breath():
 
     note = re.search(r"TREND_ALERTS_OPEN_NOTE = '([^']*)'", lib)
     assert note, "找不到那一格的口径句子"
-    assert "每一档自己结束的那一刻" in note.group(1), note.group(1)
-    assert "最新那一档还没结束" in note.group(1), "当下那一档没被承认"
+    assert "只统计当周或当月新增，到期末还没确认、也没关闭" in note.group(1), note.group(1)
+    assert "本周或本月按当前状态统计，以前的数字不会跟着变" in note.group(1), "当下那一档没被承认"
     for lie in ("事后回看", "这次请求时刻的处置状态计算"):
         assert lie not in lib, f"前端还留着当下投影那句话：{lie}"
-    assert "其中当时未闭环（条）" in panel, "列头还写着旧口径"
+    assert "当时待确认<span>（条）</span>" in panel, "列头还写着旧口径"
     assert ">其中未闭环（条）<" not in panel
     assert "截至今日仍未处置" not in module, "服务端 docstring 还在承认旧口径"
 

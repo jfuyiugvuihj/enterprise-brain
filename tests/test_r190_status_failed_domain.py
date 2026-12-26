@@ -666,7 +666,7 @@ def test_the_vocabulary_is_written_in_sql_exactly_twice_and_both_are_the_same_wo
 
     牙齿因此留在两处，一枚都不许化：本表这一侧仍逐字判 ``[0008, 0013]`` 两枚、约束名相等、
     0008 是 0013 的真子集；目录那一侧新长一枚**闭合表名集合**的钉 —— 带 status 封闭集的 (表, 版)
-    只许是这三枚。谁给第三张表偷偷加一枚 status CHECK，或者给 alerts 加出第二处拼写，这里当场红。
+    只许是已列出的组合。谁给其他表偷偷加一枚 status CHECK，或者给 alerts 加出第二处拼写，这里当场红。
     """
     enumerations = [
         (item.version, table, name, words)
@@ -687,6 +687,7 @@ def test_the_vocabulary_is_written_in_sql_exactly_twice_and_both_are_the_same_wo
         (TABLE, NEW_VERSION),
         ("alerts", "0014"),
         ("evaluation_runs", "0030"),
+        ("expense_workflow_requests", "0037"),
     }, enumerations
 
 

@@ -1,0 +1,74 @@
+[
+  {
+    "code": "postgres",
+    "name": "PostgreSQL 授权视图",
+    "permissions": "仅查询指定部门的经营汇总",
+    "description": "按日汇总、币种和笔数核对",
+    "version": "1.0",
+    "api": 1,
+    "limit": 31
+  },
+  {
+    "code": "postgres",
+    "name": "PostgreSQL 授权视图",
+    "permissions": "仅查询指定部门的经营汇总",
+    "description": "按日汇总、币种和笔数核对",
+    "version": "1.1",
+    "api": 1,
+    "limit": 366
+  },
+  {
+    "code": "mysql",
+    "name": "MySQL 授权视图",
+    "permissions": "仅查询指定部门的经营汇总",
+    "description": "按日汇总、币种和笔数核对",
+    "version": "1.0",
+    "api": 1,
+    "limit": 31
+  },
+  {
+    "code": "mysql",
+    "name": "MySQL 授权视图",
+    "permissions": "仅查询指定部门的经营汇总",
+    "description": "按日汇总、币种和笔数核对",
+    "version": "1.1",
+    "api": 1,
+    "limit": 366
+  },
+  {
+    "code": "expense",
+    "name": "费用预审流程",
+    "permissions": "接收费用事件、读取制度、仅返回预审回执",
+    "description": "字段换算、按日预审、人工复核",
+    "version": "1.0",
+    "api": 1,
+    "limit": 5000
+  },
+  {
+    "code": "expense",
+    "name": "费用预审流程",
+    "permissions": "接收费用事件、读取制度、仅返回预审回执",
+    "description": "字段换算、按日预审、人工复核",
+    "version": "1.1",
+    "api": 1,
+    "limit": 10000
+  },
+  {
+    "code": "ticket",
+    "name": "Zammad 工单辅助",
+    "permissions": "限定工单组、知识问答、写入内部备注",
+    "description": "读取客户来信、核对依据、内部建议",
+    "version": "1.0",
+    "api": 1,
+    "limit": 300
+  },
+  {
+    "code": "ticket",
+    "name": "Zammad 工单辅助",
+    "permissions": "限定工单组、知识问答、写入内部备注",
+    "description": "读取客户来信、核对依据、内部建议",
+    "version": "1.1",
+    "api": 1,
+    "limit": 700
+  }
+]

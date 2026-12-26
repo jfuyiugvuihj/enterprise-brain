@@ -397,7 +397,7 @@ def test_counter_evidence_7_reporting_a_reason_for_that_branch_goes_red():
     """刀⑦：让 `department_column_missing` 那一支真报出因由——丁格红（行为的牙还在）。"""
     anchor = (
         "        # 本层自己在 department_scope 分支立的同一规矩（部门维度没藏过就不下结论）"
-        "不许在这里绕过。\r\n        return \"\""
+        "不许在这里绕过。\n        return \"\""
     )
 
     class _ReportsAReason(overlay.ShadowEdit):
@@ -407,6 +407,7 @@ def test_counter_evidence_7_reporting_a_reason_for_that_branch_goes_red():
         execs_module = False
 
         def mutate(self, text: str) -> str:
+            text = text.replace("\r\n", "\n")
             count = text.count(anchor)
             if count != 1:
                 raise AssertionError("丁格反证的锚不唯一（%d 处）" % count)

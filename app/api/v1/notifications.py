@@ -31,9 +31,10 @@ state 与 changed 两格。
 """
 from __future__ import annotations
 
+from datetime import date
 from typing import Any, Literal
 
-from fastapi import APIRouter, HTTPException, Request
+from fastapi import APIRouter, HTTPException, Request, Response
 from pydantic import BaseModel, ConfigDict, ValidationError
 
 from app.common.audit import record_audit
@@ -42,6 +43,9 @@ from app.common.logger import logger
 from app.common.permissions import ACTION_VIEW
 from app.notifications import states as state_store
 from app.notifications.contracts import (
+    APPROVAL_SOURCE_PREFIX, EXPENSE_RESULT_PREFIX, EXPENSE_SOURCE_PREFIX,
+    TASK_RESULT_PREFIX, SHARING_PREFIX,
+    SOURCE_DOCUMENT, SOURCE_APPROVAL,
     MAX_NOTIFICATION_ID_CHARS,
     NOTIFICATION_SOURCES,
     NotificationIdError,
@@ -134,6 +138,37 @@ async def _ids_from_body(request: Request) -> list[str]:
     return ids
 
 
+def _record_notice_change(principal, notification_id, state):
+    """Keep the authorized business reference, never the message or its text."""
+    kind, source = parse_notification_id(notification_id)
+    if kind == SOURCE_DOCUMENT and source.startswith(SHARING_PREFIX) and '#v' not in source:
+        resource = source.removeprefix(SHARING_PREFIX)
+        scope = {'resource_type': 'document_visibility', 'resource_id': resource}
+        reason = 'document_notification'
+    elif kind == SOURCE_DOCUMENT:
+        filename, _, version = source.rpartition('#v')
+        scope = {'resource_type': 'document', 'version_id': version}
+        resource, reason = filename, 'document_notification'
+    elif kind == SOURCE_APPROVAL and source.startswith((APPROVAL_SOURCE_PREFIX, TASK_RESULT_PREFIX)):
+        resource = source.partition(':')[2]
+        scope = {'resource_type': 'confirmation', 'resource_id': resource}
+        reason = 'operation_notification'
+    elif kind == SOURCE_APPROVAL and source.startswith((EXPENSE_SOURCE_PREFIX, EXPENSE_RESULT_PREFIX)):
+        resource, step, *_ = source.split(':')[1:]
+        scope = {'resource_type': 'expense', 'resource_id': resource, 'version_id': step}
+        reason = 'expense_approval_notification'
+    else:
+        return
+    summary = {'notification_state': state}
+    if reason == 'operation_notification':
+        summary['approval_id'] = resource
+    if reason == 'expense_approval_notification':
+        summary['stage'] = step
+        summary['notice_kind'] = 'result' if source.startswith(EXPENSE_RESULT_PREFIX) else 'assigned'
+    record_audit(principal, ACTION_VIEW, 'completed', resource, reason, resource_scope=scope,
+                 after_summary=summary)
+
+
 async def _apply(request: Request, action: Literal['read', 'dismiss']) -> dict[str, Any]:
     principal = _principal_or_401(request)
     recipient = str(getattr(principal, 'username', '-') or '-')
@@ -159,6 +194,7 @@ async def _apply(request: Request, action: Literal['read', 'dismiss']) -> dict[s
             outcome = state_store.apply_state(recipient, notification_id, requested_state)
             if outcome['changed']:
                 changed_count += 1
+                _record_notice_change(principal, notification_id, outcome['state'])
             results.append(
                 {
                     'id': notification_id,
@@ -187,6 +223,17 @@ async def _apply(request: Request, action: Literal['read', 'dismiss']) -> dict[s
     }
 
 
+@router.get('/notifications/daily-brief')
+async def daily_brief(request: Request, response: Response, summary: bool = False):
+    from app.notifications.daily_brief import build_brief
+    response.headers['Cache-Control'] = 'private, no-store'
+    report = await build_brief(_principal_or_401(request), request)
+    if summary:
+        counts = {key: sum(row[key] for row in report['items']) for key in ('todo', 'overdue', 'today')}
+        return dict(day=report['day'], partial=report['partial'], **counts)
+    return report
+
+
 @router.get('/notifications')
 async def list_notifications(
     request: Request,
@@ -194,6 +241,11 @@ async def list_notifications(
     limit: int = DEFAULT_LIMIT,
     offset: int = 0,
     source: str = 'all',
+    search: str = '',
+    since: date | None = None,
+    until: date | None = None,
+    oldest: bool = False,
+    full: bool = False,
 ) -> dict[str, Any]:
     """读这一位收件人的通知：三本既有账的投影，加上他自己的生命周期。"""
     principal = _principal_or_401(request)
@@ -202,12 +254,19 @@ async def list_notifications(
     if cleaned_source not in ('all', *NOTIFICATION_SOURCES):
         raise HTTPException(status_code=422, detail='invalid_notification_source')
     cleaned_limit, cleaned_offset = _clean_page(limit, offset)
+    if len(search) > 120 or (since and until and since > until):
+        raise HTTPException(status_code=422, detail='invalid_notification_filter')
     try:
         return await build_inbox(
             principal,
             request,
             state_filter=cleaned_state,
             source_filter=cleaned_source,
+            search=search,
+            since=since,
+            until=until,
+            oldest=oldest,
+            full=full,
             limit=cleaned_limit,
             offset=cleaned_offset,
         )

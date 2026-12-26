@@ -55,3 +55,28 @@ def test_examples_require_a_single_month_slot_in_one_question(invalid):
 
     with pytest.raises(ValueError, match="示例问法"):
         encode_examples([invalid])
+
+def test_published_alias_matches_a_month_not_a_single_day_or_a_different_question():
+    from app.semantics.examples import parse_metric_example, publication_terms
+    terms = publication_terms("净销售额", ["实收销售额"])
+    for name in ("净销售额", "实收销售额"):
+        assert parse_metric_example(f"2026年11月的{name}是多少？")[0] in terms
+    assert parse_metric_example("2026年11月2日实收销售额是多少") is None
+    assert parse_metric_example("2026年11月实收销售额最高的是谁")[0] not in terms
+    with pytest.raises(ValueError):
+        publication_terms("净销售额", ["example:任意"])
+
+
+def test_full_table_exact_published_name_and_alias(monkeypatch):
+    from app.semantics.examples import publication_terms
+
+    table = SimpleNamespace(dataset_id="receipts", filename="回款.csv")
+    terms = publication_terms("海宁售后实收金额", ["海宁到账"])
+    rule = definition(match_terms=terms, source_scope=(table.dataset_id,))
+    monkeypatch.setattr(registry, "_table_definitions", lambda owner: [rule] if owner == "owner" else [])
+    for prompt in ("海宁售后实收金额是多少？", "请问海宁到账是多少"):
+        selected, query = resolve_metric_example(prompt, "owner", table)
+        assert selected["definition_id"] == rule.definition_id
+        assert query == "统计当前可见范围内的全部数据"
+    for prompt in ("本月海宁到账是多少", "海宁到账最高的是谁", "只统计华东，海宁到账是多少"):
+        assert resolve_metric_example(prompt, "owner", table) is None

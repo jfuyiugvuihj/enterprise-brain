@@ -12,9 +12,12 @@ _LOOKUPS: ContextVar[dict | None] = ContextVar("project_graph_lookups", default=
 
 @contextmanager
 def project_lookup_scope():
+    from app.storage.datasets import dataset_read_scope
+
     token = _LOOKUPS.set({})
     try:
-        yield
+        with dataset_read_scope():
+            yield
     finally:
         _LOOKUPS.reset(token)
 
@@ -76,9 +79,12 @@ def _read_dataset_node(principal, version_id: str) -> Node | None:
     if not version_id:
         return None
     scope = dataset_registry.scope_for_version(version_id)
+    return scoped_dataset_node(principal, dataset_registry.dataset_for_version(version_id), version_id, scope)
+
+
+def scoped_dataset_node(principal, dataset, version_id, scope):
     if not authorization_decision(principal, scope, action=ACTION_VIEW, require_resource_scope=True).allowed:
         return None
-    dataset = dataset_registry.dataset_for_version(version_id)
     if dataset is None:
         return None
     href = "/data?" + urlencode({"filename": dataset.filename, "version": version_id})
@@ -99,6 +105,18 @@ def metric_visible(principal, definition) -> bool:
     if not definition.verified_against_documents:
         return not definition.source_relation_id
     return metric_document_node(principal, definition) is not None
+
+
+def metric_node(definition) -> Node:
+    from app.semantics.examples import EXAMPLE_PREFIX
+    from app.semantics.registry import SOURCE_CODE
+
+    # Graph discovery can show related rules without using broad terms to bind a calculation.
+    terms = tuple(term for term in definition.match_terms if not term.startswith(EXAMPLE_PREFIX))
+    if definition.source == SOURCE_CODE and definition.metric_id == "expense.travel.total":
+        terms += ("报销", "差旅报销")
+    return Node("metric", definition.definition_id, definition.definition_version, definition.metric_name,
+                search_terms=terms)
 
 
 def collect_catalog(principal) -> tuple[list[Node], list[Edge]]:
@@ -125,7 +143,7 @@ def collect_catalog(principal) -> tuple[list[Node], list[Edge]]:
         basis = metric_document_node(principal, definition)
         if basis is None and (definition.verified_against_documents or definition.source_relation_id):
             continue
-        metric = Node("metric", definition.definition_id, definition.definition_version, definition.metric_name)
+        metric = metric_node(definition)
         nodes.append(metric)
         if basis and "#version=" in definition.verified_document:
             nodes.append(basis)
@@ -134,18 +152,19 @@ def collect_catalog(principal) -> tuple[list[Node], list[Edge]]:
     return nodes, edges
 
 
-def collect_document_relations(principal) -> tuple[list[Node], list[Edge]]:
+def collect_document_relations(principal, *, documents=None, query: str = "") -> tuple[list[Node], list[Edge]]:
     from app.knowledge_graph.document_extraction import iter_verified_document_relations, locator_section
 
     nodes, edges = [], []
-    for record in iter_verified_document_relations(principal):
+    for record in iter_verified_document_relations(principal, documents=documents, query=query):
         source = document_node(principal, record.source_entity, record.source_document_version)
         target = document_node(principal, record.target, record.target_document_version)
         if source and target:
             nodes.extend((source, target))
             # Follow dependency flows from the referenced basis to its consumer.
             # Supersession is a time relation from the replaced item to its replacement.
-            label = {"引用": "被引用", "替代": "被替代为", "要求使用表单": "被要求使用"}[record.relation]
+            label = {"引用": "被引用", "替代": "被替代为", "要求使用表单": "被要求使用",
+                     "相关资料": "列为相关资料"}[record.relation]
             location = locator_section(record.source_locator)
             where = {"section": location}
             if record.source_locator.get("page"):

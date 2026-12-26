@@ -2,6 +2,7 @@
 
 .ui-select {
   position: relative;
+  min-width: 0;
   display: flex;
   flex-direction: column;
   gap: var(--s-2, 8px);
@@ -80,6 +81,7 @@
 }
 
 .ui-select__list {
+  box-sizing: border-box;
   position: absolute;
   top: calc(100% + 4px);
   left: 0;
@@ -99,6 +101,14 @@
   list-style: none;
 }
 
+.ui-select__popup { display: grid; gap: 6px; min-width: 0; scroll-margin-block: 6rem; }
+.ui-select__popup .ui-select__list { position: static; box-shadow: none; }
+.ui-select__filter input {
+  width: 100%; min-height: 40px; padding: 8px 10px; box-sizing: border-box; font: inherit;
+  font-size: 16px; border-radius: 8px; border: 1px solid var(--border-2); color: var(--text-1);
+  background: var(--surface-1);
+}
+.ui-select__popup .ui-select__option { scroll-margin-block: 4px; overflow-wrap: anywhere; }
 .ui-select__option {
   padding: var(--s-2, 8px) var(--s-3, 12px);
   border-radius: var(--r-sm, 8px);

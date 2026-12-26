@@ -63,7 +63,7 @@ MISSING_KEY_ANCHOR = re.compile(r"密级缺键（不是缺 (\d+)）在检索侧�
 PUBLIC_ANCHOR = "未标注入库即视为公开"
 RULING_ANCHOR = re.compile(r"H13\s*=\s*甲")
 #: 界面上那一句的三个必备片段（契约与组件共用同一枚尺，谁改了另一边就红）。
-SCREEN_TAIL = "本部门成员可读，其他部门不可读，部门由服务端按你的账号判定"
+SCREEN_TAIL = "默认限本部门和管理员查看。跨部门共享由管理员设置。"
 #: 本节逐字引的退役原句（必须在围栏里，且必须在活散文里绝迹）。
 RETIRED_QUOTES = (
     "unratified dimension (classification is H13, owner-open).",

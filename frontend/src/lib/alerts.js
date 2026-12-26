@@ -20,6 +20,7 @@
  */
 import { dictionaryAdjudicatesRetry, errorCodeLabel, errorCodeOf, errorText, isRetryable } from './errcodes'
 import { errorDetail, http, PERMISSION_DENIED } from './http'
+import { datasetVersionLabel } from './analysis-reuse'
 
 /** 三条固定路径。列表与规则各自只有一条取数路径，不许在面板里再拼一遍。 */
 export const ALERTS_PATH = '/alerts'
@@ -51,9 +52,20 @@ export function operatorLabel(op) {
   return found ? found.label : '无法识别的比较方式'
 }
 
+// Only translate the generated comparison at the end. Keep custom titles intact.
+export function readableAlertMessage(message) {
+  return String(message || '').trim().replace(
+    /([^:：=\n]+?)\s*=\s*(-?[\d,.]+)\s*\((gt|gte|lt|lte)\s+(-?[\d,.]+)\)\s*$/,
+    (_, name, value, op, threshold) => {
+      const unit = name.match(/(分钟|小时|元|天|件|次|人|单|笔|台|条|%)[）)]?$/)?.[1] || ''
+      return name.trim() + '为 ' + value + unit + '，' + operatorLabel(op) + ' ' + threshold + unit
+    },
+  )
+}
+
 /** 新增规则的表单初值：四格全空。预填示例值会和真数据混在同一屏里（V7-1 的教训）。 */
 export function emptyRuleForm() {
-  return { name: '', metric: '', op: 'lt', threshold: '', versionPolicy: 'fixed', dataFilename: '' }
+  return { name: '', metric: '', op: 'gt', threshold: '', versionPolicy: 'fixed', dataFilename: '', checkMode: 'row', interval: 0, recipient: 'self', maxAgeDays: '' }
 }
 
 /**
@@ -76,7 +88,7 @@ export function validateRuleForm(form) {
   const errors = {}
   if (!String(source.name || '').trim()) errors.name = '请填写规则名称'
   if (!source.metricDefinitionId && !String(source.metric || '').trim()) errors.metric = '请填写要盯的指标列名'
-  if (!Number.isFinite(thresholdValue(source.threshold))) errors.threshold = '阈值必须是一个数字'
+  if (!Number.isFinite(thresholdValue(source.threshold))) errors.threshold = '请输入触发提醒的数值'
   if (!RULE_OPERATORS.some(item => item.value === source.op)) errors.op = '请选择比较方式'
   if (source.versionPolicy !== undefined && !['fixed', 'follow_latest'].includes(source.versionPolicy)) {
     errors.versionPolicy = '请选择有效的数据版本策略'
@@ -84,7 +96,10 @@ export function validateRuleForm(form) {
   if ((source.versionPolicy === 'fixed' || source.metricDefinitionId) && !String(source.dataFilename || '').trim()) {
     errors.dataFilename = '固定当前版本时必须选择数据文件'
   }
-  if (source.comparePrevious && !String(source.query || '').trim()) {
+  if (source.maxAgeDays && (!Number.isInteger(Number(source.maxAgeDays)) || Number(source.maxAgeDays)<1 || Number(source.maxAgeDays)>3650)) errors.maxAgeDays = '请填写 1 到 3650 之间的整数'
+  if (source.checkMode && source.checkMode !== 'total' && !source.dataFilename) errors.dataFilename = '请选择要检查的文件'
+  if (['group', 'change'].includes(source.checkMode) && !source.groupBy?.trim()) errors.groupBy = '请填写分组列名'
+  if ((source.comparePrevious || source.checkMode === 'change') && !String(source.query || '').trim()) {
     errors.query = '开启上期比较时，请填写统计起止日期或月份'
   }
   return { ok: Object.keys(errors).length === 0, errors }
@@ -104,8 +119,13 @@ export function ruleRequestBody(form) {
       ? { expected_version_id: String(source.expectedVersionId) }
       : {}),
     ...(source.query ? { query: String(source.query).trim() } : {}),
+    ...(source.maxAgeDays ? { max_age_days: Number(source.maxAgeDays) } : {}),
+    ...(source.recipient ? { recipient: source.recipient } : {}),
+    ...(source.checkMode ? { check_mode: source.checkMode, interval_minutes: Number(source.interval ?? 0) } : {}),
     ...(source.groupBy ? { group_by: String(source.groupBy).trim() } : {}),
+    ...(source.weeklyTrend && source.checkMode === 'total' && !source.metricDefinitionId && source.dataFilename ? { weekly_trend: true } : {}),
     ...(source.comparePrevious ? { compare_previous: true } : {}),
+    ...(source.comparePrevious && source.compareYear ? { compare_year: true } : {}),
     ...(source.metricDefinitionId ? {
       metric_definition_id: source.metricDefinitionId,
       expected_metric_sha256: source.expectedMetricSha256,
@@ -132,18 +152,17 @@ export function faceOf({ loading = false, failed = false, code = '', rowCount = 
 export const PERMISSION_WHERE = '查看告警、管理规则、巡检和处置都需要告警管理权限。'
   + '请让企业管理员在账号权限里放开告警管理，再回到这一页重新加载；重新登录本身不会让这项权限出现。'
 
-export const ALERTS_EMPTY_TITLE = '当前没有触发中的告警'
-export const ALERTS_EMPTY_DESCRIPTION = '数据命中告警规则时会显示在这里。'
-  + '所以这里为空只说明目前没有命中记录，不等于业务一切正常，也不等于你的账号没有权限。'
+export const ALERTS_EMPTY_TITLE = '暂无异常提醒'
+export const ALERTS_EMPTY_DESCRIPTION = '数据符合提醒规则时，会在这里列出。'
 
 export const RULES_EMPTY_TITLE = '还没有配置任何告警规则'
 export const RULES_EMPTY_DESCRIPTION = '新增告警规则后，可用它巡检数据。'
 
-export const SHAPE_FAILURE_DESCRIPTION = '服务端回来的数据结构不对，这一屏没能加载。'
+export const SHAPE_FAILURE_DESCRIPTION = '收到的信息不完整，请重新加载。'
 
 /** 后端 GET /alerts 固定 LIMIT 100（app/api/v1/alerts.py）：取满就该说明「这里不是全部」。 */
 export const ALERTS_FEED_LIMIT = 100
-export const ALERTS_LIMIT_NOTE = '后端只回传最近 100 条告警，更早的记录不在这一屏。'
+export const ALERTS_LIMIT_NOTE = '仅显示最近 100 条提醒。'
 
 /**
  * 「重新加载」那颗按钮的唯一生产者（R368 判据①）。
@@ -380,18 +399,25 @@ function idText(value) {
  */
 export function mapAlertRow(row) {
   const source = row && typeof row === 'object' ? row : {}
-  const message = String(source.message || '').trim()
+  const runtime = source.evidence?.kind === 'runtime'
+  const original = readableAlertMessage(source.message)
+  const message = runtime && source.recovered_at ? original.replace(/持续异常$/, '已恢复') : original
   const status = alertStatusKey(source.status)
   const ledger = alertLedger(source)
+  const department = String(source.department || '').trim()
   return {
     id: idText(source.id),
     ruleId: idText(source.rule_id),
+    runtime,
+    assignedTo: String(source.assignee || ''),
     message: message || '这条告警没有留下说明文字。',
-    analysis: String(source.ai_analysis || '').trim().replace(/。{2,}/g, '。'),
+    analysis: readableAlertMessage(source.ai_analysis).replace(/。{2,}/g, '。'),
     createdAt: formatStamp(source.created_at),
-    departmentText: String(source.department || '').trim() || UNATTRIBUTED_DEPARTMENT,
+    departmentText: /^dept[-_]/i.test(department) ? '按部门限制查看' : department || UNATTRIBUTED_DEPARTMENT,
     status,
-    statusLabel: alertStatusLabel(source.status),
+    followup: source.followup || null,
+    statusLabel: source.followup?.recovery ? (source.followup.recovery.includes('owner') ? '待重新指派' : '待改选复核人')
+      : source.recovered_at && source.followup?.stage === 'open' ? '已恢复' : ({open:'未认领',handling:'处理中',returned:'已退回',review:'待复核',closed:'已关闭'})[source.followup?.stage] || alertStatusLabel(source.status),
     statusKnown: status !== '',
     handled: ledger.some(line => line.recorded),
     evidence: source.evidence && typeof source.evidence === 'object' ? {
@@ -421,7 +447,7 @@ export function mapRuleRow(row) {
     metricText: metric || '没有登记指标列',
     op: String(source.op || '').trim(),
     opLabel: operatorLabel(source.op),
-    thresholdText: Number.isFinite(threshold) ? String(threshold) : '没有登记阈值',
+    thresholdText: Number.isFinite(threshold) ? String(threshold) : '未设置提醒数值',
     enabled: source.enabled !== false,
     options: source.options || {},
     versionPolicyText: versionPolicyLabel(source.options?.version_policy, source.options?.version_id),
@@ -431,8 +457,8 @@ export function mapRuleRow(row) {
 /** Version strategy labels preserve unknown backend values as unknown rather than guessing. */
 export function versionPolicyLabel(policy, versionId = '') {
   if (policy === 'fixed') {
-    const id = String(versionId || '').trim()
-    return id ? `固定版本 · ${id}` : '固定版本 · 未记录版本 ID'
+    const version = datasetVersionLabel(versionId)
+    return version ? `固定版本 · ${version}` : '固定版本 · 版次未记录'
   }
   if (policy === 'follow_latest') return '跟随最新版'
   if (policy === undefined || policy === null || policy === '') return '跟随最新版（已有规则）'
@@ -460,10 +486,10 @@ export function advanceRuleDelete(pendingId, targetId) {
  * 是两句话，混成「没有异常」就是造假。
  */
 export const SCAN_REASON_MESSAGES = {
-  tenant_data_dir_unavailable: '服务端还没有配置可用的租户数据目录，本轮巡检没有任何数据可读。',
-  no_data_files: '数据目录里没有可分析的数据文件，本轮巡检没有判定点。',
-  no_permitted_datasets: '你的账号可见范围内没有可分析的数据文件，本轮巡检没有判定点。',
-  all_data_files_unreadable: '本轮扫到的数据文件没有一个能读出来，所以本轮没有任何一条规则拿到数据（这不代表没有异常）。',
+  tenant_data_dir_unavailable: '无法访问公司的数据文件，请联系管理员检查存放位置。',
+  no_data_files: '请先在资料中心上传要检查的数据表。',
+  no_permitted_datasets: '没有可供你检查的数据表，请联系资料负责人确认查看权限。',
+  all_data_files_unreadable: '数据文件都没能打开，请检查文件能否正常预览。',
 }
 
 export function checkOutcomeView(data) {
@@ -477,39 +503,65 @@ export function checkOutcomeView(data) {
   if (failures.length) return { kind: 'unknown', count: triggered.length,
       title: '部分规则未能完成判断', detail: failures.map(item =>
         `${item.filename || (item.rule_id ? `规则 #${item.rule_id}` : '规则检查')}：${item.reason}`).join('；') }
+  if (scope.checked_rules === 0) return { kind: 'unknown', title: '没有执行巡检', detail: '未找到可执行的任务，请查看是否已暂停或权限发生变化。' }
+  if (scope.results?.length) {
+    const count = scope.results.filter(row => row.matched > 0).length
+    const changes = { new:'发现新异常', recurrence:'异常再次出现', ongoing:'异常仍在持续', recovered:'已恢复正常', clear:'未发现异常' }
+    const change = scope.results.length === 1 ? changes[scope.results[0].outcome] : ''
+    return { kind: count ? 'hit' : 'clear', count: triggered.length,
+      title: change || (count ? '发现异常' : '本次未发现异常'),
+      detail: scope.results.map(row => row.name + ' · ' + (scope.results.length > 1 && changes[row.outcome] ? changes[row.outcome] + ' · ' : '') + row.file + ' · ' + (row.mode === 'total'
+        ? (row.matched ? '达到提醒条件' : '未达到提醒条件')
+        : '检查 ' + row.checked + (row.mode === 'row' ? ' 笔' : ' 组') + '，符合条件 ' + row.matched + (row.mode === 'row' ? ' 笔' : ' 组'))).join('；') }
+  }
   if (triggered.length > 0) {
     return {
       kind: 'hit',
       count: triggered.length,
       title: '本轮巡检新触发 ' + triggered.length + ' 条告警',
-      detail: '已经写入告警表，下面列表里的就是它们。',
+      detail: '可在下方查看每条提醒的原因和明细。',
     }
   }
   if (reason) {
-    return { kind: 'no-target', count: 0, title: '本轮巡检没有判定点', detail: reason }
+    return { kind: 'no-target', count: 0, title: '本次巡检缺少可检查的数据', detail: reason }
   }
   if (scope.ongoing || scope.recovered) return { kind: 'observed', count: 0,
     title: `持续提醒 ${scope.ongoing || 0} 条，已恢复 ${scope.recovered || 0} 条`,
-    detail: '同一对象与窗口不会重复新增提醒；恢复不等于人工关闭。' }
+    detail: '同一时段的同一问题只提醒一次。恢复后仍需负责人核实并关闭。' }
+  if (scope.results?.length === 0) return { kind:'unknown', title:'未完成判断', detail:'没有可用于判断的记录，请核对数据及权限。' }
   if (files.length > 0) {
     return {
       kind: 'clear',
       count: 0,
-      title: '本轮巡检没有命中任何规则',
+      title: '本次巡检没有发现符合提醒条件的记录',
       detail: '本轮按 ' + files.length + ' 个数据文件判定，没有任何一条规则被触发。',
     }
   }
   return {
     kind: 'unknown',
     count: 0,
-    title: '本轮巡检没有回传可读到的数据文件',
-    detail: '后端没有说明本轮的扫描范围，所以这里既不说「有异常」，也不说「一切正常」。',
+    title: '暂时无法确认巡检结果',
+    detail: '缺少本次检查的文件范围，请打开巡检记录核对。',
   }
 }
 
 // ==================== 请求：一律走 lib/http.js 那一个 axios 实例 ====================
 
 /** GET /alerts -> 告警行数组；结构不对返回 null，由面板画失败脸。 */
+export async function fetchAlertPage(params, signal) {
+  return (await http.get(ALERTS_PATH, { params, signal })).data
+}
+
+export async function fetchRecipients() {
+  return (await http.get(ALERTS_PATH + '/recipients')).data
+}
+
+export async function setRuleEnabled(id, enabled) {
+  const path = rulePath(id)
+  if (!path) throw new Error('invalid_rule')
+  return (await http.patch(path, { enabled })).data
+}
+
 export async function fetchAlerts(client = http, { assignee = '', unresolved = false } = {}) {
   const params = {}
   if (assignee) params.assignee = assignee
@@ -522,6 +574,13 @@ export async function fetchAlert(alertId, client = http) {
   const response = await client.get(ALERTS_PATH + '/' + encodeURIComponent(alertId))
   const row = response?.data?.alert
   return row && idText(row.id) === alertId ? row : null
+}
+
+export async function fetchAlertAssignees(alertId, client = http) {
+  const { data } = await client.get(ALERTS_PATH + '/' + encodeURIComponent(alertId), {
+    params: { include_assignees: true }, timeout: 8000,
+  })
+  return data?.alert && idText(data.alert.id) === alertId ? listRows(data, 'assignees') : null
 }
 
 export async function fetchRules(client = http) {
@@ -660,8 +719,8 @@ export function disposalFailureView(err, action) {
  */
 export const DISPOSED_BUT_UNREADABLE = {
   kind: 'degraded',
-  title: '这一件已经写下，但列表没能重读回来',
-  detail: '后端收下了处置，也交回了处置之后的那一行；紧接着重读列表失败，所以这一屏停在读失败的脸上。谁处理的、几点处理的，等列表读得回来时以服务端交回的为准，这里不替它填。',
+  title: '处理结果已保存，列表刷新失败',
+  detail: '请重新加载列表，核对处理人和时间。',
 }
 
 /**
@@ -675,16 +734,16 @@ export function disposalOutcomeView(action, row) {
   if (!line) {
     return {
       kind: 'degraded',
-      title: label + '这一件后端说做完了，但回执读不出来',
-      detail: '处置之后的那一行没有按册交回来，所以这里不写是谁、几点做的。列表已按服务端重读一次，读得回来就以读回来的为准。',
+      title: label + '结果待确认',
+      detail: '请在最新的提醒列表中核对处理结果，避免重复提交。',
     }
   }
   // 后端回的是成功，可重读回来这一格仍然空空如也：那就当作没写成，绝不替它补名字与时间。
   if (!line.recorded) {
     return {
       kind: 'degraded',
-      title: label + '没有被记上：这一格处理人与处理时间都还是空的',
-      detail: '这一发请求成功了，可重读回来的账上，' + line.label + '这一行既没有人也没有时间。这里不替它补，也不说已经记上；先确认服务端这一条到底写成什么样，再决定要不要点第二次。',
+      title: label + '结果待核对',
+      detail: line.label + '缺少处理人和时间，请先核对处理记录。',
     }
   }
   if (action === 'close') {
@@ -693,7 +752,7 @@ export function disposalOutcomeView(action, row) {
   const who = line.to ? line.who + ' 派给 ' + line.to : line.who
   return {
     kind: 'done',
-    title: label + '已经记到台账上',
-    detail: '这一行现在写的是：' + who + ' · ' + line.at + '。' + (ALERT_ACTION_NOTES[action] || ''),
+    title: label + '已完成',
+    detail: who + ' · ' + line.at + '。' + (ALERT_ACTION_NOTES[action] || ''),
   }
 }

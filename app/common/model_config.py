@@ -472,6 +472,15 @@ def get_local_model_settings(
     configured = (
         (os.getenv("LOCAL_MODEL_NAME") or "").strip() or (os.getenv("OLLAMA_MODEL") or "").strip()
     )
+    if model_name is None:
+        from app.common.model_policy import configured_default, ModelServiceError
+
+        try:
+            configured = configured_default() or configured
+        except ModelServiceError:
+            # Keep the administrator interface available for repair, but never
+            # warm a deployment model behind a broken managed policy.
+            model_name = ""
     if model_name is not None:
         resolved = model_name.strip()
         source = "configured" if resolved else "none"

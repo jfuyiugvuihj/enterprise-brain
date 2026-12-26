@@ -80,6 +80,7 @@ function installBackend(read, { hold = false, keepLedger = false } = {}) {
   http.get.mockImplementation(async (url) => {
     const target = String(url)
     paths.push(target)
+    if (target === '/account') return { data: { username: 'baiye', role: 'staff', must_change_password: false } }
     if (target === HEALTH && hold) await gate
     return { data: read }
   })
@@ -547,7 +548,8 @@ describe('R458 丁 · 面板不复算健康：借的还是 lib/health.js 那两�
       + /async function refreshRuntimeHealth[\s\S]*?\n\}/.exec(panel)[0]
       + /async function recheckRuntimeHealth\(\) \{[\s\S]*?\n\}/.exec(panel)[0]
     expect(healthFamily.match(/\bsetInterval\b/g), '健康读数这一族长出了轮询').toBe(null)
-    expect((panel.match(/\bsetInterval\b/g) || []).length, '面板整体 setInterval 枚数变了（在册那枚是排队轮询）').toBe(1)
+    expect((panel.match(/\bsetInterval\b/g) || []).length, '排队和生成报告各有一种检查间隔').toBe(2)
+    expect(panel.match(/entry\.timer = setInterval\(/g)).toHaveLength(2)
     expect((panel.match(/setTimeout\(retireRecheckFace/g) || []).length).toBe(1)
     expect((panel.match(/clearTimeout\(recheckFaceTimer\)/g) || []).length, '清 timer 只有一处，摘掉它卸载就漏').toBe(1)
     // 四枚 = 定义一枚 + 三处调用（伸手前、退场时、卸载时），少一处就是漏清。

@@ -198,7 +198,8 @@ def _answer_key(question: str, scope: str) -> str:
     return f"answer:{revision}{_scope_part(scope)}{_hash(question)}"
 
 
-def cache_answer(question: str, answer: str, scope: str = "", ttl: int | None = None) -> None:
+def cache_answer(question: str, answer: str, scope: str = "", ttl: int | None = None,
+                 *, sources: list[dict] | None = None) -> None:
     """缓存最终回答，并把"这条答案是什么时候生成的"一起存进去。
 
     不许伪装成实时答案，所以命中时必须能报出出生时间，值里就得带 created_at。旧版本在同一
@@ -207,6 +208,9 @@ def cache_answer(question: str, answer: str, scope: str = "", ttl: int | None = 
     """
     seconds = answer_cache_ttl_seconds() if ttl is None else max(int(ttl), 1)
     record = {"answer": answer, "created_at": int(time.time())}
+    # 同一次写入绑定回答和出处。空列表明确表示无引用，缺字段则是旧记录。
+    if sources is not None:
+        record["sources"] = sources
     get_redis().setex(_answer_key(question, scope), seconds, json.dumps(record, ensure_ascii=False))
 
 
@@ -233,7 +237,10 @@ def get_cached_answer_record(question: str, scope: str = "") -> dict | None:
         return None
     if not isinstance(created_at, (int, float)) or isinstance(created_at, bool) or created_at <= 0:
         return None
-    return {"answer": answer, "created_at": float(created_at)}
+    result = {"answer": answer, "created_at": float(created_at)}
+    if "sources" in record:
+        result["sources"] = record["sources"]
+    return result
 
 
 def get_cached_answer(question: str, scope: str = "") -> str | None:
@@ -245,6 +252,11 @@ def get_cached_answer(question: str, scope: str = "") -> str | None:
 def answer_cache_origin(question: str, scope: str = "") -> dict | None:
     """命中答案的出处，供响应体标注"缓存结果 · 生成于 …"。"""
     record = get_cached_answer_record(question, scope=scope)
+    return cached_record_origin(record)
+
+
+def cached_record_origin(record: dict | None) -> dict | None:
+    """从产生本次回答的同一份记录读取时间，避免并发更新造成错配。"""
     if record is None:
         return None
     created_at = record["created_at"]

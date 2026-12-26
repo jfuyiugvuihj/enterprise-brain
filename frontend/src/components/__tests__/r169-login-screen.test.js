@@ -14,7 +14,7 @@
  * localStorage 换内存替身，会话读写走 lib/http 真身；② 真产物 = 未登录首屏 SSR 出的 HTML；
  * ③ 源码形状 = 换屏这类一次渲染看不到的接线。🔴 一条都不置灰、不挂待办、不放宽任何既存断言。
  */
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createSSRApp, defineComponent, h, nextTick, reactive } from 'vue'
 import { readFileSync } from 'node:fs'
 import { renderToString } from '@vue/server-renderer'
@@ -24,7 +24,7 @@ import { routeLocationKey, routerKey } from 'vue-router'
 // 「会话到底落没落盘」这一格才有意义。
 vi.mock('../../lib/http', async (importOriginal) => {
   const actual = await importOriginal()
-  return { ...actual, http: { ...actual.http, post: vi.fn() } }
+  return { ...actual, http: { ...actual.http, post: vi.fn(), get: vi.fn() } }
 })
 
 import { http, ROLE_KEY, TOKEN_KEY, USER_KEY } from '../../lib/http'
@@ -106,7 +106,25 @@ function rejectedWith(err) {
 
 beforeEach(() => {
   vi.clearAllMocks()
+  http.get.mockImplementation(async path => {
+    if (path !== '/account') return { data: {} }
+    return { data: { username: localStorage.getItem(USER_KEY), role: localStorage.getItem(ROLE_KEY) || 'staff', must_change_password: false } }
+  })
+  // Node 没有 HTMLFormElement。用原生 FormData 表示浏览器实际提交的字段。
+  const Fields = globalThis.FormData
+  vi.stubGlobal('FormData', class extends Fields {
+    constructor(form) {
+      super()
+      for (const [name, value] of Object.entries(form)) this.append(name, value)
+    }
+  })
 })
+
+afterEach(() => vi.unstubAllGlobals())
+
+function submitLogin(b) {
+  return b.doLogin({ currentTarget: { username: b.loginUser.value, password: b.loginPass.value } })
+}
 
 describe('R169 L1 · 还没有会话时亮的是登录页（SSR 真产物）', () => {
   it('首屏画登录页：账号、口令、提交三件套齐了，工作台一件都不在', async () => {
@@ -134,8 +152,9 @@ describe('R169 L2 · 登录这一发真的走通了（跑真 doLogin / checkAuth
     http.post.mockResolvedValue({ data: { token: 'jwt-1', username: 'baiye', role: 'admin', department: '财务部', expires_in: 3600 } })
     b.loginUser.value = '  baiye  '
     b.loginPass.value = 'pw'
+    b.toast.value = { tone: 'error', message: '请重新登录' }
     b.loginError.value = '上一轮的旧话'
-    await b.doLogin()
+    await submitLogin(b)
     await nextTick()
     expect(http.post.mock.calls[0][0]).toBe('/login')
     expect(http.post.mock.calls[0][1]).toEqual({ username: 'baiye', password: 'pw' })
@@ -146,6 +165,7 @@ describe('R169 L2 · 登录这一发真的走通了（跑真 doLogin / checkAuth
     expect(b.isLoggedIn.value).toBe(true)
     expect(b.username.value).toBe('baiye')
     expect(b.userRole.value).toBe('admin')
+    expect(b.toast.value).toBeNull()
     expect(b.loginError.value).toBe('')
     b.goToLogin() // 停掉到期看门表，不把定时器留给下一个用例
   })
@@ -155,7 +175,7 @@ describe('R169 L2 · 登录这一发真的走通了（跑真 doLogin / checkAuth
     http.post.mockResolvedValue({ data: { username: 'baiye' } })
     b.loginUser.value = 'baiye'
     b.loginPass.value = 'pw'
-    await b.doLogin()
+    await submitLogin(b)
     expect(store.has(TOKEN_KEY)).toBe(false)
     expect(b.isLoggedIn.value).toBe(false)
     expect(b.loginError.value).toContain('缺少令牌')
@@ -163,7 +183,8 @@ describe('R169 L2 · 登录这一发真的走通了（跑真 doLogin / checkAuth
 
   it('带着有效会话打开：不重新输密码，直接续上用得着的身份', async () => {
     const { bindings: b } = await mountApp({ [TOKEN_KEY]: 'jwt-old', [USER_KEY]: 'baiye', [ROLE_KEY]: 'staff' })
-    b.checkAuth()
+    await b.checkAuth()
+    expect(http.get).toHaveBeenCalledWith('/account', expect.any(Object))
     expect(b.isLoggedIn.value).toBe(true)
     expect(b.username.value).toBe('baiye')
     expect(b.userRole.value).toBe('staff')
@@ -173,7 +194,7 @@ describe('R169 L2 · 登录这一发真的走通了（跑真 doLogin / checkAuth
 
   it('只有「记住的账号名」不算登录：回填账号名，但仍停在登录页', async () => {
     const { bindings: b } = await mountApp({ [REMEMBER_KEY]: 'baiye' })
-    b.checkAuth()
+    await b.checkAuth()
     expect(b.isLoggedIn.value).toBe(false)
     expect(b.loginUser.value).toBe('baiye')
     expect(b.rememberMe.value).toBe(true)
@@ -185,7 +206,7 @@ describe('R169 L2 · 登录这一发真的走通了（跑真 doLogin / checkAuth
     b.loginUser.value = 'baiye'
     b.loginPass.value = 'secret-pw'
     b.rememberMe.value = true
-    await b.doLogin()
+    await submitLogin(b)
     expect(store.get(REMEMBER_KEY)).toBe('baiye')
     expect([...store.keys()].filter(key => /password|secret/i.test(key))).toEqual([])
     b.goToLogin()
@@ -197,7 +218,7 @@ describe('R169 L2 · 登录这一发真的走通了（跑真 doLogin / checkAuth
     b.loginUser.value = 'baiye'
     b.loginPass.value = 'pw'
     b.rememberMe.value = false
-    await b.doLogin()
+    await submitLogin(b)
     expect(store.has(REMEMBER_KEY)).toBe(false)
     b.goToLogin()
   })
@@ -209,7 +230,7 @@ describe('R169 L3 · 后端拒发令牌时的几张脸（跑真 doLogin，互不
     http.post.mockImplementation(rejectedWith(httpError(401, '用户名或密码错误')))
     b.loginUser.value = 'baiye'
     b.loginPass.value = 'wrong'
-    await b.doLogin()
+    await submitLogin(b)
     expect(b.isLoggedIn.value).toBe(false)
     expect(store.has(TOKEN_KEY)).toBe(false)
     expect(b.loginError.value).toBe('用户名或密码错误')
@@ -220,7 +241,7 @@ describe('R169 L3 · 后端拒发令牌时的几张脸（跑真 doLogin，互不
     http.post.mockImplementation(rejectedWith(httpError(403, '账号不可用')))
     b.loginUser.value = 'baiye'
     b.loginPass.value = 'pw'
-    await b.doLogin()
+    await submitLogin(b)
     expect(b.loginError.value).toContain('停用')
     expect(b.loginError.value).not.toContain('权限')
     expect(b.isLoggedIn.value).toBe(false)
@@ -232,7 +253,7 @@ describe('R169 L3 · 后端拒发令牌时的几张脸（跑真 doLogin，互不
     http.post.mockImplementation(rejectedWith({ message: '' }))
     b.loginUser.value = 'baiye'
     b.loginPass.value = 'pw'
-    await b.doLogin()
+    await submitLogin(b)
     expect(b.loginError.value).toBe('登录服务暂时不可用')
     expect(b.isLoggedIn.value).toBe(false)
   })
@@ -249,7 +270,7 @@ describe('R169 L3 · 后端拒发令牌时的几张脸（跑真 doLogin，互不
       http.post.mockImplementation(rejectedWith(rejection))
       b.loginUser.value = 'baiye'
       b.loginPass.value = 'pw'
-      await b.doLogin()
+      await submitLogin(b)
       faces.push(b.loginError.value)
     }
     expect(faces.every(Boolean)).toBe(true)
@@ -262,7 +283,7 @@ describe('R169 L3 · 后端拒发令牌时的几张脸（跑真 doLogin，互不
     b.loginError.value = '上一次留下的旧话'
     http.post.mockImplementation(rejectedWith(httpError(401, '用户名或密码错误')))
     b.loginUser.value = 'baiye'
-    await b.doLogin()
+    await submitLogin(b)
     expect(b.loginError.value).not.toBe('上一次留下的旧话')
   })
 })
@@ -270,7 +291,7 @@ describe('R169 L3 · 后端拒发令牌时的几张脸（跑真 doLogin，互不
 describe('R169 L4 · 用得正一半路失效时怎么收尾（跑真 onAuthEvent / doLogout）', () => {
   it('收到 unauthorized：清会话、回登录页、把话说在错误条与提示条两处', async () => {
     const { bindings: b, store, pushed } = await mountApp({ [TOKEN_KEY]: 'jwt-live', [USER_KEY]: 'baiye', [ROLE_KEY]: 'staff' }, 'chat')
-    b.checkAuth()
+    await b.checkAuth()
     expect(b.isLoggedIn.value).toBe(true)
     b.onAuthEvent({ type: 'unauthorized', message: '登录状态已失效，请重新登录。' })
     await nextTick()
@@ -285,7 +306,7 @@ describe('R169 L4 · 用得正一半路失效时怎么收尾（跑真 onAuthEven
 
   it('收到 expiring：只提醒，会话与身份一起留着（快到期不等于已过期）', async () => {
     const { bindings: b, store, pushed } = await mountApp({ [TOKEN_KEY]: 'jwt-live', [USER_KEY]: 'baiye', [ROLE_KEY]: 'staff' }, 'chat')
-    b.checkAuth()
+    await b.checkAuth()
     pushed.length = 0
     b.onAuthEvent({ type: 'expiring', message: '登录状态将在约 3 分钟后过期，请提前重新登录。' })
     expect(b.isLoggedIn.value).toBe(true)
@@ -298,7 +319,7 @@ describe('R169 L4 · 用得正一半路失效时怎么收尾（跑真 onAuthEven
 
   it('只认两枚事件：没有事件什么都不做，认不得的那一枚按失效收尾（宁多踢一次，不拿不可信令牌继续发请求）', async () => {
     const quiet = await mountApp({ [TOKEN_KEY]: 'jwt-live', [USER_KEY]: 'baiye' }, 'chat')
-    quiet.bindings.checkAuth()
+    await quiet.bindings.checkAuth()
     quiet.bindings.onAuthEvent(undefined)
     quiet.bindings.onAuthEvent(null)
     expect(quiet.bindings.isLoggedIn.value, '空事件不算失效').toBe(true)
@@ -306,7 +327,7 @@ describe('R169 L4 · 用得正一半路失效时怎么收尾（跑真 onAuthEven
     quiet.bindings.goToLogin()
 
     const unknown = await mountApp({ [TOKEN_KEY]: 'jwt-live', [USER_KEY]: 'baiye' }, 'chat')
-    unknown.bindings.checkAuth()
+    await unknown.bindings.checkAuth()
     unknown.bindings.onAuthEvent({ type: 'something_else' })
     expect(unknown.store.has(TOKEN_KEY), '来路不明的鉴权事件之后，本地令牌不许还留着').toBe(false)
     expect(unknown.bindings.isLoggedIn.value).toBe(false)
@@ -317,7 +338,7 @@ describe('R169 L4 · 用得正一半路失效时怎么收尾（跑真 onAuthEven
     const { bindings: b, store, pushed } = await mountApp({
       [TOKEN_KEY]: 'jwt-live', [USER_KEY]: 'baiye', [ROLE_KEY]: 'admin', [REMEMBER_KEY]: 'baiye', eb_sessions_v2: '[]',
     }, 'chat')
-    b.checkAuth()
+    await b.checkAuth()
     b.loginPass.value = 'still-here'
     b.doLogout()
     expect(store.has(TOKEN_KEY)).toBe(false)
@@ -333,7 +354,7 @@ describe('R169 L4 · 用得正一半路失效时怎么收尾（跑真 onAuthEven
 
   it('已经在默认落点上退出就不换屏：replace 只在真需要挪的时候发生', async () => {
     const { bindings: b, pushed } = await mountApp({ [TOKEN_KEY]: 'jwt-live', [USER_KEY]: 'baiye' }, 'overview')
-    b.checkAuth()
+    await b.checkAuth()
     pushed.length = 0
     b.doLogout()
     expect(b.isLoggedIn.value).toBe(false)

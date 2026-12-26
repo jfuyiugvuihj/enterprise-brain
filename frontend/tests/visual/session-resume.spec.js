@@ -43,7 +43,7 @@ for (const [title, username, renewedRole, restores] of [
       await expect(page.getByTestId('audit-panel')).toBeVisible()
       await expect(page).toHaveURL(/\/audit\/events$/)
     } else {
-      await expect(page.getByTestId('dashboard-panel')).toBeVisible()
+      await expect(page.getByRole('main').getByRole('heading', { name: '工作台', exact: true })).toBeVisible()
       await expect(page).toHaveURL(/\/overview$/)
       if (renewedRole === 'staff') await expect(page.getByText('当前账号已无法打开刚才的页面。')).toBeVisible()
     }

@@ -375,7 +375,7 @@ class ReliableQueue:
             return self._reserve_locked(request_id)
 
     def _reserve_locked(self, request_id: str) -> QueueMessage | None:
-        if self.redis.lpos(self.processing_key, request_id) is None:
+        if not self._in_processing(request_id):
             return None
         if self.status(request_id) in {"done", "dead", "failed", "cancelled", AWAITING_APPROVAL}:
             self.redis.lrem(self.processing_key, 1, request_id)
@@ -507,7 +507,7 @@ class ReliableQueue:
             if self.status(request_id) == "processing" and not self.redis.exists(self._lease_key(request_id)):
                 self._record_discard(request_id, DISCARD_REASON_LEASE_LOST)
             return False
-        if self.redis.lpos(self.processing_key, request_id) is None:
+        if not self._in_processing(request_id):
             return False
         with self.redis.pipeline(transaction=True) as tx:
             if result is not None:
@@ -719,6 +719,18 @@ class ReliableQueue:
             tx.execute()
         self._lease_tokens.pop(request_id, None)
         return "dead" if dead else "queued"
+
+    def _in_processing(self, request_id: str) -> bool:
+        from redis.exceptions import ResponseError
+
+        try:
+            return self.redis.lpos(self.processing_key, request_id) is not None
+        except ResponseError as error:
+            if "unknown command" not in str(error).lower() or "lpos" not in str(error).lower():
+                raise
+            # Some on-premises Redis installations predate LPOS.
+            return any(item == request_id or item == request_id.encode()
+                       for item in self.redis.lrange(self.processing_key, 0, -1))
 
     def requeue_expired(self) -> int:
         moved = 0

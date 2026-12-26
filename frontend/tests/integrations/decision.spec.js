@@ -1,0 +1,20 @@
+import {test,expect} from '@playwright/test'
+import {enter,tab,capture} from './login'
+test('复核人查看依据，取消后确认，查证原单',async({page:p})=>{
+ test.skip(!process.env.EB_APPROVE_LAB_TICKET)
+ await enter(p)
+ const click=name=>p.getByRole('button',{name,exact:true}).last().click()
+ await p.getByText('待办事项',{exact:true}).first().click()
+ const row=p.locator('.work article').filter({hasText:process.env.EB_APPROVE_LAB_TICKET})
+ await expect(row).toContainText(process.env.EB_EXPECTED_FACT||'150',{timeout:15000})
+ await capture(p,'workflow-review-'+process.env.EB_APPROVE_LAB_TICKET)
+ await row.getByText('同意写入内部备注').click();await click('取消')
+ await expect(row).toBeVisible()
+ await row.getByText('同意写入内部备注').click();await click('确认复核')
+ await expect(p.getByText(/复核通过，可到运行记录/)).toBeVisible()
+ await p.getByText('外部应用管理',{exact:true}).first().click()
+ await tab(p,'运行记录')
+ await p.locator('.work article').filter({hasText:process.env.EB_APPROVE_LAB_TICKET}).first().getByText('查看过程').click()
+ await expect(p.getByText(/内部备注编号/)).toBeVisible({timeout:28000})
+ await capture(p,'workflow-result-'+process.env.EB_APPROVE_LAB_TICKET)
+})

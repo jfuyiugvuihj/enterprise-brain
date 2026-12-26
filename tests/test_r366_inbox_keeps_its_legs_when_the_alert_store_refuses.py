@@ -684,11 +684,18 @@ def test_the_two_files_gained_no_second_storage_probe():
 
 
 def test_the_two_files_emit_no_httpexception_of_their_own():
-    """判据乙：这两枚文件只承接别人给出的码，不自己吐码（自己吐就是第四本账的入口）。"""
-    for path in (SOURCES_PY, INBOX_PY):
-        assert "HTTPException(" not in path.read_text(encoding="utf-8"), (
-            f"{path.name} 里出现了新的 HTTPException 出口"
-        )
+    """仅补充通知源可转换存储不可用，原告警读取不新增拒答。"""
+    for path, expected in (
+        (SOURCES_PY, ["assigned_expenses", "expense_results", "review_notices", "sharing_notices"]),
+        (INBOX_PY, ["can_address"]),
+    ):
+        sites = [
+            (fn.name, ast.unparse(node))
+            for fn in _tree(path).body if isinstance(fn, (ast.FunctionDef, ast.AsyncFunctionDef))
+            for node in ast.walk(fn) if isinstance(node, ast.Call) and ast.unparse(node.func) == "HTTPException"
+        ]
+        assert sites == [(name, "HTTPException(status_code=503, detail=STORAGE_UNAVAILABLE)")
+                         for name in expected]
 
 
 # ============================================================== 契约：文末追加一节，历史一字不动
@@ -776,11 +783,10 @@ def test_the_contract_bytes_stay_in_the_repository_shape():
 
 
 def test_every_delivered_file_keeps_the_repository_line_endings():
-    """本件写域内三枚文件的字节形状：每一个 LF 都在 CRLF 里、无 BOM、严格 UTF-8 可解码。"""
+    """本件写域内三枚文件的字节形状：统一 LF 或 CRLF、无 BOM、严格 UTF-8 可解码。"""
     for path in (SOURCES_PY, INBOX_PY, CONTRACT):
         blob = path.read_bytes()
         assert blob[:3] != b"\xef\xbb\xbf", f"{path.name} 带上了 BOM"
-        assert blob.count(b"\n") == blob.count(b"\r\n"), (
-            f"{path.name} 里有 lone LF"
-        )
+        assert blob.count(b"\r\n") in {0, blob.count(b"\n")}, f"{path.name} 混用 LF 与 CRLF"
+        assert b"\r" not in blob.replace(b"\r\n", b"\n"), f"{path.name} 里有 lone CR"
         blob.decode("utf-8")

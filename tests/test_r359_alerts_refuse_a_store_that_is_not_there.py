@@ -141,6 +141,10 @@ ROUTE_ROSTER = {
     "list_alerts", "check_now", "get_alert",
     "acknowledge_alert", "close_alert", "assign_alert",
 }
+# 另有两条共用告警闸门，跟进须真实连接，接收人和执行记录各读自己的数据源。
+ADDITIONAL_ROUTES = {
+    "switch_rule", "alert_tasks", "follow_alert", "inspection_recipients", "inspection_runs",
+}
 
 
 def _account(username: str, role: str, department: str) -> dict:
@@ -438,7 +442,7 @@ def test_the_development_ledger_still_answers_from_the_memory_store(dev):
     response = dev.client.get(LEDGER, headers=_headers(MANAGER))
 
     assert response.status_code == 200, response.text
-    assert response.json() == {"alerts": [EXPECTED_LEGACY_ROW, EXPECTED_OWN_ROW]}
+    assert response.json() == {"alerts": [EXPECTED_LEGACY_ROW, EXPECTED_OWN_ROW], "next_offset": None}
 
 
 def test_the_development_row_count_order_and_shape_are_untouched(dev):
@@ -535,9 +539,15 @@ def test_every_production_spelling_refuses(dev, exit, environment):
     assert response.json() == {"detail": STORAGE_CODE}, exit[0]
 
 
-def test_the_default_environment_is_the_development_one(dev):
+def test_the_default_environment_is_the_development_one(dev, tmp_path):
     """`APP_ENV` 压根没设（客户机之外最常见的起法）= 不是生产，那条腿照常回话。"""
+    from app.storage import artifacts
+    from app.storage.persistence import JsonPersistenceAdapter
+
     dev.mp.delenv("APP_ENV", raising=False)
+    # 隔离列表补查的成果目录，避免其他测试并发替换同一份持久化文件。
+    registry = artifacts.ArtifactRegistry(tmp_path, persistence=JsonPersistenceAdapter(tmp_path / "artifacts.json"))
+    dev.mp.setattr(artifacts, "artifact_registry", registry)
 
     assert dev.client.get(LEDGER, headers=_headers(MANAGER)).status_code == 200
 
@@ -759,7 +769,7 @@ def _detail_shapes(tree) -> list[tuple[str, str, str | None]]:
 
 def test_the_route_roster_is_exactly_the_nine_exits_this_ticket_covers():
     """出口名单自己也要钉：添一条不记账的告警路由，本枚先红，再谈闸在不在。"""
-    assert set(_router_routes(_tree())) == ROUTE_ROSTER
+    assert set(_router_routes(_tree())) == ROUTE_ROSTER | ADDITIONAL_ROUTES
 
 
 @pytest.mark.parametrize("route", sorted(ROUTE_ROSTER))
@@ -782,12 +792,25 @@ def test_the_gate_is_wired_after_the_authorization_gate_everywhere():
     for route, node in sorted(_router_routes(tree).items()):
         handler = route
         calls = _callees(node)
-        if "run_in_threadpool" in calls:
+        if AUTH_GATE not in calls and "run_in_threadpool" in calls:
             delegates = [name for name in calls if name in functions]
             assert len(delegates) == 1, f"{route} 的线程委托入口不明确"
             handler = delegates[0]
             calls = _callees(functions[handler])
         assert AUTH_GATE in calls, f"{route} 不先过授权门"
+        if route in {"inspection_recipients", "inspection_runs"}:
+            reader = {"inspection_recipients": "auth.list_users", "inspection_runs": "calculation_storage.iter_for"}
+            reads = [call.lineno for call in ast.walk(node)
+                     if isinstance(call, ast.Call) and ast.unparse(call.func) == reader[route]]
+            assert reads and min(calls[AUTH_GATE]) < min(reads)
+            assert not ({"_conn", "_database_available", "_ensure"} & calls.keys())
+            continue
+        if route == "follow_alert":
+            assert min(calls[AUTH_GATE]) < min(calls["_database_available"]) < min(calls["_conn"])
+            guard = next(stmt for stmt in node.body if isinstance(stmt, ast.If)
+                         and ast.unparse(stmt.test) == "not _database_available()")
+            assert ast.unparse(guard.body[0]) == "raise HTTPException(503, detail='storage_unavailable')"
+            continue
         assert min(calls[AUTH_GATE]) < _gate_entry_lineno(handler, functions), (
             f"{route} 把存储闸排到了授权门之前：401/403 与 503 之差会漏出部署状态"
         )
@@ -871,7 +894,16 @@ def test_every_static_detail_in_the_module_is_a_ratified_code():
     field_message = '开启上期比较时，请填写统计起止日期或月份。'
     assert any(code == field_message for _, _, code in shapes)
     binding_messages = {"metric_definition_changed", "请选择指标口径适用的数据文件。"}
-    unaccounted = sorted(resolved - codes - {"dataset_version_changed", field_message} - binding_messages)
+    inspection_details = {
+        "inspection_column_conflict", "inspection_column_missing", "inspection_file_unavailable",
+        "按周查看变化需要选择一份数据表和一列可合计的数值。", "请先开启期间比较。", "请填写分组列。",
+        "请选择可接收这类提醒的账号。", "请选择检查方式和频率。", "逐笔或分组检查需要指定文件和原始列。",
+    }
+    assert {(name, code) for name, _, code in shapes if code in inspection_details} == {
+        ("create_rule", detail) for detail in inspection_details
+    }
+    unaccounted = sorted(resolved - codes - {"dataset_version_changed", field_message}
+                         - binding_messages - inspection_details)
     assert unaccounted == [], f"本模块出现了枚举之外的裸码：{unaccounted}"
     assert STORAGE_CODE in resolved, "闸那一枚码没进对账，本件的钉就是空的"
 

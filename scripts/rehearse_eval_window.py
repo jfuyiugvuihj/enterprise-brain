@@ -718,8 +718,9 @@ def read_chat_assignment_literal(name: str, root=None) -> str:
 def read_error_event_text(root=None) -> str:
     """读取 Ask 与确认续跑共用的处理超时文案，排队超时另有自己的提示。"""
     rel = REPO_RELS["chat"]
+    tree = source_tree(rel, root)
     texts = []
-    for call in ast.walk(source_tree(rel, root)):
+    for call in ast.walk(one_function(tree, "ask", rel)):
         if not (isinstance(call, ast.Call) and getattr(call.func, "id", "") == "sse_event"
                 and call.args and getattr(call.args[0], "value", "") == "error"
                 and len(call.args) > 1 and isinstance(call.args[1], ast.Dict)):
@@ -727,10 +728,14 @@ def read_error_event_text(root=None) -> str:
         texts.extend(value.value for key, value in zip(call.args[1].keys, call.args[1].values)
                      if getattr(key, "value", "") == "content"
                      and isinstance(value, ast.Constant) and isinstance(value.value, str))
-    shared = {text for text in texts if texts.count(text) >= 2}
-    if len(shared) != 1:
-        raise FactError(f"{rel} 里找不到唯一的 Ask/续跑共用超时文案：{sorted(texts)}")
-    return shared.pop()
+    # 确认后的执行超时由 stop_execution 发出，不能按字符串出现次数猜测。
+    resumed = [getattr(call.args[2], "value", None)
+               for call in ast.walk(one_function(tree, "approve", rel))
+               if isinstance(call, ast.Call) and getattr(call.func, "id", "") == "stop_execution"
+               and len(call.args) >= 3 and getattr(call.args[0], "value", "") == "task_timeout"]
+    if not resumed or len(set(resumed)) != 1 or resumed[0] not in texts:
+        raise FactError(f"{rel} 里找不到唯一的 Ask/续跑共用超时文案：{texts} / {resumed}")
+    return resumed[0]
 
 
 def read_approval_texts(root=None) -> dict:

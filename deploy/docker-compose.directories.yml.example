@@ -1,0 +1,17 @@
+# 与根目录 docker-compose.yml 叠加使用。请先替换宿主机路径和部门。
+# 单个目录只能包含允许向同一部门和密级开放的文件，使用独立的只读服务账号挂载。
+x-directory-reader: &directory-reader
+  environment:
+    BRAIN_DIRECTORY_SOURCES: '{"manuals":{"name":"办事指南","department":"行政部","classification":1}}'
+  volumes:
+    - type: bind
+      source: /srv/brain-share/manuals
+      target: /mnt/brain-sources/manuals
+      read_only: true
+      bind:
+        create_host_path: false
+
+services:
+  backend: *directory-reader
+  worker: *directory-reader
+  scheduler: *directory-reader

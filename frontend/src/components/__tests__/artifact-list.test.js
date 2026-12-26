@@ -56,6 +56,7 @@ import { UiEmptyState, UiErrorState, UiLoadingState } from '../ui'
 
 const source = (name) => readFileSync(new URL('../' + name, import.meta.url), 'utf8').replace(/\r\n/g, '\n')
 const render = (component) => renderToString(h({ render: () => h(component) }))
+const localStamp = (iso) => new Date(iso).toLocaleString('sv-SE')
 
 /**
  * 跑真组件的 setup()：借一个最小宿主组件把实例上下文递进去，
@@ -159,24 +160,24 @@ describe('ArtifactList · 无权限与「坏了」各一句人话（正文不吃
   it('403：说没权限，且不给重试按钮', () => {
     const err = httpError(403, 'permission_denied')
     expect(isPermissionDenied(err)).toBe(true)
-    const view = listErrorView({ denied: true, detail: errorDetail(err, '分析产物列表加载失败') })
-    expect(view.title).toBe('没有权限查看分析产物')
+    const view = listErrorView({ denied: true, detail: errorDetail(err, '分析成果列表加载失败') })
+    expect(view.title).toBe('没有权限查看分析成果')
     expect(view.retryable).toBe(false)
     expect(view.description).toContain('请联系管理员开通')
   })
 
   it('403 的裸码名不进正文（喂真 errorDetail，不喂假句子）', () => {
     const err = httpError(403, 'permission_denied')
-    const view = listErrorView({ denied: true, detail: errorDetail(err, '分析产物列表加载失败') })
+    const view = listErrorView({ denied: true, detail: errorDetail(err, '分析成果列表加载失败') })
     expect([view.title, view.description].join(' ')).not.toMatch(SNAKE)
   })
 
   it('404：说没读到，并带上字典给的人话原因，允许重新加载', () => {
     const err = httpError(404, 'resource_not_found')
     expect(isPermissionDenied(err)).toBe(false)
-    const detail = errorDetail(err, '分析产物列表加载失败')
+    const detail = errorDetail(err, '分析成果列表加载失败')
     const view = listErrorView({ denied: false, detail })
-    expect(view.title).toBe('分析产物没读到')
+    expect(view.title).toBe('成果列表加载失败')
     expect(view.retryable).toBe(true)
     expect(view.description).toBe(detail)
     expect(view.description).not.toMatch(SNAKE)
@@ -184,15 +185,15 @@ describe('ArtifactList · 无权限与「坏了」各一句人话（正文不吃
 
   it('字典没话可说时退回场景文案，而不是把 err.message 原样上屏', () => {
     const view = listErrorView({ denied: false, detail: '' })
-    expect(view.description).toBe('分析产物列表加载失败，请稍后重试。')
+    expect(view.description).toBe('分析成果列表加载失败，请稍后重试。')
   })
 
   it('打开失败同样分两张脸，且都不出现裸码', () => {
     const denied = openErrorView({ denied: true })
     const failed = openErrorView({ denied: false, detail: errorDetail(httpError(500, 'internal_error'), 'x') })
-    expect(denied.title).toBe('没有权限打开这条产物')
+    expect(denied.title).toBe('没有权限打开这份成果')
     expect(denied.retryable).toBe(false)
-    expect(failed.title).toBe('这条产物没能打开')
+    expect(failed.title).toBe('这份成果没能打开')
     expect(failed.retryable).toBe(true)
     for (const view of [denied, failed]) {
       expect([view.title, view.description].join(' ')).not.toMatch(SNAKE)
@@ -205,8 +206,8 @@ describe('ArtifactList · 无权限与「坏了」各一句人话（正文不吃
     const failed = deleteErrorView({ denied: false, detail: errorDetail(httpError(500, 'internal_error'), 'x') })
     const file = deleteErrorView({ denied: true, subject: '这个数据文件' })
     expect([denied.retryable, failed.retryable, file.retryable]).toEqual([false, false, false])
-    expect(denied.title).toBe('没有权限删除这条产物')
-    expect(failed.title).toBe('这条产物没能删除')
+    expect(denied.title).toBe('没有权限删除这份成果')
+    expect(failed.title).toBe('这份成果没能删除')
     expect(file.title).toBe('没有权限删除这个数据文件')
     for (const view of [denied, failed, file]) {
       expect([view.title, view.description].join(' ')).not.toMatch(SNAKE)
@@ -216,8 +217,10 @@ describe('ArtifactList · 无权限与「坏了」各一句人话（正文不吃
 
 describe('ArtifactList · 后端行 -> 视图模型（snake_case 只在这一处出现）', () => {
   it('一行真响应映射成视图字段，时间与类型都是给人看的形状', () => {
-    const item = mapArtifactRow(apiRow())
+    const item = mapArtifactRow({ ...apiRow(), source_filename: '销售.xlsx', observed_period: '2026年11月' })
     expect(item).toEqual({
+      sourceFile: '销售.xlsx',
+      observedPeriod: '2026年11月',
       artifactId: 'a1',
       filename: '销售额趋势.png',
       title: '销售额趋势.png',
@@ -226,10 +229,11 @@ describe('ArtifactList · 后端行 -> 视图模型（snake_case 只在这一处
       typeLabel: '图表',
       contentUrl: '/api/v1/artifacts/a1/content',
       downloadUrl: '/api/v1/artifacts/a1/download',
-      createdAt: '2026-09-16 03:12',
-      expiryText: '有效期至 2026-09-30',
+      createdAt: localStamp(apiRow().created_at).slice(0, 16),
+      expiryText: '有效期至 ' + localStamp(apiRow().expires_at).slice(0, 10),
       sessionId: '',
       requestId: '',
+      version: '',
       sourceVersionLabel: '',
       sourceArtifactIds: [],
       sourceAlertId: null,
@@ -237,8 +241,18 @@ describe('ArtifactList · 后端行 -> 视图模型（snake_case 只在这一处
     })
   })
 
-  it('经营周报展示实际业务期间和生成时间，同时保留下载文件名', () => {
-    const filename = '销售周报-20261203-b3ead8.pdf'
+  it.each(['fa9822a06c21.png', 'fa9822a06c21-b06q9ig1.png'])(
+    '自动命名的图表显示已授权的来源表、原期间和简短版号 %s', (filename) => {
+    const item = mapArtifactRow(apiRow({
+      filename, title: '十一月销售 · 分析图表', source_version_id: 'c02139b831fdf0eb:v2',
+      business_periods: [{ start: '2026-11-01', end: '2026-11-30' }],
+    }))
+    expect(item).toMatchObject({ filename, title: '十一月销售 · 分析图表 · 2026-11-01 至 2026-11-30',
+      version: '生成时使用第 2 版数据' })
+  })
+
+  it.each(['销售周报-20261203-b3ead8.pdf', '销售周报-20261203-b3ead8-t2nojw2o.pdf'])(
+    '经营周报展示实际业务期间和生成时间，同时保留下载文件名 %s', (filename) => {
     const item = mapArtifactRow(apiRow({
       artifact_type: 'report', filename,
       business_periods: [{ start: '2026-11-09', end: '2026-11-15' }],
@@ -246,26 +260,27 @@ describe('ArtifactList · 后端行 -> 视图模型（snake_case 只在这一处
     }))
     expect(item).toMatchObject({
       filename, title: '销售周报', businessPeriod: '2026-11-09 至 2026-11-15',
-      createdAt: '2026-12-03 09:58:13',
+      createdAt: localStamp('2026-12-03T09:58:13Z'),
     })
   })
 
   it('空行与缺字段不炸：文件名给通用说法，时间与有效期给空串', () => {
-    expect(mapArtifactRow(null).filename).toBe('未命名产物')
+    expect(mapArtifactRow(null).filename).toBe('未命名成果')
     expect(mapArtifactRow({}).artifactId).toBe('')
     expect(mapArtifactRow({ created_at: '' }).createdAt).toBe('')
     expect(mapArtifactRow({ expires_at: null }).expiryText).toBe('')
   })
 
-  it('UTC isoformat 串只截到分，不做时区换算', () => {
-    expect(formatArtifactTime('2026-09-16T03:12:44.123456+00:00')).toBe('2026-09-16 03:12')
+  it('带时区的时间点转为本地时间，旧记录与业务日期不平移', () => {
+    expect(formatArtifactTime(apiRow().created_at)).toBe(localStamp(apiRow().created_at).slice(0, 16))
+    expect(formatArtifactTime('2026-09-16T11:12:44+08:00')).toBe(formatArtifactTime(apiRow().created_at))
     expect(formatArtifactTime('2026-09-16 03:12:44')).toBe('2026-09-16 03:12')
     expect(formatArtifactTime('')).toBe('')
     expect(formatArtifactTime(undefined)).toBe('')
   })
 
   it('有效期只给到日：时刻级的过期提醒没有可操作余地', () => {
-    expect(artifactExpiryText('2026-09-30T23:59:59+00:00')).toBe('有效期至 2026-09-30')
+    expect(artifactExpiryText('2026-09-30T23:59:59+00:00')).toBe('有效期至 ' + localStamp('2026-09-30T23:59:59Z').slice(0, 10))
     expect(artifactExpiryText('')).toBe('')
   })
 
@@ -274,9 +289,9 @@ describe('ArtifactList · 后端行 -> 视图模型（snake_case 只在这一处
     expect(artifactTypeLabel('chart')).toBe('图表')
     expect(artifactTypeLabel('report')).toBe('报告')
     expect(artifactTypeLabel('CHART')).toBe('图表')
-    expect(artifactTypeLabel('sales_leaderboard')).toBe('分析产物')
-    expect(artifactTypeLabel('')).toBe('分析产物')
-    expect(artifactTypeLabel(undefined)).toBe('分析产物')
+    expect(artifactTypeLabel('sales_leaderboard')).toBe('分析成果')
+    expect(artifactTypeLabel('')).toBe('分析成果')
+    expect(artifactTypeLabel(undefined)).toBe('分析成果')
     expect(artifactTypeLabel('sales_leaderboard')).not.toMatch(SNAKE)
   })
 
@@ -321,7 +336,7 @@ describe('ArtifactList · 进行 / 失败 / 空 / 有数据四张脸各来一次
     expect(vm.face.value).toBe('empty')
     expect(vm.loadError.value).toBe('')
     expect(vm.loadDenied.value).toBe(false)
-    expect(vm.listView.value.title).not.toBe('没有权限查看分析产物')
+    expect(vm.listView.value.title).not.toBe('没有权限查看分析成果')
   })
 
   it('403 => 无权限态：与上一条唯一的变化是权限，脸也完全不同', async () => {
@@ -330,7 +345,7 @@ describe('ArtifactList · 进行 / 失败 / 空 / 有数据四张脸各来一次
     await vm.loadArtifacts()
     expect(vm.face.value).toBe('error')
     expect(vm.loadDenied.value).toBe(true)
-    expect(vm.listView.value.title).toBe('没有权限查看分析产物')
+    expect(vm.listView.value.title).toBe('没有权限查看分析成果')
     expect(vm.listView.value.retryable).toBe(false)
     expect([vm.listView.value.title, vm.listView.value.description].join(' ')).not.toMatch(SNAKE)
   })
@@ -358,7 +373,7 @@ describe('ArtifactList · 进行 / 失败 / 空 / 有数据四张脸各来一次
     expect(vm.face.value).toBe('list')
     expect(vm.rows.value.map(row => row.filename)).toEqual(['销售额趋势.png', '月度经营报告.md'])
     expect(vm.rows.value.map(row => row.typeLabel)).toEqual(['图表', '报告'])
-    expect(vm.rows.value[0].createdAt).toBe('2026-09-16 03:12')
+    expect(vm.rows.value[0].createdAt).toBe(localStamp(apiRow().created_at).slice(0, 16))
     expect(vm.total.value).toBe(7)
     expect(vm.hasMore.value).toBe(true)
     expect(vm.offset.value).toBe(2)
@@ -484,8 +499,8 @@ describe('ArtifactList · 打开只从带 Bearer 的通道取字节（不许直�
     const vm = await vmWithRow({ content_url: '', download_url: '' })
     await vm.openArtifact(vm.rows.value[0])
     expect(fetchArtifactBlob).not.toHaveBeenCalled()
-    expect(vm.actionError.value.title).toBe('这条产物没能打开')
-    expect(vm.actionError.value.description).toBe('这条产物没有可打开的地址。')
+    expect(vm.actionError.value.title).toBe('这份成果没能打开')
+    expect(vm.actionError.value.description).toBe('暂时无法打开这份文件，请刷新成果列表。')
     expect(vm.actionError.value.retryable).toBe(false)
   })
 
@@ -495,7 +510,7 @@ describe('ArtifactList · 打开只从带 Bearer 的通道取字节（不许直�
     )
     const vm = await vmWithRow()
     await vm.openArtifact(vm.rows.value[0])
-    expect(vm.actionError.value.title).toBe('没有权限打开这条产物')
+    expect(vm.actionError.value.title).toBe('没有权限打开这份成果')
     expect(vm.actionError.value.retryable).toBe(false)
     expect([vm.actionError.value.title, vm.actionError.value.description].join(' ')).not.toMatch(SNAKE)
     expect(vm.previewUrl.value).toBe('')
@@ -507,7 +522,7 @@ describe('ArtifactList · 打开只从带 Bearer 的通道取字节（不许直�
     )
     const vm = await vmWithRow()
     await vm.openArtifact(vm.rows.value[0])
-    expect(vm.actionError.value.title).toBe('这条产物没能打开')
+    expect(vm.actionError.value.title).toBe('这份成果没能打开')
     expect(vm.actionError.value.retryable).toBe(true)
     vm.retryAction()
     await settle()
@@ -642,7 +657,7 @@ describe('ArtifactList · 删除是两步内联确认（不用 window.confirm）
     await settle()
     expect(vm.rows.value).toHaveLength(1)
     expect(vm.face.value).toBe('list')
-    expect(vm.actionError.value.title).toBe('没有权限删除这条产物')
+    expect(vm.actionError.value.title).toBe('没有权限删除这份成果')
     expect(vm.actionError.value.retryable).toBe(false)
     expect([vm.actionError.value.title, vm.actionError.value.description].join(' ')).not.toMatch(SNAKE)
   })
@@ -653,7 +668,7 @@ describe('ArtifactList · 删除是两步内联确认（不用 window.confirm）
     vm.requestDelete(vm.rows.value[0])
     vm.requestDelete(vm.rows.value[0])
     await settle()
-    expect(vm.actionError.value.title).toBe('这条产物没能删除')
+    expect(vm.actionError.value.title).toBe('这份成果没能删除')
     expect(vm.actionError.value.retryable).toBe(false)
     expect(vm.actionError.value.description).toContain('系统内部出现异常')
     expect(vm.rows.value).toHaveLength(1)
@@ -829,11 +844,11 @@ describe('DataPanel · 删除所选数据文件（W2-2：与产物侧共用同�
     expect(dp.deletingFile.value).toBe(false)
   })
 
-  it('SSR 首屏同时给出「数据文件」与「分析产物」两块空态，两块都不是错误态', async () => {
+  it('SSR 首屏同时给出「数据文件」与「分析成果」两块空态，两块都不是错误态', async () => {
     const html = await render(DataPanel)
     expect(html.match(/data-testid="ui-empty-state"/g)).toHaveLength(2)
     expect(html).toContain('暂无数据文件')
-    expect(html).toContain('暂无分析产物')
+    expect(html).toContain('暂无分析成果')
     expect(html).not.toContain('data-testid="ui-error-state"')
   })
 })
@@ -842,23 +857,23 @@ describe('四张脸的真产物：role 与重试按钮由原语长出来', () =>
   it('SSR 首屏（还没发过请求）是空态，不是错误态也不是进行态', async () => {
     const html = await render(ArtifactList)
     expect(html).toContain('data-testid="artifact-list"')
-    expect(html).toContain('暂无分析产物')
+    expect(html).toContain('暂无分析成果')
     expect(html).toContain('data-testid="ui-empty-state"')
     expect(html).not.toContain('data-testid="ui-error-state"')
     expect(html).not.toContain('data-testid="ui-loading-state"')
   })
 
   it('空态 role=status：没有产物不是失败，不该打断读屏', async () => {
-    const html = await renderToString(h(UiEmptyState, { title: '暂无分析产物', dense: true }))
+    const html = await renderToString(h(UiEmptyState, { title: '暂无分析成果', dense: true }))
     expect(html).toMatch(/<div class="ui-empty-state[^"]*" role="status"/)
     expect(html).not.toContain('role="alert"')
   })
 
   it('无权限那张卡：role=alert 且不配重试按钮', async () => {
-    const view = listErrorView({ denied: true, detail: errorDetail(httpError(403, 'permission_denied'), '分析产物列表加载失败') })
+    const view = listErrorView({ denied: true, detail: errorDetail(httpError(403, 'permission_denied'), '分析成果列表加载失败') })
     const html = await renderToString(h(UiErrorState, { title: view.title, description: view.description, retryable: view.retryable, dense: true }))
     expect(html).toContain('role="alert"')
-    expect(html).toContain('没有权限查看分析产物')
+    expect(html).toContain('没有权限查看分析成果')
     expect(html).not.toContain('data-testid="ui-error-retry"')
   })
 
@@ -870,9 +885,9 @@ describe('四张脸的真产物：role 与重试按钮由原语长出来', () =>
   })
 
   it('进行态那张脸：role=status + aria-busy，文案只说在做什么', async () => {
-    const html = await renderToString(h(UiLoadingState, { label: '正在读取分析产物...', dense: true }))
+    const html = await renderToString(h(UiLoadingState, { label: '正在读取分析成果...', dense: true }))
     expect(html).toMatch(/<div class="ui-loading-state[^"]*" role="status" aria-busy="true"/)
-    expect(html).toContain('正在读取分析产物...')
+    expect(html).toContain('正在读取分析成果...')
   })
 })
 
@@ -903,7 +918,10 @@ describe('ArtifactList · 源码形状：一次渲染看不到的三条判据', 
 
   // 判据 ②：产物地址只从带 Bearer 的通道走，屏上出现的地址只有 blob:。
   it('产物地址不进 img / href / window.open，只有 blob: 地址上屏', () => {
-    expect(tpl).toContain('<img :src="previewUrl"')
+    expect(tpl).toContain('<SourceChart large :src="previewUrl"')
+    expect(tpl).toContain('<PdfPages v-if="previewPdf" :src="previewUrl"')
+    expect(source('SourceChart.vue')).toContain('<img :src="src"')
+    expect(codeOnly('SourceChart.vue')).not.toMatch(/contentUrl|downloadUrl|window\.open/)
     expect(tpl).not.toContain('contentUrl')
     expect(tpl).not.toContain('downloadUrl')
     expect(code).toContain('fetchArtifactBlob(target)')
@@ -964,7 +982,7 @@ describe('DataPanel · 挂载位置与删除入口（源码形状）', () => {
   const s = source('DataPanel.vue')
   const code = codeOnly('DataPanel.vue')
 
-  it('分析产物区挂在「数据文件」那一整段之后，且不在段内', () => {
+  it('分析成果区挂在「数据文件」那一整段之后，且不在段内', () => {
     const filesSection = s.indexOf('<section class="data-files-section">')
     const filesEnd = s.indexOf('</section>', filesSection)
     const mounted = s.indexOf('<ArtifactList />')

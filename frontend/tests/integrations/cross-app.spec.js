@@ -1,0 +1,22 @@
+import {test,expect} from '@playwright/test'
+import {enter,tab,capture} from './login'
+test('从来信订阅到内网办公系统',async({page:p})=>{
+ test.skip(!process.env.EB_AUTOMATIC_TICKET)
+ test.setTimeout(210000)
+ await p.setViewportSize({width:1550,height:1100})
+ await enter(p);await tab(p,'工作流')
+ const click=name=>p.getByRole('button',{name,exact:true}).last().click()
+ await click('新建工作流');await click('客服内部建议')
+ await p.getByLabel('流程名称').fill('差旅来信复核与办公通知')
+ await p.getByLabel('指定复核人').selectOption({label:'deliveryadmin'})
+ await p.getByLabel('触发方式').selectOption('incoming')
+ await p.getByLabel('内部备注写入后通知').selectOption({index:1})
+ await p.getByLabel('客户工单').selectOption({label:process.env.EB_AUTOMATIC_TICKET})
+ await p.locator('.designer').scrollIntoViewIfNeeded()
+ await capture(p,'cross-graph')
+ await click('试运行')
+ await p.locator('.preview,.wf [role=alert]').first().waitFor({timeout:185000})
+ await expect(p.locator('.preview')).toContainText('150')
+ await click('发布');await click('确认')
+ await expect(p.locator('.wf')).toContainText('已发布第 1 版')
+})

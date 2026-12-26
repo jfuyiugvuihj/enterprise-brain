@@ -63,6 +63,7 @@ FORBIDDEN_CALLS = frozenset(
     {"system", "popen", "Popen", "run", "check_output", "exec", "execv", "execve",
      "startfile", "connect", "send"}
 )
+DEFAULT_JOB_IDS = ["weekly_template_reports", "service_check", "alert_check", "daily_report"]
 ALLOWED_IMPORT_ROOTS = {"__future__", "os", "re", "dataclasses", "apscheduler", "app"}
 
 
@@ -123,7 +124,7 @@ def subprocess_must_not_run(monkeypatch: pytest.MonkeyPatch) -> list:
 
 
 def test_the_shipped_default_registers_two_jobs_only(knobs):
-    """TOOTH 1：摘掉 register_jobs 里那枚 `if window.schedulable` ⇒ 本枚当场红（多出第三枚 add_job）。
+    """TOOTH 1：摘掉 register_jobs 里那枚 `if window.schedulable` ⇒ 本枚当场红（多出重建任务）。
 
     TOOTH 2：把开关检查挪进回调、`add_job` 无条件 ⇒ 本枚同样红。判据② 那句"不是先 add_job、
     再在回调里 return"就钉在这一行：一台没人让它自己重嵌的机器，日历上不该多那一格。
@@ -131,7 +132,7 @@ def test_the_shipped_default_registers_two_jobs_only(knobs):
     fake = RecordingScheduler()
     jobs_module.register_jobs(fake)
 
-    assert ids(fake) == ["alert_check", "daily_report"]
+    assert ids(fake) == DEFAULT_JOB_IDS
     assert REBUILD_JOB_ID not in ids(fake)
 
 
@@ -142,7 +143,7 @@ def test_an_unset_or_unreadable_switch_still_registers_nothing(knobs, spelling):
     fake = RecordingScheduler()
     jobs_module.register_jobs(fake)
 
-    assert ids(fake) == ["alert_check", "daily_report"]
+    assert ids(fake) == DEFAULT_JOB_IDS
 
 
 def test_the_off_state_names_the_switch_it_needs(knobs):
@@ -184,7 +185,7 @@ def test_a_switched_on_box_registers_a_third_job(knobs, spelling):
     fake = RecordingScheduler()
     jobs_module.register_jobs(fake)
 
-    assert ids(fake) == ["alert_check", "daily_report", REBUILD_JOB_ID]
+    assert ids(fake) == [*DEFAULT_JOB_IDS, REBUILD_JOB_ID]
     assert job(fake, REBUILD_JOB_ID).func is offpeak_rebuild_window
     assert job(fake, REBUILD_JOB_ID).trigger == "cron"
 
@@ -253,7 +254,7 @@ def test_registering_a_job_runs_no_command(knobs, subprocess_must_not_run):
     fake = RecordingScheduler()
     jobs_module.register_jobs(fake)
 
-    assert len(fake.registered) == 3
+    assert ids(fake) == [*DEFAULT_JOB_IDS, REBUILD_JOB_ID]
     assert subprocess_must_not_run == []
 
 
@@ -300,6 +301,10 @@ def test_the_scheduler_files_hold_no_spawn_or_socket_shape_at_all():
     for path in sorted(SCHEDULER_DIR.glob("*.py")):
         tree = ast.parse(path.read_text(encoding="utf-8"))
         for node in ast.walk(tree):
+            if path.name == "service_checks.py":
+                if isinstance(node, ast.ImportFrom) and node.module == "psycopg.conninfo":
+                    assert [alias.name for alias in node.names] == ["conninfo_to_dict"]
+                    continue
             if isinstance(node, ast.Import):
                 roots.update(alias.name.split(".")[0] for alias in node.names)
             elif isinstance(node, ast.ImportFrom) and node.module:
@@ -310,7 +315,7 @@ def test_the_scheduler_files_hold_no_spawn_or_socket_shape_at_all():
                 elif isinstance(node.func, ast.Name):
                     called.add(node.func.id)
 
-    assert roots <= ALLOWED_IMPORT_ROOTS, roots
+    assert roots <= ALLOWED_IMPORT_ROOTS | {"datetime", "json", "logging", "hashlib", "pathlib"}, roots
     assert "subprocess" not in roots and "socket" not in roots
     assert not (called & FORBIDDEN_CALLS), called & FORBIDDEN_CALLS
 

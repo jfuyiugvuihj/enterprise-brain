@@ -1,4 +1,5 @@
 <script setup>
+import RecordFinder from './ui/RecordFinder.vue'
 import { computed, onMounted, onUnmounted, ref } from 'vue'
 import { errorCodeOf, errorText } from '../lib/errcodes'
 import { http } from '../lib/http'
@@ -37,7 +38,7 @@ const active = computed(() => runs.value.some(row => isRunning(row)) || isRunnin
 const suiteOptions = computed(() => suites.value.map(row => ({ value: row.id, label: row.name })))
 const runDate = new Intl.DateTimeFormat('sv-SE', { dateStyle: 'short', timeStyle: 'short' })
 const runOptions = computed(() => runs.value.map(row => ({
-  value: row.run_id,
+  value: row.run_id, category: statusText[row.status] || '状态未记录',
   label: formatRunDate(row.created_at) + ' · ' + (statusText[row.status] || '状态未记录'),
 })))
 const previousOptions = computed(() => [{ value: '', label: '不比较' },
@@ -144,7 +145,7 @@ async function readRuns() {
   busy.value = true
   failed.value = ''
   try {
-    const { data } = await http.get(endpoint)
+    const { data } = await http.get(endpoint, { params: { directory: true } })
     if (!opened) return
     if (!Array.isArray(data?.runs) || !Array.isArray(data?.suites)) throw new Error('评测记录不完整')
     runs.value = data.runs
@@ -202,6 +203,10 @@ onUnmounted(() => {
   haltTimer()
   sequence += 1
 })
+function describeQuestion(row) {
+  return { id: row.id, label: row.question, detail: questionStatus(row), category: needsReview(row) ? '需核对' : '其他题',
+    keywords: [row.expected_answer, row.answer].join(' ') }
+}
 </script>
 
 <template>
@@ -228,10 +233,13 @@ onUnmounted(() => {
           <h3 id="answer-test-history">历次结果</h3>
           <UiButton variant="ghost" size="sm" label="刷新" :disabled="busy" @click="readRuns" />
         </div>
-        <UiButton v-for="option in runOptions" :key="option.value" :label="option.label"
+        <RecordFinder v-slot="{ rows }" :items="runOptions" chronological :describe="row => ({ ...row, id: row.value })"
+          label="查找测试记录" placeholder="搜索日期或结果">
+        <UiButton v-for="option in rows" :key="option.value" :label="option.label"
           :aria-pressed="selected === option.value" class="answer-test__history-entry"
           :class="{ 'answer-test__history-entry--selected': selected === option.value }"
           @click="choose(option.value)" />
+        </RecordFinder>
       </section>
 
       <section class="panel-card answer-test__result" aria-labelledby="answer-test-result">
@@ -258,24 +266,22 @@ onUnmounted(() => {
               </div>
             </dl>
             <section class="answer-test__questions" aria-label="需要先看的题">
-              <h4>先看需要核对的题<span v-if="attention.length">（{{ attention.length }} 道）</span></h4>
+              <h4>全部测试题<span v-if="attention.length">（{{ attention.length }} 道需核对，已排在前面）</span></h4>
               <p v-if="!attention.length && graded.length">这次已评分的题都通过了。</p>
               <p v-else-if="!attention.length">这次没有可核对的判分结果。</p>
-              <AnswerTestQuestion v-for="row in attention" :key="row.id" :row="row"
-                :status="questionStatus(row)" :error="row.error ? reason(row.error) : ''" />
+              <RecordFinder :key="selected" v-slot="{ rows }" :items="[...attention, ...otherQuestions]" :describe="describeQuestion"
+                label="查找测试题" placeholder="搜索问题、参考答案或实际回答">
+                <AnswerTestQuestion v-for="row in rows" :key="row.id" :row="row"
+                  :status="questionStatus(row)" :error="row.error ? reason(row.error) : ''" />
+              </RecordFinder>
             </section>
-            <details v-if="otherQuestions.length" class="answer-test__disclosure">
-              <summary>查看其他题（{{ otherQuestions.length }} 道）</summary>
-              <AnswerTestQuestion v-for="row in otherQuestions" :key="row.id" :row="row"
-                :status="questionStatus(row)" :error="row.error ? reason(row.error) : ''" />
-            </details>
           </template>
           <p v-else-if="isRunning(run)" class="demo-note">页面每隔几秒更新。完成后可以查看具体答案。</p>
           <p v-else class="demo-note">这次没有生成结果。</p>
 
           <details v-if="runOptions.length > 1 && run.report" class="answer-test__disclosure">
             <summary>与以前的结果比较</summary>
-            <UiSelect :model-value="against" label="想和哪次比较？" :options="previousOptions"
+            <UiSelect searchable :model-value="against" label="想和哪次比较？" :options="previousOptions"
               @update:model-value="pickPrevious" />
             <div v-if="comparison" data-testid="evaluation-comparison">
               <p v-if="!comparison.comparable">

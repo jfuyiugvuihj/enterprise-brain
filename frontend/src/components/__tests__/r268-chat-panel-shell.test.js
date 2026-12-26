@@ -28,13 +28,22 @@ import UiButton from '../ui/UiButton.vue'
 import ChatPanel from '../ChatPanel.vue'
 import { routes } from '../../router/index.js'
 import { TOKEN_KEY, http } from '../../lib/http'
-import { SESSIONS_KEY, activeId, messages, resetSessions, sessions } from '../../lib/sessions'
+import { SESSIONS_KEY, activeDataFilename, activeId, loadSessions, messages, resetSessions, restoreActive, sessions, syncActive } from '../../lib/sessions'
 
 const read = rel => readFileSync(new URL(rel, import.meta.url), 'utf8').replace(/\r\n/g, '\n')
 const panel = read('../ChatPanel.vue')
 const queueFace = read('../QueueFace.vue')
 const SSR_CONTEXT_KEY = Symbol.for('v-scx')
-const SCREEN_NAME = '问一句'
+const SCREEN_NAME = '智能助手'
+
+const renderHistory = (expanded = true) => renderToString(h({
+  ...ChatPanel,
+  setup(props, ctx) {
+    const bindings = ChatPanel.setup(props, ctx)
+    bindings.sidebarOpen.value = expanded
+    return bindings
+  },
+}))
 
 function node(tag) {
   return { tag, props: {}, children: [], parent: null, text: '' }
@@ -137,9 +146,10 @@ async function mountPanel(rows) {
   app.config.errorHandler = err => errors.push(err)
   app.provide(SSR_CONTEXT_KEY, {})
   app.provide(routeLocationKey, reactive({ name: 'chat', path: '/chat', query: {}, params: {}, meta: {}, fullPath: '/chat', hash: '' }))
-  app.provide(routerKey, { push: () => Promise.resolve(), replace: () => Promise.resolve() })
+  const pushed = []
+  app.provide(routerKey, { push: async route => { pushed.push(route) }, replace: () => Promise.resolve() })
   app.mount(node('#root'))
-  mounted = { app, errors, state: instance.setupState }
+  mounted = { app, errors, state: instance.setupState, pushed }
   await settle()
   return mounted
 }
@@ -163,6 +173,68 @@ afterEach(() => {
   http.get.mockReset()
   http.post.mockReset()
   http.delete.mockReset()
+})
+
+describe('空白编辑区与历史对话分开', () => {
+  it('连点新对话不产生空行，未发送的草稿可切回，首问只保存一次', async () => {
+    const { state } = await mountPanel([row('keep', '其他对话')])
+    await state.startNewTask()
+    await state.startNewTask()
+    const draftId = activeId.value
+    expect(ids()).toEqual(['keep'])
+    state.input = '汇总研发部金额'
+    await state.startNewTask()
+    expect(state.historyChoices.map(item => item.label)).toEqual(['草稿 · 汇总研发部金额', '其他对话'])
+    expect(JSON.parse(localStorage.getItem(SESSIONS_KEY)).sessions.map(s => s.id)).toEqual(['keep'])
+    await state.openSession(draftId)
+    expect(state.input).toBe('汇总研发部金额')
+    state.input = ''
+    expect(state.historyChoices.map(item => item.label)).toEqual(['其他对话'])
+    messages.value.push({ role: 'user', content: '平均金额是多少？' })
+    syncActive()
+    syncActive()
+    expect(state.historyChoices.map(item => item.label)).toEqual(['平均金额是多少？', '其他对话'])
+    loadSessions()
+    expect(ids()).toEqual([draftId, 'keep'])
+  })
+
+  it('删除当前旧空行后编辑区仍可输入，不回填同名空记录，也不删服务端历史', async () => {
+    const { state } = await mountPanel([row('empty', '', { messages: [], msgCount: 0 }), row('keep', '保留')])
+    await state.deleteSession('empty')
+    await state.deleteSession('empty')
+    expect(deleteCalls()).toEqual([])
+    expect(activeId.value).not.toBe('empty')
+    expect(ids()).toEqual(['keep'])
+    loadSessions()
+    expect(ids()).toEqual(['keep'])
+  })
+
+  it('打开本地草稿不会写入刷新后无效的服务端链接，选表可恢复', async () => {
+    const { state, pushed } = await mountPanel([row('keep', '保留')])
+    await state.startNewTask()
+    state.chooseDataTable('费用.xlsx')
+    state.input = '按部门汇总'
+    const id = activeId.value
+    await state.openSession('keep')
+    expect(pushed.at(-1).query.session).toBe('keep')
+    await state.openSession(id)
+    expect(pushed.every(route => route.query.session !== id)).toBe(true)
+    activeDataFilename.value = ''
+    restoreActive(loadSessions())
+    expect(activeDataFilename.value).toBe('费用.xlsx')
+    expect(ids()).toEqual(['keep'])
+  })
+
+  it('重新进入过滤旧版空行，服务端未读正文仍可打开', async () => {
+    await mountPanel([row('keep', '保留')])
+    localStorage.setItem(SESSIONS_KEY, JSON.stringify({ activeId: 'blank', sessions: [
+      { id: 'blank', title: '', msgCount: 0 },
+      { id: 'server', fromServer: true, msgCount: 0 },
+      { id: 'pending', msgCount: 1 },
+    ] }))
+    loadSessions()
+    expect(ids()).toEqual(['server', 'pending'])
+  })
 })
 
 describe('甲 · G15 删一条会话是两步，而且用的是仓里已有的那一套状态机', () => {
@@ -210,8 +282,9 @@ describe('甲 · G15 删一条会话是两步，而且用的是仓里已有的�
     expect(ids()).toEqual(['a', 'c'])
   })
 
-  it('本机删掉了而服务端没删掉：两句话分开说，并给出那件还能做的事', async () => {
+  it('未获准删除时只在历史区说明原因，保留当前问题的错误', async () => {
     await mountPanel([row('keep-me', '留着这条'), row('drop-me', '删掉这条')])
+    mounted.state.note('请选择有效的数据表', 'error')
     http.delete.mockRejectedValue(Object.assign(new Error('Request failed with status code 403'), {
       isAxiosError: true, config: { url: '/sessions/drop-me' },
       response: { status: 403, data: { detail: 'permission_denied' } },
@@ -221,11 +294,26 @@ describe('甲 · G15 删一条会话是两步，而且用的是仓里已有的�
     await mounted.state.deleteSession('drop-me')
     await settle()
     expect(ids(), '本机那一份该拿掉').not.toContain('drop-me')
-    const note = mounted.state.streamNote
-    expect(note).toContain('会话未能从服务端删除')
+    const { title, text: note } = mounted.state.historyNotice
+    expect(title).toBe('删掉这条')
+    expect(mounted.state.streamNote).toBe('请选择有效的数据表')
+    expect(note).toContain('已从本机移除')
     expect(note).toContain('当前账号没有这项权限，请联系管理员开通。')
-    expect(note).toContain('从服务器取回')
+    expect(note).not.toContain('从服务器取回')
     expect(note).not.toContain('请稍后再试')
+  })
+
+  it('另一窗口已经删除时不承诺可恢复，不把提示带到输入区', async () => {
+    await mountPanel([row('keep', '当前'), row('gone', '历史报告')])
+    http.delete.mockRejectedValue({ response: { status: 404 } })
+    await mounted.state.deleteSession('gone')
+    await mounted.state.deleteSession('gone')
+    await settle()
+    expect(mounted.state.historyNotice).toMatchObject({
+      title: '历史报告', text: '找不到这条对话，已从本机列表移除。', error: false,
+    })
+    expect(mounted.state.streamNote).toBe('')
+    expect(ids()).toEqual(['keep'])
   })
 
   it('待确认那一行改口的是钮上的字：面板把这句话绑给了原语，不是只活在函数里', async () => {
@@ -233,7 +321,7 @@ describe('甲 · G15 删一条会话是两步，而且用的是仓里已有的�
     // 面板模板上那一格绑的就是这枚函数（两处：title 与钮上的字），本件不另起第三套画法
     expect(panel).toMatch(/:title="sessionDeleteLabel\(s\.id\)"/)
     expect(panel).toMatch(/>\{\{ sessionDeleteLabel\(s\.id\) \}\}<\/UiButton>/)
-    const sidebar = await renderToString(h({ render: () => h(ChatPanel) }))
+    const sidebar = await renderHistory()
     expect(sidebar.match(/data-testid="session-del"/g), '每一行一枚，不多不少').toHaveLength(2)
     // 真发一枚原语：SSR 出来的字就是发给浏览器的那一句
     const idle = await renderToString(h(UiButton, { class: 'session-del', label: mounted.state.sessionDeleteLabel('drop-me') }))
@@ -256,7 +344,7 @@ describe('乙 · G20 这一屏的按钮一律接原语，控件不再各写各�
     expect(queueFace).toMatch(/import UiButton from '\.\/ui\/UiButton\.vue'/)
   })
 
-  it('每一枚动作都还在（一枚都不许在接线时弄丢），且都带着自己的 testid', () => {
+  it('每一枚动作都还在（一枚都不许在接线时弄丢），且都带着自己的 testid', async () => {
     const required = [
       'sidebar-toggle', 'new-session', 'session-pull', 'session-del', 'deep-link-retry',
       'hitl-approve-chat', 'hitl-reject', 'chat-data-table-reload', 'chat-cancel-confirm-yes',
@@ -269,9 +357,13 @@ describe('乙 · G20 这一屏的按钮一律接原语，控件不再各写各�
         new RegExp(`<UiButton[\\s\\S]{0,320}?data-testid="${testId}"`),
       )
     }
-    // R458：12 → 13，加的就是上面那枚 runtime-recheck-button。这一格钉的是【恰好】而不是上限：
-    // 丢一枚、多一枚、新控件不带 testid，都照样红。
-    expect(panel.match(/<UiButton\b/g)).toHaveLength(13)
+    // 只计模板里的入口。样式表也会按发送按钮的 testid 定位图标。
+    const template = panel.slice(panel.indexOf('<template>'), panel.lastIndexOf('</template>'))
+    for (const id of required.filter(id => id !== 'new-session')) expect(template.split(`data-testid="${id}"`), id).toHaveLength(2)
+    for (const expanded of [true, false]) {
+      const html = await renderHistory(expanded)
+      expect(html.match(/data-testid="new-session"/g)).toHaveLength(1)
+    }
   })
 
   it('HITL 那两枚的既有形状没被洗掉：块 C 读的就是这一行源码字面量', () => {
@@ -288,7 +380,7 @@ describe('丙 · G17 页内屏名与路由名同源（router 一行未动）', (
   })
 
   it('屏上画出来的那一句与 meta.title 逐字相等', async () => {
-    const html = await renderToString(h({ render: () => h(ChatPanel) }))
+    const html = await renderHistory()
     const match = /data-testid="chat-screen-name"[^>]*>([^<]*)</.exec(html)
     expect(match, '这一屏把页级屏名弄丢了').toBeTruthy()
     expect(match[1].trim()).toBe(routes.find(route => String(route.name) === 'chat').meta.title)
@@ -297,5 +389,21 @@ describe('丙 · G17 页内屏名与路由名同源（router 一行未动）', (
   it('旧叫法在这一件里一个字都不留（转出项：导航与面包屑由块 F 复核）', () => {
     expect(panel).not.toContain('智能问答')
     expect(panel).toMatch(/data-testid="chat-screen-name"/)
+  })
+})
+describe('数据问题待补充与上次计算说明', () => {
+  it.each([
+    ['请先说明怎样判定异常，例如要检查哪个字段、阈值是多少。计算占比时也请说明分母范围。本轮未计算。', '请补充统计条件', false],
+    ['请说明要计算的字段、统计方式和筛选范围。本轮未计算。', '请补充统计条件', false],
+    ['沿用上次结果，没有重新计算。原问题为“金额均值”。', '上次计算说明', true],
+  ])('待补充的答复不能生成报告或提示缺少文档 %s', async (content, label, hasAnswer) => {
+    const { state } = await mountPanel([row('one', '费用统计')])
+    const msg = { role: 'assistant', content, steps: [] }
+    messages.value = [{role: 'user', content: '统计费用'}, msg]
+    await settle()
+    expect(state.taskStatus.label).toBe(label)
+    expect(state.contextHasAnswer).toBe(hasAnswer)
+    expect(state.sourceFaceOf(msg, 1)).toBeNull()
+    expect(state.canReportAnswer).toBe(false)
   })
 })

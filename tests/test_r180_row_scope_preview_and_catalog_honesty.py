@@ -98,6 +98,22 @@ def _audit_rows(dataset_id):
     return rows, json.dumps(rows, ensure_ascii=False, default=str)
 
 
+def test_project_lookup_uses_only_visible_rows_and_whole_identifiers(monkeypatch, tmp_path):
+    csv = (MIXED_CSV.replace(OWN_TOKEN, "现场 cc-304 已验收")
+           .replace(FOREIGN_TOKEN, "CC-305")
+           .replace(BLANK_TOKEN, "CC-306"))
+    _, client = _wire(monkeypatch, tmp_path, csv)
+    path = "/api/v1/data-files/project-matches"
+    result = client.get(path, params={"code": "CC-304"})
+    assert result.status_code == 200
+    assert "no-store" in result.headers["cache-control"]
+    row, = result.json()["matches"]
+    assert row["column"] == "note" and row["filename"] == "consolidated.csv"
+    assert set(row) == {"filename", "version_id", "column"}
+    for code in ("CC-30", "CC-305", "CC-306"):
+        assert client.get(path, params={"code": code}).json()["matches"] == []
+
+
 def test_preview_hides_foreign_and_blank_rows_for_an_authorized_viewer(monkeypatch, tmp_path):
     # 正向对照 + 反证①：keeper 只该看到自己部门的行；摘掉行级过滤，下面两枚令牌
     # 会重现在 200 正文里 -> 这一枚与 A 类格同时转红。

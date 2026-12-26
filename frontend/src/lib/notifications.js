@@ -21,7 +21,8 @@
  */
 import { errorDetail, http, PERMISSION_DENIED } from './http'
 import { errorCodeLabel, errorCodeOf } from './errcodes'
-import { failureRetryable, formatStamp, readFailureView, SHAPE_FAILURE_DESCRIPTION } from './alerts'
+import { readableAlertMessage, failureRetryable, formatStamp, readFailureView, SHAPE_FAILURE_DESCRIPTION } from './alerts'
+import { expenseTime } from './expense-workflow'
 
 /** 三条路由：一条读，两条写（app/api/v1/notifications.py:187 / :212 / :218）。 */
 export const INBOX_PATH = '/notifications'
@@ -44,18 +45,18 @@ export const NOT_ADDRESSABLE = 'notification_not_addressable'
 /** 「全部标已读」要逐页收 id：收不完就说谎，所以这里有一枚安全阀，撞顶即抛错。 */
 export const MAX_COLLECTION_PAGES = 20
 
-export const READ_FAILED_TITLE = '通知没能读出来'
-export const READ_DENIED_TITLE = '这个账号读不到通知'
-export const STORAGE_TITLE = '通知表还没就绪'
+export const READ_FAILED_TITLE = '通知加载失败'
+export const READ_DENIED_TITLE = '你没有查看通知的权限'
+export const STORAGE_TITLE = '通知暂时无法使用'
 /** 一次「标已读 / 划掉」没成时的那句场景话：说的是动作没成，不是「没有通知」。 */
-export const WRITE_FAILED_FALLBACK = '这次动作没能改成，通知的条数以重新读取的结果为准。'
-export const STORAGE_DESCRIPTION = '这一格要数据库迁移跑过才有内容，现在一条都读不出来。'
-  + '请让管理员确认迁移是否执行 —— 这不是「没有未读通知」，也不是在这里多点一次就能变好的事。'
+export const WRITE_FAILED_FALLBACK = '请刷新通知列表，核对刚才的操作是否生效。'
+export const STORAGE_DESCRIPTION = '暂时无法读取通知，请联系管理员检查通知服务。'
+
 
 /** 本资源今天发不出 403（契约 R299 明写「deliberately no 403」）。这张脸留着不为今天，
  *  是为归属哪天改动时不许把「读不到」顺手提成「没有通知」——与 HitlPendingPanel 同一条纪律。 */
-export const DENIED_WHERE = '这一格读不到不一定是「没有」：通知是那三本账的投影，能看到哪几枚由那三本账自己的读路径裁定，'
-  + '请让企业管理员核对账号权限后重新读取；重新登录本身不会让这项权限出现。'
+export const DENIED_WHERE = '请联系管理员核对你的查看权限。'
+
 
 /** 服务端回来的形状对不上：这句话说的是「读不到」，不是「没有」。 */
 export class InboxShapeError extends Error {}
@@ -88,19 +89,33 @@ export function mapRow(row) {
   const state = text(source.state)
   const { filename, version: rawVersion } = source.reference || {}
   const version = typeof rawVersion === 'string' && /^[1-9]\d*$/.test(rawVersion) ? Number(rawVersion) : rawVersion
+  const expenseRequestId = source.source_type === 'approval' && /^[a-zA-Z0-9_-]{1,128}$/.test(source.reference?.expense_request_id || '')
+    ? text(source.reference.expense_request_id) : ''
   return {
     id: text(source.id),
     sourceType: text(source.source_type),
     sourceId: text(source.source_id),
+    ...(source.source_type === 'approval' && /^[a-f0-9]{32}$/.test(source.reference?.setup_request_id || '')
+      ? { setupRequestId: source.reference.setup_request_id } : {}),
+    ...(source.source_type === 'approval' && /^[a-zA-Z0-9_-]{1,128}$/.test(source.reference?.result_artifact || '')
+      ? { resultArtifact: text(source.reference.result_artifact) } : {}),
+    ...(source.source_type === 'approval' && /^[a-zA-Z0-9_-]{1,128}$/.test(source.reference?.result_session || '')
+      ? { resultSession: text(source.reference.result_session) } : {}),
+    ...(source.source_type === 'alert' && /^aud-[a-f0-9]{32}$/.test(source.reference?.review_id || '')
+      ? { reviewId: source.reference.review_id } : {}),
     ...(source.source_type === 'approval' && source.reference?.approval_id ? {
       approvalId: text(source.reference.approval_id),
       sessionId: text(source.reference.session_id),
     } : {}),
+    ...(expenseRequestId ? { expenseRequestId } : {}),
+    ...(source.source_type === 'approval' && /^[a-zA-Z0-9_-]{1,128}$/.test(source.reference?.expense_result_id || '')
+      ? { expenseResultId: source.reference.expense_result_id } : {}),
     ...(source.source_type === 'document' && typeof filename === 'string' && filename.trim()
       && Number.isSafeInteger(version) && version > 0 ? { documentReference: { filename, version } } : {}),
     title: text(source.title) || '（这一枚没给标题）',
-    detail: text(source.detail),
-    createdAt: formatStamp(source.created_at),
+    detail: source.source_type === 'alert' ? readableAlertMessage(text(source.detail)) : text(source.detail),
+    createdAt: expenseRequestId || source.reference?.expense_result_id
+      ? expenseTime(source.created_at) : noticeTime(source.created_at),
     state,
     read: state === 'read',
   }
@@ -114,15 +129,15 @@ export function mapRow(row) {
  */
 export function normalizeInbox(payload) {
   if (!payload || typeof payload !== 'object' || Array.isArray(payload)) {
-    throw shapeFailure('服务端没把收件箱交回来：这一格现在是未知，不是空。')
+    throw shapeFailure('没有收到通知列表，请重新加载。')
   }
   if (!Array.isArray(payload.notifications)) {
-    throw shapeFailure('服务端交回的收件箱列表形状不对：这一格现在是未知，不是空。')
+    throw shapeFailure('通知列表不完整，请重新加载。')
   }
   const unread = countOrUnknown(payload.unread_total)
-  if (unread === null) throw shapeFailure('服务端没交回全集未读总数：这一格现在是未知，不是零。')
+  if (unread === null) throw shapeFailure('暂时无法统计未读通知，请刷新。')
   const total = countOrUnknown(payload.total)
-  if (total === null) throw shapeFailure('服务端没交回全集总条数：这一格现在是未知，不是零。')
+  if (total === null) throw shapeFailure('暂时无法统计通知总数，请刷新。')
   return {
     rows: payload.notifications.map(mapRow),
     // 全集未读：这一枚数字是徽标唯一可能的出处。
@@ -138,8 +153,8 @@ export function normalizeInbox(payload) {
 }
 
 /** 读一页收件箱。 */
-export async function readInbox({ state = ALL_FILTER, limit = INBOX_PAGE_LIMIT, offset = 0 } = {}) {
-  const response = await http.get(INBOX_PATH, { params: { state, limit, offset } })
+export async function readInbox({ state = ALL_FILTER, limit = INBOX_PAGE_LIMIT, offset = 0, full = false } = {}) {
+  const response = await http.get(INBOX_PATH, { params: { state, limit, offset, ...(full ? { full } : {}) } })
   return normalizeInbox(response && response.data)
 }
 
@@ -174,7 +189,7 @@ export function chunkIds(ids, size = MAX_IDS_PER_CALL) {
  */
 export function normalizeReceipt(payload, requestedIds) {
   if (!payload || typeof payload !== 'object' || !Array.isArray(payload.results)) {
-    throw shapeFailure('服务端没交回这次动作的逐枚回执，不能算完成。')
+    throw shapeFailure('暂时无法确认处理结果，请刷新通知列表。')
   }
   const wanted = Array.isArray(requestedIds) ? requestedIds : []
   const byId = new Map()
@@ -184,7 +199,7 @@ export function normalizeReceipt(payload, requestedIds) {
     if (id && !byId.has(id)) byId.set(id, item)
   }
   const missing = wanted.filter(id => !byId.has(id))
-  if (missing.length) throw shapeFailure('回执少了 ' + missing.length + ' 枚，这次动作不能算完成。')
+  if (missing.length) throw shapeFailure('还有 ' + missing.length + ' 条通知的处理结果待确认，请刷新列表。')
   const results = wanted.map(id => {
     const item = byId.get(id)
     return {
@@ -241,24 +256,24 @@ export function dismissNotifications(ids) {
  *   · 只把【当前这一页】的未读当成「全部」；后端说还有更多却没给行，同样不许蒙混；
  *   · 撞到翻页上限还没收完就抛错 —— 「没收完」画成「已读完」是一句假话。
  */
-export async function collectUnreadIds() {
+export async function collectUnreadIds(full = false) {
   const ids = []
   let offset = 0
   for (let page = 0; page < MAX_COLLECTION_PAGES; page += 1) {
-    const inbox = await readInbox({ state: UNREAD_FILTER, offset })
+    const inbox = await readInbox({ state: UNREAD_FILTER, offset, full })
     if (!inbox.rows.length) {
-      if (inbox.hasMore) throw shapeFailure('未读清单还没读完就不给行了，这不能当成全部已读。')
+      if (inbox.hasMore) throw shapeFailure('未读通知加载不全，请刷新后再试。')
       return ids
     }
     for (const row of inbox.rows) ids.push(row.id)
     offset += inbox.rows.length
     if (!inbox.hasMore) return ids
   }
-  throw shapeFailure('未读清单超出翻页上限，这不能当成全部已读。')
+  throw shapeFailure('未读通知较多，请分批标为已读。')
 }
 
-export async function markAllUnread() {
-  const ids = await collectUnreadIds()
+export async function markAllUnread(full = false) {
+  const ids = await collectUnreadIds(full)
   return applyAction(READ_ACTION_PATH, ids)
 }
 
@@ -298,7 +313,7 @@ export function shapeFailureViewOf() {
  * 不再硬编 true —— 503 storage_unavailable 这种「跑完迁移才会变」的失败，点多少次都是同一枚 503。
  */
 export function writeFailureView(err, fallback = WRITE_FAILED_FALLBACK) {
-  return { title: '这次动作没能改成', description: errorDetail(err, fallback), codeLabel: errorCodeLabel(err), retryable: failureRetryable(err) }
+  return { title: '通知更新失败', description: errorDetail(err, fallback), codeLabel: errorCodeLabel(err), retryable: failureRetryable(err) }
 }
 
 /**
@@ -331,4 +346,16 @@ export function badgeText(unread, { isExact = true } = {}) {
 export function panelSummary(inbox) {
   if (!inbox) return ''
   return unreadPhrase(inbox.unread, { isExact: inbox.isExact })
+}
+
+// Legacy local times have no offset. New service events carry UTC or an explicit offset.
+const businessClock = new Intl.DateTimeFormat('sv-SE', {
+  timeZone: 'Asia/Shanghai', dateStyle: 'short', timeStyle: 'short',
+})
+export function noticeTime(value) {
+  if (typeof value === 'string' && /(?:Z|[+-]\d{2}:?\d{2})$/i.test(value)) {
+    const time = Date.parse(value)
+    if (Number.isFinite(time)) return businessClock.format(time)
+  }
+  return formatStamp(value)
 }

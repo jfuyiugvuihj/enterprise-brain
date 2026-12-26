@@ -34,6 +34,7 @@ class _Rows:
         "username": "u1",
         "role": "staff",
         "department": "ops",
+        "department_ids": [],
         "auth_version": 0,
         "must_change_password": False,
         "status": "active",
@@ -68,8 +69,8 @@ class _RecordingConn:
             return _Rows({"id": 7})
         if sql == auth.USER_LOOKUP_SQL:
             return _Rows(_Rows.USER if params == ("u1",) else None)
-        if text == "select username, role, status from users where username = %s":
-            return _Rows(_Rows.USER if params == ("u1",) else None)
+        if text == "select username, role, status, department, job_role_id from users where username = %s":
+            return _Rows(dict(_Rows.USER, job_role_id=None) if params == ("u1",) else None)
         return _Rows(None)
 
     def commit(self):
@@ -258,8 +259,8 @@ def test_write_path_keeps_one_commit_and_one_statement_set(pg_branch, no_sleep, 
     assert len(conns) == 1, "抖动只该多花一次建连，不该多花一条连接去写"
     assert conns[0].statements == [
         "LOCK TABLE users IN SHARE ROW EXCLUSIVE MODE",
-        "SELECT username, role, status FROM users WHERE username = %s",
-        "UPDATE users SET role = %s, department = %s WHERE username = %s",
+        "SELECT username, role, status, department, job_role_id FROM users WHERE username = %s",
+        "UPDATE users SET role = %s, department = %s, auth_version = auth_version + 1 WHERE username = %s",
     ]
     assert conns[0].commits == 1, conns[0].commits
 

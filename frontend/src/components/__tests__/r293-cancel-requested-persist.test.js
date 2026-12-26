@@ -462,7 +462,7 @@ async function queuedTurnOnScreen() {
   expect(face, '换回会话之后屏上没有排队脸').toBeTruthy()
   expect(face.kind).toBe('queued')
   expect(face.voice).toBe(QUEUED_VOICE)
-  expect(face.cancelLabel).toBe('不排了')
+  expect(face.cancelLabel).toBe('取消任务')
   return face
 }
 
@@ -561,7 +561,7 @@ describe('乙 · 落的是后端那一枚非终态：不冒充终态、不停表
     expect(face.kind).toBe('cancel-requested')
     expect(face.voice).toBe(PENDING_VOICE)
     expect(face.voice).not.toContain('已取消，')
-    expect(face.voice).not.toContain('这一轮在后台执行失败')
+    expect(face.voice).not.toContain('执行失败')
     expect(face.retry, '还没落定的一轮不该给重试钮').toBe(false)
   })
 

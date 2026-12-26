@@ -5515,10 +5515,10 @@ Physical lines, read off `git diff --numstat c0c4bcd`: `app/api/v1/chat.py` +55 
 上传那一屏选择框旁边的说明句必须把这枚缺省说成人话，且屏上**零技术串**（`classification=1` 这类字面量一律不许上屏）。今天上屏的那一句：
 
 ```text
-本次上传按 密级 1 级 上传，不选就是默认档 密级 1 级：本部门成员可读，其他部门不可读，部门由服务端按你的账号判定。
+默认限本部门和管理员查看。跨部门共享由管理员设置。
 ```
 
-句里「密级 N 级」那一段出自全站唯一那份措辞 `classificationLabel`（`frontend/src/lib/provenance.js`），本单没有第二套词汇；档位数字与 `DEFAULT_UPLOAD_CLASSIFICATION` 同源，而它与上面第 1 条那枚 `Form(1)` 由 `tests/test_r467_classification_default_is_ratified.py`（判据①）与 `frontend/src/components/__tests__/r467-upload-default-plainwords.test.js`（判据②）两头钉住。
+默认级别由上传选项标明，选项使用 `classificationLabel` 和 `DEFAULT_UPLOAD_CLASSIFICATION`。说明文字随选择变化，二级和三级分别说明哪些负责人、管理员或审计员可读。前端用 `r467-upload-default-plainwords.test.js` 核对可见文案、选中项以及后端 `Form(1)` 的默认值。
 
 ### 本节改口的两句（逐字引，引文在围栏里 = 引文不是断言）
 
@@ -6216,3 +6216,97 @@ R702 文末那格「今天仍然欠的那一手」登记了三件事，本班收
 
 （R702 登记的第三件「`tests/test_r504_terminal_frames_carry_data_filename.py` 那枚相等针需要 widen」
   本班没动：它不在 R717／R718 写域，仍由它在册的主人处理。）
+
+## 私有接入扩展接口（迁移 0053）
+
+下表使用 /api/v1 前缀。管理接口只接受管理员登录身份。应用签名、个人聊天凭证和员工登录令牌各有独立用途。
+
+| 方法和相对路径 | 行为与限制 |
+| --- | --- |
+| GET /apps/packages，POST /apps/packages | 列出本地目录或按 code、version、enabled、revision 安装、切版与停用。初始 revision 为 0 |
+| GET /apps/flows | 返回管理员能配置的来源和流程历史。按同一 ID 的最高 version 判断当前状态 |
+| POST /apps/flows/preview | 提交 draft，按场景附 start 与 end、ticket_id 或 sample。成功返回 trial 和 result，15 分钟有效 |
+| POST /apps/flows | 提交同一 draft 和 trial。配置、操作者、版本或安装修订不匹配时拒绝 |
+| POST /apps/flows/{id}/pause | 提交当前 version。生成暂停版本，恢复须重新试运行 |
+| POST /apps/flows/{id}/internal-note | 仅工单流程。传 ticket_id 和 trial。核对坐席、工单组、客户来信与已确认文本，仅允许内部备注。未确认先对账 |
+| GET /business/assistants | 登录员工仅能列出当前获准查询的助手 |
+| POST /business/assistants/{id}/query | 只收日期与可选 analyze 操作，不接受任意 SQL、导出、审批或写入。金额用十进制字符串，空金额保持 null |
+
+财务员工最小调用示例。将会话令牌保存在受控终端环境。日期采用源库业务日，含首尾。连接失败返回 503，不回放缓存金额。
+
+~~~python
+import os
+import requests
+
+base = 'http://127.0.0.1:18801/api/v1/business/assistants'
+with requests.Session() as session:
+    session.trust_env = False
+    session.headers['Authorization'] = 'Bearer ' + os.environ['EB_EMPLOYEE_TOKEN']
+    listing = session.get(base, timeout=10)
+    listing.raise_for_status()
+    selected = next(x for x in listing.json()['items'] if x['title'] == '财务日汇总')
+    response = session.post(base+'/'+selected['id']+'/query',
+                            json={'start':'2026-12-01','end':'2026-12-23'}, timeout=15)
+    response.raise_for_status()
+    print(response.json()['total'])
+~~~
+
+
+## 统一连接与工作流 1.1.0-rc3
+
+本批为隔离验收候选版。参见[部署、授权和回退说明](../../deploy/README.workflows.md)。需独立的主密钥、网络策略、工作流进程和 0054～0058 迁移。不会修改已部署的 1.0.3。
+
+以下路径相对 /api/v1。管理接口必须使用当前管理员身份，变更冲突需重新读取。密钥只写。文档正文、原始问答和凭据不能发给办公系统。
+
+| 接口 | 范围 |
+| --- | --- |
+| /apps/connections | GET 列表，POST 新建。按编号 PATCH 修订，POST test、activate、pause、rotate。使用 expected_revision，试连返回 test_id |
+| /apps/connections/legacy | GET 只读清单，POST 按资源、应用和期望修订切换 |
+| /apps/odoo 与 /integrations/odoo/pair | 管理员签发短期码，插件在固定内网 HTTPS 地址以应用签名兑换。要求公司与数据库标识一致 |
+| /apps/workflows | GET 列表，POST 新建。按编号 PUT draft，POST validate、preview、publish、pause、run、copy-legacy，GET versions。试跑返回限时 trial_id |
+| /apps/runs | GET 按 q 检索原单和按编号查询。POST cancel、reconcile、retry-notice 使用当前运行修订作为 version。reconcile 只读核对外部状态。仅在 can_retry_notice 为真且服务端再次查证未送达时，retry-notice 才按原幂等键补发通知 |
+| /workflow-reviews | GET 仅返回个人待复核内容。按运行编号 POST decision，提交 revision 和布尔值 approve |
+| /integrations/events | 复用已有签名费用协议。按启用的映射和订阅在同一数据库事务记录事件与执行意图 |
+
+## 内网 HTTP 自助接入开发版
+
+接口前缀为 /api/v1/apps/http。除签名事件外要求登录和账号管理权限，并同时开启连接、工作流与自助接入。只在内网使用。错误 403 表示授权或来源不符，409 表示修订变化或结果需要确认，422 表示配置或数据不完整。不要把 502 当作写入失败后可安全重试的证明。
+
+| 请求 | 内容与约束 |
+|---|---|
+| GET 根路径 | 返回当前操作者、连接范围、草稿、活动版本及最近一百条执行记录，不返回凭据 |
+| POST /targets | 登记地址、应用身份、部门、凭据和各操作允许的路径、字段及读写性质 |
+| POST /targets/{id}/approve、rotate、revoke | 携带目标 revision。批准人与提交人分离。轮换另交 credential |
+| POST /import | text 为本地说明，最多 256 KiB。返回候选操作，不访问外部引用 |
+| POST /templates/export、/templates/import-preview | 分别提交 graph 和 text。仅保留字段结构，导入后需重新授权 |
+| POST /draft | graph 含业务名、部门、steps、condition、trigger。更新同时提交 id 和 revision。每次保存增加修订，预演作废 |
+| POST /plans/{id}/preview、publish | 预演传 revision 和 number。发布传 revision 和按顺序确认的写节点标识列表 confirmed |
+| GET /plans/{id}/versions | 历史流程和依赖修订。将历史 graph 保存为新草稿后重新试跑 |
+| POST /plans/{id}/run、pause | 手动触发传生效 revision 和 number。暂停传生效 revision |
+| GET /reviews/{id} | 查看裁剪后的查询、发送字段、复核状态与对方编号 |
+| POST /reviews/{id}/confirm、return、inspect、retry | 确认和查证发空对象，退回另含 reason。inspect 只读，明确未登记时返回 retry_node。另一位复核人确认后调用 retry，提交 node 对应此步骤。重新查证仍未登记且原单、版本及授权均未变化才允许一次同键补发 |
+| POST /events | 仅签名应用。沿用 X-Open-App-Id、X-Open-Timestamp、X-Open-Signature 和 app.common.open_platform.build_request_signature。原始 JSON 文本须包含 plan、revision、number、event_id。需 http.connect 权限并对应第一步应用。同一流程、应用、事件号与单号的重放返回 duplicate |
+
+查询路径例如 /orders/{number}，输入把 input.number 映射到 path.number，响应可从 body.items.0.code 提取首个编码，或用 body.items[].code 提取整列。GET 的 cursor_field 和 cursor_param 分别指定下一页标记与查询参数，均须纳入授权。单次最多十页，分页每页最多一百条，每个响应最多 64 KiB。成功字段以 body 开头，按字符串比对。查证依赖同一来源下的 GET 和防重复请求头。
+
+### 接入扩展的权限与执行约束
+
+GET 根路径的 roles 列出当前管理员的 configure、approve、publish、run、review 权限。配置、授权、发布、执行与复核可按账号独立分配，部署参数见 deploy/README.workflows.md。申请人不可自批，发起人不可自行确认或补发。连接权限中的 levels 和 clearance 限制可读写字段及密级。映射中 level、label、unit 分别表示密级、名称和单位，计算结果不得降低来源密级。
+
+定时流程以 offset_from 选择跨轮增量来源，以 offset_param 指定第一个 GET 查询参数，需单独授权 query 下的参数。成功后加密保存标记。trigger 为 workflow 时 workflow_id 指向已发布的费用或工单流程，原流程须无重复通知，接管关系只能有一个生效版本。完成的上游单据按任务标识去重。revision_from 与 line_from 可将来源修订和行号纳入业务键。
+
+接收方支持查证且明确约定未登记语义时，可同时登记 absent_field 和 absent_value。结果未知时 inspect 不写入。显式 retry 会再次核实未登记标记、原单指纹、生效版本和授权，沿用原请求键。超时、查不到记录或 HTTP 错误本身都不足以证明未登记。record_path 为同源相对路径，使用 {id} 引用首个回执值，详情的 preview.links 返回可打开的链接。
+
+
+### 工作流中引用已发布的 HTTP 业务
+
+GET /api/v1/apps/http 的 canvas 返回可绑定的手动业务及其生效版本。工作流 graph 使用 plan_id 与 plan_revision 锁定版本。http.read 和 http.write 的 operation 指向步骤编号，节点编号仍各自唯一。http.start 是独立流程起点，混排保留原业务来源。http.check 的 no 与 http.review 的 rejected 均须结束。发布不得省略发送复核。试运行和运行的 number 指定原单，工单从授权来源取得编号。预演 result.external 含 values、labels、matches 与 writes，预演不发送。运行进入 external 后经原有 HTTP 复核接口确认或退回，原单变化须重新发起。
+
+api_key 支持 DOLAPIKEY。固定字段以 fixed 和 options.value 声明，须与授权规则 constants 完全一致。输入支持有界数组下标，正整数回执映射为 body.value。导出结构将固定值和枚举表置空，重新导入后应按新环境配置并预演。
+
+
+### 接入向导预览版
+
+GET /apps/http/overview 仅返回当前用户获授权范围的摘要。协助使用 POST /apps/http/setup-requests，按草稿修订号办理，详情按请求编号读取，办理和撤回用 resolve、cancel。POST /apps/http/lookup 只查已授权目录，使用 binding_id、operation、query、cursor。POST /apps/http/reviews/search 接收 q、state、start、end、cursor 和 limit，按权限过滤后分页。
+
+连接的 purchase_limit 默认 1，上限 20。整单写入另需 quote_until（年-月-日），销售及采购端都要批准整单范围。手动采购图的 whole_order 默认关闭，supplies 按销售单号 order 和物料 code 填写 transit、pending，填写未计入库存的整件数。当前支持单一默认仓与统一批准报价，须人工确认税率、单位和币种。预演和复核使用同一采购核算逻辑，purchase.lines 展示原行、实际库存、补货和缺口。回执防重同时比对整单和旧明细。详情 revision 固定发起时的版本，current 表示当前启用版本。暂停后只允许核对或退回，不自动补发。

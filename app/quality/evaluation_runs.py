@@ -117,6 +117,7 @@ def evaluate_results(archived: dict) -> dict:
         has_evidence = evaluate_provenance(result)["has_evidence"]
         questions.append({
             "id": row_id, "question": row["question"], "category": row.get("category"),
+            "expected_answer": row.get("answer"),
             "status": "answered" if answered else "failed" if result else "not_run",
             "correct": _is_correct(row, result) if answered else None,
             "evidence_status": ("available" if has_evidence else "missing") if answered else None,

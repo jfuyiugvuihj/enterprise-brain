@@ -23,6 +23,32 @@ def _register(root, filename, version, text, department="研发部"):
     )
 
 
+def test_related_title_is_only_a_hint_and_preserves_version(tmp_path, monkeypatch):
+    monkeypatch.setattr(catalog, "DOCUMENTS_DIR", str(tmp_path))
+    monkeypatch.setattr(catalog, "_db_available", False)
+    _register(tmp_path, "收款.txt", 1, "旧说明")
+    _register(tmp_path, "收款.txt", 2, "现行说明")
+    _register(tmp_path, "流程.txt", 1,
+              "无需参考资料：《收款》。\n相关资料：《收款》第1版。\n"
+              "另见《收款》第1版。\n详见《收款》，仅作反例。\n相关资料：《收款》第3版。")
+    candidate, = extraction._candidates(extraction._exact_version("流程.txt", 1))
+    assert candidate.relation == "相关资料"
+    assert candidate.source_locator == {"line": 2}
+    assert candidate.target_document_version == 1
+    assert candidate.source_quote == "相关资料：《收款》第1版。"
+
+
+def test_plain_title_keeps_each_visible_alternative_pending(tmp_path, monkeypatch):
+    monkeypatch.setattr(catalog, "DOCUMENTS_DIR", str(tmp_path))
+    monkeypatch.setattr(catalog, "_db_available", False)
+    _register(tmp_path, "回款指引.txt", 1, "第一份")
+    _register(tmp_path, "回款指引.md", 1, "第二份")
+    _register(tmp_path, "复核.txt", 1, "禁止参照回款指引。\n办理回款登记时，请参照回款指引第1版。\n详见回款指引，仅作反例。")
+    hints = list(extraction._candidates(extraction._exact_version("复核.txt", 1)))
+    assert {r.target for r in hints} == {"回款指引.txt", "回款指引.md"}
+    assert all(not r.verified and r.source_locator == {"line": 2} and r.relation == "相关资料" for r in hints)
+
+
 def test_exact_extraction_survives_retry_and_requires_independent_review(tmp_path, monkeypatch):
     monkeypatch.setattr(catalog, "DOCUMENTS_DIR", str(tmp_path))
     monkeypatch.setattr(catalog, "_db_available", False)
@@ -127,6 +153,11 @@ def test_document_link_index_rebuilds_without_restoring_rejected_relations(alert
     outsider = _principal("outsider", "市场部")
     assert list(extraction.iter_verified_document_relations(outsider, **request)) == []
     assert len(list(extraction.iter_verified_document_relations(reviewer, **request))) == 1
+    assert [row.relation_id for row in extraction.iter_verified_document_relations(
+        reviewer, query="表单 1", **request,
+    )] == [key]
+    assert not list(extraction.iter_verified_document_relations(reviewer, query="表单 2", **request))
+    assert not list(extraction.iter_verified_document_relations(outsider, query="表单 1", **request))
     worker.record_verification(key, principal=reviewer, outcome="rejected")
     assert list(extraction.iter_verified_document_relations(reviewer, **request)) == []
     with alert_pg() as conn:

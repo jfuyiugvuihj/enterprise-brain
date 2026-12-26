@@ -1,4 +1,5 @@
 import { computed, shallowRef } from 'vue'
+import { reportDownloadIds } from './artifacts'
 
 const active = shallowRef(new Map())
 const latest = shallowRef(null)
@@ -18,7 +19,7 @@ function resultPhase(result, content) {
   if (terminal === 'failed' && result.state.errorCode !== 'storage_unavailable') return 'failed'
   if (result?.stopped === 'hitl' || result?.state?.awaitingHitl) return 'review'
   if (terminal === 'completed') {
-    return /\/artifacts\/[\w-]+\/download\b/.test(content) ? 'ready' : 'completed'
+    return reportDownloadIds(content).length === 1 ? 'ready' : 'completed'
   }
   return 'unknown'
 }
@@ -35,7 +36,8 @@ export function beginReportApproval(sessionId) {
       const remaining = new Map(active.value)
       remaining.delete(key)
       active.value = remaining
-      latest.value = { sessionId: key, phase: resultPhase(result, content) }
+      const phase = resultPhase(result, content)
+      latest.value = { sessionId: key, phase, ...(phase === 'ready' ? { artifactId: reportDownloadIds(content)[0] } : {}) }
     },
   }
 }

@@ -8,6 +8,7 @@ dependencies = [
     "apscheduler",
     "bcrypt>=5.0.0",
     "dashscope",
+    "defusedxml>=0.7.1",
     "fastapi",
     "filelock",
     "fpdf2",
@@ -47,6 +48,7 @@ dependencies = [
     "pypdfium2>=4.30.0",
     "rapidocr-onnxruntime>=1.4.0",
     "pdfplumber>=0.11.0",
+    "pymysql[rsa]>=1.1.2",
 ]
 
 [tool.pytest.ini_options]

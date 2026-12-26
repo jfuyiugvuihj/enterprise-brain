@@ -318,7 +318,7 @@ describe('丙 · 判据③ 停的那一下要说人话', () => {
     await mountPanel([turn], [error])
     const face = faceOfTurn(turn)
     expect(face.headline, '停表那一轮必须说一句明确的话').toMatch(/停止|不再/)
-    expect(face.headline).toMatch(/排队|这一轮/)
+    expect(face.headline).toContain('任务进度')
     expect(face.detail, '正文必须是字典里那句人话（normalizeError 唯一生产者）').toContain(normalizeError(error).message)
     expect(face.retryable, '三枚终止性判定都不可重试，字典说了算，界面不自造重试按钮').toBe(false)
   })

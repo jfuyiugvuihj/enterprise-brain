@@ -207,6 +207,71 @@ def test_the_three_ledgers_arrive_as_one_inbox_with_stable_ids(client, document_
     assert state_store._ROWS == {}
 
 
+def test_alert_reassignment_arrives_unread_and_an_old_notice_cannot_mark_it_read(client, monkeypatch):
+    times = iter(f"2026-09-26T10:00:00.{index:06d}+08:00" for index in range(1, 4))
+    monkeypatch.setattr(alerts_api, "_alert_disposal_now", lambda: next(times))
+    _seed_alert(710, DEPT_FINANCE)
+    assert _mark_read(client, FINANCE_MANAGER, "alert:710").json()["changed"] == 1
+
+    def assign(actor, assignee):
+        response = client.post("/api/v1/alerts/710/assign", headers=_headers(actor), json={"assignee": assignee})
+        assert response.status_code == 200
+        [notice] = _inbox(client, assignee, source="alert").json()["notifications"]
+        assert notice["state"] == "unread"
+        assert notice["title"] == "有一条异常提醒派给你"
+        assert notice["source_id"] == "710"
+        assert notice["reference"]["alert_id"] == 710
+        return notice["id"]
+
+    first = assign(ADMINISTRATOR, FINANCE_MANAGER)
+    assert _mark_read(client, FINANCE_MANAGER, first).json()["changed"] == 1
+    assign(FINANCE_MANAGER, ADMINISTRATOR)
+    again = assign(ADMINISTRATOR, FINANCE_MANAGER)
+    assert again != first
+    assert _mark_read(client, FINANCE_MANAGER, first).json()["changed"] == 0
+    assert _ids(_inbox(client, FINANCE_MANAGER, source="alert", state="unread").json()) == [again]
+
+
+def test_expense_notice_uses_current_reviewer_and_assignment(client, monkeypatch):
+    from app.notifications import inbox, sources
+
+    expense_id = "synthetic-expense"
+    assignments = {
+        FINANCE_MANAGER: {
+            "id": expense_id, "applicant": FINANCE_STAFF,
+            "expense_type": "住宿费", "amount": 280,
+            "current_step": 1, "assigned_at": "2026-09-26T10:00:00+08:00",
+        },
+    }
+
+    async def assigned(principal, request_id=None):
+        row = assignments.get(principal.username)
+        return [row] if row and (not request_id or request_id == row["id"]) else []
+
+    monkeypatch.setattr(inbox, "assigned_expenses", assigned)
+    monkeypatch.setattr(sources, "assigned_expenses", assigned)
+    [first] = _inbox(client, FINANCE_MANAGER, source="approval").json()["notifications"]
+    assert first["state"] == "unread"
+    assert first["title"] == "有一笔费用待部门一审"
+    assert first["reference"] == {"expense_request_id": expense_id}
+    assert _mark_read(client, FINANCE_STAFF, first["id"]).json()["changed"] == 0
+    assert _mark_read(client, FINANCE_MANAGER, first["id"]).json()["changed"] == 1
+
+    row = assignments.pop(FINANCE_MANAGER)
+    assignments[ADMINISTRATOR] = {
+        **row, "current_step": 2, "assigned_at": "2026-09-26T02:05:00+00:00",
+    }
+    assert first["id"] not in _ids(_inbox(client, FINANCE_MANAGER).json())
+    assert _mark_read(client, FINANCE_MANAGER, first["id"]).json()["changed"] == 0
+    [finance] = _inbox(client, ADMINISTRATOR, source="approval").json()["notifications"]
+    assert finance["title"] == "有一笔费用待财务复核"
+    assert finance["state"] == "unread"
+    assert finance["id"] != first["id"]
+    _seed_alert(739, DEPT_FINANCE, minute=59)
+    notices = _inbox(client, ADMINISTRATOR).json()["notifications"]
+    assert [notice["id"] for notice in notices] == [finance["id"], "alert:739"]
+
+
 def test_a_terminal_alert_leaves_the_inbox_because_the_inbox_keeps_no_copy(client):
     """判据②的正面证据：告警在自己的台账里被关掉，收件箱下一读就没有它。
 
@@ -407,6 +472,47 @@ def test_the_two_counting_bases_stay_apart_across_pages(client):
     assert tail["returned"] == 2
     assert tail["unread_returned"] == 2
     assert (tail["total"], tail["unread_total"]) == (12, 12), "翻页不许改变全集的答案"
+
+
+def test_alert_refresh_batches_hidden_document_audits_and_preserves_all_source_counts(
+    client, document_store, monkeypatch,
+):
+    from app.common import audit
+    from app.common.permissions import ACTION_VIEW
+
+    _seed_alert(924, DEPT_FINANCE)
+    _park("sess-r299-refresh", FINANCE_MANAGER)
+    document_store("visible.pdf", department=DEPT_FINANCE, owner=FINANCE_MANAGER)
+    hidden = {f"hidden-{i}.pdf" for i in range(4)}
+    for filename in hidden:
+        document_store(filename, department=DEPT_HR, owner=HR_MANAGER)
+
+    # Observe real journal writes: a refresh must not open a transaction per hidden file.
+    record_events = audit._record_events
+    batches = []
+
+    def observe(events):
+        record_events(events)
+        denied = [event for event in events if event["resource"] in hidden]
+        if denied:
+            batches.append(denied)
+
+    monkeypatch.setattr(audit, "_record_events", observe)
+    for unread in (3, 2):
+        if unread == 2:
+            assert _mark_read(client, FINANCE_MANAGER, "alert:924").json()["changed"] == 1
+        body = _inbox(client, FINANCE_MANAGER, source="alert", limit=20).json()
+        assert _ids(body) == ["alert:924"]
+        assert (body["total"], body["unread_total"]) == (3, unread)
+        assert body["sources"]["document"]["candidates"] == 1
+        assert body["notifications"][0]["state"] == ("unread" if unread == 3 else "read")
+        assert len(batches) == 1
+        events = batches.pop()
+        assert len(events) == len(hidden)
+        assert {e["resource"] for e in events} == hidden
+        assert all(e["username"] == FINANCE_MANAGER and e["action"] == ACTION_VIEW
+                   and e["outcome"] == "denied" and e["reason"] == "department_scope_denied"
+                   for e in events)
 
 
 def test_source_and_unread_filters_apply_before_pages_without_changing_totals(client):

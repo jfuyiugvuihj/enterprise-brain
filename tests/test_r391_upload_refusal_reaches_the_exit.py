@@ -134,10 +134,10 @@ _DML = re.compile(r"(?:FROM|INTO|UPDATE)\s+([A-Za-z_]\w*)", re.IGNORECASE)
 _CREATE = re.compile(r"CREATE TABLE IF NOT EXISTS (\w+)", re.IGNORECASE)
 
 CLAUSE = (
-    "        except HTTPException:\r\n"
-    "            # 存储自己已经报过脸了（R383 那道闸：生产 + 目录存储没起 = 具名 503）。吃掉它就是把\r\n"
-    "            # 「这一版没落账」翻译成 200，所以原样上抛，由出口作答；本模块不新增第二枚 503。\r\n"
-    "            raise\r\n"
+    "        except HTTPException:\n"
+    "            # 存储自己已经报过脸了（R383 那道闸：生产 + 目录存储没起 = 具名 503）。吃掉它就是把\n"
+    "            # 「这一版没落账」翻译成 200，所以原样上抛，由出口作答；本模块不新增第二枚 503。\n"
+    "            raise\n"
 )
 
 
@@ -308,9 +308,7 @@ def upload(site, *, token=True):
 
 # ------------------------------------------------------------------ 形状尺（不抄行号、不抄源文本）
 def working_text(rel: str) -> str:
-    """按盘上字节形读（`newline=""`）：不折叠 CRLF，这样"变异能落进原文"同时是一枚行尾卫生钉。"""
-    with open(REPO / rel, encoding="utf-8", newline="") as handle:
-        return handle.read()
+    return (REPO / rel).read_text(encoding="utf-8")
 
 
 def base_text(rel: str) -> str:
@@ -678,7 +676,7 @@ def test_the_module_defines_no_ninth_production_ruler():
 
 # ============================================== 常驻反证牙：形状尺必须真能咬（内存变异）
 def _replace_clause(text: str, replacement: str) -> str:
-    assert CLAUSE in text, "本单的穿透支不在原位：先重读，再改这把刀"
+    assert text.count(CLAUSE) == 1, "本单的穿透支不在原位：先重读，再改这把刀"
     return text.replace(CLAUSE, replacement, 1)
 
 
@@ -695,17 +693,17 @@ def mutate_widened(text: str) -> str:
 def mutate_log_only(text: str) -> str:
     """假修复其一：只补一句 `logger.error`，脸不改，照旧回落成功回执。"""
     return _replace_clause(text, (
-        "        except HTTPException as exc:\r\n"
-        "            logger.error(f\"[Docs] catalog refused the version row: {exc}\")\r\n"
-        "            return metadata\r\n"
+        "        except HTTPException as exc:\n"
+        "            logger.error(f\"[Docs] catalog refused the version row: {exc}\")\n"
+        "            return metadata\n"
     ))
 
 
 def mutate_invented_code(text: str) -> str:
     """假修复其二：现造一枚新错误码（R380/R381/R383/R384 四连先例否掉的那件事）。"""
     return _replace_clause(text, (
-        "        except HTTPException as exc:\r\n"
-        "            raise HTTPException(status_code=503, detail=\"catalog_store_not_migrated\") from exc\r\n"
+        "        except HTTPException as exc:\n"
+        "            raise HTTPException(status_code=503, detail=\"catalog_store_not_migrated\") from exc\n"
     ))
 
 

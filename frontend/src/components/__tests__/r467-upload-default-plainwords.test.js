@@ -1,28 +1,4 @@
-/**
- * R467 判据② · 上传那一屏必须把「不点密级会怎样」说成人话，而且屏上一个技术串都不许有
- *
- * 现状（现读自 9c21490）：R313 已经把密级选择框放上屏（`document-classification-select`），
- * 默认档旁边只写着「（默认）」，说明句是「这一发按 密级 1 级 上传 · 部门由服务端按你的账号判定」
- * —— 员工读不出**不选会怎样**。而 H13 已由业主裁定为甲：未标注＝1 级＝这一维不设门槛、全公司都读得到。
- * 于是这一格从「省一句文案」变成了「客户知情与否」：本件钉的就是这句话必须上屏。
- *
- * 本单一枚新控件都不造：档位词汇仍是全站唯一那份 `classificationLabel`（`lib/provenance.js`），
- * 选择框、testid、发出去的 FormData 都归 r313 那本件管，本件只判**屏上读到的字**。
- *
- * 四组断言：
- *   甲 「不选就是默认档 密级 N 级：不设密级门槛，全公司的人都读得到」必须真印在渲染产物上，
- *      N 与 DEFAULT_UPLOAD_CLASSIFICATION、与后端 `Form(n)` 同一枚数（同源，不抄快照）；
- *      选了非默认档时，「这一发带的档」与「不选会落的档」必须同时在场、各说各的，不许混成一枚。
- *   乙 可见文本零技术串：`classification` / `Form(` / `key=1` 这类形状 0 命中（DOM 属性里的
- *      testid 是机器名，允许；员工眼睛读到的那一段不允许）—— 判的是 r267 同一族口径。
- *   丙 与 r313 现有断言逐条对齐：那本件里对屏上文案的 `toContain` 字面量必须仍在场（不许为了
- *      配合本单把它改宽），且今天的渲染产物逐条满足它们。
- *   丁 反证：甲乙用的**就是同一枚谓词函数**，把 R467 之前的那句原话与一枚带 `classification=1`
- *      的句子喂进去，谓词必须判 false —— 摘掉交付就当场红的证据，不是另一把平行尺。
- *
- * 手法沿用 r313 / r288 / r338：本仓没有 jsdom、也不 npm i。createRenderer + 内存虚拟节点挂
- * DocPanel 自己编译出的 setup，再把 SFC 那份 ssrRender 套在活 setupState 上出 HTML。
- */
+/** 上传前核对默认级别、当前选择和实际可读范围。 */
 import { readFileSync } from 'node:fs'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { createRenderer, getCurrentInstance, h, nextTick } from 'vue'
@@ -127,10 +103,9 @@ const settle = async () => { await nextTick(); await nextTick() }
 // ==================== 判据用的那两枚谓词（丁组反证用的就是它们本身）====================
 
 /** 「不选会怎样」必须一起说清：落到哪一档 + 那一档意味着什么。 */
-const DEFAULT_CLAUSE = /不选就是默认档 密级 (\d+) 级：本部门成员可读，其他部门不可读/
-const CHOSEN_CLAUSE = /本次上传按 密级 (\d+) 级 上传/
-const DEPARTMENT_CAVEAT = '部门由服务端按你的账号判定'
-const plainWordsSaidClearly = text => DEFAULT_CLAUSE.test(text) && CHOSEN_CLAUSE.test(text)
+const DEFAULT_CLAUSE = /密级 (\d+) 级（默认）/
+const DEPARTMENT_CAVEAT = '默认限本部门和管理员查看。跨部门共享由管理员设置。'
+const plainWordsSaidClearly = text => DEFAULT_CLAUSE.test(text) && text.includes(DEPARTMENT_CAVEAT)
 
 /** 技术串的形状：员工屏幕上一个都不许有（r267 那族口径的同一条尺，键=值 / 源码符号 / 路由）。 */
 const TECH_PATTERNS = [
@@ -160,7 +135,7 @@ describe('R467 判据②甲 · 默认档旁边那句话把人话说全了', () =
     await settle()
     const text = await screen()
     expect(text).toMatch(DEFAULT_CLAUSE)
-    expect(text).toMatch(CHOSEN_CLAUSE)
+    expect(text).toContain(DEPARTMENT_CAVEAT)
     expect(plainWordsSaidClearly(text), '交付被摘：屏上读不出「不选会怎样」').toBe(true)
   })
 
@@ -174,26 +149,23 @@ describe('R467 判据②甲 · 默认档旁边那句话把人话说全了', () =
     expect(stated).toBe(Number(hit[1]))
   })
 
-  it('选了非默认档：「这一发带的档」与「不选会落的档」同时在场且各说各的，不许混成一枚', async () => {
+  it('选择三级后保留默认选项标记，访问范围随当前选择更新', async () => {
     const state = mountPanel({ userRole: 'admin' })
     await settle()
     state.chooseClassification('3')
     await settle()
     const text = await screen()
-    expect(CHOSEN_CLAUSE.exec(text)[1]).toBe('3')
+    expect(Number(state.uploadClassification)).toBe(3)
+    expect(text).toContain('管理员和有权访问该文档的审计员可读。')
+    expect(text).not.toContain(DEPARTMENT_CAVEAT)
     expect(DEFAULT_CLAUSE.exec(text)[1]).toBe(String(DEFAULT_UPLOAD_CLASSIFICATION))
-    expect(plainWordsSaidClearly(text)).toBe(true)
     state.stopUploadPoll()
   })
 
-  it('🔴 「本部门可读」这句不许单独站着：同一句必须带着部门那道闸', async () => {
+  it('普通员工能看到本部门、管理员和跨部门共享的限制', async () => {
     mountPanel()
     await settle()
-    const text = await screen()
-    expect(text).toContain(DEPARTMENT_CAVEAT)
-    const sentence = text.split(/[：]/).find(part => part.includes('本部门成员可读'))
-    expect(sentence, '「本部门成员可读」那一段不见了').toBeTruthy()
-    expect(sentence).toContain(DEPARTMENT_CAVEAT)
+    expect(await screen()).toContain(DEPARTMENT_CAVEAT)
   })
 })
 
@@ -220,7 +192,6 @@ describe('R467 判据②乙 · 员工读到的那一段里没有一枚技术串'
 
 describe('R467 判据②丙 · 没有把 r313 的断言改宽，也没有与它打架', () => {
   const REQUIRED = [
-    '可选 密级 1 级',
     DEPARTMENT_CAVEAT,
     '密级 1 级（默认）',
   ]
@@ -232,7 +203,7 @@ describe('R467 判据②丙 · 没有把 r313 的断言改宽，也没有与它�
     }
   })
 
-  it('今天的渲染产物逐条满足 r313 那四枚要求', async () => {
+  it('今天的渲染产物逐条满足 r313 的默认级别和部门范围要求', async () => {
     mountPanel()
     await settle()
     const text = await screen()

@@ -382,7 +382,10 @@ def _apply_index_policy(rows: list[dict]) -> list[dict]:
 
 def _public_rows(rows: list[dict]) -> list[dict]:
     """Return catalog rows with every server-side storage path de-identified."""
-    return [public_document_row(row) for row in rows]
+    from app.integrations.sources.files import PREFIX, readable_names
+    live = readable_names([row.get("filename") or "" for row in rows])
+    return [public_document_row(row) for row in rows
+            if not (row.get("filename") or "").startswith(PREFIX) or row["filename"] in live]
 
 
 def _database_available() -> bool:

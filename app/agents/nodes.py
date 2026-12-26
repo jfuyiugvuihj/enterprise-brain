@@ -21,6 +21,7 @@ from langchain_core.messages import HumanMessage, AIMessage
 from langchain_core.runnables import Runnable
 
 from app.common.logger import logger
+from app.common.model_guard import acquire_slot, selected_model
 from app.common.model_config import (
     DEFAULT_KEEP_ALIVE_SECONDS,
     check_context_pairing,
@@ -138,7 +139,9 @@ def _offline_tool_output_reply(tool_output: str) -> str:
 
 
 class _OfflineModel(Runnable):
-    def __init__(self, tool_names=None):
+    def __init__(self, tool_names=None, *, retry_tier=None, tools=None):
+        self.retry_tier = retry_tier
+        self.tools = tools
         self.tool_names = list(tool_names or [])
 
     def bind_tools(self, tools):
@@ -146,9 +149,22 @@ class _OfflineModel(Runnable):
             getattr(tool, "name", "")
             for tool in tools
             if getattr(tool, "name", "")
-        ])
+        ], retry_tier=self.retry_tier, tools=tools)
+
+    def _recover(self):
+        # Graph creation can precede model installation. Only an offline graph
+        # root retries on a later explicit selection, never a provider fallback.
+        if self.retry_tier is None or not selected_model():
+            return None
+        model = _make_model(self.retry_tier, recovery_name=selected_model())
+        if isinstance(model, _ResilientModel):
+            return model.bind_tools(self.tools) if self.tools else model
+        return None
 
     def invoke(self, messages, config=None, **kwargs):
+        model = self._recover()
+        if model is not None:
+            return model.invoke(messages, config=config, **kwargs)
         text = ""
         tool_output = ""
         for msg in reversed(messages or []):
@@ -226,6 +242,10 @@ class _OfflineModel(Runnable):
         return ["doc"]
 
     def stream(self, *args, **kwargs):
+        model = self._recover()
+        if model is not None:
+            yield from model.stream(*args, **kwargs)
+            return
         yield type("Chunk", (), {"choices": [type("Choice", (), {"delta": type("Delta", (), {"content": OFFLINE_STREAM_CHUNK})()})()]})()
 
 
@@ -395,7 +415,7 @@ def _log_context_refusal(budget, prompt_tokens) -> None:
         logger.warning(f"{CONTEXT_PAIRING_MARKER} {attribution}")
 
 
-def _with_boundary_fields(call_kwargs: dict) -> dict:
+def _with_boundary_fields(call_kwargs: dict, *, model: str = '') -> dict:
     """Re-assert the body fields this boundary owns on the request it is about to send.
 
     :meth:`_ResilientModel._budget_kwargs` already puts it there, and a caller that brings its
@@ -440,6 +460,13 @@ def _with_boundary_fields(call_kwargs: dict) -> dict:
     leg shortens the window no longer reproduces on 0.34.2.
     """
     extra_body = dict(call_kwargs.get("extra_body") or {})
+    # The OpenAI client merges extra_body last. Neither a bound tool nor call-time
+    # options may replace the model admitted by the deployment policy.
+    extra_body.pop("model", None)
+    call_kwargs = dict(call_kwargs)
+    call_kwargs.pop("model", None)
+    if model:
+        call_kwargs["model"] = model
     for field, value in thinking_extra_body().items():
         extra_body.setdefault(field, value)
     keep_alive = resolve_keep_alive()
@@ -1139,25 +1166,40 @@ class _ResilientModel(Runnable):
             extra["stream_options"] = {"include_usage": True}
         return tap, _config_with_tap(config, tap), extra
 
+    def _slot_for_call(self, config):
+        from app.common.model_budget import default_model_budget
+        from app.common.model_policy import configured_default, validate_model
+
+        slot = acquire_slot(default_model_budget(), self.capacity_wait_seconds)
+        try:
+            # A waiting turn may have been cancelled or its model disabled.
+            _check_turn_cancelled(config)
+            model = selected_model() or configured_default()
+            validate_model(model or self.recorded_model_name)
+            return slot, model
+        except BaseException:
+            slot.release()
+            raise
+
     def invoke(self, messages, config=None, **kwargs):
-        from app.common.model_budget import ModelBudgetExhausted, default_model_budget
+        from app.common.model_budget import ModelBudgetExhausted
 
         _check_turn_cancelled(config)
         try:
-            slot = default_model_budget().acquire(wait_seconds=self.capacity_wait_seconds)
+            slot, model = self._slot_for_call(config)
         except ModelBudgetExhausted as exc:
             logger.warning("[Model] 本地模型并发预算耗尽，使用离线回复")
-            span = self._span(config, queue_wait_ms=exc.wait_ms)
+            span = self._span(config, model_name=selected_model(), queue_wait_ms=exc.wait_ms)
             span.finish("rate_limited", error_code=exc.code)
             reply = self._offline_fallback(messages, config=config, **kwargs)
             publish_formed_reply_for_call(config, reply)
             return reply
 
-        span = self._span(config, queue_wait_ms=slot.wait_ms)
-        prompt_tokens = self._wire_prompt_tokens(messages, kwargs)
         try:
+            span = self._span(config, model_name=model, queue_wait_ms=slot.wait_ms)
+            prompt_tokens = self._wire_prompt_tokens(messages, kwargs)
             budget_kwargs, verdict = self._budget_kwargs(prompt_tokens, stream=False)
-            call_kwargs = _with_boundary_fields({**budget_kwargs, **kwargs})
+            call_kwargs = _with_boundary_fields({**budget_kwargs, **kwargs}, model=model)
         except ModelContextLimitExceeded as exc:
             # Refused before the provider saw it. The offline reply is deliberately not
             # used here: it would record model_unavailable, and evidence._terminal_status
@@ -1169,6 +1211,9 @@ class _ResilientModel(Runnable):
             slot.release()
             span.finish("failed", error_code=exc.code)
             raise
+        except BaseException:
+            slot.release()
+            raise
         # R203：在场 SSE 的工作腿这一发改走流式，好让本轮注册的那枚片段出口真响。
         # 预算**仍按 ``stream=False`` 那一档量**（``call_kwargs`` 就是它算出来的）：这不是
         # 笔误。``authorize(..., stream=True)`` 会按钟重新裁 ``max_tokens``，裁了就可能裁出
@@ -1176,19 +1221,20 @@ class _ResilientModel(Runnable):
         # 发出去的 body 与今天只差 ``stream`` 与 ``stream_options`` 两格。要紧的一句话留
         # 在这里：日志里那枚 ``stream=no`` 说的是 sizing 口径（由 ``report_budget`` 格式化，
         # 不在本单写域），不代表这一发没走流式。
-        tap, leg_config, leg_kwargs = self._answer_leg_tap(config, call_kwargs)
+        tap = None
         try:
-            response = self.primary.invoke(
-                messages, config=leg_config, **{**call_kwargs, **leg_kwargs}
-            )
-            _check_turn_cancelled(config)
+            with slot:
+                tap, leg_config, leg_kwargs = self._answer_leg_tap(config, call_kwargs)
+                response = self.primary.invoke(
+                    messages, config=leg_config, **{**call_kwargs, **leg_kwargs}
+                )
+                _check_turn_cancelled(config)
         except Exception as exc:
             marker = ((config or {}).get('configurable') or {}).get('cancel_event')
             if marker is not None and marker.is_set():
                 if tap is not None:
                     tap.abandon('cancelled')
                 span.finish('cancelled', record_evidence=False)
-                slot.release()
                 _check_turn_cancelled(config)
             if tap is not None:
                 # 离线回复顶上来了，而那一句话不是刚才流出去的半截字：整发放弃，剩下的
@@ -1211,7 +1257,6 @@ class _ResilientModel(Runnable):
                     # extra request, so it is kept before the verdict is re-raised.
                     _harvest_runtime_window(exc)
                     _log_context_refusal(self.budget, prompt_tokens)
-                    slot.release()
                     span.finish("failed", error_code=provider_code)
                     raise ModelContextLimitExceeded(self.budget, prompt_tokens or 0) from exc
             #: R591: the one failure this boundary can *create* by fixing an empty answer. A
@@ -1249,7 +1294,6 @@ class _ResilientModel(Runnable):
                 #: observable failure, not a different one).
                 summary={"lever_rejection_code": lever_code} if lever_code else None,
             )
-            slot.release()
             if timeout_code:
                 # R99: the expired clock used to be filed as ``internal_error`` and logged at
                 # warning, which made a machine that is too slow for its own budget look like
@@ -1275,7 +1319,6 @@ class _ResilientModel(Runnable):
             reply = self._offline_fallback(messages, config=config, **kwargs)
             publish_formed_reply_for_call(config, reply, tap=tap)
             return reply
-        slot.release()
         if tap is not None:
             delivered = tap.close()
             if delivered:
@@ -1352,7 +1395,7 @@ class _ResilientModel(Runnable):
         ``stream_mode="values"`` 下 react agent 只调 ``invoke``），所以它是 R31 的上半场：
         规则先落地并钉住，下半场（生成腿改流式 + SSE 出口多发 ``text``）见交付说明。
         """
-        from app.common.model_budget import ModelBudgetExhausted, default_model_budget
+        from app.common.model_budget import ModelBudgetExhausted
 
         config = kwargs.get("config")
         _check_turn_cancelled(config)
@@ -1361,10 +1404,10 @@ class _ResilientModel(Runnable):
         # keyword-started stream unsized, which is the same blind spot as no budget at all.
         messages = args[0] if args else kwargs.get("messages")
         try:
-            slot = default_model_budget().acquire(wait_seconds=self.capacity_wait_seconds)
+            slot, model = self._slot_for_call(config)
         except ModelBudgetExhausted as exc:
             logger.warning("[Model] 本地模型并发预算耗尽，使用离线流")
-            span = self._span(config, queue_wait_ms=exc.wait_ms)
+            span = self._span(config, model_name=selected_model(), queue_wait_ms=exc.wait_ms)
             span.finish("rate_limited", error_code=exc.code)
             fallback = self._span(config, provider="offline", model_name="offline")
             try:
@@ -1383,11 +1426,11 @@ class _ResilientModel(Runnable):
         # The same exit has to close the span as well, and R102 left that half undone.
         span = None
         try:
-            span = self._span(config, queue_wait_ms=slot.wait_ms)
+            span = self._span(config, model_name=model, queue_wait_ms=slot.wait_ms)
             prompt_tokens = self._wire_prompt_tokens(messages, kwargs)
             try:
                 budget_kwargs, verdict = self._budget_kwargs(prompt_tokens, stream=True)
-                kwargs = _with_boundary_fields({**budget_kwargs, **kwargs})
+                kwargs = _with_boundary_fields({**budget_kwargs, **kwargs}, model=model)
             except ModelContextLimitExceeded as exc:
                 _log_context_refusal(self.budget, prompt_tokens)
                 span.finish("failed", error_code=exc.code)
@@ -1509,7 +1552,7 @@ class _ResilientModel(Runnable):
                 span.finish("cancelled", record_evidence=False)
 
 
-def _make_model(tier: ModelTier | str = DEFAULT_MODEL_TIER, *, prompt=None):
+def _make_model(tier: ModelTier | str = DEFAULT_MODEL_TIER, *, prompt=None, recovery_name=''):
     """Build the model for one tier: an explicit output cap and a prompt-scaled clock.
 
     There is no ``timeout`` parameter any more, and that is the point. A bare scalar used to
@@ -1528,12 +1571,14 @@ def _make_model(tier: ModelTier | str = DEFAULT_MODEL_TIER, *, prompt=None):
     budget = model_tier_budget(tier)
     prompt_tokens = estimate_prompt_tokens(prompt)
     report_budget(budget, prompt_tokens, stream=False)
-    settings = get_local_model_settings()
+    # Shared graphs can be initialized lazily by any account. Keep the default
+    # on them and apply a selected model only at the actual invocation boundary.
+    settings = get_local_model_settings(model_name=recovery_name) if recovery_name else get_local_model_settings()
     if not settings.model_name:
         # No configured and no discovered model: report unavailability instead of
         # calling an invented model name that may not exist on this machine.
         logger.warning("[Model] 本机未配置也未发现可用对话模型，按模型不可用处理")
-        return _OfflineModel()
+        return _OfflineModel(retry_tier=tier)
     provider = "ollama" if ":11434" in settings.base_url else "local-openai-compatible"
     try:
         _log_thinking_mode(settings.base_url)
@@ -1557,7 +1602,7 @@ def _make_model(tier: ModelTier | str = DEFAULT_MODEL_TIER, *, prompt=None):
         )
     except Exception as exc:
         logger.warning(f"[Model] 回退到离线模式: {exc}")
-        return _OfflineModel()
+        return _OfflineModel(retry_tier=tier)
 
 
 def _last_user(state) -> str:
@@ -1737,6 +1782,9 @@ def classify_route(question: str) -> RouteDecision:
 def _route_rules(text: str) -> RouteDecision:
     """classify_route 的规则本体：只做字符串比对，一个字符都不碰模型。"""
     from app.agents.task_review import output_constraints
+    from app.agents.table_audits import receipt_lookup
+    if receipt_lookup(text):
+        return RouteDecision(LANE_ANALYSIS, LANE_TIERS[LANE_ANALYSIS], "receipt_lookup", ("单据查询",))
     text, _ = output_constraints(text)
     if not text:
         return RouteDecision(LANE_QA, LANE_TIERS[LANE_QA], "empty")
@@ -2093,7 +2141,7 @@ def _authoritative_department(state) -> str:
     return str(row.get("department") or "")
 
 
-def load_memory(state) -> dict:
+def load_memory(state, config=None) -> dict:
     """召回长期记忆注入 state"""
     user_id = _memory_user_id(state)
     if not user_id:
@@ -2107,16 +2155,21 @@ def load_memory(state) -> dict:
             },
             "memory_error": "authorization_required",
         }
-    q = _last_user(state)
+    # A saved PDF is based solely on the reviewed answer. The prompt includes
+    # the entire appendix, which can exhaust the embedder and disrupt later asks.
+    conf = (config or {}).get("configurable") or {}
+    context = state.get("task_context") or state.get("data_context") or {}
+    q = "" if conf.get("report_body") or context.get("report_body") else _last_user(state)
     long_mem = recall(_scoped_memory_user_id(state), q, k=3) if q else []
-    profile = get_profile(
-        user_id,
-        fallback={
-            "department": _authoritative_department(state),
-            "role": state.get("role") or "",
-        },
-    )
-    profile_context = compose_profile_context(profile)
+    # The profile endpoints persist usernames. Numeric principal IDs are for
+    # memory isolation and may also be another person's literal login name.
+    principal = state.get("principal")
+    username = principal.get("username") if isinstance(principal, dict) else getattr(principal, "username", None)
+    username = str(username or "").strip()
+    identity = {"department": _authoritative_department(state), "role": state.get("role") or ""}
+    profile = get_profile(username, fallback=identity) if username else identity
+    # Never include self-edited free text in the routing prompt.
+    profile_context = compose_profile_context(identity)
     logger.info(f"[LoadMemory] user={user_id} 召回 {len(long_mem)} 条")
     return {"memory": {"long": long_mem, "work": [], "profile": profile, "profile_context": profile_context}}
 
@@ -2172,6 +2225,23 @@ def plan(state, config=None) -> dict:
 
 # ==================== 反思 ====================
 
+def saved_report_delivered(state, answer: str) -> bool:
+    """A saved answer may mention charts, but this turn only delivers its PDF."""
+    context = state.get("task_context") or state.get("data_context") or {}
+    if not context.get("report_body"):
+        return False
+    export = (state.get("agent_results") or {}).get("export")
+    if isinstance(export, AgentResult):
+        export = export.model_dump()
+    if not isinstance(export, dict) or export.get("status") != "success":
+        return False
+    for row in _report_artifacts_in_state({"agent_results": {"export": export}}):
+        url = f"/api/v1/artifacts/{row.get('artifact_id')}/download"
+        if row.get("artifact_id") and row.get("download_url") == url and f"]({url})" in answer:
+            return True
+    return False
+
+
 def reflect_node(state, config=None) -> dict:
     """检查最终回答质量，决定重派(redo)或放行"""
     # R688（判据①·生产发点）：复审是纯规则过：五段里 reflect 今天全线不产账（真窗 105/105 缺这一段），因为这条腿根本没有插桩点。写入口见 app/trace/spans.py::record_stage_event。
@@ -2209,6 +2279,12 @@ def reflect_node(state, config=None) -> dict:
                     final = m.content
                     break
 
+        from app.agents.analysis_checks import unverified_answer, MISMATCH
+        if unverified_answer(state, q):
+            return {"redo": False, "review_result": {
+                "passed": False, "issues": [MISMATCH], "recommended_action": "retry_analysis",
+                "missing_evidence": [], "conflicting_evidence": [], "confidence": 0.0}}
+
         # A declined side effect is a settled decision, not a missing deliverable.
         if any(worker in ('chart', 'export') and isinstance(result, dict)
                and result.get('status') == 'rejected' for worker, result in raw_results.items()):
@@ -2228,6 +2304,9 @@ def reflect_node(state, config=None) -> dict:
             and {result.worker: result.status for result in structured_results}
                 == {'data': 'success', 'doc': 'success'}
         )
+        if saved_report_delivered(state, final):
+            # Assess the actual request, not instructions quoted in the appendix.
+            q = "导出PDF报告"
         if scoped_review:
             redo = False
         elif not final or len(final) < 5:
@@ -3149,6 +3228,9 @@ def synthesize(state, config=None) -> dict:
         q = _last_user(state)
         final = state.get("final_answer") or ""
         worker_results = state.get("worker_results") or {}
+        from app.agents.analysis_checks import unverified_answer, MISMATCH
+        if unverified_answer(state, q):
+            return {"final_answer": MISMATCH, "worker_results": {"data": MISMATCH}}
         doc_update = _reconcile_document_chart_refusal(state, worker_results)
         if doc_update is not None:
             worker_results = doc_update
@@ -3281,7 +3363,9 @@ def synthesize(state, config=None) -> dict:
         if recipe_update is not None:
             worker_update = recipe_update
 
-        if state.get("intent") == "task" and q and final:
+        if (state.get("intent") == "task" and q and final
+                and not ((config or {}).get("configurable") or {}).get("report_body")
+                and not (state.get("task_context") or state.get("data_context") or {}).get("report_body")):
             user_id = _memory_user_id(state)
             if user_id:
                 remember(_scoped_memory_user_id(state), f"问: {q[:60]} → 答: {final[:80]}")

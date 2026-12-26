@@ -371,8 +371,9 @@ def _probe_ollama() -> dict:
             except Exception:
                 return {"status": "ok"}
             probe = {"status": "ok", "model_count": len(registered)}
+            from app.common.model_policy import configured_default
             configured = (
-                os.getenv("LOCAL_MODEL_NAME") or os.getenv("OLLAMA_MODEL") or ""
+                configured_default() or os.getenv("LOCAL_MODEL_NAME") or os.getenv("OLLAMA_MODEL") or ""
             ).strip()
             if configured:
                 probe["model_present"] = any(

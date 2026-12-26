@@ -301,7 +301,8 @@ def _render_pdf_report(title: str, sections: list[dict], chart_paths: list[str] 
                         elif kind == 'text':
                             probe.paragraph(item['content'], item.get('font_size', 11), item.get('line_height'))
                         elif kind == 'table':
-                            probe.data_table(item)
+                            preview = sec.get('preview_rows')
+                            probe.data_table({**item, 'rows': item['rows'][:preview]} if preview else item)
                     block_height = probe.y - before_y + (probe.page - before_page) * probe.eph
                 if probe.page_break_triggered and block_height <= pdf.eph:
                     pdf.add_page()

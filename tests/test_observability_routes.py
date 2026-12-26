@@ -164,6 +164,7 @@ def test_the_four_management_paths_are_published_in_the_openapi_document(app_cli
     "method,path",
     [
         ("post", DEBUG_PATH),
+        ("get", "/api/v1/traces"),
         ("get", "/api/v1/traces/trace-1"),
         ("get", EVALUATIONS_PATH),
         ("get", AUDIT_PATH),
@@ -178,6 +179,7 @@ def test_anonymous_requests_are_rejected_before_the_handler(app_client, method, 
     "method,path",
     [
         ("post", DEBUG_PATH),
+        ("get", "/api/v1/traces"),
         ("get", "/api/v1/traces/trace-1"),
         ("get", EVALUATIONS_PATH),
         ("get", AUDIT_PATH),
@@ -211,6 +213,15 @@ def test_staff_is_denied_traces_with_a_stable_code(app_client, users, audit_reco
     assert audit.status_code == 403
     assert _envelope(audit)["code"] == "permission_denied"
     assert [event["outcome"] for event in audit_recorder] == ["denied", "denied"]
+
+
+@pytest.mark.parametrize("role", ["staff", "manager", "auditor"])
+def test_global_task_history_requires_admin_and_audit_access(app_client, users, role):
+    username = users("recent-task-" + role, role)
+    response = app_client.get("/api/v1/traces", headers=_headers(username))
+    assert response.status_code == 403
+    assert _envelope(response)["code"] == "permission_denied"
+    assert "tasks" not in response.json()
 
 
 def test_an_auditor_reads_traces_and_audit_but_not_evaluations(app_client, users, trace_store, audit_source):
@@ -540,7 +551,7 @@ def test_recent_audit_filters_resource_and_half_open_time_before_page_limit(app_
     assert report["recorded_total"] == 6 and report["truncated"]
     assert report["filters"]["resource"] == "report/42"
     assert report["window"] == {
-        "max_events": 20000, "earliest_at": "2026-12-04T00:59:59+00:00",
+        "saved": False, "max_events": 20000, "earliest_at": "2026-12-04T00:59:59+00:00",
         "latest_at": "2026-12-04T02:00:00+00:00", "before_window": False,
     }
     older = app_client.get(AUDIT_PATH, headers=_headers(auditor), params={"to": "2026-12-04T00:59:59Z"}).json()

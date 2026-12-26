@@ -24,6 +24,28 @@ def test_selected_document_scope_does_not_expand_when_question_mentions_another_
     assert requested_document_names('仅依据以下文件《A.pdf》《B.txt》回答：\n与《C.pdf》相比有哪些已知限制？') == frozenset({'A.pdf', 'B.txt'})
 
 
+def test_selected_documents_share_prompt_space_and_keep_actual_pages():
+    from app.rag.retrieval_pipeline import _selection_passages, selection_question, text_pack_tokens
+
+    query = selection_question("仅依据以下文件《合同.pdf》《补充.docx》《观测.pdf》《终稿.md》回答：\n请对照完成率与可用率。")
+    assert query == "请对照完成率与可用率。"
+    names = ["合同.pdf", "补充.docx", "观测.pdf", "终稿.md"]
+    hits = [
+        {"source": "合同.pdf", "content": "介绍项目背景。\n" * 75, "source_page": 1},
+        {"source": "其他.pdf", "content": "可用率 100%"},
+        {"source": "补充.docx", "content": "新版适用日期已签字。"},
+        {"source": "合同.pdf", "content": "可用率至少 91%。", "source_page": 2},
+        {"source": "补充.docx", "content": "新版可用率至少 95%。"},
+        {"source": "观测.pdf", "content": "运行说明。\n" * 50 + "完成率 98%，可用率 94%。", "source_page": 3},
+    ]
+    parts = _selection_passages(query, hits, names, 600)
+    assert [part["source"] for part in parts] == names[:3]
+    assert parts[0]["source_page"] == 2 and "95%" in parts[1]["content"]
+    assert parts[2]["source_page"] == 3 and "94%" in parts[2]["content"]
+    assert parts[2]["content"] in hits[-1]["content"]
+    assert sum(text_pack_tokens(part["content"]) for part in parts) < 600
+
+
 def test_document_retrieval_filter_limits_classification_and_department_before_query():
     principal = Principal(
         user_id="u-1",

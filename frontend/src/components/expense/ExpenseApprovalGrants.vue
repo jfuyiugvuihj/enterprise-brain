@@ -1,7 +1,9 @@
 <script setup>
+import RecordFinder from '../ui/RecordFinder.vue'
 import { computed, reactive, shallowRef, watch } from 'vue'
 import { errorDetail, http } from '../../lib/http'
-import { UiButton } from '../ui'
+import { UiButton, UiSelect } from '../ui'
+import { reviewerOptions, departmentChoices } from './reviewer-options'
 
 const props = defineProps({
   departments: { type: Array, required: true },
@@ -21,6 +23,7 @@ const visibleAccounts = computed(() => props.accounts.filter(person => {
   return Boolean(form.department)
     && (person.department === form.department || person.department_ids?.includes(form.department))
 }))
+const selected = computed(() => visibleAccounts.value.some(row => row.username === form.username))
 const alreadyGranted = computed(() => props.grants.some(grant =>
   grant.kind === form.kind && grant.department === form.department && grant.username === form.username))
 
@@ -28,7 +31,7 @@ watch(() => form.kind, () => { form.department = ''; form.username = '' })
 watch(() => form.department, () => { form.username = '' })
 
 async function save(grant, enabled) {
-  if (saving.value || !grant.username) return
+  if (saving.value || !grant.username || (enabled && (!selected.value || alreadyGranted.value))) return
   saving.value = true
   error.value = ''
   receipt.value = ''
@@ -45,6 +48,11 @@ async function save(grant, enabled) {
     saving.value = false
   }
 }
+
+function describeGrant(row) {
+  return { id: JSON.stringify([row.kind, row.department, row.username]), label: row.username,
+    detail: departmentNames.value.get(row.department) || row.department, category: labels[row.kind] }
+}
 </script>
 
 <template>
@@ -58,34 +66,29 @@ async function save(grant, enabled) {
             <option v-for="kind in grantKinds" :key="kind" :value="kind">{{ labels[kind] }}</option>
           </select>
         </label>
-        <label v-if="form.kind === 'department'">授权部门
-          <select v-model="form.department" required data-testid="expense-grant-department">
-            <option value="" disabled>选择部门</option>
-            <option v-for="department in departments" :key="department.key" :value="department.key">{{ department.name }}</option>
-          </select>
-        </label>
-        <label>授权账号
-          <select v-model="form.username" required :disabled="!visibleAccounts.length" data-testid="expense-grant-username">
-            <option value="" disabled>选择账号</option>
-            <option v-for="person in visibleAccounts" :key="person.username" :value="person.username">{{ person.username }}</option>
-          </select>
-        </label>
+        <UiSelect v-if="form.kind === 'department'" v-model="form.department" searchable label="授权部门"
+          placeholder="选择部门" :options="departmentChoices(departments)" data-testid="expense-grant-department" />
+        <UiSelect v-model="form.username" searchable label="授权账号" placeholder="选择账号"
+          :disabled="!visibleAccounts.length" :options="reviewerOptions(visibleAccounts, departments)" data-testid="expense-grant-username" />
       </fieldset>
       <UiButton type="submit" variant="primary" label="授予审批资格" data-testid="expense-grant-save"
-        :disabled="!form.username || alreadyGranted" :loading="saving" />
+        :disabled="!selected || alreadyGranted" :loading="saving" />
     </form>
     <p v-if="error" role="alert">{{ error }}</p>
     <p v-if="receipt" role="status">{{ receipt }}</p>
     <p v-if="!grants.length">暂无费用审批授权。</p>
-    <ul v-else class="grant-card__list">
-      <li v-for="grant in grants" :key="JSON.stringify([grant.kind, grant.department, grant.username])"
-        data-testid="expense-grant-row">
-        <span>{{ grant.username }} · {{ labels[grant.kind] }}<template v-if="grant.department">
-          · {{ departmentNames.get(grant.department) || grant.department }}</template></span>
-        <UiButton variant="ghost" size="sm" label="撤销资格" :aria-label="`撤销 ${grant.username} 的${labels[grant.kind]}资格`"
-          data-testid="expense-grant-revoke" :disabled="saving" @click="save(grant, false)" />
-      </li>
-    </ul>
+    <RecordFinder v-else v-slot="{ rows }" :items="grants" :describe="describeGrant"
+      label="查找审批资格" placeholder="搜索人员或部门">
+      <ul class="grant-card__list">
+        <li v-for="grant in rows" :key="JSON.stringify([grant.kind, grant.department, grant.username])"
+          data-testid="expense-grant-row">
+          <span>{{ grant.username }} · {{ labels[grant.kind] }}<template v-if="grant.department">
+            · {{ departmentNames.get(grant.department) || grant.department }}</template></span>
+          <UiButton variant="ghost" size="sm" label="撤销资格" :aria-label="`撤销 ${grant.username} 的${labels[grant.kind]}资格`"
+            data-testid="expense-grant-revoke" :disabled="saving" @click="save(grant, false)" />
+        </li>
+      </ul>
+    </RecordFinder>
   </section>
 </template>
 

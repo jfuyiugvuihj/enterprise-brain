@@ -346,7 +346,10 @@ def test_the_cache_hit_leg_sends_no_card(monkeypatch, tmp_path):
     于是「命中腿不发卡」会被跑成「未命中腿不发卡」——同一句断言，证的却是别的东西。
     """
     patched = patch_offline(monkeypatch, tmp_path, [])
-    monkeypatch.setattr("app.common.cache.get_cached_answer", lambda *_a, **_k: "缓存里的答案。")
+    monkeypatch.setattr("app.api.v1.answer_corrections.reviewed_answer", lambda *_: (False, None))
+    monkeypatch.setattr("app.common.cache.get_cached_answer_record", lambda *_a, **_k: {
+        "answer": "缓存里的答案。", "created_at": 1700000000, "sources": [],
+    })
     body = asyncio.run(_ask(patched, finance_principal()))
     assert any("缓存里的答案。" in c for c in text_contents(body)), names(body)
     assert EVENT not in names(body)

@@ -38,11 +38,11 @@ def test_worker_wrapper_records_agent_result_and_evidence(trace_store):
         bag = config["configurable"]["evidence_bag"]
         record_document_hits(
             bag,
-            query="住宿费标准",
+            query="办公用品额度标准",
             hits=[
                 {
-                    "content": "员工出差住宿标准每晚上限为制度规定金额。",
-                    "source": "差旅费报销制度.pdf",
+                    "content": "员工每月办公用品限额为制度规定金额。",
+                    "source": "办公用品管理制度.pdf",
                     "chunk_index": 3,
                     "_score": 0.82,
                     "classification": 2,
@@ -50,11 +50,11 @@ def test_worker_wrapper_records_agent_result_and_evidence(trace_store):
                 }
             ],
         )
-        return {"messages": [AIMessage(content="住宿费上限 500 元/晚。来源：差旅费报销制度.pdf")]}
+        return {"messages": [AIMessage(content="办公用品限额 500 元/月。来源：办公用品管理制度.pdf")]}
 
     fake_graph.invoke = fake_graph  # the wrapper calls graph.invoke(...)
     wrapper = _make_worker_wrapper(fake_graph, "doc")
-    state = {"messages": [HumanMessage(content="住宿费标准是多少？")], "worker_results": {}}
+    state = {"messages": [HumanMessage(content="办公用品额度标准是多少？")], "worker_results": {}}
     config = {
         "configurable": {
             "thread_id": "session-1",
@@ -77,7 +77,7 @@ def test_worker_wrapper_records_agent_result_and_evidence(trace_store):
     assert record["task_id"] == "task-1"
     assert record["duration_ms"] >= 0
     assert record["confidence_label"] == "引用充分"
-    assert record["evidence"][0]["source_name"] == "差旅费报销制度.pdf"
+    assert record["evidence"][0]["source_name"] == "办公用品管理制度.pdf"
     assert record["evidence"][0]["permission_checked"] is True
     assert record["evidence"][0]["provenance_status"] == "verified"
 
@@ -212,16 +212,16 @@ def test_agent_results_feed_the_critic_review(trace_store):
     from app.agents.nodes import reflect_node
 
     state = {
-        "messages": [HumanMessage(content="住宿费标准？")],
+        "messages": [HumanMessage(content="办公用品额度标准？")],
         "agent_results": {
             "doc": {
                 "worker": "doc",
                 "status": "success",
-                "answer": "500 元/晚",
+                "answer": "500 元/月",
                 "evidence": [
                     {
                         "source_type": "document",
-                        "source_name": "差旅费报销制度.pdf",
+                        "source_name": "办公用品管理制度.pdf",
                         "excerpt": "每晚上限 500 元",
                         "permission_checked": True,
                         "provenance_status": "verified",
@@ -229,8 +229,8 @@ def test_agent_results_feed_the_critic_review(trace_store):
                 ],
             }
         },
-        "worker_results": {"doc": "500 元/晚"},
-        "final_answer": "500 元/晚",
+        "worker_results": {"doc": "500 元/月"},
+        "final_answer": "500 元/月",
         "retry_count": 0,
         "reflect_count": 0,
     }
@@ -291,7 +291,7 @@ def test_queue_records_canonical_agent_result(monkeypatch):
                 {
                     "request_id": "req-q",
                     "payload": {
-                        "message": "住宿费标准",
+                        "message": "办公用品额度标准",
                         "session_id": "s-q",
                         "principal": {"user_id": "u-q", "username": "staffq"},
                     },
@@ -301,7 +301,7 @@ def test_queue_records_canonical_agent_result(monkeypatch):
     result = {
         "worker": "orchestrator",
         "status": "success",
-        "answer": "住宿费上限 500 元/晚。",
+        "answer": "办公用品限额 500 元/月。",
         "request_id": "req-q",
         "trace_id": "trace-q",
         "task_id": "task-q",
@@ -321,7 +321,7 @@ def test_queue_records_canonical_agent_result(monkeypatch):
     monkeypatch.setattr(worker, "record_agent_result", lambda record, **kwargs: recorded.update(record))
 
     assert worker.process_one() is True
-    assert completed["result"] == "住宿费上限 500 元/晚。"
+    assert completed["result"] == "办公用品限额 500 元/月。"
     # R254 判据⑤：老那条腿（无 interrupt 的图）从今天起也交结构化终态，不再只有一个字符串。
     assert completed["terminal"]["schema"] == "queue-terminal-v1"
     assert completed["terminal"]["terminal_state"] == "answered"

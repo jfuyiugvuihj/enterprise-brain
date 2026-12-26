@@ -107,8 +107,8 @@ RUN pg_dump --version && pg_restore --version && psql --version
 # duplicate the venv into a fresh layer.
 RUN groupadd --system --gid 10001 brain \
     && useradd --system --uid 10001 --gid 10001 --home-dir /app --shell /usr/sbin/nologin brain \
-    && mkdir -p /app/data /app/logs /app/documents /app/static/charts /app/static/exports /app/.cache \
-    && chown -R 10001:10001 /app/data /app/logs /app/documents /app/static /app/.cache
+    && mkdir -p /var/lib/brain-zammad /app/data /app/logs /app/documents /app/static/charts /app/static/exports /app/.cache \
+    && chown -R 10001:10001 /var/lib/brain-zammad /app/data /app/logs /app/documents /app/static /app/.cache
 
 # Customer uploads and generated files are never baked into the image: they live on
 # mounted volumes so a rebuild cannot lose or leak them.
@@ -121,6 +121,7 @@ COPY --chown=10001:10001 migrations ./migrations
 COPY --chown=10001:10001 scripts ./scripts
 COPY --chown=10001:10001 deploy ./deploy
 COPY --chown=10001:10001 app ./app
+COPY --chown=10001:10001 integrations/catalog.json ./integrations/catalog.json
 COPY --chown=10001:10001 tests/fixtures/business_evaluation_30.jsonl ./tests/fixtures/business_evaluation_30.jsonl
 
 # Provenance, declared last on purpose: an ARG or LABEL placed above the layers would

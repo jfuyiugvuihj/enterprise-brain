@@ -10,4 +10,6 @@ def test_chat_session_persists_selected_data_filename():
 
 
 def test_manual_followup_uses_selected_data_filename():
-    assert "async function send(dataFilename = activeDataFilename.value)" in CHAT_SOURCE
+    body = CHAT_SOURCE.split("async function send(", 1)[1].split("\n}", 1)[0]
+    assert body.startswith("dataFilename = activeDataFilename.value,")
+    assert "data_filename: dataFilename" in body

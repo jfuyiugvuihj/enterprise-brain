@@ -1,4 +1,5 @@
 <script setup>
+import { UiButton } from './ui'
 import { computed, shallowRef, useId, useTemplateRef, watch } from 'vue'
 import { ArrowDownRight, FileText, Minus, Plus, RotateCcw } from 'lucide-vue-next'
 import { useGraphViewport } from '../composables/useGraphViewport'
@@ -25,14 +26,16 @@ const groups = computed(() => {
     const self = row.role === 'both'
     const name = self ? props.filename : incoming ? row.leftTarget : row.rightTarget
     if (!name) continue
-    const key = self ? '' : name.replace(/\s+/gu, '').toLowerCase()
+    const version = incoming ? row.leftVersion : row.rightVersion
+    const key = self ? '' : JSON.stringify([name.replace(/\s+/gu, '').toLowerCase(), version])
+    const label = version ? '第 ' + version + ' 版 · ' + name : name
     const open = incoming ? row.leftOpen : row.rightOpen
-    if (!byName.has(key)) byName.set(key, { key, name, open, rows: [], incoming: false, outgoing: false })
+    if (!byName.has(key)) byName.set(key, { key, name: label, version, open, rows: [], incoming: false, outgoing: false })
     const group = byName.get(key)
     group.rows.push({
       ...row,
-      subject: incoming ? name : props.filename,
-      object: incoming ? props.filename : name,
+      subject: incoming ? label : props.filename,
+      object: incoming ? props.filename : label,
     })
     group.incoming ||= incoming
     group.outgoing ||= !incoming
@@ -84,7 +87,7 @@ function select(spoke, event) {
 
 function activate(spoke, event) {
   if (!isClick(event)) return
-  if (spoke.open) emit('open-document', spoke.open)
+  if (spoke.open) emit('open-document', spoke.open, spoke.version ? { version: spoke.version } : null)
   else selected.value = spoke.key
 }
 
@@ -139,7 +142,7 @@ function locate(x, y) {
           <span class="node-name" :title="filename">{{ filename }}</span>
         </div>
         <template v-for="spoke in spokes" :key="spoke.key">
-          <button
+          <UiButton custom-layout
             type="button"
             class="graph-node"
             :class="{ 'document-node': spoke.open, 'is-active': chosen?.key === spoke.key, 'is-above': spoke.y < -24 }"
@@ -150,8 +153,8 @@ function locate(x, y) {
             <FileText v-if="spoke.open" :size="16" aria-hidden="true" />
             <span v-else class="entity-dot" aria-hidden="true" />
             <span class="node-name" :title="spoke.name">{{ spoke.name }}</span>
-          </button>
-          <button
+          </UiButton>
+          <UiButton custom-layout
             type="button"
             class="graph-edge"
             :style="locate(spoke.labelX, spoke.labelY)"
@@ -159,7 +162,7 @@ function locate(x, y) {
             :aria-pressed="chosen?.key === spoke.key"
             :title="edgeLabel(spoke)"
             @click="select(spoke, $event)"
-          >{{ spoke.label }}</button>
+          >{{ spoke.label }}</UiButton>
         </template>
       </div>
     </div>
@@ -167,15 +170,15 @@ function locate(x, y) {
     <div class="graph-bar">
       <span class="graph-hint">点连线查看核实依据</span>
       <div v-if="pageCount > 1" class="graph-controls" aria-label="关系分页" role="group">
-        <button type="button" :disabled="page === 0" @click="setPage(page - 1)">上一组</button>
+        <UiButton custom-layout type="button" :disabled="page === 0" @click="setPage(page - 1)">上一组</UiButton>
         <span>{{ page + 1 }} / {{ pageCount }}</span>
-        <button type="button" :disabled="page + 1 === pageCount" @click="setPage(page + 1)">下一组</button>
+        <UiButton custom-layout type="button" :disabled="page + 1 === pageCount" @click="setPage(page + 1)">下一组</UiButton>
       </div>
       <div class="graph-controls" aria-label="缩放关系图" role="group">
-        <button type="button" aria-label="缩小" :disabled="!canZoomOut" @click="zoomOut"><Minus :size="16" /></button>
+        <UiButton custom-layout type="button" aria-label="缩小" :disabled="!canZoomOut" @click="zoomOut"><Minus :size="16" /></UiButton>
         <output aria-label="缩放比例">{{ percent }}</output>
-        <button type="button" aria-label="放大" :disabled="!canZoomIn" @click="zoomIn"><Plus :size="16" /></button>
-        <button type="button" aria-label="复位" title="复位" @click="reset"><RotateCcw :size="16" /></button>
+        <UiButton custom-layout type="button" aria-label="放大" :disabled="!canZoomIn" @click="zoomIn"><Plus :size="16" /></UiButton>
+        <UiButton custom-layout type="button" aria-label="复位" title="复位" @click="reset"><RotateCcw :size="16" /></UiButton>
       </div>
     </div>
 
@@ -187,12 +190,12 @@ function locate(x, y) {
           <template v-if="row.proofSection"> · {{ row.proofSection }}</template>
         </p>
         <p v-else>核实依据在当前资料目录中不可用。</p>
-        <button
+        <UiButton custom-layout
           v-if="row.proofOpen && row.proofVersion"
           type="button"
           class="evidence-link"
           @click="emit('open-evidence', row)"
-        >查看核实原文 <ArrowDownRight :size="14" aria-hidden="true" /></button>
+        >查看核实原文 <ArrowDownRight :size="14" aria-hidden="true" /></UiButton>
       </div>
     </div>
   </div>

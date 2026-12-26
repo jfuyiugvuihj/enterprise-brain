@@ -1,3 +1,4 @@
+from datetime import date
 from decimal import Decimal
 from app.approval.assistant import build_precheck, extract_standard, resolve_standard_from_knowledge_base
 
@@ -40,3 +41,23 @@ def test_amount_comparison_does_not_claim_full_compliance():
     result = build_precheck(100, 500, '财务', '住宿', ['制度原文'])
     assert result['status'] == '金额未超过所给标准'
     assert '不代表全面合规' in result['recommendation']
+
+
+def test_lodging_city_and_nightly_basis_are_required_for_city_limits():
+    rule = "适用日期：2025-01-01 起。甲城、乙城和丙城的住宿费每人每晚最高 321 元，丁城每晚最高 578 元。交通每天最高 85 元。"
+    def check(city="", nightly=True, expense="住宿费", content=rule):
+        return resolve_standard_from_knowledge_base(
+            expense, None, lodging_city=city, amount_per_person_night=nightly, expense_date=date(2025, 11, 10),
+            search=lambda *a, **kw: [{"source": "差旅规定.txt", "content": content}],
+        )
+    for city in ("甲城", "乙城", "丙城市"):
+        assert check(city)["standard"] == 321
+    assert check("丁城")["standard"] == 578
+    assert check(expense="丁城住宿费")["standard"] == 578
+    for basis in ("每次", "每月", "每间每晚", ""):
+        single = f"适用日期：2025-01-01 起。丁城住宿费{basis}最高1000元。"
+        assert check("丁城", content=single)["standard"] is None
+    for row in (check(), check("丁城", False), check("城"), check("未知"), check("甲城", expense="丁城住宿费"),
+                check("丁城", content=rule + "丁城住宿费每人每晚最高580元。")):
+        assert row["standard"] is None
+        assert row["lodging_notice"]

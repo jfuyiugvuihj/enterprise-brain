@@ -41,11 +41,11 @@ describe('analysisReuseDraft', () => {
   })
   it('rejects missing or mismatched binding metadata instead of downgrading to plain analysis', () => {
     const record = boundRecord()
-    expect(() => analysisReuseDraft(record, preview())).toThrow('指标口径')
-    expect(() => analysisReuseDraft(record, reusePreview({ reuse: { ...reusePreview().reuse, calculation_run_id: 'run-other' } }))).toThrow('指标口径')
-    expect(() => analysisReuseDraft(record, reusePreview({ reuse: { ...reusePreview().reuse, metric_binding: null } }))).toThrow('指标口径')
-    expect(() => analysisReuseDraft(record, reusePreview({ reuse: { ...reusePreview().reuse, metric_binding_sha256: '' } }))).toThrow('指标口径')
-    expect(() => analysisReuseDraft(record, reusePreview({ reuse: { ...reusePreview().reuse, metric_binding: metricBinding({ definition_id: 'metric:other:v1' }) } }))).toThrow('指标口径')
+    expect(() => analysisReuseDraft(record, preview())).toThrow('计算规则')
+    expect(() => analysisReuseDraft(record, reusePreview({ reuse: { ...reusePreview().reuse, calculation_run_id: 'run-other' } }))).toThrow('计算规则')
+    expect(() => analysisReuseDraft(record, reusePreview({ reuse: { ...reusePreview().reuse, metric_binding: null } }))).toThrow('计算规则')
+    expect(() => analysisReuseDraft(record, reusePreview({ reuse: { ...reusePreview().reuse, metric_binding_sha256: '' } }))).toThrow('计算规则')
+    expect(() => analysisReuseDraft(record, reusePreview({ reuse: { ...reusePreview().reuse, metric_binding: metricBinding({ definition_id: 'metric:other:v1' }) } }))).toThrow('计算规则')
   })
 })
 

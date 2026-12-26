@@ -337,13 +337,21 @@ def test_the_scope_leg_still_answers_for_a_peer(graph):
 # ============================================================ 判据⑤：形状一字不改
 
 
+def _manual_relation_keys():
+    # 人工关系没有原文定位或版本，文档内部创建时刻不下发。
+    return {field.name for field in dataclasses.fields(Relation)} - {
+        "source_document_created_at", "target_document_created_at",
+        "source_document_version", "target_document_version", "source_quote", "source_locator",
+    } | {"version_id"}
+
+
 def test_the_response_shape_and_labels_are_untouched(graph):
     """不新增键、不改键名、不删键：密级与可见性照原样回，筛法只裁行数。"""
     author = _principal("keeper", "-author")
     record = _add(graph, POLICY, "依据", HANDBOOK, author)
 
     rows = graph.browse(document=HANDBOOK, principal=author)
-    expected_keys = {field.name for field in dataclasses.fields(Relation)} | {"version_id"}
+    expected_keys = _manual_relation_keys()
     assert len(rows) == 1
     assert set(rows[0]) == expected_keys
     assert rows[0] == record.to_dict()
@@ -407,8 +415,9 @@ def test_the_wire_shape_is_still_one_key_around_the_rows(route, monkeypatch):
     body = response.json()
     assert set(body) == {"relations"}
     assert [item["relation_id"] for item in body["relations"]] == [record.relation_id]
-    expected_keys = {field.name for field in dataclasses.fields(Relation)} | {"version_id"}
-    assert set(body["relations"][0]) == expected_keys
+    expected_keys = _manual_relation_keys()
+    assert set(body["relations"][0]) == expected_keys | {"owned_by_me"}
+    assert body["relations"][0]["owned_by_me"] is True
     assert body["relations"][0]["target"] == HANDBOOK
     assert body["relations"][0]["source_entity"] == POLICY
     assert "document" not in body["relations"][0], "筛法参数不许回写进记录里"

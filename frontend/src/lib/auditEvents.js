@@ -25,6 +25,7 @@
  *     表外只说「未登记的处置结果」并把原名留在诊断那一行 —— 审计屏把猜出来的中文当处置结果，
  *     比不翻译更坏。action 与 resource 是自由文本，原样端出来，不翻译也不截断。
  */
+import { diagnosticTime } from './diagnostic-time'
 import { UNRECORDED, faceOf, formatStamp } from './alerts'
 import { errorCodeLabel, errorCodeOf, errorText } from './errcodes'
 import { PERMISSION_DENIED, errorDetail, http } from './http'
@@ -35,8 +36,8 @@ export const AUDIT_EVENTS_PATH = '/audit/events'
 
 /** 后端写死的那一枚排序：observability.py:1232 的字面量，屏上原话印出来。 */
 export const AUDIT_ORDER_NEWEST_FIRST = 'newest_first'
-export const AUDIT_ORDER_TEXT = '从最近一条往回列（服务端给的就是这一档顺序）'
-export const AUDIT_ORDER_UNKNOWN = '回执没交代排序'
+export const AUDIT_ORDER_TEXT = '最新记录排在最前面。'
+export const AUDIT_ORDER_UNKNOWN = '未说明排列顺序'
 
 // ==================== 脸谱（判据 D：三张失败脸两两不等） ====================
 
@@ -60,25 +61,23 @@ export const AUDIT_STORAGE_CODE = 'storage_unavailable'
 
 export const AUDIT_LOADING_TEXT = '正在读这台服务记下的审计事件'
 export const AUDIT_TITLES = {
-  [AUDIT_FACE_LOADING]: '正在读审计事件',
+  [AUDIT_FACE_LOADING]: '正在加载操作记录',
   [AUDIT_FACE_READY]: '',
-  [AUDIT_FACE_EMPTY_FILTERED]: '近期窗口内没有匹配的审计记录',
-  [AUDIT_FACE_EMPTY_RECORDED]: '近期窗口内暂无审计记录',
-  [AUDIT_FACE_UNAUTHORIZED]: '审计事件要重新登录才读得到',
-  [AUDIT_FACE_DENIED]: '审计事件不向你开放',
-  [AUDIT_FACE_STORAGE]: '审计账落不到这台机器上：存储不可用',
-  [AUDIT_FACE_MALFORMED]: '审计事件的回执读不出形状',
-  [AUDIT_FACE_FAILED]: '审计事件没读回来',
+  [AUDIT_FACE_EMPTY_FILTERED]: '近期没有符合条件的操作记录',
+  [AUDIT_FACE_EMPTY_RECORDED]: '近期暂无操作记录',
+  [AUDIT_FACE_UNAUTHORIZED]: '请重新登录后查看操作记录',
+  [AUDIT_FACE_DENIED]: '你没有查看操作记录的权限',
+  [AUDIT_FACE_STORAGE]: '暂时无法读取操作记录',
+  [AUDIT_FACE_MALFORMED]: '操作记录不完整',
+  [AUDIT_FACE_FAILED]: '操作记录加载失败',
 }
 
 /** 三种「空」各自一张脸：把筛掉了画成没记过，就是审计屏最不能犯的一种谎。 */
-export const AUDIT_EMPTY_FILTERED_DESCRIPTION = '可调整筛选条件后重新查询。结果仅覆盖近期窗口。'
-export const AUDIT_EMPTY_RECORDED_DESCRIPTION = '本次读取的近期窗口中没有可显示的记录。'
+export const AUDIT_EMPTY_FILTERED_DESCRIPTION = '可调整筛选条件后重新查询近期记录。'
+export const AUDIT_EMPTY_RECORDED_DESCRIPTION = '当前时段内没有可显示的操作记录。'
 
 export const AUDIT_DENIED_WHERE =
-  '这一屏读的出口过的是审计那一项权限，它只登记在管理员与审计人员名下；员工与部门负责人账号打进来'
-  + '拿回的就是这一发 403。请让企业管理员在账号权限里核对这一项，再回到这一页重新读取——'
-  + '重新登录本身不会让这项权限出现，也不要在界面上猜一条事件到底存不存在。'
+  '只有管理员和审计人员能查看操作记录。'
 
 // ==================== 封闭词表 ====================
 
@@ -108,8 +107,21 @@ export const AUDIT_ACTION_NAMES = {
   'resource:export': '导出成果',
   'resource:approve': '处理审批或确认',
   'audit:read': '查看审计',
+  'audit:review': '核实风险操作',
   'users:manage': '管理账号或权限',
-  'alerts:manage': '处理告警',
+  'open_platform:app_register': '注册外部应用',
+  'open_platform:app_revoke': '撤销外部应用授权',
+  'publication:create': '创建助手发布草稿',
+  'publication:enable': '启用助手',
+  'publication:disable': '停用助手',
+  'publication:access': '访问助手',
+  'publication:token': '签发个人接入凭证',
+  'publication:revoke_token': '撤销个人接入凭证',
+  'integration:mapping': '保存费用字段映射',
+  'alerts:manage': '管理异常提醒',
+  'alerts:manage:close': '关闭异常提醒',
+  'alerts:manage:ack': '确认收到异常提醒',
+  'alerts:manage:assign': '指派异常提醒',
   'password:change': '修改密码',
 }
 
@@ -141,11 +153,29 @@ const protectedPages = {
   },
   '/api/v1/users': { area: '访问账号管理', GET: '查看账号列表', POST: '新增账号' },
   '/api/v1/documents/catalog': { area: '访问资料目录', GET: '查看资料目录' },
+  '/api/v1/operations/activity': { area: '系统运行概览', GET: '查看任务统计' },
+  '/api/v1/operations/current': { area: '系统运行概览', GET: '查看服务和设备状态' },
   '/api/v1/audit/events': { area: '访问操作审计', GET: '查看操作记录' },
   '/api/v1/account': { area: '访问我的账号', GET: '查看账号信息' },
 }
 
 const recordedOperations = {
+  operation_document_source: '回答列出文档依据',
+  operation_notification: '处理助手确认通知',
+  expense_approval_notification: '处理费用通知',
+  document_notification: '处理文档通知',
+  document_visibility_updated: '调整资料共享范围',
+  audit_review_recorded: '记录风险核实结果',
+  role_updated: '调整账号角色',
+  dataset_deleted: '删除经营数据表',
+  user_job_role_assigned: '调整员工岗位',
+  user_department_memberships_changed: '调整员工所属部门',
+  job_role_created: '新增岗位',
+  job_role_renamed: '修改岗位名称',
+  job_description_updated: '修改岗位职责',
+  expense_approval_grant_updated: '调整费用审批权限',
+  expense_approval_process_updated: '调整费用审批流程',
+  expense_approval_department_reviewer_updated: '调整部门一审人',
   department_created: '新增部门',
   department_renamed: '修改部门名称',
   department_parent_changed: '调整上级部门',
@@ -160,6 +190,19 @@ const recordedOperations = {
 }
 
 const expenseStatuses = { pending: '等待下一步审批', approved: '审批已通过', rejected: '审批未通过', withdrawn: '已撤回' }
+const resourceNames = {
+  alert_disposal: '异常提醒', alert_ledger: '异常记录', alert_rules: '巡检规则',
+  expense_workflow: '费用申请与审批', 'expense_workflow:grant': '费用审批权限', 'expense_workflow:company': '审批流程',
+  approval_precheck: '费用制度自查', departments: '部门管理', job_roles: '岗位管理', users: '账号管理',
+  semantics: '计算规则', notifications: '消息中心', document_retrieval: '资料查询',
+  dashboard_summary: '工作台概况', dashboard_trend: '工作台趋势', dashboard: '工作台',
+  project_graph: '关系探索', knowledge_graph_relation: '资料关系', document_extraction: '文档内容提取',
+  dataset_department_mapping: '表格部门设置', department_memberships: '部门归属',
+  retrieval_config: '资料查询设置', provenance: '计算依据', insights: '异常提醒',
+  open_dashboard_summary: '开放平台工作台概况', open_insights: '开放平台异常提醒',
+  open_approval_preview: '开放平台费用自查', audit_events: '操作记录与风险管理', data_files: '经营数据',
+  document_catalog: '资料目录', artifacts: '成果中心', trace_runs: '任务运行记录',
+}
 
 export function auditActorName(username, role = '') {
   if (username === 'anonymous' && (!role || role === 'unknown')) return '未登录'
@@ -167,7 +210,22 @@ export function auditActorName(username, role = '') {
 }
 
 export function auditOperationName(row) {
+  if (row.reason === 'operation_execution_result' && row.after?.decision === 'rejected') return '已按选择停止任务'
+  if (row.reason === 'expense_approval_notification') {
+    const stage = row.after?.stage === '1' ? '部门一审' : row.after?.stage === '2' ? '财务复核' : '费用审批'
+    return stage + (row.after?.notice_kind === 'result' ? '结果通知' : '待办通知')
+  }
+  if (row.catalogFilter) return '系统筛选可见资料'
+  if (row.reason === 'expense_approval_decision' && Number(row.before?.step) === 1) return '部门一审'
+  if (row.reason === 'expense_approval_decision' && Number(row.before?.step) === 2) return '财务复核'
   if (Object.hasOwn(recordedOperations, row.reason)) return recordedOperations[row.reason]
+  if (row.alertId) return auditActionName(row.action)
+  if (row.action === 'users:manage' && row.resource === 'expense_workflow') return '访问费用审批设置'
+  if (row.action === 'resource:view' && row.resource === 'expense_workflow') return '查看费用申请与审批'
+  if (row.action === 'resource:upload' && row.resource === 'expense_workflow') return '发起费用单操作'
+  if (row.action !== 'auth:unauthenticated' && Object.hasOwn(resourceNames, row.resource)) {
+    return (row.action === 'resource:view' ? '查看' : '访问') + resourceNames[row.resource]
+  }
   if (row.action !== 'auth:unauthenticated') return auditActionName(row.action)
   if (row.pathsCapped) return '尝试访问多个页面'
   if (!Object.hasOwn(protectedPages, row.resource)) return '尝试访问受保护的功能'
@@ -176,7 +234,19 @@ export function auditOperationName(row) {
 }
 
 export function auditOperationResult(row) {
+  if (row.reason?.endsWith('_notification')) {
+    if (row.after?.notification_state === 'read') return '已标为已读'
+    if (row.after?.notification_state === 'dismissed') return '已清除通知'
+  }
+  if (row.reason === 'operation_document_source') return '已列为依据'
+  if (row.catalogFilter) return '已隐藏'
+  if (row.reason === 'audit_review_recorded') return ({ pending:'待核实', normal:'已核实正常', resolved:'已处理' })[row.after.status] || '已记录'
+  if (row.action === 'resource:delete' && row.after?.deleted === true) return '已删除'
   if (row.outcomeRaw === 'allowed') {
+    if (row.action === 'open_platform:app_revoke' || row.action === 'publication:revoke_token') return '已撤销'
+    if (row.action === 'open_platform:app_register') return '已注册'
+    if (['publication:create','publication:enable','publication:disable','publication:token','integration:mapping'].includes(row.action)) return '操作已完成'
+    if (row.alertId) return '已完成'
     if (row.reason === 'expense_approval_submitted') return '等待审批'
     if (row.reason === 'expense_approval_withdrawn') return '已撤回'
     if (row.reason === 'expense_approval_reassigned') return '已重新指派'
@@ -190,7 +260,11 @@ export function auditOperationResult(row) {
 
 export function auditResourceLabel(resource) {
   const name = textOf(resource)
-  return /^\/api(?:\/|$)/i.test(name) ? '' : name
+  if (Object.hasOwn(resourceNames, name)) return resourceNames[name]
+  if (name.startsWith('expense_workflow:')) return '部门审批设置'
+  if (name.startsWith('job_roles:')) return '岗位'
+  if (name.startsWith('departments:')) return '部门'
+  return /^\/api(?:\/|$)/i.test(name) || /^[a-z]+(?:[_:][a-z]+)+$/i.test(name) ? '' : name
 }
 
 export function auditOutcomeLabel(outcome) {
@@ -223,7 +297,7 @@ export function auditBoolText(value, yes, no) {
 // ==================== 过滤条件（判据 C 的第一格） ====================
 
 /** 与审计接口一致的精确匹配字段。 */
-export const AUDIT_FILTER_FIELDS = ['username', 'action', 'outcome', 'resource']
+export const AUDIT_FILTER_FIELDS = ['username', 'action', 'outcome', 'resource', 'department', 'keyword', 'alert_id', 'trace_id', 'confirmation', 'document', 'category']
 
 /**
  * 查询参数构造器：空串与只含空白的格子整枚不发。
@@ -243,6 +317,9 @@ export function auditQuery(form = {}) {
     const date = new Date(value)
     params[field] = Number.isNaN(date.getTime()) ? value : date.toISOString()
   }
+  if (form.saved) params.saved = true
+  if (form.oldest) params.oldest = true
+  if (Number.isSafeInteger(form.offset) && form.offset > 0) params.offset = form.offset
   const limit = numberOrNull(form.limit)
   if (limit !== null) params.limit = Math.trunc(limit)
   return Object.keys(params).length ? params : undefined
@@ -268,8 +345,8 @@ export function auditFilterPairs(filters) {
 /** 「这一发到底带没带过滤条件」这句话由回执说，不由表单说。 */
 export function auditFiltersNote(filters) {
   return auditFilterPairs(filters).length
-    ? '上面这几枚条件就是服务端这一发真正用上的过滤（回执里给的，空的条件后端不会留下）'
-    : '未使用筛选条件，下方显示近期窗口内的记录。'
+    ? '已按以上条件筛选。'
+    : '当前显示全部近期记录。'
 }
 
 // ==================== 行模型（键名逐枚对 app/common/audit.py:537-562） ====================
@@ -289,6 +366,17 @@ export function auditEventRow(event) {
     pathsCapped: summary.paths_capped === true,
     credential: textOf(summary.credential),
     expenseStatus: textOf(summary.status),
+    catalogBatch: textOf(summary.catalog_batch),
+    catalogFilter: summary.origin === 'catalog_filter' && source.outcome === 'denied',
+    document: source.resource_scope?.resource_type === 'document' ? textOf(source.resource) : '',
+    version: source.resource_scope?.resource_type === 'document' && /^\d+$/.test(source.resource_scope.version_id)
+      ? String(source.resource_scope.version_id) : '',
+    confirmation: textOf(source.reason).startsWith('operation_') && /^[a-f0-9-]{32,36}$/i.test(summary.approval_id)
+      ? summary.approval_id : '',
+    traceId: textOf(source.reason).startsWith('operation_') && /^trace-[a-z0-9-]+$/i.test(summary.trace_id) ? summary.trace_id : '',
+    alertId: source.resource === 'alert_disposal' && /^\d+$/.test(String(summary.alert_id)) ? String(summary.alert_id) : '',
+    before: isRecord(source.before_summary) ? source.before_summary : {},
+    after: summary,
     action: textOf(source.action),
     resource: textOf(source.resource),
     outcomeRaw: textOf(source.outcome),
@@ -296,9 +384,9 @@ export function auditEventRow(event) {
     reason: textOf(source.reason),
     requestId: textOf(source.request_id),
     // 名册里没有 department 这一列（app/common/audit.py:537-562 交的是 actor_departments，复数）
-    actorDepartments: (Array.isArray(source.actor_departments)
-      ? source.actor_departments.map(item => textOf(item)).filter(item => item)
-      : []).join('、'),
+    actorDepartments: (Array.isArray(source.department_names) ? source.department_names
+      : Array.isArray(source.actor_departments) ? source.actor_departments : [])
+      .map(item => textOf(item)).filter(item => item && !/^dept[-_][a-f0-9]{16,}$/i.test(item)).join('、'),
     storageMode: textOf(source.storage_mode),
     persistedText: auditBoolText(source.persisted, '这条已经落盘', '这条只在进程里'),
     persisted: typeof source.persisted === 'boolean' ? source.persisted : null,
@@ -313,21 +401,22 @@ export function auditLimitsView(limits) {
     maxLimit: countText(source.max_limit, '条'),
     appliedLimit: countText(source.applied_limit, '条'),
     requestedLimit: source.requested_limit === null || source.requested_limit === undefined
-      ? '这一发没带 limit'
+      ? '按默认条数显示'
       : countText(source.requested_limit, '条'),
-    clampedText: auditBoolText(source.clamped, '被后端夹过', '没夹'),
+    clampedText: auditBoolText(source.clamped, '已调整到允许的范围', '按选择的条数显示'),
     clamped: typeof source.clamped === 'boolean' ? source.clamped : null,
   }
 }
 
 /** 说明当前收录的近期窗口和记录时间。 */
 function auditWindowText(window) {
+  if (window?.saved) return '已查询全部保存的操作记录。'
   const maximum = numberOrNull(window?.max_events)
   if (maximum === null) return '本页查询近期已载入的审计记录。'
-  const earliest = formatStamp(window.earliest_at)
-  const latest = formatStamp(window.latest_at)
-  const capacity = `近期窗口最多包含 ${maximum.toLocaleString("zh-CN")} 条已载入记录。`
-  return earliest && latest ? `${capacity}本次窗口：${earliest} 至 ${latest}（UTC）。` : capacity
+  const earliest = diagnosticTime(window.earliest_at)
+  const latest = diagnosticTime(window.latest_at)
+  const capacity = `最多可查询最近 ${maximum.toLocaleString("zh-CN")} 条操作。`
+  return earliest && latest ? `${capacity}可查时间为 ${earliest} 至 ${latest}（本机时间）。` : capacity
 }
 
 export function auditCountsView(report) {
@@ -346,7 +435,8 @@ export function auditCountsView(report) {
         ? '近期窗口内还有符合条件的记录。'
         : '已显示近期窗口内所有符合条件的记录。'),
     order,
-    orderText: order === AUDIT_ORDER_NEWEST_FIRST ? AUDIT_ORDER_TEXT : AUDIT_ORDER_UNKNOWN,
+    orderText: order === AUDIT_ORDER_NEWEST_FIRST ? AUDIT_ORDER_TEXT
+      : order === 'oldest_first' ? '最早记录排在最前面。' : AUDIT_ORDER_UNKNOWN,
     source: textOf(source.source),
     requestedBy: textOf(isRecord(source.requested_by) ? source.requested_by.username : ''),
     filters: auditFilterPairs(source.filters),
@@ -385,7 +475,7 @@ export function auditViewFromResponse(payload) {
     return {
       ...auditBlankView(AUDIT_FACE_MALFORMED),
       title: AUDIT_TITLES[AUDIT_FACE_MALFORMED],
-      description: '回执里读不到事件清单或那一格计数：这一屏宁可什么都不画，也不拿一份空数组当「没有事件」。',
+      description: '部分操作记录或统计数字缺失，请重新加载。',
     }
   }
   const counts = auditCountsView(source)
@@ -396,7 +486,7 @@ export function auditViewFromResponse(payload) {
     return {
       ...auditBlankView(AUDIT_FACE_MALFORMED),
       title: AUDIT_TITLES[AUDIT_FACE_MALFORMED],
-      description: '近期窗口记录数和返回的列表不一致。请重新加载。',
+      description: '记录数量与列表不一致，请重新加载。',
     }
   }
   const face = empty
@@ -406,10 +496,15 @@ export function auditViewFromResponse(payload) {
   const emptyDescription = face === AUDIT_FACE_EMPTY_FILTERED ? AUDIT_EMPTY_FILTERED_DESCRIPTION : AUDIT_EMPTY_RECORDED_DESCRIPTION
   return {
     face,
-    title: beforeWindow ? '所选时间早于当前窗口' : (empty ? AUDIT_TITLES[face] : ''),
-    description: beforeWindow ? '本页只能查询近期窗口内的审计记录，请调整时间范围。' : (empty ? emptyDescription : ''),
+    beforeWindow,
+    title: beforeWindow ? '所选时间早于可查询范围' : (empty ? AUDIT_TITLES[face] : ''),
+    description: beforeWindow ? '请选择更近的日期。展开「查询范围」可查看最近收录的时间。' : (empty ? emptyDescription : ''),
     codeLabel: '',
     rows: rows.map(auditEventRow),
+    total: numberOrNull(source.events_total) ?? rows.length,
+    offset: numberOrNull(source.offset) || 0,
+    size: numberOrNull(source.limits?.applied_limit) || rows.length || 1,
+    saved: source.window?.saved === true,
     counts,
     limits: auditLimitsView(source.limits),
   }
@@ -458,9 +553,9 @@ export function auditFaceView(view) {
 }
 
 /** 这一屏唯一的读腿：条件全空时一枚查询参数都不带（判据 C 的那句「屏侧别自己造空条件」）。 */
-export async function loadAuditEvents(form = {}) {
+export async function loadAuditEvents(form = {}, signal) {
   const params = auditQuery(form)
-  const config = params ? { params } : undefined
+  const config = signal ? { params, signal } : params ? { params } : undefined
   try {
     const response = await http.get(AUDIT_EVENTS_PATH, config)
     return auditViewFromResponse(response && response.data)

@@ -34,6 +34,13 @@ AUDIT_SWEEP_MINUTE = 30
 def register_jobs(scheduler) -> None:
     """Declare the scheduled jobs once so every host shares one definition."""
     from app.api.v1.alerts import evaluate_all, daily_report
+    from app.scheduler.service_checks import check_services
+    from app.api.v1.report_templates import weekly_reports
+    scheduler.add_job(weekly_reports, "cron", day_of_week="mon", hour=8, minute=10,
+                      timezone="Asia/Shanghai", id="weekly_template_reports",
+                      max_instances=1, coalesce=True, replace_existing=True)
+    scheduler.add_job(check_services, "interval", minutes=5, id="service_check",
+                      max_instances=1, coalesce=True, replace_existing=True)
     scheduler.add_job(evaluate_all, "interval", minutes=5,
                       id="alert_check", replace_existing=True)
     scheduler.add_job(daily_report, "cron", hour=8, minute=0,
@@ -148,6 +155,8 @@ def start_scheduler():
         return
     register_jobs(scheduler)
     register_audit_sweep(scheduler)
+    from app.integrations.sources.sync import schedule
+    schedule(scheduler)
     scheduler.start()
     logger.info("[Scheduler] 已启动: 每5分钟巡检 + 每日8:00日报 + 每日留存清扫")
 
@@ -158,6 +167,8 @@ def run_forever() -> int:
     standalone = BlockingScheduler()
     register_jobs(standalone)
     register_audit_sweep(standalone)
+    from app.integrations.sources.sync import schedule
+    schedule(standalone)
     logger.info("[Scheduler] 独立进程已启动: 每5分钟巡检 + 每日8:00日报 + 每日留存清扫")
     standalone.start()
     return 0

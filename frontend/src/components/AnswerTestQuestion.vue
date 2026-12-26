@@ -16,9 +16,15 @@ defineProps({
       <span class="answer-question__open">查看这道题</span>
     </summary>
     <div class="answer-question__detail">
+      <template v-if="row.expected_answer">
+        <h5>参考答案</h5>
+        <p>{{ row.expected_answer }}</p>
+      </template>
       <h5>系统给出的回答</h5>
       <p v-if="row.answer" class="answer-question__answer">{{ row.answer }}</p>
       <p v-else>{{ error || '这道题没有可显示的回答。' }}</p>
+      <p v-if="row.correct === false">回答没有满足这道题的评分要求，请结合参考答案核对。</p>
+      <p v-if="row.requires_evidence && row.evidence_status === 'missing'">这道题要求引用资料，回答中未记录可核对的依据。</p>
       <template v-if="row.evidence?.length">
         <h5>回答引用的资料</h5>
         <ul>

@@ -8,7 +8,7 @@ import { formatError } from './errcodes'
 // 入队失败的错误体是 {code, message} 对象（chat.py::_enqueue_ask_turn 的 503），老写法
 // `payload?.detail || detail` 会把整个对象塞进模板字面量，界面渲染成 [object Object]。
 import { normalizeError } from './errcodes'
-import { documentNamesFromQuestion, normalizeDocumentNames } from './document-selection'
+import { documentNamesFromQuestion, documentQuestion, normalizeDocumentNames } from './document-selection'
 
 // 会话状态放在模块级 shallowRef，面板卸载也不会丢：切走再回来还是同一份会话。
 // 等 V3 上了 router，这份 store 直接交给路由上下文接管。
@@ -18,6 +18,7 @@ const MESSAGE_KEY = id => `${MESSAGE_KEY_PREFIX}${id}`
 
 export const sessions = shallowRef([])
 export const activeId = shallowRef('')
+export const modelChoice = shallowRef('')
 export const messages = shallowRef([])
 export const activeDataFilename = shallowRef('')
 export const referenceDocuments = shallowRef([])
@@ -39,11 +40,16 @@ function readNumber(value, fallback = 0) {
 
 export function titleOf(list) {
   const first = (list || []).find(m => m.role === 'user')
-  return first ? String(first.content || '').slice(0, 30) : ''
+  const original = String(first?.content || '')
+  return (documentQuestion(original, []).trim() || original).slice(0, 30)
+}
+
+function hasHistory(entry) {
+  return Boolean(entry.fromServer || entry.msgCount || entry.messages?.length || entry.title)
 }
 
 export function persist() {
-  const slim = sessions.value.map(s => {
+  const slim = sessions.value.filter(hasHistory).map(s => {
     try {
       localStorage.setItem(MESSAGE_KEY(s.id), JSON.stringify(s.messages || []))
     } catch (_) { /* 配额满时保留内存态 */ }
@@ -51,7 +57,9 @@ export function persist() {
     return rest
   })
   try {
-    localStorage.setItem(SESSIONS_KEY, JSON.stringify({ activeId: activeId.value, sessions: slim }))
+    const selection = !messages.value.length && (modelChoice.value || activeDataFilename.value || referenceDocuments.value.length)
+      ? { modelChoice: modelChoice.value, dataFilename: activeDataFilename.value, documentFilenames: referenceDocuments.value } : undefined
+    localStorage.setItem(SESSIONS_KEY, JSON.stringify({ activeId: activeId.value, sessions: slim, selection }))
   } catch (_) { /* 同上 */ }
 }
 
@@ -65,33 +73,47 @@ export function flush() {
 
 export function syncActive() {
   if (!activeId.value) return
+  // 编辑区先有请求编号，首次发送才产生历史。切换时也不能用空正文覆盖未读的服务端条目。
+  if (!messages.value.length) return persist()
   const entry = {
     id: activeId.value,
     title: titleOf(messages.value),
     msgCount: messages.value.filter(m => m.role === 'user').length,
     updatedAt: Date.now(),
+    modelChoice: modelChoice.value,
     dataFilename: activeDataFilename.value,
     documentFilenames: [...referenceDocuments.value],
     messages: [...messages.value],
   }
   const existing = sessions.value.find(s => s.id === activeId.value)
-  if (existing) Object.assign(existing, entry)
+  if (existing) sessions.value = sessions.value.map(row => row === existing ? { ...existing, ...entry } : row)
   else sessions.value = [entry, ...sessions.value]
   persist()
 }
 
 export function ensureSession() {
   if (!activeId.value) activeId.value = genId()
-  if (!sessions.value.find(s => s.id === activeId.value)) {
+  if (messages.value.length && !sessions.value.some(row => row.id === activeId.value)) syncActive()
+}
+
+// 未发送的文字由面板保管。离开时只给有内容的草稿留一个本页可切回的入口。
+export function rememberSessionDraft(hasText) {
+  if (!activeId.value || messages.value.length) return
+  const entry = sessions.value.find(row => row.id === activeId.value)
+  if (entry && hasHistory(entry)) return
+  if (hasText && !entry) {
     sessions.value = [{
       id: activeId.value,
-      title: titleOf(messages.value),
+      title: '',
       msgCount: 0,
       updatedAt: Date.now(),
+      modelChoice: modelChoice.value,
       dataFilename: activeDataFilename.value,
       documentFilenames: [...referenceDocuments.value],
-      messages: [...messages.value],
+      messages: [],
     }, ...sessions.value]
+  } else if (!hasText && entry) {
+    sessions.value = sessions.value.filter(row => row !== entry)
   }
 }
 
@@ -103,7 +125,7 @@ export function loadSessions() {
   if (!raw) return ''
   try {
     const data = JSON.parse(raw)
-    sessions.value = (data.sessions || []).map(s => {
+    const rows = (data.sessions || []).map(s => {
       let msgs = []
       try {
         const mr = localStorage.getItem(MESSAGE_KEY(s.id))
@@ -114,8 +136,10 @@ export function loadSessions() {
           })
         }
       } catch (_) { msgs = [] }
-      return { ...s, messages: msgs }
+      const title = s.title?.startsWith('仅依据以下文件《') ? titleOf(msgs) || s.title : s.title
+      return { ...s, title, messages: msgs }
     })
+    sessions.value = rows.filter(hasHistory)
     return data.activeId || ''
   } catch (_) {
     return ''
@@ -141,15 +165,23 @@ export function hasCachedDocumentEvidence(id) {
 
 export function restoreActive(id) {
   const entry = sessions.value.find(s => s.id === id)
+  let selection = entry
+  if (!entry && id) {
+    try {
+      const stored = JSON.parse(localStorage.getItem(SESSIONS_KEY))
+      if (stored?.activeId === id) selection = stored.selection || stored.sessions?.find(row => row.id === id)
+    } catch (_) { /* 本地缓存不可读时仍可开始新对话 */ }
+  }
   messages.value = entry
     ? entry.messages.map(message => {
       settleReportStepFromContent(message)
       return message
     })
     : []
-  activeDataFilename.value = entry?.dataFilename || ''
-  referenceDocuments.value = Array.isArray(entry?.documentFilenames)
-    ? normalizeDocumentNames(entry.documentFilenames)
+  modelChoice.value = selection?.modelChoice ?? previousChoice(messages.value)
+  activeDataFilename.value = selection?.dataFilename || ''
+  referenceDocuments.value = Array.isArray(selection?.documentFilenames)
+    ? normalizeDocumentNames(selection.documentFilenames)
     : documentNamesFromQuestion(messages.value.findLast(message => message.role === 'user')?.content)
   restoreRestrictedTaskSelection()
   scrollOffset.value = readNumber(entry?.scrollTop)
@@ -157,13 +189,17 @@ export function restoreActive(id) {
 
 export function newSession() {
   syncActive()
+  startEmptySession()
+}
+
+function startEmptySession() {
   activeId.value = genId()
+  modelChoice.value = ''
   messages.value = []
   activeDataFilename.value = ''
   referenceDocuments.value = []
   hitl.value = null
   scrollOffset.value = 0
-  ensureSession()
   persist()
 }
 
@@ -171,6 +207,7 @@ export function switchSession(id) {
   if (id === activeId.value) return
   rememberScroll()
   syncActive()
+  hitl.value = null
   activeId.value = id
   restoreActive(id)
   persist()
@@ -199,7 +236,7 @@ export function clearStoredSessions() {
 
 // 换人使用的收口：上一位用户的会话不能出现在下一位用户的界面里。
 // 登出与 401/过期都走 App.vue 的 goToLogin()，那条链只有一处出口，所以这里只被调用一次。
-export function resetSessions() {
+export function resetSessions({ memoryOnly = false } = {}) {
   // 先断流：不中止的话，在跑的回答会继续往 messages 里追加，等于清完又漏回去。
   abortStream()
   if (flushTimer) {
@@ -208,25 +245,32 @@ export function resetSessions() {
   }
   activeId.value = ''
   sessions.value = []
+  modelChoice.value = ''
   messages.value = []
   activeDataFilename.value = ''
   referenceDocuments.value = []
   hitl.value = null
   scrollOffset.value = 0
   loading.value = false
-  clearStoredSessions()
+  if (!memoryOnly) clearStoredSessions()
+}
+
+export function isLocalDraft(entry) {
+  return !hasHistory(entry)
+    && (entry.id !== activeId.value || !messages.value.length)
 }
 
 export async function removeSession(id) {
   const wasActive = id === activeId.value
+  const entry = sessions.value.find(s => s.id === id)
+  if (!entry) return false
+  const draftOnly = isLocalDraft(entry)
   sessions.value = sessions.value.filter(s => s.id !== id)
   try { localStorage.removeItem(MESSAGE_KEY(id)) } catch (_) { /* 已不存在 */ }
-  if (!sessions.value.length) newSession()
-  else if (wasActive) {
-    activeId.value = sessions.value[0].id
-    restoreActive(activeId.value)
-  }
-  persist()
+  // Do not sync the removed row or open a different conversation without its body.
+  if (wasActive) startEmptySession()
+  else persist()
+  if (draftOnly) return true
   // 后端删除结果必须显式判定，不能只吞异常。
   const response = await http.delete(`/sessions/${id}`)
   return response.status >= 200 && response.status < 300
@@ -858,6 +902,10 @@ function classifySessionReadError(err) {
  * 后端真的带上 request_id 时才存在；带不上就不写这一格，并整份标记 turnIds:false ——
  * 面板据此说「这一轮定位不到，因为后端读到的正文里没有轮号」，而不是说「没有这一轮」。
  */
+function previousChoice(list) {
+  return list.findLast(message => message.role === 'user')?.modelChoice || ''
+}
+
 export function backendSessionMessages(payload) {
   const list = Array.isArray(payload?.messages) ? payload.messages : null
   if (!list) return { ok: false, messages: [], turnIds: false }
@@ -867,6 +915,8 @@ export function backendSessionMessages(payload) {
     if (requestId) turnIds = true
     return {
       role: textOf(item.role),
+      ...(item.role === 'user' && textOf(item.pending_approval_id)
+        ? { pendingApprovalId: textOf(item.pending_approval_id) } : {}),
       content: textOf(item.content),
       steps: Array.isArray(item.steps) ? item.steps : [],
       ...(Array.isArray(item.sources) && item.answer_withheld !== true
@@ -885,23 +935,33 @@ export function backendSessionMessages(payload) {
   // Older history stores the server's approval notice as assistant text.
   // Recover its queue receipt so polling can restore the decision and real answer.
   const restored = messages.flatMap((message, index) => {
+    const route = message.role === 'user' && message.steps.find(step => step?.type === 'chat_model')
+    if (route) {
+      message.steps = message.steps.filter(step => step?.type !== 'chat_model')
+      const answer = messages[index + 1]
+      if (!message.answer_withheld && !answer?.answer_withheld) {
+        message.modelChoice = textOf(route.choice)
+        if (answer?.role === 'assistant') answer.modelRoute = textOf(route.name)
+      }
+    }
     const receipt = message.role === 'user' && !message.answer_withheld
       ? message.steps.find(step => step?.type === 'queue_receipt' && textOf(step.request_id)) : null
     if (!receipt) return [message]
     const requestId = textOf(receipt.request_id)
     const mid = `backend-queue-${requestId}`
+    const reportFlag = receipt.lane === 'report' ? { queuedReport: true } : {}
     const next = messages[index + 1]
     if (next?.role === 'assistant') {
       const isApprovalNotice = /^本轮在「.+」前等待你确认，确认后才会执行，目前尚未产出回答内容。$/.test(next.content)
       if (isApprovalNotice && !next.answer_withheld && messages[index + 2]?.role !== 'assistant') {
         turnIds = true
-        messages[index + 1] = { ...next, content: '', requestId: next.requestId || requestId, mid,
+        messages[index + 1] = { ...next, ...reportFlag, content: '', requestId: next.requestId || requestId, mid,
           queue: { requestId, status: 'awaiting_approval' } }
       }
       return [message]
     }
     turnIds = true
-    return [message, { role: 'assistant', content: '', steps: [], requestId, mid,
+    return [message, { role: 'assistant', ...reportFlag, content: '', steps: [], requestId, mid,
       queue: { requestId, status: 'queued' } }]
   })
   return { ok: true, messages: restored, turnIds }
@@ -923,7 +983,12 @@ export async function readBackendSession(id) {
   } catch (err) {
     return { outcome: classifySessionReadError(err), messages: [], turnIds: false, error: err }
   }
-  const read = backendSessionMessages(response?.data)
+  // 已删除的本人对话仍可通过归属检查，接口会返回空记录。
+  const payload = response?.data
+  if (payload?.session === null && Array.isArray(payload.messages) && !payload.messages.length) {
+    return { outcome: SESSION_READ.notFound, messages: [], turnIds: false, error: null }
+  }
+  const read = backendSessionMessages(payload)
   if (!read.ok) return { outcome: SESSION_READ.badBody, messages: [], turnIds: false, error: null }
   return { outcome: SESSION_READ.found, messages: read.messages, turnIds: read.turnIds, error: null }
 }
@@ -968,6 +1033,7 @@ export function adoptBackendSession(id, list = []) {
   const local = sessions.value.find(entry => entry.id === sessionId)
   messages.value = (Array.isArray(list) ? list : []).map(item => ({ ...item }))
   activeId.value = sessionId
+  modelChoice.value = local?.modelChoice ?? previousChoice(messages.value)
   const selection = messages.value.findLast(message => message.taskSelection)?.taskSelection
   activeDataFilename.value = selection?.dataFilename || ''
   referenceDocuments.value = Array.isArray(local?.documentFilenames)
@@ -1062,7 +1128,7 @@ export function mergeServerSessions(rows) {
       continue
     }
     const next = { ...mine, fromServer: true }
-    if (!next.title && row.title) {
+    if ((!next.title || next.title.startsWith('仅依据以下文件《')) && row.title && row.title !== next.title) {
       next.title = row.title
       refreshed += 1
     }
@@ -1095,20 +1161,21 @@ export function sessionBodyMissing(id) {
  * 读不到时原样把落哪一格报出去（found / notFound / notYours / unreachable / badBody），
  * 面板据此说那一句人话；这一条一律不许「先切过去再说」——切过去是一条空会话，那就是假话。
  */
-export async function pullBackendMessages(id) {
+export async function pullBackendMessages(id, isCurrent = () => true) {
   const sessionId = textOf(id)
   if (!sessionId) return { outcome: SESSION_READ.badBody, messages: [], turnIds: false, error: null }
   const read = await readBackendSession(sessionId)
-  if (read.outcome !== SESSION_READ.found) return read
+  if (!isCurrent() || read.outcome !== SESSION_READ.found) return read
   const entry = sessions.value.find((item) => String(item.id) === sessionId)
   if (entry) {
     entry.messages = (read.messages || []).map((item) => ({ ...item }))
     entry.bodyFetched = true
-    if (!entry.title) entry.title = titleOf(entry.messages)
+    if (!entry.title || entry.title.startsWith('仅依据以下文件《')) entry.title = titleOf(entry.messages) || entry.title
     if (!entry.msgCount) entry.msgCount = entry.messages.filter((item) => item.role === 'user').length
   }
   if (activeId.value === sessionId) {
     messages.value = [...(read.messages || [])]
+    modelChoice.value = entry?.modelChoice ?? previousChoice(messages.value)
     restoreRestrictedTaskSelection()
     scrollOffset.value = 0
   }

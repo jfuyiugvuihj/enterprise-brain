@@ -1,4 +1,5 @@
 """Authenticated Artifact content and download routes."""
+import asyncio
 import os
 import hashlib
 import json
@@ -8,7 +9,7 @@ from calendar import monthrange
 from datetime import date
 from pathlib import Path
 
-from fastapi import APIRouter, HTTPException, Query, Request
+from fastapi import APIRouter, HTTPException, Query, Request, Response
 from fastapi.responses import FileResponse
 
 from app.common.audit import record_audit
@@ -140,6 +141,48 @@ async def download_artifact_with_ticket(request: Request):
     )
 
 
+@router.get("/{artifact_id}/numbers")
+async def artifact_number_map(artifact_id: str, request: Request, response: Response):
+    from app.agents.artifact_numbers import artifact_numbers
+    from app.api.v1 import data
+    from app.common.auth import principal_current_reason
+    from app.storage.calculations import calculation_storage
+
+    response.headers.update(_NO_STORE_HEADERS)
+    owner = principal_from_request(request)
+    artifact = _authorized_artifact(request, artifact_id, ACTION_VIEW, record_allowed=False)
+    ids = artifact.metadata.get("calculation_run_ids") or []
+    empty = {"marks": []}
+    if artifact.owner_id != owner.user_id or artifact.artifact_type not in ("chart", "report"):
+        return empty
+    run = calculation_storage.artifact_number_run(owner, ids)
+    if (not run or run["parameters"].get("operation") != "analyze_data"
+            or not run["parameters"].get("session_id") or not run["parameters"].get("filename")):
+        return empty
+    name = run["parameters"]["filename"]
+    current = data._authorized_dataset(request, name, ACTION_VIEW)
+    original = data._pinned_preview_record(current, run["dataset_version_id"], owner)
+    mapping = await data._pinned_preview_mapping(current, original)
+    parents = []
+    for key in artifact.metadata.get("source_artifact_ids", []):
+        parent = artifact_storage.artifact_registry.get_active(key)
+        if parent and parent.artifact_type == "chart" and parent.owner_id == owner.user_id:
+            parents.append(_authorized_artifact(request, key, ACTION_VIEW, record_allowed=False))
+    try:
+        marks = await asyncio.to_thread(artifact_numbers, artifact, original, mapping, owner, run, parents)
+    except (KeyError, ValueError, TypeError, OSError, IndexError):
+        logger.warning("No verifiable number regions for artifact %s", artifact_id)
+        return empty
+    if (principal_current_reason(owner)
+            or _authorized_artifact(request, artifact_id, ACTION_VIEW, record_allowed=False) != artifact
+            or data._authorized_dataset(request, name, ACTION_VIEW) != current
+            or await data._pinned_preview_mapping(current, original) != mapping):
+        raise HTTPException(409, "source_changed")
+    for mark in marks:
+        mark["target"]["artifact"] = artifact_id
+    return {"marks": marks}
+
+
 @router.get("/{artifact_id}/content")
 async def get_artifact_content(artifact_id: str, request: Request):
     artifact = _authorized_artifact(request, artifact_id, ACTION_VIEW)
@@ -237,6 +280,12 @@ DEFAULT_LIST_LIMIT = 20
 MAX_LIST_LIMIT = 100
 
 
+def _generated_chart(record) -> bool:
+    return record.artifact_type == "chart" and bool(re.fullmatch(
+        r"[0-9a-f]{10,64}(?:-[a-z0-9_]{8})?\.(?:png|jpg|webp|svg)", record.filename, re.I,
+    ))
+
+
 def _artifact_row(record) -> dict:
     """One artifact as the list reports it: delivery URLs, its scope, and its generation lineage.
 
@@ -272,6 +321,10 @@ def _artifact_row(record) -> dict:
         source = dataset_registry.dataset_for_version(record.source_version_id)
         if source:
             historical = source.current_version_id != record.source_version_id
+            if source.filename:
+                row["source_filename"] = source.filename
+            if _generated_chart(record) and source.filename:
+                row["title"] = f"{Path(source.filename).stem} · 分析图表"
         versions.append(record.source_version_id)
     if sources:
         from app.rag.indexing import read_index_metadata, document_index_id
@@ -282,6 +335,22 @@ def _artifact_row(record) -> dict:
     if versions:
         row["source_version_label"] = ("历史成果，依据生成时版本：" if historical else "生成时版本：") + "；".join(versions)
     return row
+
+
+def _report_coverage(record):
+    """Describe observed dates separately from an explicit business filter."""
+    from app.storage.calculations import calculation_storage
+
+    spans = set()
+    for key in record.metadata.get("calculation_run_ids", []):
+        run = calculation_storage.get(key)
+        if not run or run.get("status") != "completed" or run.get("dataset_version_id") != record.source_version_id:
+            return ""
+        scope = (run.get("result") or {}).get("analysis_scope") or {}
+        if scope.get("period_kind") != "observed" or not scope.get("period"):
+            return ""
+        spans.add(scope["period"])
+    return spans.pop() if len(spans) == 1 else ""
 
 
 def _artifact_business_periods(record) -> list[dict[str, str]]:
@@ -310,8 +379,21 @@ def _artifact_business_periods(record) -> list[dict[str, str]]:
         except ValueError:
             continue
         span = {"start": start.isoformat(), "end": end.isoformat()}
+        if calculation.get("parameters", {}).get("operation") == "template_report":
+            section = calculation["result"].get("report_section")
+            span["section"] = {"summary": "汇总", "detail": "明细"}.get(section, "汇总与明细")
+            span["source"] = calculation["result"].get("source") or (
+                label + " · " + calculation["parameters"].get("filename", ""))
         if start <= end and span not in periods:
             periods.append(span)
+    # The initial templates shared a calculation when both sections had the same dates.
+    if len(periods) == 2 and all('section' in p for p in periods):
+        sections = {p['section'] for p in periods}
+        if '汇总与明细' in sections and len(sections) == 2:
+            for p in periods:
+                if p['section'] == '汇总与明细':
+                    p['section'] = '明细' if '汇总' in sections else '汇总'
+        periods.sort(key=lambda p: p['section'] != '汇总')
     return periods
 
 
@@ -338,6 +420,20 @@ async def list_artifacts(
     principal = principal_from_request(request)
     if principal is None:
         raise HTTPException(status_code=401, detail="authentication_required")
+    return await asyncio.to_thread(
+        _visible_artifacts, principal, artifact_type, limit, offset, search, period_from, period_to, artifact_id,
+    )
+
+
+def _visible_artifacts(principal, artifact_type, limit, offset, search, period_from, period_to, artifact_id):
+    from app.storage.datasets import dataset_read_scope
+    from app.storage.persistence import persistence_read_scope
+
+    with dataset_read_scope(), persistence_read_scope():
+        return _artifact_page(principal, artifact_type, limit, offset, search, period_from, period_to, artifact_id)
+
+
+def _artifact_page(principal, artifact_type, limit, offset, search, period_from, period_to, artifact_id):
     applied_limit = max(1, min(int(limit), MAX_LIST_LIMIT))
     applied_offset = max(0, int(offset))
     if period_from and period_to and period_from > period_to:
@@ -346,16 +442,24 @@ async def list_artifacts(
     start_day = period_from.isoformat() if period_from else None
     end_day = period_to.isoformat() if period_to else None
     visible = []
+    named_sources = {}
     for record in artifact_storage.artifact_registry.list_active(artifact_type=artifact_type):
         if artifact_id and record.artifact_id != artifact_id:
             continue
-        if needle and needle not in record.filename.casefold():
+        needs_title = bool(needle and needle not in record.filename.casefold())
+        if needs_title and not record.source_version_id:
             continue
         allowed = authorization_decision(
             principal, record.resource_scope, action=ACTION_VIEW, require_resource_scope=True,
         ).allowed
         if not allowed or not artifact_storage.artifact_sources_allowed(record, principal):
             continue
+        # Search dataset names only after both source and artifact authorization.
+        if needs_title:
+            row = _artifact_row(record)
+            if needle not in row.get("title", "").casefold() and needle not in row.get("source_filename", "").casefold():
+                continue
+            named_sources[record.artifact_id] = row
         periods = _artifact_business_periods(record) if start_day or end_day else None
         if (start_day or end_day) and not any(
             (not start_day or period["end"] >= start_day)
@@ -367,11 +471,15 @@ async def list_artifacts(
     page = visible[applied_offset : applied_offset + applied_limit]
     rows = []
     for record, periods in page:
-        row = _artifact_row(record)
+        row = named_sources.get(record.artifact_id) or _artifact_row(record)
         if periods is None:
             periods = _artifact_business_periods(record)
         if periods:
             row["business_periods"] = periods
+        elif record.artifact_type == "report" and record.source_version_id:
+            coverage = _report_coverage(record)
+            if coverage:
+                row["observed_period"] = coverage
         rows.append(row)
     return {
         "artifacts": rows,

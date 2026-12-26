@@ -288,6 +288,19 @@ def ticket_signed_strays(entries: list[str]) -> list[str]:
     for path in untracked_paths(entries):
         if inside_write_domain(path):
             continue
+        # 只排除与在册源件逐字节相同的交付镜像副本。改写副本、签名新件仍报越界。
+        copy = re.fullmatch(r"output/[^/]+/delivery-image/(.+)", path)
+        if copy and copy[1] in WRITE_DOMAIN_FILES and (REPO / path).is_file():
+            if (REPO / path).read_bytes() == (REPO / copy[1]).read_bytes():
+                continue
+        # R706 的无库导出测试会把本件及 R496 一起解包到 pytest 临时目录。
+        archive = REPO / path
+        rel = "tests/test_r453_cloud_eval_override.py"
+        if (path.startswith("output/") and path.endswith("/archive-tree/" + rel)
+                and archive.is_file() and archive.with_name("test_r496_forbidden_pin_scope.py").is_file()):
+            blob, = _git_read(REPO, "hash-object", "--path", rel, str(archive))
+            if blob == worktree_leg(rel) or f"{blob} {rel}" in _git_read(REPO, "rev-list", "--objects", "HEAD", "--", rel):
+                continue
         lowered = path.lower()
         if FOREIGN_TICKET.search(lowered):
             continue

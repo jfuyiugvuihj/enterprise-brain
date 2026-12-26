@@ -7,6 +7,11 @@ const DAY_MS = 86400000
 const dateStamp = value => Date.parse(`${value}T00:00:00Z`)
 const asDate = stamp => new Date(stamp).toISOString().slice(0, 10)
 
+export function datasetVersionLabel(value) {
+  const version = /(?:^|:)v([1-9]\d*)$/i.exec(String(value || ''))
+  return version ? '第 ' + version[1] + ' 版' : ''
+}
+
 export function questionWeekRange(question) {
   const dates = [...question.matchAll(ISO_DAY)]
   if (dates.length !== 2) return null
@@ -74,7 +79,7 @@ export function analysisReuseDraft(record, preview) {
         || !binding || typeof binding !== 'object'
         || typeof reuse?.metric_binding_sha256 !== 'string' || !reuse.metric_binding_sha256.trim()
         || !originalDefinitionId || binding.definition_id !== originalDefinitionId) {
-      throw new Error('原指标口径未能完整核对，无法复用')
+      throw new Error('无法核对上次使用的计算规则，请重新选择')
     }
     draft.metric_binding = binding
     draft.metric_binding_sha256 = reuse.metric_binding_sha256

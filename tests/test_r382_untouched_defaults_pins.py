@@ -229,7 +229,8 @@ def test_counter_evidence_a_flipping_surface_inside_the_scope_still_goes_red(tmp
     flipped.write_text(
         "services:\n  backend:\n    environment:\n      INDEX_BACKEND: pgvector\n",
         encoding="utf-8")
-    assert switched_values([flipped]) == ["compose.flipped.yml -> 'pgvector'"], (
+    expected = flipped.relative_to(REPO).as_posix() if flipped.is_relative_to(REPO) else flipped.name
+    assert switched_values([flipped]) == [f"{expected} -> 'pgvector'"], (
         "范围收窄之后判据失灵了：范围里一枚 pgvector 赋值没被咬住")
     eq_form = tmp_path / "env.eq"
     eq_form.write_text("INDEX_BACKEND=pgvector\n", encoding="utf-8")

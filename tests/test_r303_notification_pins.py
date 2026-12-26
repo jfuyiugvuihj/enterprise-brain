@@ -544,8 +544,8 @@ def test_counter_evidence_a_deleting_the_leg_page_half_reddens_only_that_pin(cli
 
     with _mutate(
         SOURCES_PY,
-        ["        truncated=truncated or len(rows) >= ALERT_LEG_PAGE,"],
-        ["            truncated=truncated,"],
+        ["        truncated=truncated or (not full and len(rows) >= ALERT_LEG_PAGE),"],
+        ["        truncated=truncated,"],
         rebind=[(inbox_module, "alert_candidates")],
     ) as info:
         with pytest.raises(AssertionError) as caught:
@@ -611,8 +611,8 @@ def test_the_counter_evidence_window_touches_no_tracked_file():
 
     with _mutate(
         SOURCES_PY,
-        ["        truncated=truncated or len(rows) >= ALERT_LEG_PAGE,"],
-        ["            truncated=truncated,"],
+        ["        truncated=truncated or (not full and len(rows) >= ALERT_LEG_PAGE),"],
+        ["        truncated=truncated,"],
         rebind=[(inbox_module, "alert_candidates")],
     ) as info:
         assert overlay.open_windows() == (overlay.rel_of(SOURCES_PY),)

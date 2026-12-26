@@ -212,7 +212,7 @@ describe('UiUpload', () => {
     expect(html).toContain('ui-upload__empty')
     expect(html).toContain('还没有选择文件')
     expect(html).toContain('accept=".pdf,.docx"')
-    expect(html).toContain('可传 .pdf / .docx')
+    expect(html).toContain('支持 PDF、DOCX')
     expect(html).toContain('单个不超过 20MB')
   })
 

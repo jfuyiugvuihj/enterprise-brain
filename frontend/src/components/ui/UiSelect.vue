@@ -38,6 +38,7 @@ const props = defineProps({
   /** 受控展开：供程序化打开与单测断言下拉面板（不传时由组件自己管） */
   expanded: { type: Boolean, default: false },
   ariaLabel: { type: String, default: '' },
+  searchable: Boolean,
 })
 
 const emit = defineEmits(['update:modelValue', 'change', 'open', 'close'])
@@ -53,8 +54,10 @@ const active = ref(-1)
 const root = ref(null)
 const trigger = ref(null)
 const list = ref(null)
+const search = ref(null)
+const query = ref('')
 
-const items = computed(() =>
+const allItems = computed(() =>
   (props.options || []).map((raw) => {
     if (raw && typeof raw === 'object') {
       return {
@@ -67,8 +70,14 @@ const items = computed(() =>
   }),
 )
 
+const items = computed(() => {
+  const term = query.value.trim().toLowerCase()
+  if (!term) return allItems.value
+  const rank = item => item.label.toLowerCase() === term ? 0 : item.label.toLowerCase().startsWith(term) ? 1 : 2
+  return allItems.value.filter(item => item.label.toLowerCase().includes(term)).sort((a, b) => rank(a) - rank(b))
+})
 const selectedIndex = computed(() => items.value.findIndex((item) => item.value === props.modelValue))
-const selectedLabel = computed(() => (selectedIndex.value >= 0 ? items.value[selectedIndex.value].label : ''))
+const selectedLabel = computed(() => allItems.value.find(item => item.value === props.modelValue)?.label || '')
 const isDisabledOption = (index) => Boolean(items.value[index]?.disabled)
 const hasOptions = computed(() => items.value.length > 0)
 
@@ -77,11 +86,23 @@ function openList() {
   innerOpen.value = true
   active.value = selectedIndex.value >= 0 ? selectedIndex.value : Math.max(items.value.findIndex((item) => !item.disabled), 0)
   emit('open')
+  nextTick(() => {
+    if (!open.value) return
+    search.value?.focus({ preventScroll: true })
+    const body = list.value?.closest('.ui-dialog__body')
+    if (body) {
+      // Keep short lists together with the field, scroll longer ones inside the dialog.
+      list.value.style.maxHeight = Math.max(100, Math.min(264, body.clientHeight - (props.searchable ? 116 : 56))) + 'px'
+      list.value.parentElement.scrollIntoView({ block: 'nearest' })
+    }
+    revealOption()
+  })
 }
 
 function closeList(refocus = false) {
   if (!open.value) return
   innerOpen.value = false
+  query.value = ''
   active.value = -1
   emit('close')
   if (refocus) nextTick(() => trigger.value?.focus?.())
@@ -92,15 +113,36 @@ function choose(index) {
   if (!item || item.disabled) return
   emit('update:modelValue', item.value)
   emit('change', item.value)
-  closeList()
+  closeList(props.searchable)
+}
+
+function revealOption() {
+  list.value?.querySelectorAll('[role="option"]')[active.value]?.scrollIntoView?.({ block: 'nearest' })
+}
+
+function handleFilterKey(event) {
+  event.stopPropagation()
+  if (event.isComposing || event.keyCode === 229) return
+  if (event.key === 'Tab') { closeList(); return }
+  if (['ArrowDown', 'ArrowUp', 'Enter', 'Escape'].includes(event.key)) {
+    event.preventDefault()
+    onTriggerKeydown(event)
+  }
+}
+
+function updateQuery(event) {
+  if (event.isComposing) return
+  query.value = event.target.value
+  active.value = items.value.findIndex(item => !item.disabled)
+  nextTick(revealOption)
 }
 
 function onTriggerKeydown(event) {
   const key = event.key
   if (open.value) {
-    if (isNavKey(key, 'vertical')) event.preventDefault()
+    if (isNavKey(key, 'vertical') && key !== 'Tab') event.preventDefault()
     if (closesList(key)) {
-      closeList(true)
+      closeList(key === 'Escape')
       return
     }
     if (confirmsSelection(key)) {
@@ -108,7 +150,10 @@ function onTriggerKeydown(event) {
       return
     }
     const next = moveActiveIndex(active.value, items.value.length, key, { orientation: 'vertical', isDisabled: isDisabledOption })
-    if (next >= 0) active.value = next
+    if (next >= 0) {
+      active.value = next
+      nextTick(revealOption)
+    }
     return
   }
   if (key === 'ArrowDown' || key === 'ArrowUp' || confirmsSelection(key) || key === ' ' || key === 'Enter') {
@@ -133,6 +178,7 @@ function onListKeydown(event) {
   if (next >= 0) {
     event.preventDefault()
     active.value = next
+    nextTick(revealOption)
   }
 }
 
@@ -187,8 +233,15 @@ defineExpose({ openList, closeList, choose, active, open, items })
       </span>
     </button>
 
+    <div v-if="open" :class="{ 'ui-select__popup': searchable }">
+      <div v-if="searchable" class="ui-select__filter">
+        <input ref="search" type="search" autocomplete="off" :value="query"
+          :aria-label="'搜索' + (label || ariaLabel || placeholder)" placeholder="输入关键词筛选"
+          :aria-controls="listId" :aria-activedescendant="active >= 0 ? listId + '-' + active : undefined"
+          data-testid="ui-select-search" @input="updateQuery" @compositionend="updateQuery"
+          @keydown="handleFilterKey" />
+      </div>
     <ul
-      v-if="open"
       class="ui-select__list"
       :id="listId"
       ref="list"
@@ -200,6 +253,7 @@ defineExpose({ openList, closeList, choose, active, open, items })
     >
       <li
         v-for="(item, index) in items"
+        :id="listId + '-' + index"
         :key="`${item.value}-${index}`"
         class="ui-select__option"
         :class="{ 'ui-select__option--active': index === active, 'ui-select__option--selected': index === selectedIndex, 'ui-select__option--disabled': item.disabled }"
@@ -211,8 +265,9 @@ defineExpose({ openList, closeList, choose, active, open, items })
       >
         {{ item.label }}
       </li>
-      <li v-if="!hasOptions" class="ui-select__empty" role="presentation" data-testid="ui-select-empty">{{ emptyText }}</li>
+      <li v-if="!hasOptions" class="ui-select__empty" role="presentation" data-testid="ui-select-empty">{{ query ? '没有匹配项，请换个关键词。' : emptyText }}</li>
     </ul>
+    </div>
 
     <div v-if="error || codeLabel" class="ui-select__error" role="alert">
       <span v-if="error">{{ error }}</span>

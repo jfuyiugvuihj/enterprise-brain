@@ -89,7 +89,7 @@ def pin_retrieval_config(value=None):
 
 def read_config():
     with _connection() as connection:
-        history = _recent(connection, 20)
+        history = _recent(connection, None)
     return {"active": _effective(history, _baseline()), "history": history, "min": MIN_VALUE, "max": MAX_VALUE}
 
 

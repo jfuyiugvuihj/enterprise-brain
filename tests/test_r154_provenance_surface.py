@@ -35,7 +35,7 @@ from tests.test_sse_sources import (
     doc_state,
     event_names,
     events,
-    fake_retriever_hits,
+    fake_retriever_hits as _unversioned_hits,
     finance_principal,
     sources_event,
 )
@@ -44,6 +44,18 @@ QUESTION = "差旅报销上限是多少？"
 ANSWER = "财务部差旅上限 2000 元。"
 HR_EXCERPT = "HR 薪酬带宽表。"
 SECRET_EXCERPT = "董事会纪要（机密）。"
+
+
+def fake_retriever_hits():
+    return [dict(row, version=3) for row in _unversioned_hits()]
+
+
+def _cache_context(monkeypatch, chat):
+    # 此组只验证回答和来源。人工核实记录不可用时产品会直接跳过缓存。
+    monkeypatch.setattr("app.api.v1.answer_corrections.reviewed_answer", lambda *_: (False, None))
+    monkeypatch.setattr(chat, "current_documents", lambda: [
+        dict(row, filename=row["source"]) for row in fake_retriever_hits()
+    ])
 
 
 def _request(principal):
@@ -79,11 +91,8 @@ def _harness(monkeypatch, tmp_path, turns):
         assert remaining, "这一轮不该再打模型：缓存命中必须就地短路"
         return iter(remaining.pop(0))
 
+    _cache_context(monkeypatch, chat)
     monkeypatch.setattr(chat, "_ensure_sessions_table", lambda: None)
-    monkeypatch.setattr(chat, "current_documents", lambda: [
-        {"filename": row["source"], "classification": row["classification"], "department": row["department"]}
-        for row in fake_retriever_hits()
-    ])
     monkeypatch.setattr(chat, "_ensure_session", lambda *_a, **_k: {})
     monkeypatch.setattr(chat, "_save_message", lambda *_a, **_k: None)
     monkeypatch.setattr(chat, "_rewrite_followup", lambda _sid, message: message)
@@ -389,35 +398,6 @@ def _scope_for(principal):
     return answer_cache_scope(principal, username=principal.username)
 
 
-def _seed_answer(principal, answer=ANSWER):
-    """按 R35 之前的形状写一条答案缓存：只有 ``{answer, created_at}``，没有清单。
-
-    必须在 ``_harness`` **之后**调用：那枚夹具会换上一块新的内存缓存后端，先写就被冲掉。
-    """
-    from app.common import cache
-
-    cache.cache_answer(QUESTION, answer, scope=_scope_for(principal))
-    return _scope_for(principal)
-
-
-def _seed_manifest(chat, question, scope, text):
-    """绕过 ``_cache_source_manifest`` 直接写一条清单条目：形状由用例说了算。"""
-    from app.common import cache
-
-    cache.cache_answer(chat._evidence_manifest_key(question), text, scope=scope)
-
-
-def _done_data(body: str) -> str:
-    """流末那枚 ``done`` 帧的 JSON 文本。
-
-    R254 之后这一帧自带「这一轮到底怎么样了」的读数键，所以本文件再不许拿整具字节串
-    做 ``"sources" not in body`` 这类子串判断：它既会误伤正文里的字，也看不见
-    「空清单冒充查过」那一格。要说什么，就得逐键读它说了什么。
-    """
-    frames = [f for f in body.split("\n\n") if f.startswith("event: done")]
-    assert len(frames) == 1, "done 仍是流结束的唯一信号，一帧不多一帧不少"
-    return frames[-1].split("data: ", 1)[1].strip()
-
 def test_a_cached_hit_turn_hands_over_the_same_source_rows(monkeypatch, tmp_path):
     """③：命中的那一轮也发 canonical ``sources``，legacy 三枚帧的次序与字面原样不动。"""
     _chat, _backend, remaining, ask = _harness(monkeypatch, tmp_path, [[doc_state(fake_retriever_hits()[:1])]])
@@ -439,63 +419,45 @@ def test_a_cached_hit_turn_hands_over_the_same_source_rows(monkeypatch, tmp_path
     )
 
 
+def _check_unusable_record(monkeypatch, tmp_path, sources=None):
+    from app.common import cache
+    _, _, remaining, ask = _harness(monkeypatch, tmp_path, [[doc_state(fake_retriever_hits()[:1])]])
+    caller = finance_principal()
+    old = "已过期的报销上限 100 元。"
+    cache.cache_answer(QUESTION, old, scope=_scope_for(caller), sources=sources)
+    body = ask(caller)
+    assert not remaining and old not in body
+    rows = sources_event(body)["data"]["sources"]
+    assert rows and rows[0]["document_version_id"] == "3"
+    assert all(not data.get("cached") for name, data in events(body) if name == "text")
+
+
 def test_a_cache_entry_from_before_the_manifest_says_nothing_at_all(monkeypatch, tmp_path):
-    """R154 之前写下的条目读不出清单 ⇒ 那一轮**不发** sources。
-
-    这是判据点名要的那一格的具名钉：界面落到 ``provenance.js::cacheFace`` 的第四态
-    ``cached-unknown``（"这一轮的回答没有再交出来源清单，是否改版无从核对"），而不是第三态
-    ``cached``（"已核对过，确实没改版"）。发一枚空清单冒充核对过，就是把"没查到"说成
-    "查过了，没有"。
-    """
-    from app.api.v1 import chat
-
-    _chat, _backend, remaining, ask = _harness(monkeypatch, tmp_path, [])
-    scope = _seed_answer(finance_principal())
-
-    body = ask(finance_principal())
-
-    assert remaining == [], "这一轮是缓存命中，不许打模型"
-    assert event_names(body) == ["status", "text", "done"]
-    assert "sources" not in event_names(body), "没有清单的缓存条目不许发 sources 事件"
-    assert chat._cached_source_manifest(QUESTION, scope) is None
-    # R254 之后 `done` 载荷自带 sources 键，所以「说了什么」必须逐键读，不能再拿整具
-    # 字节串做子串判断（那既会误伤正文里的字，也看不见「空清单冒充查过」这一格）。
-    frame = json.loads(_done_data(body))
-    assert frame["sources"] == [] and frame["sources_present"] is False
-    assert frame["sources_error"] == chat.SOURCES_ERROR_NO_MANIFEST, (
-        "这一轮的出处无从核对，必须说出来；空清单等于把「没查到」写成「查过了，没有」"
-    )
+    _check_unusable_record(monkeypatch, tmp_path)
 
 
 @pytest.mark.parametrize("shape", ["{not json at all", '{"rows": []}', "[]", '"一段话"'])
 def test_a_manifest_that_cannot_be_read_is_not_served_as_an_empty_one(monkeypatch, tmp_path, shape):
-    """清单坏了 / 形状不认 / 空表：一律当"没有清单"，命中腿安静，正文与缓存标注照发。"""
+    _check_unusable_record(monkeypatch, tmp_path, shape)
+
+
+@pytest.mark.parametrize("version", ["2", None])
+def test_stale_or_missing_version_invalidates_the_entire_answer(monkeypatch, tmp_path, version):
     from app.api.v1 import chat
-
-    _chat, _backend, _remaining, ask = _harness(monkeypatch, tmp_path, [])
-    scope = _seed_answer(finance_principal())
-    _seed_manifest(chat, QUESTION, scope, shape)
-
-    body = ask(finance_principal())
-
-    assert "sources" not in event_names(body)
-    assert event_names(body) == ["status", "text", "done"]
-    assert json.loads(_done_data(body))["sources_error"] == "answer_cache_without_manifest", (
-        "清单读不出来与清单从来没有，是同一张脸：都说「无从核对」"
-    )
-    assert json.loads(next(f.split("data: ", 1)[1] for f in body.split("\n\n") if f.startswith("event: text")))["cached"] is True
-    assert chat._cached_source_manifest(QUESTION, scope) is None
+    row = _source_row(chat)
+    row.update(document_version_id=version, source=FINANCE_DOC)
+    _check_unusable_record(monkeypatch, tmp_path, [row])
 
 
 def test_a_turn_with_no_documents_stores_no_manifest(monkeypatch):
-    """没有文档来源的一轮不存空表：界面上两种下发画的是同一张脸，多存一格只是多占一格。"""
     from app.api.v1 import chat
-
+    from app.common import cache
     backend = _memory_cache(monkeypatch)
     scope = _scope_for(finance_principal())
-
-    assert chat._cache_source_manifest(QUESTION, scope, {}) is False
-    assert backend._kv == {}, "本轮没有可交的证据，就不该留下任何条目"
+    cache.cache_answer(QUESTION, ANSWER, scope=scope, sources=[])
+    assert len(backend._kv) == 1
+    assert chat._cached_source_manifest(cache.get_cached_answer_record(QUESTION, scope)) == {}
+    assert chat._cached_source_manifest({"answer": ANSWER}) is None
 
 
 def test_the_hit_leg_reauthorizes_the_manifest_it_read(monkeypatch, tmp_path):
@@ -520,6 +482,8 @@ def test_the_hit_leg_reauthorizes_the_manifest_it_read(monkeypatch, tmp_path):
     ]
     caller = finance_principal()
     rows = {}
+    for hit in hits:
+        hit["version"] = 3
     for evidence in doc_agent_result("doc", hits, ANSWER)["evidence"]:
         row = chat._document_source_row("doc", evidence)
         rows[row["source_id"]] = row
@@ -527,8 +491,8 @@ def test_the_hit_leg_reauthorizes_the_manifest_it_read(monkeypatch, tmp_path):
 
     _chat, _backend, remaining, ask = _harness(monkeypatch, tmp_path, [[doc_state(hits[:1])]])
     former_answer = "之前查询到的合成数据，仅用于权限验收。"
-    scope = _seed_answer(caller, former_answer)
-    assert chat._cache_source_manifest(QUESTION, scope, rows) is True
+    from app.common import cache
+    cache.cache_answer(QUESTION, former_answer, scope=_scope_for(caller), sources=list(rows.values()))
 
     body = ask(caller)
 
@@ -552,12 +516,10 @@ def test_the_manifest_is_bound_to_the_answers_own_scope(monkeypatch):
     assert _scope_for(owner) != _scope_for(other)
     row = _source_row(chat)
     rows = {row["source_id"]: row}
-    assert chat._cache_source_manifest(QUESTION, _scope_for(owner), rows) is True
-
-    assert chat._cached_source_manifest(QUESTION, _scope_for(other)) is None, "跨作用域读到了别人的证据"
-    assert chat._cached_source_manifest(QUESTION, _scope_for(owner)) == rows, (
-        "反向对照：本人作用域必须读得回来，否则上面那条 0 命中是靠谁都查不到刷出来的假绿"
-    )
+    from app.common import cache
+    cache.cache_answer(QUESTION, ANSWER, scope=_scope_for(owner), sources=[row])
+    assert cache.get_cached_answer_record(QUESTION, _scope_for(other)) is None
+    assert chat._cached_source_manifest(cache.get_cached_answer_record(QUESTION, _scope_for(owner))) == rows
 
 
 def test_the_manifest_rows_keep_excerpt_and_published_at(monkeypatch, tmp_path):
@@ -624,6 +586,7 @@ def test_the_hit_leg_manifest_survives_a_real_asgi_round_trip(monkeypatch, tmp_p
     from app.storage.sessions import SessionRegistry
 
     backend = _memory_cache(monkeypatch)
+    _cache_context(monkeypatch, chat)
     monkeypatch.setattr(chat, "_ensure_sessions_table", lambda: None)
     monkeypatch.setattr(chat, "_ensure_session", lambda *_a, **_k: {})
     monkeypatch.setattr(chat, "_save_message", lambda *_a, **_k: None)
@@ -661,7 +624,7 @@ def test_the_hit_leg_manifest_survives_a_real_asgi_round_trip(monkeypatch, tmp_p
     data = sources_event(second)["data"]
     assert data["hit_count"] == len(data["sources"]) >= 1
     assert all(row["excerpt"] for row in data["sources"]), "命中句在真栈上被吃掉了一格"
-    assert backend._kv, "内存缓存后端没落下任何东西，这一轮就不是缓存命中"
+    assert any(data.get("cached") for name, data in events(second) if name == "text")
 
 
 def test_exact_page_survives_live_and_history_for_only_the_authorized_version(monkeypatch):

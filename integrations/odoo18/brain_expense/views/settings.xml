@@ -1,0 +1,63 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<odoo>
+    <record id="brain_expense_settings" model="ir.ui.view">
+        <field name="name">res.config.settings.brain.expense</field>
+        <field name="model">res.config.settings</field>
+        <field name="inherit_id" ref="hr_expense.res_config_settings_view_form"/>
+        <field name="arch" type="xml">
+            <xpath expr="//block[@name='expenses_setting_container']" position="before">
+                <block title="企业智脑费用预审" name="brain_expense_settings" groups="base.group_system">
+                    <setting string="启用费用预审" company_dependent="1"
+                             help="仅核对人民币市内交通费。预审只写内部备注，审批仍由主管完成。">
+                        <field name="brain_enabled"/>
+                        <div class="mt-2"><field name="brain_company_info"/></div>
+                        <div><field name="brain_pair_status"/></div>
+                        <div class="mt-2" invisible="not brain_enabled">
+                            <field name="brain_pair_code" password="True" placeholder="一次性配对码（手动配置可留空）"/>
+                            <button name="action_brain_pair" string="确认当前公司并配对" type="object"
+                                class="btn btn-secondary" confirm="核对当前公司、服务地址、应用、密钥引用与交通类别后，使用智脑指定的触发时机和内部备注位置。确认继续？"/>
+                        </div>
+                        <div class="content-group mt-3" invisible="not brain_enabled">
+                            <div class="row mb-2">
+                                <label for="brain_url" class="col-4 o_light_label"/>
+                                <field name="brain_url" class="col-8" placeholder="https://intranet"/>
+                            </div>
+                            <div class="row mb-2">
+                                <label for="brain_application" class="col-4 o_light_label"/>
+                                <field name="brain_application" class="col-8" placeholder="企业智脑签发的应用编号"/>
+                            </div>
+                            <div class="row mb-2">
+                                <label for="brain_secret_ref" class="col-4 o_light_label"/>
+                                <field name="brain_secret_ref" class="col-8" placeholder="仅填引用名，例如 DEMO"/>
+                            </div>
+                            <div class="row mb-2">
+                                <label for="brain_category" class="col-4 o_light_label"/>
+                                <field name="brain_category" class="col-8" options="{'no_create': True, 'no_open': True}"
+                                    domain="[('can_be_expensed','=',True),('default_code','!=',False),('company_id','in',[False, company_id])]"/>
+                            </div>
+                            <field name="brain_unresolved" invisible="1"/>
+                            <p class="text-warning" invisible="not brain_unresolved or brain_category">原类别编号不存在或重复，请核实后重新选择。</p>
+                        </div>
+                    </setting>
+                    <setting string="提交与复核" invisible="not brain_enabled" help="试连仅发送 160 元样例，不创建报销单。设置在保存后生效。">
+                        <div class="content-group mt-3">
+                            <div class="row mb-2">
+                                <label for="brain_trigger" class="col-4 o_light_label"/>
+                                <field name="brain_trigger" class="col-8"/>
+                            </div>
+                            <div class="row mb-2">
+                                <label for="brain_writeback" class="col-4 o_light_label"/>
+                                <field name="brain_writeback" class="col-8"/>
+                            </div>
+                            <div class="row mb-2">
+                                <label for="brain_trial_date" class="col-4 o_light_label"/>
+                                <field name="brain_trial_date" class="col-8"/>
+                            </div>
+                            <button name="action_brain_trial" type="object" noSaveDialog="true" string="测试连接" class="btn btn-primary"/>
+                        </div>
+                    </setting>
+                </block>
+            </xpath>
+        </field>
+    </record>
+</odoo>

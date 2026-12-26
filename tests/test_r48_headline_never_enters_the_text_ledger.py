@@ -277,8 +277,9 @@ def test_c3_the_card_never_becomes_the_last_text_frame(monkeypatch, tmp_path):
 
 
 def _crlf(text):
-    """本仓 chat.py 是纯 CRLF：锚点按盘上的字面写，不然 ``_TempEdit`` 找不到它。"""
-    return text.replace("\n", "\r\n")
+    """反证使用与 chat.py 实际检出相同的行尾，窗内仍逐字节检查唯一锚点。"""
+    ending = "\r\n" if b"\r\n" in _CHAT_PY.read_bytes() else "\n"
+    return text.replace("\r\n", "\n").replace("\n", ending)
 
 
 #: 发射点整段：改成一枚 ``text`` 帧之后，卡片载荷被扔掉、只把第一枚来源文件名当正文发出去。

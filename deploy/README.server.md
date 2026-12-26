@@ -139,6 +139,8 @@ docker compose run --rm backend python scripts/backup_database.py --output /app/
 docker compose run --rm backend python scripts/backup_workspace.py --output /app/data/backups/workspace.zip
 ```
 
+工作区归档排除专用输出目录 `data/backups`。不要在该目录放业务原件。每次在停止业务写入的同一窗口使用独立批次目录，分别保管工作区 zip、数据库 dump 和同批 globals 配套文件。将整批另存到限制访问的备份介质，核对清单和校验值。仅还原 zip 无法恢复数据库、审批记录和向量。
+
 数据库口令只通过容器环境变量传递，不会出现在命令行或日志里。
 
 向量存储统一使用 PostgreSQL + PGVector，上传、检索和删除都访问 PostgreSQL。
@@ -299,3 +301,7 @@ docker tag docker.m.daocloud.io/ollama/ollama:latest ollama/ollama:latest
 启用前，在服务器私有环境文件配置 `SSO_ENABLED=true` 和独立的随机 `SSO_SHARED_TOKEN`。缺少共享密钥时接口拒绝登录。密钥只供服务端网关使用，不放入前端、用户手册、日志或代码仓库；网关需清除客户端传入的身份头，再注入已验证的身份和共享密钥。网关到后端应走受限的内网连接，跨主机使用受保护的传输通道。
 
 角色、部门和停用状态仍由服务端校验。任务运行期间权限变化会使旧任务停止交付；身份库暂时不可用时拒绝输出，队列按现有重试规则处理。已发出的内容无法追回，取消也不会撤销已完成的操作。
+
+## 私有化外部接入交付
+
+[离线安装与恢复](README.integrations-offline.md)说明如何校验安装包、导入镜像、配置本机模型和回退。独立拓扑使用 [Compose 模板](compose.integrations.yaml)，小显存主机可叠加 [GPU 配置](compose.integrations.gpu.yaml)。先准备包内的模型、前端目录和站点专用环境文件，不要在生产 Compose 项目上直接叠加演练配置。业务系统和数据库凭据由现场提供，部署前核对企业内网防火墙和凭据挂载。

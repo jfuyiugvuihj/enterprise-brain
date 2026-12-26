@@ -143,6 +143,8 @@ defineExpose({ sortedRows: bodyRows, activeSort, sortBy })
               v-for="(column, columnIndex) in columnList"
               :key="column.key || columnIndex"
               class="ui-table__td"
+              :data-label="column.label"
+              :data-field="column.key"
               :class="[`ui-table__td--${column.align || 'left'}`, { 'ui-table__td--mono': column.mono || column.align === 'right' }]"
             >
               <slot :name="`cell-${column.key}`" :value="valueOf(column, row)" :row="row" :index="index" :column="column">

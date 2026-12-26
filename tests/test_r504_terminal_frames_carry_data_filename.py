@@ -46,6 +46,7 @@ from tests.test_r414_b_terminal_data_filename import (
     DATASET,
     OTHER_DATASET,
     dataset_agent_result,
+    register_declared_table,
 )
 
 ANSWER = "金额合计 12 笔。"
@@ -71,6 +72,7 @@ def drive(monkeypatch, tmp_path, *, filenames=(), declared=DATASET, endpoint="as
     _patch_offline(monkeypatch, tmp_path, stream, None)
     if endpoint == "approve":
         return _drive(monkeypatch, tmp_path, chat, "approve")
+    register_declared_table(monkeypatch, tmp_path, declared)
     http = _http_request(finance_principal())
     response = asyncio.run(
         chat.ask(
@@ -430,14 +432,16 @@ def test_the_collector_is_still_the_only_dataset_sink_feeder():
 # ==================== 判据④：零新错误码、零新增外部请求、零 Chroma ====================
 
 
-#: 新确认契约以 conflict 拒绝已变化的挂起实例。
-CURRENT_ERROR_CODES = frozenset({"conflict", "internal_error", "no_answer_produced", "task_timeout"})
+#: 等待确认的记录已变化时，提交前返回 409，执行中通过终态回报。
+CURRENT_ERROR_CODES = frozenset({"internal_error", "no_answer_produced", "task_timeout"})
 
 
 def test_the_change_added_no_error_code_no_chroma_and_no_new_exit():
     text = Path(CHAT_PY).read_text(encoding="utf-8")
     live = frozenset(re.findall(r'"error_code": "([a-z0-9_]+)"', text))
 
+    assert 'HTTPException(status_code=409, detail="conflict")' in text
+    assert 'stop_execution("conflict", pending_approvals.STALE,' in text
     assert live == CURRENT_ERROR_CODES, (
         "错误码集合漂了，多出的：" + repr(sorted(live - CURRENT_ERROR_CODES))
         + " 少掉的：" + repr(sorted(CURRENT_ERROR_CODES - live))
@@ -457,10 +461,10 @@ def test_the_cache_hit_leg_hands_back_no_terminal_frame_at_all(monkeypatch, tmp_
     from app.common import cache
 
     _patch_offline(monkeypatch, tmp_path, lambda *_a, **_k: iter([]), None)
-    monkeypatch.setattr(cache, "get_cached_answer", lambda *_a, **_k: ANSWER)
-    monkeypatch.setattr(cache, "answer_cache_origin", lambda *_a, **_k: {})
-    monkeypatch.setattr(cache, "get_cached_answer_record", lambda *_a, **_k: None)
-
+    monkeypatch.setattr("app.api.v1.answer_corrections.reviewed_answer", lambda *_: (False, None))
+    monkeypatch.setattr("app.common.cache.get_cached_answer_record", lambda *_a, **_k: {
+        "answer": ANSWER, "created_at": 1700000000, "sources": [],
+    })
     response = asyncio.run(
         chat.ask(
             chat.AskRequest(message="请介绍一下企业智脑", session_id=SESSION_ID),

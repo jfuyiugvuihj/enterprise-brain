@@ -1,0 +1,4 @@
+[
+  {"key":"ledgerpg","name":"财务台账（PostgreSQL）","department":"财务部","engine":"postgres","host":"10.213.19.11","port":5432,"database":"accounts","user":"reader"},
+  {"key":"ledgermy","name":"财务台账（MySQL）","department":"财务部","engine":"mysql","host":"10.213.19.12","port":3306,"database":"accounts","user":"reader"}
+]

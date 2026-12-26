@@ -1,0 +1,55 @@
+import {test,expect} from '@playwright/test'
+import {enter,tab,capture} from './login'
+
+const button=(p,name)=>p.getByRole('button',{name,exact:true})
+for (const width of [390,320,768,1440]) {
+ test('示例分支与手机返回 '+width,async({page:p})=>{
+  await p.setViewportSize({width,height:width===390?844:900})
+  await enter(p)
+  await expect(p.getByText('继续上次配置')).toBeVisible()
+  await capture(p,'home-'+width)
+  await tab(p,'创建自动化流程')
+  await button(p,'缺货时准备采购草稿').click()
+  await button(p,'先用示例试一次').click()
+  const demo=p.locator('.demo')
+  await expect(demo.getByText('5 件',{exact:true})).toBeVisible()
+  await capture(p,'demo-'+width)
+  await demo.getByLabel('选择库存情况').selectOption('10')
+  await expect(demo).toContainText('库存够用')
+  await demo.getByLabel('选择库存情况').selectOption('-1')
+  await expect(demo).toContainText('请核对商品和仓库')
+  expect(await p.locator('.hub').evaluate(el=>el.scrollWidth-el.clientWidth)).toBeLessThanOrEqual(2)
+  await button(p,'退出演练').click()
+  await expect(button(p,'缺货时准备采购草稿')).toBeVisible()
+ })
+}
+
+test('草稿申请协助，第二位管理员退回，创建人可续办',async({page:p,browser})=>{
+ test.skip(process.env.EB_HTTP_LAB!=='eb27a','使用甲厂独立复核人')
+ await enter(p)
+ await tab(p,'创建自动化流程')
+ await button(p,'查询可用库存').click()
+ await expect(p.getByText(/草稿已保存/)).toBeVisible()
+ await button(p,'请管理员协助').click()
+ await capture(p,'ask')
+ await button(p,'保存并申请协助').click()
+ await expect(p.getByText(/等待办理/)).toBeVisible()
+ const r=await browser.newPage()
+ try{
+  await r.goto('/')
+  await r.getByPlaceholder('请输入用户名').fill('review27a')
+  await r.getByPlaceholder('请输入密码').fill(process.env.EB_TEST_PASS)
+  await button(r,'登录').click()
+  await r.getByText('外部应用管理',{exact:true}).first().click()
+  await expect(button(r,'退回申请')).toBeVisible()
+  await expect(button(r,'取消申请')).toHaveCount(0)
+  await capture(r,'help-inbox')
+  await button(r,'退回申请').click()
+  await expect(button(r,'退回申请')).toHaveCount(0)
+ }finally{await r.close()}
+ await tab(p,'我的应用')
+ await button(p,'← 返回接入首页').click()
+ await expect(p.getByText(/已退回，请核对需求/)).toBeVisible()
+ await button(p,'继续配置').click()
+ await expect(p.getByLabel('业务名称').first()).toHaveValue('查询可用库存')
+})

@@ -61,7 +61,7 @@ SWEEP_ON_STANDALONE_HOST = "    register_audit_sweep(standalone)"
 SWEEP_PURGE_CALL = "    result = purge_expired_audit_events()"
 DAILY_REPORT_ANCHOR = '                      id="daily_report", replace_existing=True)'
 #: R425 判据② 那本名册钉的缺省读数：本单不搬动它，只借来当落点边界的尺。
-NAMED_SURFACE_IDS = ["alert_check", "daily_report"]
+NAMED_SURFACE_IDS = ["weekly_template_reports", "service_check", "alert_check", "daily_report"]
 #: 清扫到点该交回的那五个词：唯一事实源在 audit 那边，这里只认它给的面。
 PURGE_REPORT_KEYS = {"status", "reason", "checked", "expired", "purged"}
 
@@ -104,7 +104,7 @@ def assert_sweep_mounted(fake: RecordingScheduler, host: str) -> None:
 
 
 def assert_named_surface_is_r425_two(fake: RecordingScheduler) -> None:
-    """`register_jobs()` 的名册仍是 R425 那两枚：本单的腿长在 host 层，不是这里。"""
+    """`register_jobs()` 的名册仍是 R425 登记的常驻任务：本单的腿长在 host 层，不是这里。"""
     assert ids(fake) == NAMED_SURFACE_IDS, (
         "register_jobs() 的名册漂了：R425 判据② 那族在册钉按这一格逐字钉死，现读="
         f"{ids(fake)}。第四枚 job 要走 host 层的 register_audit_sweep()；要搬进名册，"
@@ -359,7 +359,7 @@ def test_the_api_process_host_mounts_the_sweep(knobs, monkeypatch):
     jobs_module.start_scheduler()
 
     assert fake.starts == 1, "进程内调度没 start 就是没跑"
-    assert ids(fake)[:2] == NAMED_SURFACE_IDS, "在册那两枚的顺序与名册不该被本单挪动"
+    assert ids(fake) == [*NAMED_SURFACE_IDS, jobs_module.AUDIT_SWEEP_JOB_ID], "常驻任务及审计清扫的顺序与名册不该被本单挪动"
     assert_sweep_mounted(fake, "进程内调度（start_scheduler）")
 
 
@@ -369,7 +369,7 @@ def test_the_standalone_scheduler_process_mounts_the_sweep(knobs, monkeypatch):
 
     assert rc == 0, "独立进程没交回 0：注册道被改成了别的东西"
     assert fake.starts == 1, "独立进程没 start 就是没跑"
-    assert ids(fake)[:2] == NAMED_SURFACE_IDS, "在册那两枚的顺序与名册不该被本单挪动"
+    assert ids(fake) == [*NAMED_SURFACE_IDS, jobs_module.AUDIT_SWEEP_JOB_ID], "常驻任务及审计清扫的顺序与名册不该被本单挪动"
     assert_sweep_mounted(fake, "独立调度进程（run_forever / python deploy/scheduler.py）")
 
 
@@ -496,7 +496,7 @@ def test_teeth_1_the_standalone_host_goes_red_when_the_leg_is_dropped(knobs, mon
     with _window([SWEEP_ON_STANDALONE_HOST], [""]) as ref:
         fake, rc = _host_reading(monkeypatch, ref.mutant)
         assert rc == 0 and fake.starts == 1, "变异把独立进程跑成了别的东西：本把刀不作数"
-        assert ids(fake) == NAMED_SURFACE_IDS, "摘腿之后名册确实只剩那两枚，这才是本把要量的形状"
+        assert ids(fake) == NAMED_SURFACE_IDS, "摘腿之后名册确实只剩常驻任务，这才是本把要量的形状"
 
         with pytest.raises(AssertionError, match="没人读") as host_red:
             assert_sweep_mounted(fake, "独立调度进程（run_forever / python deploy/scheduler.py）")

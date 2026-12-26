@@ -19,8 +19,8 @@
  * 三把反证都有常驻用例点名「摘掉哪一行会红」（红数为 2026-09-23 实取，跑完即还原）：
  *   反证① 摘掉面板的「向后端取正文」那一腿 → 本文件那组接线表红 3 枚；同一把的另一半在
  *        r174-replay-ownership.test.js：摘掉开屏问名单那一枪 → 红 3 枚。
- *   反证② 把「这一轮不存在」的文案并到「这一条不是你的」→ 红 1 枚；并判定路径 → 红 2 枚；
- *        把「正文没轮号」并成「这一轮不存在」→ 红 3 枚；把「只剩本机」并成「没有可回看」
+ *   反证② 把「未找到链接中的问题」的文案并到「当前账号无权查看」→ 红 1 枚；并判定路径 → 红 2 枚；
+ *        把「正文没轮号」并成「未找到链接中的问题」→ 红 3 枚；把「只剩本机」并成「没有可回看」
  *        → r174-replay-ownership.test.js 红 3 枚。
  *   反证③ 把屏名回写成「报销自查」→ r174-screen-name.test.js 与两条既有钉一起红（红 7 枚）。
  * 每一把跑完都按字节还原，还原后 git diff --numstat 与动手前逐行相同。
@@ -132,7 +132,7 @@ describe('R174① · 本地那一腿：本机有这一条就直接定位，一�
       .toBe(null)
   })
 
-  it('整份正文都没轮号时报 noTurnIds，绝不报成「这一轮不存在」', () => {
+  it('整份正文都没轮号时报 noTurnIds，绝不报成「未找到链接中的问题」', () => {
     const legacy = [ask('旧问题'), { role: 'assistant', content: '旧回答', steps: [] }]
     const at = locateDeepTurn(legacy, TURN)
     expect(at).toEqual({ hasIds: false, found: false, index: -1 })
@@ -140,7 +140,7 @@ describe('R174① · 本地那一腿：本机有这一条就直接定位，一�
       .toBe('noTurnIds')
   })
 
-  it('带着轮号却找不到，才许说「这一轮不存在」', () => {
+  it('带着轮号却找不到，才许说「未找到链接中的问题」', () => {
     const list = [turn('req-other', '另一轮'), turn('req-third', '第三轮')]
     expect(locateDeepTurn(list, TURN)).toEqual({ hasIds: true, found: false, index: -1 })
     expect(concludeDeepTurn({ session: SESSION, request: TURN, bad: '' }, list, 'local').face)
@@ -185,7 +185,7 @@ describe('R174① · 后端那一腿（反证①：把这一腿摘掉，这一�
     // 🔴 反证① 的落点：把 adopt / readSession 任何一腿删掉，这几行就红。
   })
 
-  it('后端读回正文但没带轮号：说「定位不到」那一句，而不是「这一轮不存在」', async () => {
+  it('后端读回正文但没带轮号：说「定位不到」那一句，而不是「未找到链接中的问题」', async () => {
     const rows = [ask('旧问题'), { role: 'assistant', content: '旧回答', steps: [], created_at: '2026-09-23T09:12:44' }]
     const { deps } = backendDeps({ outcome: SESSION_READ.found, messages: rows, turnIds: false })
     const result = await resolveDeepLinkWith(deps)
@@ -200,10 +200,10 @@ describe('R174① · 后端那一腿（反证①：把这一腿摘掉，这一�
 
   it('后端四种落不到各回各的读数，一格都不许并到另一格', async () => {
     const cases = [
-      [SESSION_READ.notFound, '后端给了确定回答：没有这一条会话。'],
-      [SESSION_READ.notYours, '这一条不是你的'],
-      [SESSION_READ.unreachable, '后端这会儿读不到'],
-      [SESSION_READ.badBody, '这一格的形状系统不认识'],
+      [SESSION_READ.notFound, '记录不存在，或当前账号没有访问权限'],
+      [SESSION_READ.notYours, '当前账号无权查看'],
+      [SESSION_READ.unreachable, '暂时无法读取对话'],
+      [SESSION_READ.badBody, '对话内容不完整'],
     ]
     for (const [outcome, phrase] of cases) {
       const { deps, adopted } = backendDeps({ outcome, messages: [] })
@@ -331,7 +331,8 @@ describe('R174① · 定位要看得见：滚得过去的那一行 + 一眼看�
     // 盯的是那两枚参数拼出来的一枚串：换档位（?lane=）不算改落点，不该因此重复问后端
     expect(panel).toContain("watch(() => `${route?.query?.session")
     // 面板不再自己拼这张表，而是取 buildDeepDeps 那一份：用例与面板吃同一张表，见下面那一组
-    expect(panel).toMatch(/const deepDeps = buildDeepDeps\(route\?\.query\)/)
+    expect(panel).toMatch(/const deepDeps = \{\s*\.\.\.buildDeepDeps\(route\?\.query\),\s*switchTo: id => changeQuestionSession\(id\)/)
+    expect(panel).toContain('adopt: (id, list) => changeQuestionSession(id, () => adoptBackendSession(id, list))')
   })
 })
 
@@ -380,7 +381,7 @@ describe('R174① · 面板自带的那张接线表（反证①：摘掉「向�
     http.get.mockResolvedValue({ data: { messages: [{ role: 'assistant', content: '一千二百万。' }] } })
     const result = await resolveDeepLinkWith(buildDeepDeps({ session: SESSION, request: TURN }))
     expect(result).toMatchObject({ state: 'session', face: 'noTurnIds', from: 'backend' })
-    expect(DEEP_LINK_FACES[result.face].text).toContain('缺的是后端那一格')
+    expect(DEEP_LINK_FACES[result.face].text).toContain('缺少问题编号')
     // 正文照样交回 store：会话能看，只是替用户挑不出那一轮
     expect(activeId.value).toBe(SESSION)
   })
@@ -422,7 +423,7 @@ describe('R174① · 冷启动直接打开这条地址（真渲染）', () => {
     const html = await renderChat({ session: SESSION, request: TURN })
     expect(html).toContain('data-testid="deep-link-badge"')
     expect(html).toContain('data-deep-target="1"')
-    expect(text(html)).toContain('就是这一轮')
+    expect(text(html)).toContain('原问题')
     expect(html).not.toContain('data-testid="deep-link-note"')
     expect(html.match(/data-turn="/g)).toHaveLength(2)
     expect(html).toMatch(/data-turn="1"[^>]*data-deep-target="1"/)
@@ -433,52 +434,52 @@ describe('R174① · 冷启动直接打开这条地址（真渲染）', () => {
     const html = await renderChat({ request: TURN })
     expect(html).toContain('data-testid="deep-link-note"')
     expect(html).toContain('data-face="bad-session"')
-    expect(text(html)).toContain('这条链接没带会话号')
+    expect(text(html)).toContain('对话链接不完整')
     expect(html).toContain('role="status"')
     expect(text(html)).not.toContain('这条不是链接指的')
     expect(html).not.toContain('welcome-screen')
   })
 
-  it('本机没有这一条：先画「正在问后端」，绝不在有结论前把最新一轮顶上来', async () => {
+  it('本机没有这一条：先画「正在打开原分析」，绝不在有结论前把最新一轮顶上来', async () => {
     resetStore([{ id: 'other', messages: [ask('上次看的那一条')] }])
     const html = await renderChat({ session: SESSION, request: TURN })
     expect(html).toContain('data-state="reading"')
-    expect(text(html)).toContain('正在问后端')
+    expect(text(html)).toContain('正在打开原分析')
     expect(text(html)).not.toContain('上次看的那一条')
   })
 
-  it('失败脸里只有「后端读不到」那一张给重试，无权与「没有」都不给', () => {
+  it('读取失败或回答未就绪可以重新查看，无权和记录不存在不能重试', () => {
     const retry = Object.keys(DEEP_LINK_FACES).filter(name => DEEP_LINK_FACES[name].retry)
-    expect(retry).toEqual([SESSION_READ.unreachable])
+    expect(retry).toEqual([SESSION_READ.unreachable, 'answerPending'])
+    expect(DEEP_LINK_FACES.answerPending.blocking).toBe(false)
     expect(DEEP_LINK_FACES[SESSION_READ.notYours].blocking).toBe(true)
     expect(DEEP_LINK_FACES[SESSION_READ.notFound].blocking).toBe(true)
   })
 
-  it('九张脸九句两两不同（反证②：把「这一轮不存在」与「不是你的」并成一张，这枚就红）', () => {
+  it('不同的打开结果有各自的提示', () => {
     const texts = Object.values(DEEP_LINK_FACES).map(face => face.text)
-    expect(texts).toHaveLength(9)
-    expect(new Set(texts).size, '有两张脸说了同一句话').toBe(9)
+    expect(new Set(texts).size, '有两种结果使用了同一句提示').toBe(texts.length)
     for (const a of texts) {
       for (const b of texts) {
         if (a === b) continue
         expect(a.includes(b), `另一张脸整句被并进了：${b.slice(0, 12)}`).toBe(false)
       }
     }
-    expect(DEEP_LINK_FACES.turnMissing.text).toContain('这一轮不存在')
-    expect(DEEP_LINK_FACES[SESSION_READ.notYours].text).toContain('这一条不是你的')
-    expect(DEEP_LINK_FACES.turnMissing.text).not.toContain('不是你的')
-    expect(DEEP_LINK_FACES[SESSION_READ.notYours].text).not.toContain('这一轮不存在')
+    expect(DEEP_LINK_FACES.turnMissing.text).toContain('未找到链接中的问题')
+    expect(DEEP_LINK_FACES[SESSION_READ.notYours].text).toContain('当前账号无权查看')
+    expect(DEEP_LINK_FACES.turnMissing.text).not.toContain('当前账号无权查看')
+    expect(DEEP_LINK_FACES[SESSION_READ.notYours].text).not.toContain('未找到链接中的问题')
   })
 
   it('那两格是两条岔路各自走到的：并文案会红，并判定路径也会红（反证②的另一半）', async () => {
-    // 「这一轮不存在」= 正文到手了、带轮号、其中没有链接那个（本地那腿就能走到）
+    // 「未找到链接中的问题」= 正文到手了、带轮号、其中没有链接那个（本地那腿就能走到）
     const withIds = [turn('req-other', '另一轮'), turn('req-third', '第三轮')]
     expect(resolveLocalDeepLink({
       query: { session: SESSION, request: TURN },
       localMessages: () => withIds,
       switchTo: () => {},
     }).face).toBe('turnMissing')
-    // 「这一条不是你的」= 连正文都没到手（身份那一关就被挡下，压根轮不到判轮次）
+    // 「当前账号无权查看」= 连正文都没到手（身份那一关就被挡下，压根轮不到判轮次）
     const denied = await resolveDeepLinkWith({
       query: { session: SESSION, request: TURN },
       localMessages: () => null,

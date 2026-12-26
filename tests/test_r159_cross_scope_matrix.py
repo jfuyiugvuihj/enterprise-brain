@@ -564,6 +564,7 @@ def _ask_harness(ctx: Ctx, answers: list[str]):
 def _drive_answer_cache_wire(ctx: Ctx, cell: Cell) -> Receipt:
     """/ask 接线腿：缓存作用域这条线是不是真的接在生产路径上，而不是只活在单元测试里。"""
     ask, remaining = _ask_harness(ctx, [KEEPER_ANSWER, FRESH_ANSWER])
+    ctx.monkeypatch.setattr("app.api.v1.answer_corrections.reviewed_answer", lambda *_: (False, None))
     keeper = _cache_writer(ctx, cell)
     first = ask(keeper)
     used_before = len(remaining)

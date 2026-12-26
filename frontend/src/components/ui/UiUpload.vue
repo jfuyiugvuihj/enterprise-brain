@@ -31,6 +31,7 @@ import './UiUpload.css'
 
 const props = defineProps({
   label: { type: String, default: '上传文件' },
+  pickLabel: { type: String, default: '选择文件' },
   hint: { type: String, default: '' },
   accept: { type: String, default: '' },
   multiple: { type: Boolean, default: true },
@@ -52,7 +53,11 @@ const blocked = computed(() => props.disabled || props.busy)
 const hasItems = computed(() => (props.items || []).length > 0)
 const autoHint = computed(() => {
   const parts = []
-  if (props.accept) parts.push(`可传 ${props.accept.split(',').map((token) => token.trim()).filter(Boolean).join(' / ')}`)
+  if (props.accept) {
+    const formats = props.accept.split(',').map(token => token.trim()).filter(Boolean)
+      .map(token => token.startsWith('.') ? token.slice(1).toUpperCase().replace(/^JPEG$/, 'JPG') : token)
+    parts.push('支持 ' + [...new Set(formats)].join('、'))
+  }
   if (Number(props.maxSizeMb) > 0) parts.push(`单个不超过 ${props.maxSizeMb}MB`)
   if (!props.multiple) parts.push('一次一个文件')
   return parts.join('，')
@@ -131,7 +136,7 @@ defineExpose({ openPicker, take, rejected })
         </svg>
       </span>
       <p class="ui-upload__tip">
-        {{ busy ? '正在上传…' : hasItems ? '可继续拖入文件' : '把文件拖到这里，或' }}
+        {{ busy ? '' : hasItems ? '可继续拖入文件' : '把文件拖到这里，或' }}
       </p>
       <button
         class="ui-upload__pick"
@@ -140,7 +145,7 @@ defineExpose({ openPicker, take, rejected })
         data-testid="ui-upload-pick"
         @click="openPicker"
       >
-        选择文件
+        {{ busy ? '正在上传…' : pickLabel }}
       </button>
       <input
         ref="input"
@@ -151,13 +156,13 @@ defineExpose({ openPicker, take, rejected })
         :disabled="blocked"
         tabindex="-1"
         data-testid="ui-upload-input"
-        @change="take($event.target.files)"
+        @change="take($event.target.files); $event.target.value = ''"
       />
     </div>
 
     <ul v-if="hasItems" class="ui-upload__list" data-testid="ui-upload-list">
       <li v-for="(item, index) in items" :key="`${item.name}-${index}`" class="ui-upload__item" data-testid="ui-upload-item">
-        <span class="ui-upload__name">{{ item.name }}</span>
+        <span class="ui-upload__name"><slot name="file" :item="item">{{ item.name }}</slot></span>
         <span v-if="item.size" class="ui-upload__size">{{ formatBytes(item.size) }}</span>
         <span class="ui-upload__status" :class="{ 'ui-upload__status--failed': Boolean(item.error) }">
           {{ item.error || statusText(item) }}
@@ -173,8 +178,8 @@ defineExpose({ openPicker, take, rejected })
           <span class="ui-upload__bar-fill" :style="{ width: `${progressOf(item)}%` }"></span>
         </span>
         <span class="ui-upload__item-actions">
-          <button v-if="item.error" class="ui-upload__action" type="button" data-testid="ui-upload-retry" @click="emit('retry', index)">重试</button>
-          <button class="ui-upload__action" type="button" data-testid="ui-upload-remove" @click="emit('remove', index)">移除</button>
+          <button v-if="item.error" :disabled="blocked" class="ui-upload__action" type="button" data-testid="ui-upload-retry" @click="emit('retry', index)">重试</button>
+          <button :disabled="blocked" class="ui-upload__action" type="button" data-testid="ui-upload-remove" @click="emit('remove', index)">移除</button>
         </span>
       </li>
     </ul>

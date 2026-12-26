@@ -72,12 +72,12 @@ PACK_FIELDS = (
 def _hits(count):
     """每条命中都装到工具允许的最大正文（``DOC_HIT_CONTENT_CHARS``），一发的串就有 ~500 枚。"""
     filler = (
-        "差旅报销制度条款：住宿费限额按职级分档，部门负责人标准每日 %s 元，"
+        "办公用品管理制度条款：办公用品限额按职级分档，部门负责人标准每日 %s 元，"
         "超标须事前审批，发票在三十日内提交财务部复核后打款。" % KEY_FIGURE
     ) * 20
     return [
         {
-            "source": "差旅报销制度_%d.pdf" % (index + 1),
+            "source": "办公用品管理制度_%d.pdf" % (index + 1),
             "chunk_index": index,
             "_score": round(0.93 - 0.07 * index, 2),
             "content": (filler + str(index))[:DOC_HIT_CONTENT_CHARS],
@@ -91,7 +91,7 @@ class FakePipeline:
         self._hits = hits
 
     def search_for_principal(self, query, principal, top_k, **kwargs):
-        return list(self._hits), ["住宿费限额"]
+        return list(self._hits), ["办公用品限额"]
 
 
 @pytest.fixture(autouse=True)
@@ -147,7 +147,7 @@ class DocLegModel(BaseChatModel):
         for _ in range(self.calls_per_turn):
             self.issued += 1
             calls.append(
-                {"name": "search_docs", "args": {"query": "住宿费限额"}, "id": "call%d" % self.issued}
+                {"name": "search_docs", "args": {"query": "办公用品限额"}, "id": "call%d" % self.issued}
             )
         return ChatResult(
             generations=[ChatGeneration(message=AIMessage(content="我先查制度原文。", tool_calls=calls))]
@@ -187,7 +187,7 @@ def _nested_session(calls_per_turn=1, rounds=4):
             }
         }
         state = parent.invoke(
-            {"messages": [HumanMessage(content="住宿费限额是多少（第 %d 问）" % turn)]},
+            {"messages": [HumanMessage(content="办公用品限额是多少（第 %d 问）" % turn)]},
             config=config,
         )
         records.append(
@@ -295,8 +295,8 @@ def test_without_turn_identity_the_ledger_still_accumulates_by_thread(pack_lines
     monkeypatch.setattr(tools, "_get_pipeline", lambda: FakePipeline(_hits(3)))
     config = _tool_config(thread_id="r117-fallback-thread")
 
-    tools.search_docs.invoke({"query": "住宿费限额"}, config=config)
-    tools.search_docs.invoke({"query": "住宿费限额 换个词"}, config=config)
+    tools.search_docs.invoke({"query": "办公用品限额"}, config=config)
+    tools.search_docs.invoke({"query": "办公用品限额 换个词"}, config=config)
 
     lines = _doc_pack_lines(pack_lines)
     assert [line["ledger"] for line in lines] == ["thread", "thread"], lines
@@ -312,8 +312,8 @@ def test_no_identity_at_all_is_billed_off(pack_lines, monkeypatch):
     monkeypatch.setattr(tools, "_get_pipeline", lambda: FakePipeline(_hits(3)))
     config = _tool_config()
 
-    tools.search_docs.invoke({"query": "住宿费限额"}, config=config)
-    tools.search_docs.invoke({"query": "住宿费限额"}, config=config)
+    tools.search_docs.invoke({"query": "办公用品限额"}, config=config)
+    tools.search_docs.invoke({"query": "办公用品限额"}, config=config)
 
     lines = _doc_pack_lines(pack_lines)
     assert [line["ledger"] for line in lines] == ["off", "off"], lines
@@ -328,7 +328,7 @@ def test_turn_identity_falls_back_to_request_id_and_resets_next_turn(pack_lines,
     monkeypatch.setattr(tools, "_get_pipeline", lambda: FakePipeline(_hits(3)))
     for request_id in ("req-r117-1", "req-r117-1", "req-r117-2"):
         tools.search_docs.invoke(
-            {"query": "住宿费限额"},
+            {"query": "办公用品限额"},
             config=_tool_config(request_id=request_id, thread_id="r117-sess"),
         )
 
@@ -348,10 +348,10 @@ def test_parallel_workers_in_one_turn_keep_separate_accounts(monkeypatch):
     room = context_pack_room()
 
     tools.search_docs.invoke(
-        {"query": "住宿费限额"}, config=_tool_config(request_id="req-shared", worker="doc")
+        {"query": "办公用品限额"}, config=_tool_config(request_id="req-shared", worker="doc")
     )
     tools.search_docs.invoke(
-        {"query": "住宿费限额"}, config=_tool_config(request_id="req-shared", worker="data")
+        {"query": "办公用品限额"}, config=_tool_config(request_id="req-shared", worker="data")
     )
 
     keys = sorted(tools._pack_ledger)

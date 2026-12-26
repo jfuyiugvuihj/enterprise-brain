@@ -61,6 +61,7 @@ def test_legacy_document_question_without_a_version_must_start_new_task():
     "xlsx-browser", "pdf-browser", "pdf-export", "chinese-lookup", "other-lane", "auto-lane", "past-turn",
     "dispatch-in-progress", "worker-already-done", "invalid-version", "revoked",
     "different-selection", "missing-pin", "report-context", "data-context", "xlsx-formula",
+    "reported-count", "computed-count", "upload-count",
     "another-action", "unknown-question", "inactive-identity",
 ])
 def test_supervisor_shortcuts_only_a_first_authorized_selected_document_lookup(monkeypatch, variant):
@@ -73,6 +74,12 @@ def test_supervisor_shortcuts_only_a_first_authorized_selected_document_lookup(m
         name = "v5-citation-evidence-test.pdf"
         question = ("What is the travel reimbursement verification number in the uploaded PDF, reference EBTEST?"
                     if variant == "pdf-browser" else "What is the verification number and can you export it as a PDF?")
+    elif variant in {"reported-count", "computed-count", "upload-count"}:
+        name = "验收记录.pdf"
+        question = ("第三批试运行记录中，去掉重复上传后合格工单有多少次？"
+                    if variant == "reported-count" else "请统计记录中去重后合格工单有多少次？")
+        if variant == "upload-count":
+            question = "请上传文件，确认合格工单有多少次？"
     elif variant == "chinese-lookup":
         question = "请问，差旅报销的核验编号是什么？请引用原文。"
     elif variant == "xlsx-formula":
@@ -89,7 +96,7 @@ def test_supervisor_shortcuts_only_a_first_authorized_selected_document_lookup(m
     config = {"configurable": {"principal": principal, "document_filenames": [name], "declared_lane": "qa"}}
     if variant == "other-lane":
         config["configurable"]["declared_lane"] = "report"
-    elif variant == "auto-lane":
+    elif variant in {"auto-lane", "reported-count", "computed-count", "upload-count"}:
         config["configurable"]["declared_lane"] = ""
     elif variant == "past-turn":
         state["messages"][:0] = [HumanMessage(content="上一轮问题"), AIMessage(content="上一轮答复")]
@@ -122,7 +129,7 @@ def test_supervisor_shortcuts_only_a_first_authorized_selected_document_lookup(m
 
     update = orchestrator.main_agent_node(state, config)
     response, = update["messages"]
-    if variant in {"xlsx-browser", "pdf-browser", "chinese-lookup"}:
+    if variant in {"xlsx-browser", "pdf-browser", "chinese-lookup", "reported-count"}:
         assert not calls
         assert looked_up == [name]
         assert response.tool_calls[0]["args"]["workers"] == ["doc"]

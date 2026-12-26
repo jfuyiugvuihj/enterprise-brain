@@ -285,7 +285,7 @@ def test_no_department_shape_four_columns(client, monkeypatch, ledger_records):
         assert status == 200 and len(seen) == view["shapes"][name]["visible"]
 
 def test_the_read_leg_has_no_owner_predicate_in_sql():
-    """静态形状牙：`_list_sessions` 的外层查询里不许出现 owner/部门谓词，且全仓没人读该列。
+    """静态形状牙：`_list_sessions` 的外层查询里不许出现 owner/部门谓词，全仓只允许待办回执关联时核实该列。
 
     摘掉这枚牙就等于允许「把过滤下推到 SQL」这件事悄悄发生而账面不动——那一改同时会让
     本单其余几枚钉失去意义，所以它必须先在**这里**红一次。
@@ -299,8 +299,8 @@ def test_the_read_leg_has_no_owner_predicate_in_sql():
         "锚点形状变了：外层不再是从 sessions 整表捞，读数件要重画。原文: %s" % anchors["sql"]
     )
     readers = LEDGER.check_read_leg_uses_no_user_id_column()
-    assert readers["count"] == 0, (
-        "谓词=sessions.user_id 在读腿上的读者 | 今天有 %d 处在读它：%s"
+    assert readers["count"] == 1 and readers["readers"] == readers["receipt_guards"], (
+        "只允许通知回执做会话属主核对 | 今天有 %d 处在读它：%s"
         % (readers["count"], readers["readers"])
     )
 

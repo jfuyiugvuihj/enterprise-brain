@@ -555,6 +555,48 @@ def test_requested_pdf_brief_is_still_exported_after_calculation():
     assert [step.node for step in route_main(state) if hasattr(step, 'node')] == ['export']
 
 
+def test_same_table_new_receipt_drops_previous_total_and_report():
+    from app.agents.task_review import review_context
+    first = review_context('请统计这张表的费用金额合计。', '费用.csv', {}, {'version_id': 'v1'})
+    first['report_body'] = '合计 11183'
+    for question in ('请查询单据号 060019 的费用金额。', '新问题，解释费用扣除规则。', '只看销售部的金额合计是多少？'):
+        second = review_context(question, '费用.csv', first, {'version_id': 'v2'})
+        assert second['analysis_question'] == question and second['version_id'] == 'v2'
+        assert 'report_body' not in second
+
+
+def test_anomaly_template_executes_even_if_the_model_only_describes_a_plan():
+    from langchain_core.messages import AIMessage
+    from app.agents.orchestrator import _initial_execution_state, route_main
+    from app.agents.task_review import table_summary_intent
+    question = ('请列出明显异常的记录、判断依据和核查建议，区分事实和推测。'
+                '请注明文件版本、时间和单位，缺少信息时请说明，不编造数值。')
+    state = _initial_execution_state(question, thread_id='check', user={}, request_id='check',
+                                     trace_id='check', task_id='check')
+    state['data_filename'] = '费用.csv'
+    state['messages'].append(AIMessage(content='我将进行分析。'))
+    assert [x.node for x in route_main(state) if hasattr(x, 'node')] == ['data']
+    assert table_summary_intent(question)
+
+
+def test_amount_exception_distinguishes_blank_zero_and_reversal():
+    import json
+    from app.agents.tools import _query_values
+    from app.agents.table_audits import table_audit_answer, table_audit_intent
+    frame = pd.DataFrame({'单据号': ['007','012','019','020'], '费用金额': [0, None, -420, 189],
+                          '事项': ['领用','领用','冲销','领用'], '原事项编号': [None, None, 'WL-009', None]})
+    kind = table_audit_intent('请检查费用金额异常，说明零元、缺失和冲销。')
+    assert kind == 'amount_exceptions'
+    result = table_audit_answer(kind, frame)
+    for tag, label in [('007','零金额'), ('012','未填写'), ('019','WL-009')]:
+        assert any(tag in line and label in line for line in result.splitlines())
+    assert '020' not in result and '-420' in result
+    raw = {'rows': frame.to_dict('records'), 'missing': [pd.NA, pd.NaT]}
+    saved = json.loads(json.dumps(_query_values(raw), allow_nan=False))
+    assert saved['missing'] == [None, None]
+    assert [r['费用金额'] for r in saved['rows']] == [0, None, -420, 189]
+
+
 def test_review_followup_keeps_input_version_and_original_filters():
     from app.agents.task_review import review_context
     first = review_context('2026-10-02至2026-10-05，仅统计已批准或已支付，按部门汇总金额并核查制度',
@@ -882,6 +924,7 @@ def test_mixed_expenses_cite_applicable_selected_policy_versions(monkeypatch, tm
 
     state = _initial_execution_state(MIXED_EXPENSE_QUESTION, thread_id='mixed-policies',
         user={'data_filename': '费用.csv'}, request_id='', trace_id='', task_id='')
+    state['data_context'] = {'filename': '费用.csv', 'analysis_question': MIXED_EXPENSE_QUESTION}
     state['document_selection'] = {'requested_documents': [{'filename': filename, 'version_id': '6'}]}
     principal = Principal.from_user({'id': 'policy-reader', 'username': 'policy-reader',
         'role': 'manager', 'department': 'finance'})
@@ -893,6 +936,9 @@ def test_mixed_expenses_cite_applicable_selected_policy_versions(monkeypatch, tm
     evidence = result['agent_results']['doc']['evidence']
     assert {row['document_version_id'] for row in evidence} == {'1', '2'}
     assert len({row['source_id'] for row in evidence}) == 2
+    assert result['data_context']['mixed_report_sources'] == [
+        {'source_name': filename, 'version_id': str(version)} for version in (1, 2)]
+    assert 'mixed_report_sources' not in state['data_context']
 
     state['document_selection']['requested_documents'][0]['version_id'] = '3'
     answer = _make_worker_wrapper(None, 'doc')(state, {'configurable': {'principal': principal}})['worker_results']['doc']

@@ -724,8 +724,8 @@ def test_the_disk_ruler_and_the_recorded_statement_read_the_same_sentence(monkey
     assert anchors["selects_whole_table"] is True
     assert _owner_predicate_hits(recorded) == []
     readers = LEDGER.check_read_leg_uses_no_user_id_column()
-    assert readers["count"] == 0, (
-        "全仓 app/** 里出现了读 sessions 那一列的代码行（在册牙会当场红）：%s" % readers["readers"])
+    assert readers["count"] == 1 and readers["readers"] == readers["receipt_guards"], (
+        "全仓仅允许通知回执做会话属主核对，实际读者：%s" % readers["readers"])
 
 
 def test_the_statement_carries_no_subquery_in_its_projection(monkeypatch, tmp_path):

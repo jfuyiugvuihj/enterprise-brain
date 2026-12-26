@@ -2,6 +2,12 @@
 import { errorDetail, isPermissionDenied } from '../lib/http'
 import { errorCodeOf } from '../lib/errcodes'
 
+export function tableCellLabel(value) {
+  if (typeof value !== 'string') return value ?? ''
+  // Spreadsheets send local date cells as midnight. Never convert a date across time zones.
+  return value.replace(/^(\d{4}-\d{2}-\d{2})T00:00:00(?:\.0+)?$/, '$1')
+}
+
 /**
  * 行级可见范围「只裁掉一部分」那一格（R191 · Bohr 交工第⑥格挂账）。
  *
@@ -57,7 +63,7 @@ export function documentIdentityKey(value) {
 const RELATION_STATUS_WORDS = {
   candidate: '本人登记，还没核对',
   confirmed: '登记者已确认',
-  promoted: '已核实并提升为口径',
+  promoted: '已核实并发布计算规则',
   rejected: '已被驳回',
 }
 
@@ -86,7 +92,7 @@ const CURRENT_DOC_WORD = '这篇文档'
  * role：source = 这篇在主体位；target = 这篇在客体位；both = 两端都是这篇。
  * 摊平之后模板只读自己的字段，后端那几枚裸字段名一个字符都不上屏。
  */
-export function relationsAboutDocument(filename, relations) {
+export function relationsAboutDocument(filename, relations, version = null) {
   const key = documentIdentityKey(filename)
   if (!key) return []
   const rows = []
@@ -95,20 +101,26 @@ export function relationsAboutDocument(filename, relations) {
     if (!item || typeof item !== 'object') return
     const subject = String(item.source_entity ?? '').trim()
     const object = String(item.target ?? '').trim()
-    const isSubject = !!subject && documentIdentityKey(subject) === key
-    const isObject = !!object && documentIdentityKey(object) === key
+    // A replacement may have exactly the same filename at both ends of the edge.
+    const leftVersion = item.source_document_version
+    const rightVersion = item.target_document_version
+    const matchesVersion = n => !version || !n || Number(version) === Number(n)
+    const isSubject = !!subject && documentIdentityKey(subject) === key && matchesVersion(leftVersion)
+    const isObject = !!object && documentIdentityKey(object) === key && matchesVersion(rightVersion)
     if (!isSubject && !isObject) return
     rows.push({
       rowKey: String(item.relation_id ?? '').trim() || 'relation-row-' + index,
       role: isSubject && isObject ? 'both' : isSubject ? 'source' : 'target',
-      leftName: isSubject ? CURRENT_DOC_WORD : otherDocumentName(subject),
-      rightName: isObject ? CURRENT_DOC_WORD : otherDocumentName(object),
+      leftName: isSubject ? CURRENT_DOC_WORD : otherDocumentName(subject) + (leftVersion ? ' · 第 ' + leftVersion + ' 版' : ''),
+      rightName: isObject ? CURRENT_DOC_WORD : otherDocumentName(object) + (rightVersion ? ' · 第 ' + rightVersion + ' 版' : ''),
+      ...(leftVersion ? { leftVersion } : {}),
+      ...(rightVersion ? { rightVersion } : {}),
       // R343 · 对端那一头的裸名字：「这篇文档」自己那一头留空，永远不可能是可点的那一枚。
       leftTarget: isSubject ? '' : subject,
       rightTarget: isObject ? '' : object,
       linkWord: String(item.relation ?? '').trim() || '（登记时没填关系）',
       evidence: String(item.source ?? '').trim(),
-      statusWord: relationStatusWord(item.status),
+      statusWord: item.status === 'confirmed' && item.verification_state === 'verified' ? '已核实' : relationStatusWord(item.status),
       author: String(item.owner_id ?? '').trim(),
       registeredOn: relationDate(item.created_at),
       ...(item.verification_state === 'verified' && !['disabled', 'rejected'].includes(item.status) ? {
@@ -141,13 +153,13 @@ export function relationsListingUrl(name) {
  * R348：登记名原文递给取数腿，筛由服务端做。服务端筛过之后交回空数组说的是「这篇没登记过
  * 关联」，那一支仍是 empty；读失败与形状不对仍是 failed。两件事不许因为「后端会筛」就并成一支。
  */
-export async function readDocumentRelations(filename, fetchRelations) {
+export async function readDocumentRelations(filename, fetchRelations, version = null) {
   try {
     const list = await fetchRelations(filename)
     if (!Array.isArray(list)) {
       return { ...RELATED_DOCS_IDLE, face: 'failed', message: '关系列表返回的数据结构不对，未能加载。' }
     }
-    const rows = relationsAboutDocument(filename, list)
+    const rows = relationsAboutDocument(filename, list, version)
     if (rows.length) return { ...RELATED_DOCS_IDLE, face: 'matched', rows }
     return { ...RELATED_DOCS_IDLE, face: 'empty' }
   } catch (err) {
@@ -172,7 +184,7 @@ export function createRelatedDocsStore({ ref, fetchRelations }) {
   const state = ref({ ...RELATED_DOCS_IDLE })
   let token = 0
 
-  async function load(filename) {
+  async function load(filename, version = null) {
     const mine = ++token
     const name = String(filename ?? '').trim()
     if (!name) {
@@ -180,7 +192,7 @@ export function createRelatedDocsStore({ ref, fetchRelations }) {
       return
     }
     state.value = { ...RELATED_DOCS_IDLE, face: 'loading' }
-    const next = await readDocumentRelations(name, fetchRelations)
+    const next = await readDocumentRelations(name, fetchRelations, version)
     if (mine !== token) return
     state.value = next
   }
@@ -371,7 +383,7 @@ export function createPreviewNavStore({ ref, fetchPreview, createObjectUrl, revo
             face: 'unregistered',
             doc: target,
             denied: false,
-            message: `《${name}》这一行登记的是名字，服务端现在对不上这一篇文档。`,
+            message: `《${name}》暂时无法打开，请在资料中心按文件名查找。`,
           }
         : {
             face: 'failed',
@@ -458,10 +470,12 @@ export function createDocumentNameStore({ ref, fetchNames }) {
 
 <script setup>
 import { computed, defineAsyncComponent, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import BusinessReferences from './project-graph/BusinessReferences.vue'
 import { FOCUSABLE_SELECTOR, nextFocusableIndex, shouldCloseOnKey } from './ui/focus-trap.js'
 import { api } from '../lib/api'
 import { UiButton, UiEmptyState, UiErrorState, UiLoadingState } from './ui'
 const PdfPages = defineAsyncComponent(() => import('./PdfPages.vue'))
+const DocumentTextPreview = defineAsyncComponent(() => import('./DocumentTextPreview.vue'))
 const DocumentRelationGraph = defineAsyncComponent(() => import('./DocumentRelationGraph.vue'))
 const previewDialog = ref(null)
 let previewOpener = null
@@ -473,9 +487,11 @@ const props = defineProps({
     default: ''
   },
   documentVersion: {
-    type: String,
+    type: [String, Number],
     default: null
   },
+  tableVersionLabel: { type: String, default: '' },
+  preserveCellText: Boolean,
   pageNumber: {
     type: Number,
     default: null
@@ -528,6 +544,18 @@ const rowScopeNote = computed(() => rowScopeVisibleNote(props.rowScope))
 // 分隔符由这一格自己带上：后端两数相等（或读不到 row_scope）时它是空串，
 // 预览那一行的产物字节与本格装上之前逐字相同（R191 判据②）。
 const rowScopeSuffix = computed(() => (rowScopeNote.value ? ` · ${rowScopeNote.value}` : ''))
+const tableViewport = ref(null)
+const tableOverflows = ref(false)
+watch(tableViewport, (viewport, _, onCleanup) => {
+  tableOverflows.value = false
+  if (!viewport || typeof ResizeObserver === 'undefined') return
+  const observer = new ResizeObserver(() => {
+    tableOverflows.value = viewport.scrollWidth > viewport.clientWidth + 1
+  })
+  observer.observe(viewport)
+  observer.observe(viewport.querySelector('table'))
+  onCleanup(() => observer.disconnect())
+}, { flush: 'post' })
 
 // R314 · 「依据 / 相关制度」这一格，R348 收口：还是 GraphPanel 那枚读法、那一发，只是第一次
 // 把本篇登记名的原文带给服务端（relationsListingUrl 只做 URL 编码，归一是服务端的尺子）。
@@ -594,6 +622,12 @@ const view = computed(() => previewScreenView(previewNav.state.value, props))
 const filename = computed(() => view.value.filename)
 const kind = computed(() => view.value.kind)
 const text = computed(() => view.value.text)
+const contract = computed(() => /合同|协议/.test(filename.value) || /(?:^|[\r\n])\s*合同编号[：:]/.test(text.value))
+const projectCodes = computed(() => {
+  const ids = /(?:^|[\s，。；;|])项目(?:编号|编码|代码|ID)\s*[：:＝=]\s*([a-zA-Z0-9][a-zA-Z0-9_-]{0,63})(?=$|[\s，。；;|])/g
+  return [...new Set(Array.from(String(text.value || '').matchAll(ids), match => match[1]).filter(code => /\d/.test(code)))]
+})
+const hasTable = computed(() => /^\|[^\n]+\|\r?\n\|[ \t]*:?-+/m.test(text.value))
 const blobUrl = computed(() => view.value.blobUrl)
 const loading = computed(() => view.value.loading)
 const error = computed(() => view.value.error)
@@ -631,6 +665,7 @@ async function fetchRelatedPreview(name, version = undefined) {
 function openRelatedDocument(name, citation = null) {
   const target = resolveCatalogName(name, documentNames.state.value.names)
   if (!target) return
+  graphOpen.value = false
   previewNav.open(target, citation)
   readRelatedDocs()
 }
@@ -655,7 +690,7 @@ function retryRelatedPreview() {
 }
 
 function readRelatedDocs() {
-  relatedDocs.load(filename.value)
+  relatedDocs.load(filename.value, navActive.value ? navCitation.value?.version : props.documentVersion)
 }
 
 watch([graphOpen, filename, () => navCitation.value?.version ?? (navActive.value ? null : props.documentVersion)], async ([active, name, version], _, onCleanup) => {
@@ -701,7 +736,7 @@ watch([() => props.open, () => props.filename, () => props.documentVersion], ([o
     relatedDocs.reset()
     return
   }
-  relatedDocs.load(filename)
+  relatedDocs.load(filename, props.documentVersion)
 })
 
 // 只有真出现「对端不是这篇」的行，才值得为它读一回目录；一篇关联都没有就别多打一发（判据⑧）。
@@ -755,7 +790,7 @@ onBeforeUnmount(() => {
 onMounted(() => {
   if (props.open) {
     focusPreview()
-    relatedDocs.load(props.filename)
+    relatedDocs.load(props.filename, props.documentVersion)
   }
 })
 </script>
@@ -766,17 +801,20 @@ onMounted(() => {
       <div v-if="open" class="preview-overlay" @click.self="emit('close')">
         <section ref="previewDialog" class="preview-container" :class="{ 'shows-relation-graph': graphOpen }"
           role="dialog" aria-modal="true" :aria-label="filename" @keydown="onPreviewKey">
-          <header class="preview-header">
+          <header class="preview-header" :class="{ 'has-business-links': contract }">
             <div class="preview-heading">
-              <strong>{{ filename }}</strong>
+              <strong :title="filename">{{ filename }}</strong>
               <span v-if="!navActive && documentVersion" class="preview-version">版本 {{ documentVersion }}</span>
+              <span v-if="!navActive && kind === 'table' && tableVersionLabel" class="preview-version">{{ tableVersionLabel }}</span>
               <span v-if="navCitation" class="preview-version">版本 {{ navCitation.version }}</span>
-              <span v-if="navActive && !navReady">对端那一篇</span>
+              <span v-if="navActive && !navReady">关联资料</span>
               <span v-else-if="kind === 'pdf'">PDF 阅读</span>
               <span v-else-if="kind === 'table'">数据预览</span>
               <span v-else>文本预览</span>
             </div>
             <div class="preview-actions">
+              <BusinessReferences v-if="contract && !graphOpen && !loading && !error && (!navActive || navReady)"
+                :key="filename" :document-name="filename" :project-codes="projectCodes" />
               <UiButton
                 v-if="graphOpen || (filename && !loading && !error && !navFailed && !navUnregistered)"
                 type="button"
@@ -798,10 +836,11 @@ onMounted(() => {
               <!-- 下载这一腿归父组件，而父组件只认它自己打开的那一篇：跳过去的那一发不摆下载，
                    免得点下去拿到的是别一篇（判据②不许改对外契约，所以收掉的是按钮本身）。 -->
               <slot v-if="!navActive" name="actions" />
-              <UiButton v-if="!navActive && (!documentVersion || !error)" class="preview-btn" type="button" label="下载" data-testid="preview-download" @click="emit('download')" />
+              <UiButton v-if="!navActive && !loading && !error && !rowScope?.limited" class="preview-btn" type="button" label="下载" data-testid="preview-download" @click="emit('download')" />
               <UiButton class="preview-close" type="button" variant="ghost" aria-label="关闭" label="×" data-testid="preview-close-x" @click="emit('close')" />
             </div>
           </header>
+          <p v-if="!navActive && !loading && !error && rowScope?.limited" class="table-notice" data-testid="limited-download">你只能查看部分记录，不能下载完整原表。</p>
 
           <slot v-if="!graphOpen && !navActive && !loading && !error" name="quality" />
           <section v-if="graphOpen" class="preview-graph" aria-label="资料关系图">
@@ -860,16 +899,19 @@ onMounted(() => {
             />
             <template v-else-if="kind === 'text'">
               <p v-if="!navActive && textLocationNotice" class="table-notice" data-testid="document-text-location">{{ textLocationNotice }}</p>
-              <pre class="text-preview">{{ text }}</pre>
+              <p v-if="navActive ? navDoc.truncated : truncated" class="table-notice">这里只显示部分内容。{{ rowScope?.limited || navActive ? '' : '请下载原文件查看全文。' }}</p>
+              <DocumentTextPreview v-if="hasTable" :text="text" />
+              <div v-else class="text-preview plain-preview">{{ text }}</div>
             </template>
             <div v-else-if="kind === 'table'" class="table-preview" data-preview>
               <div class="table-meta">
                 <span>{{ rows.length }} 行预览{{ rowScopeSuffix }}</span>
                 <span v-if="truncated">仅显示前 100 行</span>
+                <span v-if="tableOverflows" class="table-scroll-hint">左右滑动查看其他列</span>
               </div>
               <p v-if="tableNotice" class="table-notice" role="status">{{ tableNotice }}</p>
               <div v-if="!rows.length" class="preview-state">暂无数据</div>
-              <div v-else class="table-scroll">
+              <div v-else ref="tableViewport" class="table-scroll" role="region" aria-label="表格内容" :tabindex="tableOverflows ? 0 : undefined">
                 <table>
                   <thead>
                     <tr>
@@ -879,7 +921,7 @@ onMounted(() => {
                   <tbody>
                     <tr v-for="(row, rowIndex) in rows" :key="rowIndex">
                       <td v-for="column in columns" :key="column">
-                        {{ row[column] === null || row[column] === undefined ? '' : row[column] }}
+                        {{ preserveCellText ? row[column] : tableCellLabel(row[column]) }}
                       </td>
                     </tr>
                   </tbody>
@@ -897,12 +939,12 @@ onMounted(() => {
           <aside class="related-docs" data-testid="document-relations" aria-label="依据与相关制度">
             <div class="related-docs-head">
               <h4>依据与相关制度</h4>
-              <span>别人登记过的、文档名与这篇完全相同的关联</span>
+              <span>根据文件名查找</span>
             </div>
 
             <!-- 名单没读回来的那一刻，对端那一行只能看名字：这里明说，不许装作已经判过了。 -->
             <p v-if="catalogBlind" class="related-docs-note" data-testid="r343-catalog-blind">
-              这会儿对不上库里的文档名单，对端先只能看名字，点不开。
+              暂时无法打开文档列表，只能查看相关文件名。
             </p>
 
             <UiLoadingState
@@ -928,8 +970,8 @@ onMounted(() => {
             />
             <UiEmptyState
               v-else-if="relatedFace === 'empty'"
-              title="登记的关联里，没有文档名与这篇相同的"
-              description="关联要有人一条条登记，登记过之后就会出现在这里。"
+              title="暂无相关制度"
+              description="没找到与这份文件关联的制度。"
               dense
               data-testid="r314-face-empty"
             />
@@ -950,7 +992,7 @@ onMounted(() => {
                     :label="row.leftName"
                     :aria-label="'打开这一篇：' + row.leftName"
                     data-testid="r343-open-document"
-                    @click="openRelatedDocument(row.leftOpen)"
+                    @click="openRelatedDocument(row.leftOpen, row.leftVersion ? { version: row.leftVersion } : null)"
                   />
                   <strong v-if="!row.leftOpen" :class="{ 'is-current': row.role !== 'target' }">{{ row.leftName }}</strong>
                   <span class="related-docs-link">{{ row.linkWord }}</span>
@@ -963,7 +1005,7 @@ onMounted(() => {
                     :label="row.rightName"
                     :aria-label="'打开这一篇：' + row.rightName"
                     data-testid="r343-open-document"
-                    @click="openRelatedDocument(row.rightOpen)"
+                    @click="openRelatedDocument(row.rightOpen, row.rightVersion ? { version: row.rightVersion } : null)"
                   />
                   <strong v-if="!row.rightOpen" :class="{ 'is-current': row.role !== 'source' }">{{ row.rightName }}</strong>
                 </div>
@@ -1073,6 +1115,17 @@ onMounted(() => {
   background: color-mix(in srgb, var(--legacy-periwinkle-strong) 12%, transparent);
 }
 
+.plain-preview {
+  height: 100%;
+  overflow: auto;
+  padding: clamp(14px, 3vw, 24px);
+  color: var(--legacy-ink-strong);
+  background: var(--legacy-paper);
+  font-size: 14px;
+  line-height: 1.7;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
 .preview-body {
   flex: 1;
   min-height: 0;
@@ -1137,18 +1190,6 @@ onMounted(() => {
   height: 100%;
 }
 
-.text-preview {
-  height: 100%;
-  margin: 0;
-  overflow: auto;
-  padding: 24px;
-  color: var(--legacy-tint-azure-soft);
-  background: var(--legacy-night-3);
-  font: 13px/1.75 Consolas, "Microsoft YaHei", monospace;
-  white-space: pre-wrap;
-  word-break: break-word;
-}
-
 .table-preview {
   height: 100%;
   display: flex;
@@ -1158,11 +1199,14 @@ onMounted(() => {
 
 .table-meta {
   display: flex;
-  gap: 16px;
+  flex-wrap: wrap;
+  gap: 4px 12px;
   margin-bottom: 10px;
   color: var(--legacy-ink-steel);
   font-size: 12px;
 }
+.table-scroll-hint { color: var(--accent); }
+.table-scroll:focus-visible { outline: 2px solid var(--accent); }
 
 .table-scroll {
   flex: 1;
@@ -1177,11 +1221,17 @@ onMounted(() => {
   font-size: 13px;
 }
 
+.preview-header + .table-notice {
+  margin: 0;
+  padding: 8px 14px;
+  background: var(--legacy-night-1);
+  line-height: 1.5;
+}
+
 table {
   width: 100%;
-  min-width: max-content;
   border-collapse: collapse;
-  font-size: 12px;
+  font-size: 13px;
 }
 
 th,
@@ -1193,7 +1243,9 @@ td {
   border-bottom: 1px solid color-mix(in srgb, var(--legacy-steel) 12%, transparent);
   text-align: left;
   vertical-align: top;
-  white-space: nowrap;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  font-variant-numeric: tabular-nums;
 }
 
 th {
@@ -1334,6 +1386,21 @@ tr:hover td {
   .preview-header { padding: 10px; gap: 8px; flex-wrap: wrap; }
   .preview-heading span:not(.preview-version) { display: none; }
   .preview-heading { max-width: 100%; }
+  .preview-heading strong {
+    white-space: normal;
+    overflow-wrap: anywhere;
+    max-height: 4.5em;
+    overflow-y: auto;
+    line-height: 1.5;
+  }
+  .table-preview { padding: 10px; }
+  .table-scroll :is(th, td) { min-width: 94px; padding: 9px 6px; }
+  .table-scroll td { white-space: pre-wrap; }
   .preview-actions { max-width: 100%; flex-wrap: wrap; }
+  .has-business-links { position:relative }
+  .has-business-links .preview-heading { width:calc(100% - 52px); min-height:44px; align-items:center }
+  .has-business-links .preview-actions { width:100%; gap:6px }
+  .has-business-links .preview-actions :deep(button) { min-height:44px; padding:0 9px; font-size:14px }
+  .has-business-links .preview-actions .preview-close { position:absolute; right:10px; top:10px; width:44px; font-size:20px }
 }
 </style>

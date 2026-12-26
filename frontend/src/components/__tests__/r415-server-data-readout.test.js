@@ -217,6 +217,27 @@ afterEach(() => {
 })
 
 describe('甲 · 三态各有名字（断的是屏上那句话的文本）', () => {
+  it('找回的对话仅有正文和引用时，不提供空的处理详情', async () => {
+    messages.value = turn({})
+    messages.value[1].sources = { rows: [{ filename: '交接记录.md' }] }
+    const html = await render()
+    expect(html).toContain('交接记录.md')
+    expect(html).not.toContain('processing-details')
+  })
+
+  it('查文档时不显示无关的表格提示，仍能查看处理方式', async () => {
+    messages.value = turn({ sent: '', server: '' })
+    Object.assign(messages.value[1], {
+      lane: { lane: 'qa', source: 'r42' },
+      sources: { rows: [{ filename: '交接记录.md' }] },
+    })
+    const html = await render()
+    expect(html).toContain('知识问答')
+    expect(html).toContain('processing-details')
+    expect(serverReadout(html)).toEqual([])
+    expect(sentReadout(html)).toEqual([])
+  })
+
   it('报名字：终态帧交来一枚文件名，这一句报的就是它 —— 不是界面发出去的那一张', async () => {
     // 故意让两份不同名：任何"回落到请求值"的实现都会在这一枚当场红。
     messages.value = turn({ sent: '报销明细表.csv', server: 'sales.xlsx' })
@@ -230,9 +251,9 @@ describe('甲 · 三态各有名字（断的是屏上那句话的文本）', () 
     const html = await render()
     const lines = serverReadout(html)
     expect(lines).toHaveLength(1)
-    expect(lines[0]).toContain('说不准')
-    expect(lines[0]).toContain('没跑数据')
-    expect(lines[0]).toContain('不止一份')
+    expect(lines[0]).toContain('未能确认唯一的数据表')
+    expect(lines[0]).toContain('未使用表格')
+    expect(lines[0]).toContain('使用了多份')
     // 🔴 本仓的假绿形状就在这两行：空串那一格不是"用了一份空文件"，更不是刚才点的那一张。
     expect(lines[0]).not.toContain('报销明细表.csv')
     expect(lines[0]).not.toContain('sales.xlsx')
@@ -299,7 +320,7 @@ describe('乙 · 流结束之后把读数抄进这一轮（接缝验法：交过
     await settled()
     const lines = serverReadout(await render())
     expect(lines).toHaveLength(1)
-    expect(lines[0]).toContain('说不准')
+    expect(lines[0]).toContain('未能确认唯一的数据表')
     expect(sentReadout(await render())).toEqual(['本轮未指定数据表'])
   })
 })
@@ -319,7 +340,7 @@ describe('丙 · 线上到屏上那一整截（lib 不做桩，只把 consumeSse
     }))
     const lines = serverReadout(await render())
     expect(lines).toHaveLength(1)
-    expect(lines[0]).toContain('说不准')
+    expect(lines[0]).toContain('未能确认唯一的数据表')
     expect(lines[0], '空串那一格不是「刚才点的那一张」').not.toContain('报销明细表.csv')
   })
 

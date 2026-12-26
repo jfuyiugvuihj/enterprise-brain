@@ -54,6 +54,10 @@ class DocumentRetrievalScope(NamedTuple):
             return False
         if level not in self.classification_levels:
             return False
+        from app.integrations.sources.files import PREFIX, readable_names
+        name = str(hit.get("source") or hit.get("filename") or "")
+        if name.startswith(PREFIX) and name not in readable_names([name]):
+            return False
         # Publication requires an identified source department. A legacy chunk
         # with no department must not become readable merely because it carries
         # an enterprise_shared label.

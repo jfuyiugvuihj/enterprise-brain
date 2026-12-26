@@ -168,7 +168,7 @@ describe('R175② · 这一格不是待办，也不是拒批', () => {
     const said = FAILED_TURN_TITLE + FAILED_TURN_LEAD + FAILED_TURN_MORE
     expect(said).not.toMatch(/已拒绝|已驳回|驳回的|拒绝的/)
     expect(said).not.toMatch(/已完成|已放行|已批准|办妥|成功/)
-    expect(said).toContain('失败')
+    expect(said).toContain('操作未完成')
     // 「不会回来等你批第二次」这句话必须有主语：它是待办屏上唯一一处提到这件事的地方。
     expect(FAILED_TURN_LEAD).toMatch('新的待办')
   })
@@ -181,7 +181,7 @@ describe('R175② · 这一格不是待办，也不是拒批', () => {
     const said = text(html)
     expect(count(html, 'hitl-row')).toBe(1)
     expect(count(html, 'hitl-failed-turn')).toBe(1)
-    expect(said).toContain('等你拍板')
+    expect(said).toContain('待确认操作')
     expect(said).toContain(FAILED_TURN_TITLE)
     expect(said).toContain('导出报告')
     expect(said).toContain('生成图表')
@@ -253,11 +253,11 @@ describe('R175② · 读失败与翻页都不许把这句话留下来', () => {
     expect(assigns).toEqual([
       'failedTurns.value = []',
       'failedTurns.value = []',
-      'failedTurns.value = failedTurnsOf(response.data).map(mapPendingRow)',
+      'failedTurns.value = approvalId ? [] : failedTurnsOf(response.data).map(mapPendingRow)',
       'failedTurns.value = []',
     ])
     // 待办那一格一条都不许多：闭合的失败轮永远混不进 rows。
-    expect(code.match(/rows\.value = [^\n]*/g)).toHaveLength(3)
+    expect(code.match(/rows\.value = [^\n]*/g)).toHaveLength(5)
   })
 })
 

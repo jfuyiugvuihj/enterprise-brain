@@ -70,7 +70,7 @@ describe('R399 甲 · /traces 是一屏，写法逐字照 /admin 先例', () => 
     expect(traceRoute.path).toBe('/traces')
     expect(traceRoute.component, '/traces 挂的不是那枚壳').toBe(TracePanel)
     expect(traceRoute.meta.screen).toBe(true)
-    expect(traceRoute.meta.title).toMatch(/^(运行记录|任务排查)$/)
+    expect(traceRoute.meta.title).toBe('任务运行记录')
     expect(traceRoute.meta.icon).toMatch(/^M/)
     // 甲案的两枚声明：是一屏，但不派生一级入口，且只长进管理员那一份清单。
     expect(traceRoute.meta.primary, '这一屏被写成一级入口了').toBe(false)
@@ -90,7 +90,7 @@ describe('R399 甲 · /traces 是一屏，写法逐字照 /admin 先例', () => 
   it('它进的是管理员那一份入口清单，顺序 = 路由表顺序；员工与 auditor 拿不到', () => {
     // R505 往同一份清单再加三枚（服务等级目标 / 评测报告 / 审计事件）：换的是名单本身，
     // 不是断言强度 —— 仍然定长逐字相等、仍然按路由表顺序，下面两枚 not.toContain 一字未动。
-    expect(administratorNavigation.map(item => item.id)).toEqual(['admin', 'expense-approval-settings', 'traces', 'slo', 'evaluations', 'audit-events'])
+    expect(administratorNavigation.map(item => item.id)).toEqual(['admin', 'model-management', 'external-apps', 'expense-approval-settings', 'traces', 'slo', 'evaluations', 'audit-events'])
     const staffIds = navigationForRole('staff').map(item => item.id)
     const auditorIds = navigationForRole('auditor').map(item => item.id)
     expect(staffIds, '员工侧栏长出管理员屏的入口 = 一枚按下去只会说「不向你开放」的假控件').not.toContain('traces')
@@ -137,7 +137,8 @@ describe('R399 丙 · 从清单选择或按运行编号查询', () => {
   it('手输编号沿用清单的查询入口', () => {
     const tpl = shellTemplate()
     expect(tpl).toContain('@submit.prevent="pickTask(traceInput)"')
-    expect(tpl).toContain('<UiField v-model="traceInput" label="任务编号"')
+    expect(tpl).toContain('<UiSearchSuggestions v-model="traceInput" label="任务编号"')
+    expect(tpl).toContain('@select="pickTask($event.id)"')
   })
 
   it('列表只加载服务器提供的任务编号，批量读取任务状态', () => {
@@ -165,7 +166,7 @@ describe('R399 丁 · 判据⑤ 三条硬约束的源码级那两条', () => {
 
   it('动作与展示全走 ui 原语，且在 <script setup> 里 import（R333 踩过的那把刀）', () => {
     const block = setupBlock()
-    for (const name of ['UiButton', 'UiTable', 'UiField', 'UiEmptyState', 'UiErrorState', 'UiLoadingState']) {
+    for (const name of ['UiButton', 'UiTable', 'UiSearchSuggestions', 'UiEmptyState', 'UiErrorState', 'UiLoadingState']) {
       expect(block, name + ' 没在 <script setup> 里 import').toContain(name)
     }
     expect(block).toMatch(/import \{[^}]*\bUiButton\b[^}]*\} from '\.\/ui'/)

@@ -151,7 +151,8 @@ def test_the_answer_cache_is_written_once(monkeypatch, tmp_path):
     monkeypatch.setattr(
         cache, "cache_answer", lambda question, answer, **kwargs: writes.append((question, answer))
     )
-    ask()
+    monkeypatch.setattr("app.api.v1.answer_corrections.reviewed_answer", lambda *_: (False, None))
+    ask(message="办公区访客如何登记？")
 
     assert len(writes) == 1, writes
     assert writes[0][1] == DOC_ANSWER, "进缓存的必须是终答本身，不是任何一枚中间帧"

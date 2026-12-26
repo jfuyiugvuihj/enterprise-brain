@@ -175,7 +175,7 @@ it('pins reopened PDF bytes to the same version as its recorded parse quality', 
   const fileRequest = http.get.mock.calls.find(([url]) => url.endsWith('/file'))
   expect(fileRequest?.[1].params.version_number).toBe(2)
   expect(pdfPreviewQualityLabel(state.preview.parseQuality)).toBe('部分内容已提取')
-  expect(pdfPreviewQualityLabel(null)).toBe('本版未记录解析质量')
+  expect(pdfPreviewQualityLabel(null)).toBe('未记录这一版的读取情况')
 })
 
 /** 一次完整上传：回执里带不带读数由入参决定，其余与今天这一屏实际发生的一模一样。 */
@@ -329,9 +329,9 @@ describe('R338 甲 · null 就是没读过，整格一笔都不画', () => {
   it('两条一起传：只有带回读的那一条画这一格，另一条一个字都不补', async () => {
     const state = mountPanel()
     await settle()
-    http.post.mockImplementation(async () => ({ data: { status: 'ok', message: '已收录', filename: '制度汇编.pdf', pdf_extraction: CELL_PAGES_LOST } }))
-    http.post.mockImplementationOnce(async () => ({ data: { status: 'ok', message: '已收录', filename: '制度汇编.pdf', pdf_extraction: null } }))
-    await state.uploadFilesParallel([fileFixture(), fileFixture()])
+    http.post.mockImplementation(async () => ({ data: { status: 'ok', message: '已收录', filename: '补充材料.pdf', pdf_extraction: CELL_PAGES_LOST } }))
+    http.post.mockImplementationOnce(async () => ({ data: { status: 'ok', message: '已收录', filename: '业务说明.pdf', pdf_extraction: null } }))
+    await state.uploadFilesParallel([new File(['说明'], '业务说明.pdf', { type: 'application/pdf' }), new File(['附件'], '补充材料.pdf', { type: 'application/pdf' })])
     await settle()
     expect(countOf(await screenHtml(), READOUT)).toBe(1)
     expect(state.uploads.filter(item => item.pdfLines.length)).toHaveLength(1)
@@ -538,7 +538,8 @@ describe('R338 戊 · 新格是追加，不是替换', () => {
     http.post.mockImplementation(async () => { throw Object.assign(new Error('boom'), { response: { status: 500 } }) })
     await state.uploadSingleFile(fileFixture())
     await settle()
-    expect(state.uploads[0].status).toBe('error')
+    expect(state.uploads[0].status).toBe('uncertain')
+    expect(state.uploads[0].msg).toContain('请核对')
     expect(state.uploads[0].pdf).toBeNull()
     expect(await screenHtml()).not.toContain(READOUT)
     state.stopUploadPoll()
@@ -546,7 +547,7 @@ describe('R338 戊 · 新格是追加，不是替换', () => {
 
   it('源码级：回执那两行（status / msg）没被这一格动过，新格只有一枚写点', () => {
     expect(SRC).toMatch(/item\.status = res\.data\.status === 'ok' \? 'done' : 'skipped'/)
-    expect(SRC).toMatch(/item\.msg = res\.data\.message \|\| '上传完成'/)
+    expect(SRC).toContain('item.msg = uploadMessage(res.data)')
     expect(CODE).toMatch(/item\.pdf = res\.data\.pdf_extraction \?\? null/)
     expect(countOf(SRC, 'item.pdf = ')).toBe(1)
     expect(countOf(SRC, 'item.pdfLines = ')).toBe(1)

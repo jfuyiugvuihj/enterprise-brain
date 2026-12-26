@@ -1,0 +1,23 @@
+# 与根目录 docker-compose.yml 叠加。替换内网 IP、部门、网盘用户和共享名。
+# 此处 policies 是来源编号，同时用于挂载独立凭据与内网 CA 证书。
+x-nextcloud-reader: &nextcloud-reader
+  environment:
+    BRAIN_DIRECTORY_SOURCES: '{"policies":{"name":"财务制度","department":"财务部","classification":1,"nextcloud":{"origin":"https://10.20.1.15","user":"brain-reader","folder":"财务共享"}}}'
+  volumes:
+    - type: bind
+      source: /srv/brain-secrets/policies.password
+      target: /run/secrets/brain-nextcloud-policies
+      read_only: true
+      bind:
+        create_host_path: false
+    - type: bind
+      source: /srv/brain-secrets/internal-ca.pem
+      target: /run/secrets/brain-nextcloud-policies.crt
+      read_only: true
+      bind:
+        create_host_path: false
+
+services:
+  backend: *nextcloud-reader
+  worker: *nextcloud-reader
+  scheduler: *nextcloud-reader

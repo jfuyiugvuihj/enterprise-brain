@@ -40,7 +40,11 @@ def create_backup(
         elif candidate.is_dir():
             candidates.extend(path for path in candidate.rglob("*") if path.is_file())
 
-    candidates = [path for path in candidates if path.resolve() != archive]
+    # The server runbook stores both the database dump (including its
+    # sidecars) and earlier workspace archives here. Never nest that output.
+    backup_dir = root / "data" / "backups"
+    candidates = [path for path in candidates
+                  if not path.is_relative_to(backup_dir) and path.resolve() != archive]
     with zipfile.ZipFile(archive, "w", compression=zipfile.ZIP_DEFLATED) as handle:
         for path in sorted(candidates):
             relative = path.relative_to(root).as_posix()

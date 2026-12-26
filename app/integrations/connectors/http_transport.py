@@ -224,6 +224,8 @@ def execute(target, secret, operation, fields, key="", verify=False):
                     x = json.loads(raw)
                     if isinstance(x, list):
                         return {"items": x}
+                    if type(x) is int and 0 < x < 2**63:
+                        return {"value": x}
                     if not isinstance(x, dict):
                         raise TransportError("对方返回格式有变化，请重新选择字段。")
                     return x
@@ -256,7 +258,8 @@ def execute(target, secret, operation, fields, key="", verify=False):
                     "Basic " + base64.b64encode(secret.encode()).decode()
                 )
             elif auth == "api_key":
-                headers[header(target["header"])] = secret
+                key_name = target["header"]
+                headers["DOLAPIKEY" if key_name == "DOLAPIKEY" else header(key_name)] = secret
             elif auth != "mtls":
                 raise TransportError("请检查认证方式。", 422)
             for k, v in list(fields.get("headers", {}).items()) + (

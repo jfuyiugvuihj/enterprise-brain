@@ -1,21 +1,32 @@
 <script setup>
+import LedgerPanel from './integrations/LedgerPanel.vue'
+import { CloudUpload, LoaderCircle } from 'lucide-vue-next'
+import { metricWording } from '../lib/metricWording'
 import { computed, onMounted, onUnmounted, ref, shallowRef, watch } from 'vue'
 import { projectGraphLocation } from '../lib/project-graph'
 import { useRoute } from 'vue-router'
 import { ANALYSIS_TEMPLATES } from '../lib/analysis-templates'
-import { FILE_CLASSIFICATION_LEVELS, fileAccessLabel, filterFileClassification } from '../lib/file-access'
+import { FILE_CLASSIFICATION_LEVELS, fileAccessLabel, fileClassificationLevel, filterFileClassification } from '../lib/file-access'
+import FileDirectoryControls from './ui/FileDirectoryControls.vue'
+import { useFileDirectory } from '../composables/useFileDirectory'
+import UiSearchSuggestions from './ui/UiSearchSuggestions.vue'
+import { sortSuggestions } from '../composables/useSearchSuggestions'
 import { errorDetail, http, isPermissionDenied } from '../lib/http'
-import { UiButton, UiEmptyState, UiErrorState, UiLoadingState } from './ui'
+import { errorCodeOf } from '../lib/errcodes'
+import { UiButton, UiEmptyState, UiErrorState, UiLoadingState, UiSelect } from './ui'
 import DocumentPreviewModal from './DocumentPreviewModal.vue'
 // R191：「全表 N 行中，当前账号可见的 M 行」这句话与它自己的判据只有一枚出处（同文件导出），
 // 面板这一格与弹窗那一格逐字同源 —— 两处各写一套，迟早漂成两句互相打架的真话。
 import { rowScopeVisibleNote } from './DocumentPreviewModal.vue'
+import { projectGraphVersionLabel } from '../lib/project-graph'
+import { usePageReturn } from '../composables/usePageReturn'
 // 产物列表（W2-2 挂载）与两步删除状态机共用一份实现：两处删除入口的确认行为不许各写一遍
 import ArtifactList, { advanceDelete, deleteButtonLabel, deleteErrorView, isPendingDelete } from './ArtifactList.vue'
 import DatasetDepartmentMapping from './DatasetDepartmentMapping.vue'
 import DatasetEvidencePreview from './DatasetEvidencePreview.vue'
 import DatasetVersionPanel from './DatasetVersionPanel.vue'
 import GrossMarginPanel from './GrossMarginPanel.vue'
+import OrderReconciliation from './OrderReconciliation.vue'
 
 /**
  * R186 · 行级判定的三张脸。后端（R180）已经把结论写进两枚成功体字段 ——
@@ -45,7 +56,7 @@ const NO_VISIBLE_ROWS = 'no_visible_rows'
  * 是后端对「部门维度真的藏了行」的认定（app/agents/tools.py:955-970 那一份唯一判据源）。
  */
 const ROW_SCOPE_DENIED_FALLBACK =
-  '这份数据文件里确实有数据行，只是不在当前账号的行级可见范围内，界面上一行都没有显示；如需查看，请联系管理员核对你的部门归属与文件的部门标注。'
+  '这些记录不在你的可见范围内。请联系管理员核对你和这些记录分别属于哪个部门。'
 /** 同上：restricted.message 按契约恒在（data.py:244-247），这一句只在缺席时兜底，且不点名文件。 */
 const RESTRICTED_FILES_FALLBACK =
   '有数据文件存在，但不在当前账号的可见范围内，所以没有出现在上面的列表里；如需访问，请联系管理员核对你的部门归属与文件的部门标注。'
@@ -64,6 +75,10 @@ const versionLinked = computed(() => Object.hasOwn(route?.query || {}, 'version'
 const requestedFileMissing = ref(false)
 const dataFile = ref('')
 const previewVersionId = shallowRef('')
+const previewVersionLabel = computed(() => projectGraphVersionLabel({kind: 'dataset', version: previewVersionId.value}))
+const downloadNotice = ref('')
+const checkingAccess = ref(false)
+let filesRequestId = 0
 const previewDatasetId = shallowRef('')
 const metricDefinitions = ref([])
 const metricDefinitionsLoading = shallowRef(false)
@@ -83,6 +98,16 @@ const previewError = ref('')
 const previewDenied = ref(false)
 const uploading = ref(false)
 const uploadError = ref('')
+const uncertainFile = ref('')
+async function verifyUpload() {
+  listClassification.value = ''
+  await loadDataFiles()
+  if (!filesError.value) {
+    uploadError.value = dataFiles.value.some(item => item.filename === uncertainFile.value)
+      ? '列表中有同名文件，请打开并核对最新版本和数据内容。'
+      : '列表中暂时没有这份文件。如果仍在处理，请稍后再次刷新。'
+  }
+}
 const dataFiles = ref([])
 const props = defineProps({ userRole: { type: String, default: 'staff' } })
 const uploadLevelsByRole = { staff: [1], manager: [1, 2], admin: [1, 2, 3], auditor: [] }
@@ -94,6 +119,25 @@ watch(allowedUploadLevels, levels => {
 })
 const listClassification = ref('')
 const filteredDataFiles = computed(() => filterFileClassification(dataFiles.value, listClassification.value))
+const fileQuery = ref('')
+const { results: fileResults, rows: pageFiles, page: filePage, pages: filePages, order: fileOrder, reset: resetFiles, reveal: revealFile } =
+  useFileDirectory(filteredDataFiles, fileQuery, listClassification)
+const selectionInResults = computed(() => pageFiles.value.some(row => row.filename === dataFile.value))
+const directory = ref(null)
+watch([filePage, fileOrder, fileQuery, listClassification], () => {
+  if (directory.value) directory.value.scrollTop = 0
+})
+const tableChoices = computed(() => fileQuery.value.trim() && !filesError.value && !filesLoading.value
+  ? sortSuggestions(fileResults.value.map(file => ({
+    label: file.filename, category: file.extension === '.csv' ? 'CSV' : '表格',
+    detail: [file.size_label, formatModifiedAt(file.modified_at), fileAccessLabel(file)].filter(Boolean).join(' · '),
+  })), fileQuery.value) : [])
+
+function previewChoice({ label }) {
+  if (!revealFile(label)) return
+  dataFile.value = label
+  openDataFile()
+}
 const selectedDataFile = computed(() => dataFiles.value.find(file => file.filename === dataFile.value) || null)
 const mappingFilename = shallowRef('')
 const canMapSelectedFile = computed(() => props.userRole === 'admin'
@@ -109,6 +153,7 @@ const filesDenied = ref(false)
 const selectingFile = ref(false)
 // 删除所选数据文件（W2-3）：只对当前选中的那一个发 DELETE，两步内联确认，不用 window.confirm
 const pendingFileDelete = ref('')
+watch([fileQuery, dataFile, listClassification, filePage, fileOrder], () => { pendingFileDelete.value = '' })
 const deletingFile = ref(false)
 const fileDeleteError = ref('')
 const fileDeleteDenied = ref(false)
@@ -140,6 +185,7 @@ async function uploadExcel(e) {
 
   uploading.value = true
   uploadError.value = ''
+  uncertainFile.value = ''
   try {
     const res = await http.post('/upload-excel', form)
     listClassification.value = ''
@@ -148,7 +194,10 @@ async function uploadExcel(e) {
     void loadMetricDefinitions()
     await loadDataFiles(file.name)
   } catch (err) {
-    uploadError.value = errorDetail(err, '数据上传失败')
+    if (!err?.response || err.response.status >= 500) {
+      uncertainFile.value = file.name
+      uploadError.value = '未收到上传结果，请先核对文件列表和版本，避免重复上传。'
+    } else uploadError.value = errorDetail(err, '数据上传失败')
   } finally {
     uploading.value = false
     e.target.value = ''
@@ -195,7 +244,7 @@ async function loadMetricDefinitions() {
     }
   } catch (error) {
     if (!controller.signal.aborted && requestId === metricRequestId) {
-      metricDefinitionsError.value = errorDetail(error, '指标口径目录读取失败')
+      metricDefinitionsError.value = errorDetail(error, '计算规则读取失败')
     }
   } finally {
     if (requestId === metricRequestId) metricDefinitionsLoading.value = false
@@ -203,43 +252,70 @@ async function loadMetricDefinitions() {
 }
 
 async function loadDataFiles(preferredFilename = '') {
+  const request = ++filesRequestId
   filesLoading.value = true
   filesError.value = ''
   // 上一轮那句「有 N 个看不见」不属于这一轮：重载先清，失败也清，不许留成陈话。
   restrictedFiles.value = null
   try {
     const res = await http.get('/data-files', { params: { _ts: Date.now() } })
+    if (request !== filesRequestId) return
     dataFiles.value = res.data.files || []
     restrictedFiles.value = res.data.restricted || null
     const currentExists = filteredDataFiles.value.some(file => file.filename === dataFile.value)
     const preferredExists = dataFiles.value.some(file => file.filename === preferredFilename)
     requestedFileMissing.value = Boolean(preferredFilename) && !preferredExists
-    if (requestedFileMissing.value) return
+    if (requestedFileMissing.value || (dataFile.value && !dataFiles.value.some(file => file.filename === dataFile.value))) {
+      closeDataPreview()
+      clearTableState()
+      if (!preferredExists) {
+        requestedFileMissing.value = true
+        return
+      }
+    }
     const nextFilename = preferredExists
       ? preferredFilename
       : currentExists
         ? dataFile.value
         : filteredDataFiles.value[0]?.filename
-    if (nextFilename && (nextFilename !== dataFile.value || !profile.value)) {
+    if (preferredExists && !checkingAccess.value) revealFile(preferredFilename)
+    if (nextFilename && (nextFilename !== dataFile.value || !profile.value || checkingAccess.value)) {
+      // Once the directory is available it can be searched while the first preview loads.
+      // A later selection cancels the original preview in selectDataFile.
+      filesLoading.value = false
       await selectDataFile(nextFilename)
     }
   } catch (err) {
+        if (request !== filesRequestId) return
+        closeDataPreview()
+        clearTableState()
+        dataFiles.value = []
         restrictedFiles.value = null
         filesDenied.value = isPermissionDenied(err)
         filesError.value = filesDenied.value
           ? '当前账号没有查看数据文件列表的权限，请联系管理员开通。'
           : errorDetail(err, '数据文件列表加载失败')
   } finally {
-    filesLoading.value = false
+    if (request === filesRequestId) {
+      filesLoading.value = false
+      checkingAccess.value = false
+    }
   }
 }
 
-async function reloadUpdatedDataFile(filename) {
+// Rebuilding the preview unmounts the version panel. Only restore its receipt
+// for the exact version returned by this upload, never for another selection.
+const versionReceipt = shallowRef(null)
+watch(dataFile, () => { versionReceipt.value = null }, { flush: 'sync' })
+async function reloadUpdatedDataFile(filename, receipt) {
+  if (filename !== dataFile.value) return
+  versionReceipt.value = receipt
   await loadDataFiles(filename)
-  await selectDataFile(filename)
+  if (filename === dataFile.value && selectedDataFile.value) await selectDataFile(filename)
 }
 
 async function selectDataFile(filename) {
+  downloadNotice.value = ''
   previewRequestController?.abort()
   const controller = new AbortController()
   previewRequestController = controller
@@ -269,11 +345,12 @@ async function selectDataFile(filename) {
     void loadMetricDefinitions()
   } catch (err) {
     if (requestId !== previewRequestId) return
-        // 别人的数据集会走到这里：data.py:89-90 用 policy 的 reason code 回 403。
-        previewDenied.value = isPermissionDenied(err)
-        previewError.value = previewDenied.value
-          ? '这份数据文件不属于你的可见范围，当前账号打不开它。'
-          : errorDetail(err, '数据文件预览失败')
+    previewDenied.value = isPermissionDenied(err)
+    previewError.value = previewDenied.value
+      ? '这份数据文件不属于你的可见范围，当前账号打不开它。'
+      : errorCodeOf(err) === 'task_timeout'
+        ? '读取这张表超时了。已保留你的选择，点「重试」重新打开预览。'
+        : errorDetail(err, '数据文件预览失败')
   } finally {
     if (requestId === previewRequestId) selectingFile.value = false
   }
@@ -293,20 +370,33 @@ async function openDataFile() {
 }
 
 async function downloadDataFile() {
-  if (!dataFile.value) return
+  const filename = dataFile.value
+  const version = previewVersionId.value
+  if (!filename || !version || checkingAccess.value) return
+  const current = () => filename === dataFile.value && version === previewVersionId.value
+  downloadNotice.value = ''
   try {
     const res = await http.get(
-      `/data-files/${encodeURIComponent(dataFile.value)}/file`,
-      { responseType: 'blob', params: { inline: false, _ts: Date.now() } }
+      `/data-files/${encodeURIComponent(filename)}/file`,
+      { responseType: 'blob', params: { inline: false, expected_version_id: version, _ts: Date.now() } }
     )
+    if (!current()) return
     const url = URL.createObjectURL(res.data)
     const link = document.createElement('a')
     link.href = url
-    link.download = dataFile.value
+    link.download = filename
     link.click()
     setTimeout(() => URL.revokeObjectURL(url), 60000)
   } catch (err) {
-        previewError.value = errorDetail(err, '数据文件下载失败')
+    if (!current()) return
+    const status = err?.response?.status
+    downloadNotice.value = status === 409
+      ? '文件版本已变化，请重新打开并核对后再下载。'
+      : status === 403 && previewScope.value
+        ? '你只能查看部分数据，不能下载包含其他部门数据的原表。'
+        : [403, 404].includes(status)
+          ? '文件已移除或当前账号不能下载，请刷新列表核对。'
+          : errorDetail(err, '下载没有完成，请稍后重试。')
   }
 }
 
@@ -316,6 +406,7 @@ async function downloadDataFile() {
  * 下一次点开会让人以为它还在。dataFile 清空后 loadDataFiles 会自己挑剩下第一个补位。
  */
 function clearTableState() {
+  downloadNotice.value = ''
   previewRequestController?.abort()
   previewRequestId += 1
   selectingFile.value = false
@@ -357,7 +448,7 @@ const previewScope = computed(() => {
       rowsIn,
       rowsVisible,
       message: scope.reason_code === 'authorization_unavailable'
-        ? '当前账号没有部门归属，请联系管理员核对。'
+        ? '当前账号没有部门归属，请联系管理员设置所属部门。'
         : ROW_SCOPE_DENIED_FALLBACK,
     }
   }
@@ -366,7 +457,7 @@ const previewScope = computed(() => {
       face: 'no-visible',
       rowsIn,
       rowsVisible,
-      message: '当前没有可显示的数据行。',
+      message: '请核对所选文件，或联系文件负责人。',
     }
   }
   if (rowScopeNote.value) {
@@ -386,10 +477,10 @@ const previewScopeNotice = computed(() => {
   const scope = previewScope.value
   if (!scope) return null
   if (scope.face === 'denied') {
-    return { title: '这份数据文件有行，只是没有显示给你', description: scope.message }
+    return { title: '这张表有数据，但你暂时无法查看', description: scope.message }
   }
   if (scope.face === 'no-visible') {
-    return { title: '这份数据文件没有显示任何一行', description: scope.message }
+    return { title: '暂时没有可显示的记录', description: scope.message }
   }
   return null
 })
@@ -500,6 +591,15 @@ function typeIcon(dtype) {
   return '📦'
 }
 
+function columnType(dtype) {
+  if (/datetime|date/i.test(dtype)) return '日期'
+  if (/int|float|double|decimal/i.test(dtype)) return '数字'
+  if (/str|object/i.test(dtype)) return '文本'
+  if (/bool/i.test(dtype)) return '是或否'
+  if (/category/i.test(dtype)) return '类别'
+  return '其他'
+}
+
 function missingClass(pct) {
   if (pct === 0) return 'ok'
   if (pct < 10) return 'warn'
@@ -514,9 +614,17 @@ function loadRequestedFiles(filename, pinned) {
   if (!pinned) loadDataFiles(filename)
 }
 
+function recheckDataAccess() {
+  if (versionLinked.value || document.hidden || checkingAccess.value || props.userRole === 'admin') return
+  checkingAccess.value = true
+  void loadDataFiles(dataFile.value || requestedFilename.value)
+}
+
 onMounted(() => loadRequestedFiles(requestedFilename.value, versionLinked.value))
+usePageReturn(recheckDataAccess)
 watch([requestedFilename, versionLinked], ([filename, pinned]) => loadRequestedFiles(filename, pinned))
 onUnmounted(() => {
+  filesRequestId++
   previewRequestController?.abort()
   metricRequestController?.abort()
 })
@@ -530,12 +638,15 @@ onUnmounted(() => {
       :version="requestedVersion"
     />
     <template v-else>
+    <LedgerPanel/>
     <p v-if="requestedFileMissing" class="data-next-step" role="status">原文件已不存在或当前账号无法查看。请从列表选择文件。</p>
     <!-- 上传区 -->
     <div v-if="canUpload" class="upload-section">
       <label class="upload-btn" :class="{ loading: uploading }">
-        {{ uploading ? '⏳ 解析中...' : '📊 上传数据' }}
-        <input data-testid="data-upload-input" type="file" hidden accept=".xlsx,.csv"
+        <LoaderCircle v-if="uploading" :size="18" aria-hidden="true" />
+        <CloudUpload v-else :size="18" aria-hidden="true" />
+        {{ uploading ? '正在处理表格…' : '上传数据' }}
+        <input data-testid="data-upload-input" type="file" class="upload-file" accept=".xlsx,.csv"
                @change="uploadExcel" :disabled="uploading" />
       </label>
       <p class="upload-hint">支持 .xlsx 和 .csv。旧版 .xls 请先另存为 .xlsx。</p>
@@ -543,12 +654,15 @@ onUnmounted(() => {
       <select id="data-upload-classification" v-model="uploadClassification" data-testid="data-upload-classification" :disabled="uploading">
         <option v-for="level in allowedUploadLevels" :key="level" :value="String(level)">密级 {{ level }} 级{{ level === 1 ? '（默认）' : '' }}</option>
       </select>
-      <p class="upload-hint">上传密级默认 1 级，仅用于下一次上传。</p>
+      <p class="upload-hint">所选密级只对本次上传有效，默认是 1 级。</p>
       <UiErrorState
         v-if="uploadError"
-        title="数据上传失败"
+        :title="uncertainFile ? '上传结果待核对 · ' + uncertainFile : '数据上传失败'"
         :description="uploadError"
-        :retryable="false"
+        :busy="filesLoading"
+        :retryable="Boolean(uncertainFile)"
+        retry-text="刷新文件列表"
+        @retry="verifyUpload"
         dense
       />
     </div>
@@ -557,21 +671,26 @@ onUnmounted(() => {
     <section class="data-files-section">
       <div class="section-heading">
         <span>数据文件</span>
-        <span class="file-count" data-testid="data-file-count">{{ filesLoading || filesError ? '—' : `${filteredDataFiles.length} / ${dataFiles.length}` }}</span>
+        <span class="file-count" data-testid="data-file-count">{{ filesLoading || filesError ? '—' : `${fileResults.length} / ${dataFiles.length}` }}</span>
+        <OrderReconciliation v-if="canUpload && dataFiles.length && !filesError" :files="dataFiles" @refresh="loadDataFiles(dataFile)" />
       </div>
-      <label for="data-list-classification">筛选已有数据密级</label>
+      <label for="data-list-classification">按密级筛选</label>
       <select id="data-list-classification" v-model="listClassification" data-testid="data-list-classification">
         <option value="">全部密级</option>
         <option v-for="level in FILE_CLASSIFICATION_LEVELS" :key="level" :value="String(level)">密级 {{ level }} 级</option>
-        <option value="4">密级 4 级</option>
+        <option v-if="dataFiles.some(row => fileClassificationLevel(row) === 4)" value="4">历史资料 · 4 级</option>
         <option value="unknown">未登记密级</option>
       </select>
-      <p class="upload-hint">筛选结果数 / 当前账号可见总数</p>
+      <UiSearchSuggestions v-model="fileQuery" label="搜索数据文件" placeholder="搜索数据文件、部门或日期"
+        :items="tableChoices" :status="filesLoading ? '正在读取文件…' : filesError ? '暂时无法读取文件，请重试。' : ''"
+        @select="previewChoice" @submit="tableChoices.length === 1 && previewChoice(tableChoices[0])" />
+      <FileDirectoryControls v-if="!filesError && dataFiles.length" v-model:page="filePage" v-model:order="fileOrder"
+        :pages="filePages" label="数据文件" :active="!!(fileQuery || listClassification)" @reset="resetFiles" />
 
       <UiLoadingState v-if="filesLoading" label="正在读取数据文件..." dense />
       <UiErrorState
         v-else-if="filesError"
-        title="数据文件列表没读到"
+        title="暂时无法显示文件列表"
         :description="filesError"
         :retryable="!filesDenied"
         retry-text="重新加载"
@@ -592,9 +711,10 @@ onUnmounted(() => {
       </template>
 
       <UiEmptyState v-else-if="!filteredDataFiles.length" title="没有符合当前密级筛选的数据文件" dense />
-      <div v-else class="data-file-list">
+      <UiEmptyState v-else-if="!fileResults.length" title="没有符合当前条件的数据文件" dense />
+      <div v-else ref="directory" class="data-file-list">
         <UiButton
-          v-for="file in filteredDataFiles"
+          v-for="file in pageFiles"
           :key="file.filename"
           type="button"
           variant="secondary"
@@ -612,30 +732,23 @@ onUnmounted(() => {
         </UiButton>
       </div>
 
-      <div v-if="canMapSelectedFile" class="data-file-actions">
-        <UiButton label="设置部门映射" data-testid="open-department-mapping"
+      <div v-if="canMapSelectedFile && selectionInResults" class="data-file-actions department-settings">
+        <span>已选 {{ dataFile }}</span>
+        <UiButton label="设置数据所属部门" data-testid="open-department-mapping"
           @click="mappingFilename = dataFile" />
       </div>
 
-      <!-- R186：后端在成功体里已经说了「有 N 个数据文件存在，但不在当前账号的可见范围内」
-           （app/api/v1/data.py:240-249），这一屏此前一个字都不提，员工看到的仍是「没有文件」。
-           原句照搬，不点名文件；列表有货时同样要说，所以它站在那条三张脸链之外单独一枚。 -->
-      <UiErrorState
-        v-if="restrictedNotice"
-        :title="restrictedNotice.title"
-        :description="restrictedNotice.description"
-        :retryable="false"
-        data-testid="data-files-restricted"
-        dense
-      />
+      <p v-if="restrictedNotice" class="upload-hint" data-testid="data-files-restricted">
+        这里仅列出你有权查看的数据文件。如需其他文件，请联系管理员核对部门和查看权限。
+      </p>
     </section>
 
-    <!-- 分析产物（W2-2）：接 GET /artifacts 分页列表，挂在「数据文件」区之后 -->
-    <ArtifactList />
+    <template v-if="selectionInResults && !checkingAccess">
+    <p v-if="downloadNotice && !previewOpen" class="data-next-step" role="status" data-testid="table-download-notice">{{ downloadNotice }}</p>
 
     <UiErrorState
       v-if="previewError && !previewOpen"
-      title="数据预览没打开"
+      title="无法打开表格预览"
       :description="previewError"
       :retryable="!previewDenied"
       retry-text="重试"
@@ -661,15 +774,17 @@ onUnmounted(() => {
     <div v-if="profile && !profile.error" class="profile-card">
       <div class="profile-header">
         <div class="profile-heading">
-          <span class="profile-title">📋 数据画像</span>
+          <span class="profile-title">已选表格 · {{ dataFile }} <span v-if="previewVersionLabel">· {{ previewVersionLabel }}</span></span>
           <span class="profile-stats">
             {{ profile.rows }} 行 × {{ profile.column_count || profile.columns?.length || 0 }} 列{{ profileStatsSuffix }}
           </span>
         </div>
         <div class="data-file-actions">
           <UiButton type="button" class="data-action-btn" label="打开" data-testid="data-file-open" @click="openDataFile" />
-          <UiButton type="button" class="data-action-btn" label="下载" data-testid="data-file-download" @click="downloadDataFile" />
+          <p v-if="rowScope?.limited" class="data-next-step" data-testid="limited-download">你只能查看部分记录，不能下载完整原表。</p>
+          <UiButton v-else type="button" class="data-action-btn" label="下载" data-testid="data-file-download" :disabled="!previewVersionId" @click="downloadDataFile" />
           <UiButton
+            v-if="props.userRole === 'admin'"
             type="button"
             variant="danger"
             class="data-action-btn data-action-btn--danger"
@@ -692,6 +807,8 @@ onUnmounted(() => {
       <DatasetVersionPanel
         v-if="canUpload"
         :target="selectedDataFile"
+        :receipt="versionReceipt?.version === previewVersionId ? versionReceipt : null"
+        @clear-receipt="versionReceipt = null"
         :disabled="selectingFile || filesLoading || uploading || deletingFile"
         @completed="reloadUpdatedDataFile"
         @refresh="loadDataFiles"
@@ -711,65 +828,57 @@ onUnmounted(() => {
           <div class="col-head">
             <span class="col-icon">{{ typeIcon(col.dtype) }}</span>
             <span class="col-name">{{ col.name }}</span>
-            <span class="col-type">{{ col.dtype }}</span>
+            <span class="col-type">{{ columnType(col.dtype) }}</span>
             <span v-if="col.missing_pct > 0" :class="['col-missing', missingClass(col.missing_pct)]">
-              {{ col.missing }} 缺失
+              {{ col.missing }} 处空白
             </span>
           </div>
           <div v-if="col.min !== undefined" class="col-stats">
-            最小 {{ col.min }} · 最大 {{ col.max }} · 均值 {{ col.mean }}
+            最小 {{ col.min }} · 最大 {{ col.max }} · 平均 {{ col.mean }}
           </div>
           <div v-else-if="col.unique_values !== undefined" class="col-stats">
-            {{ col.unique_values }} 个唯一值
+            {{ col.unique_values }} 种不同的内容
           </div>
         </div>
       </div>
     </div>
 
     <!-- 快捷提问 -->
-    <div v-if="dataFile" class="data-next-step">
+    <div v-if="canUpload && dataFile" class="data-next-step">
       <p>将 <strong>{{ dataFile }}</strong> 带入智能助手。</p>
       <p v-if="selectingFile || !previewVersionId" class="analysis-template-note" role="status">
-        {{ selectingFile ? '正在加载资料预览，请稍候。' : '请先成功加载资料预览，再开始分析。' }}
+        {{ selectingFile ? '正在加载资料预览，请稍候。' : '请先打开表格预览，再开始分析。' }}
       </p>
       <UiButton variant="primary" data-testid="data-prepare-analysis"
         :disabled="selectingFile || !previewVersionId"
         @click="askQuestion('请分析这份经营数据：')"
       >分析这份数据 <span aria-hidden="true">→</span></UiButton>
     </div>
-    <div class="quick-actions" data-testid="data-quick-actions">
+    <div v-if="canUpload" class="quick-actions" data-testid="data-quick-actions">
       <h4>选择分析模板</h4>
       <p class="analysis-template-note">选择模板后，可编辑问题再发送。</p>
-      <label class="metric-label" for="data-metric-select">指标口径（可选）</label>
-      <select
-        id="data-metric-select"
-        v-model="selectedMetricDefinitionId"
-        class="metric-select"
-        data-testid="data-metric-select"
+      <UiSelect searchable label="计算规则（可选）" v-model="selectedMetricDefinitionId" data-testid="data-metric-select"
         :disabled="!previewVersionId || selectingFile || metricDefinitionsLoading || !applicableMetrics.length"
-      >
-        <option value="">自动匹配已核对口径</option>
-        <option :value="ORDINARY_ANALYSIS">普通分析（不绑定指标）</option>
-        <option v-for="metric in applicableMetrics" :key="metric.provenance?.definition_id" :value="metric.provenance?.definition_id">
-          {{ metric.metric_name }} · 版本 {{ metric.definition_version || '未标版本' }}{{ metric.sharing === 'authorized' ? ' · 共享' : '' }}
-        </option>
-      </select>
+        :options="[{ value: '', label: '自动选择计算规则' }, { value: ORDINARY_ANALYSIS, label: '按问题直接计算' },
+          ...applicableMetrics.map(metric => ({ value: metric.provenance?.definition_id,
+            label: metric.metric_name + ' · 版本 ' + (metric.definition_version || '未标版本') + (metric.sharing === 'authorized' ? ' · 共享' : '') }))]" />
+      <p class="analysis-template-note">计算规则规定用哪些数据、按什么条件和公式计算。</p>
       <div v-if="selectedMetric" class="metric-definition" data-testid="selected-metric-definition">
         <strong>{{ selectedMetric.metric_name }}</strong>
         <span>{{ selectedMetric.definition }}</span>
-        <span>公式：{{ selectedMetric.formula || '未登记' }} · 版本：{{ selectedMetric.definition_version || '未标版本' }} · 单位：{{ selectedMetric.unit || '未登记' }}</span>
-        <span>登记核对：{{ selectedMetric.provenance?.verified_document || '未登记文档' }} / {{ selectedMetric.provenance?.verified_section || '未登记章节' }}</span>
+        <span>公式：{{ metricWording(selectedMetric.formula) || '未登记' }} · 版本：{{ selectedMetric.definition_version || '未标版本' }} · 单位：{{ selectedMetric.unit || '未登记' }}</span>
+        <span>核对依据：{{ selectedMetric.provenance?.verified_document || '未登记文档' }} / {{ selectedMetric.provenance?.verified_section || '未登记章节' }}</span>
         <RouterLink v-if="selectedMetric.provenance?.definition_id"
           :to="projectGraphLocation('metric', selectedMetric.provenance.definition_id, selectedMetric.definition_version, 'downstream', 'list')"
-          class="metric-impact-link">查看影响</RouterLink>
+          class="metric-impact-link">看哪些报告和提醒在用</RouterLink>
       </div>
-      <p v-else-if="metricDefinitionsLoading" class="analysis-template-note" role="status">正在读取指标口径…</p>
+      <p v-else-if="metricDefinitionsLoading" class="analysis-template-note" role="status">正在读取计算规则…</p>
       <div v-else-if="metricDefinitionsError" class="metric-error" role="status">
-        <span>{{ metricDefinitionsError }}；普通分析仍可继续。</span>
-        <UiButton variant="ghost" size="sm" label="重试读取指标" data-testid="metric-retry" @click="loadMetricDefinitions" />
+        <span>{{ metricDefinitionsError }}；仍可直接提问。</span>
+        <UiButton variant="ghost" size="sm" label="重新加载计算规则" data-testid="metric-retry" @click="loadMetricDefinitions" />
       </div>
-      <p v-else-if="previewVersionId && !applicableMetrics.length" class="analysis-template-note" data-testid="no-applicable-metrics">暂无已核对的指标口径。可继续普通分析。</p>
-      <p v-else-if="!previewVersionId" class="analysis-template-note">预览文件后可查看适用的指标口径。</p>
+      <p v-else-if="previewVersionId && !applicableMetrics.length" class="analysis-template-note" data-testid="no-applicable-metrics">暂无适用的计算规则，可以按问题直接计算。</p>
+      <p v-else-if="!previewVersionId" class="analysis-template-note">预览文件后可查看适用的计算规则。</p>
       <p v-if="profile && !selectingFile && !hasDateColumn" class="analysis-template-note">未识别到日期或月份，无法分析趋势。</p>
       <UiButton
         v-for="act in quickActions"
@@ -783,7 +892,13 @@ onUnmounted(() => {
       />
     </div>
 
-    <GrossMarginPanel v-if="dataFiles.length && !filesError" :files="dataFiles" />
+    </template>
+    <p v-else-if="fileResults.length" class="upload-hint">请选择上面的数据文件查看内容。</p>
+
+    <GrossMarginPanel v-if="canUpload && dataFiles.length && !filesError" :files="dataFiles"
+      :check-on-return="props.userRole === 'admin'" @refresh="!filesLoading && !selectingFile && loadDataFiles()" />
+
+    <ArtifactList />
 
     <DatasetDepartmentMapping v-if="props.userRole === 'admin'" :filename="mappingFilename"
       @close="mappingFilename = ''" @saved="reloadUpdatedDataFile" />
@@ -792,11 +907,12 @@ onUnmounted(() => {
       :open="previewOpen"
       :filename="dataFile"
       kind="table"
+      :table-version-label="previewVersionLabel"
       :columns="tableColumns"
       :rows="tableRows"
-      :loading="previewLoading"
+      :loading="previewLoading || checkingAccess"
       :truncated="tableTruncated"
-      :table-notice="tableMergeNotice"
+      :table-notice="[downloadNotice, tableMergeNotice].filter(Boolean).join(' ')"
       :error="previewModalError"
       :row-scope="rowScope"
       @close="closeDataPreview"
@@ -810,6 +926,13 @@ onUnmounted(() => {
 .data-panel {
   padding: 0 18px 18px;
   overflow-y: auto;
+}
+.data-files-section > .search-suggestions { margin-top: 10px; }
+@media (max-width: 760px) {
+  .data-panel .profile-header { display: grid; gap: 10px; }
+  .data-panel .profile-heading { display: grid; gap: 4px; }
+  .data-panel .profile-title { overflow-wrap: anywhere; }
+  .data-panel .data-file-actions .ui-button { min-height: 44px; }
 }
 
 .data-panel::-webkit-scrollbar {
@@ -832,8 +955,15 @@ onUnmounted(() => {
   border-bottom: 1px solid color-mix(in srgb, var(--legacy-void) 5%, transparent);
 }
 
+.upload-file { position: absolute; width: 1px; height: 1px; clip-path: inset(50%); }
+.upload-btn:focus-within { outline: 2px solid var(--accent); outline-offset: 3px; }
 .upload-btn {
-  display: inline-block;
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  min-height: 44px;
   padding: 10px 22px;
   border-radius: 8px;
   cursor: pointer;
@@ -866,6 +996,7 @@ onUnmounted(() => {
 
 .section-heading {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 7px;
   margin-bottom: 9px;
@@ -888,7 +1019,7 @@ onUnmounted(() => {
   display: flex;
   flex-direction: column;
   gap: 6px;
-  max-height: 210px;
+  max-height: clamp(280px, 39dvh, 420px);
   overflow-y: auto;
   padding-right: 2px;
 }
@@ -959,17 +1090,16 @@ onUnmounted(() => {
 }
 
 .data-file-name {
-  overflow: hidden;
+  overflow-wrap: anywhere;
   color: var(--legacy-ink-graphite);
-  font-size: 12px;
-  font-weight: 500;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  font-size: 14px;
+  font-weight: 600;
+  white-space: normal;
 }
 
 .data-file-meta {
   color: var(--legacy-ink-mute);
-  font-size: 10px;
+  font-size: 12px;
   white-space: normal;
   overflow-wrap: anywhere;
 }
@@ -983,8 +1113,19 @@ onUnmounted(() => {
   overflow: hidden;
 }
 
+.department-settings {
+  justify-content: space-between;
+  padding: 12px 0;
+  align-items: center;
+  font-size: 14px;
+  color: var(--ink-soft);
+  overflow-wrap: anywhere;
+}
+.data-files-section .department-settings { align-items: center; gap: 10px; }
 .profile-header {
   display: flex;
+  gap: 12px;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
   padding: 12px 14px;
@@ -1000,12 +1141,14 @@ onUnmounted(() => {
 }
 
 .profile-title {
-  font-size: 13px;
+  overflow-wrap: anywhere;
+  font-size: 15px;
   font-weight: 600;
 }
 
 .profile-stats {
-  font-size: 11px;
+  flex: none;
+  font-size: 13px;
   color: var(--legacy-ink-soft);
 }
 
@@ -1029,6 +1172,8 @@ onUnmounted(() => {
 }
 
 .col-list {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 280px), 1fr));
   padding: 8px 0;
 }
 
@@ -1037,12 +1182,11 @@ onUnmounted(() => {
   border-bottom: 1px solid var(--legacy-fill-plain);
 }
 
-.col-item:last-child {
-  border-bottom: none;
-}
+.col-item { min-width: 0; }
 
 .col-head {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 6px;
   margin-bottom: 4px;
@@ -1053,7 +1197,8 @@ onUnmounted(() => {
 }
 
 .col-name {
-  font-size: 13px;
+  overflow-wrap: anywhere;
+  font-size: 14px;
   font-weight: 500;
   color: var(--legacy-ink-strong);
 }
@@ -1076,7 +1221,8 @@ onUnmounted(() => {
 .col-missing.warn { color: var(--legacy-ep-orange); }
 
 .col-stats {
-  font-size: 11px;
+  font-size: 13px;
+  overflow-wrap: anywhere;
   color: var(--legacy-ink-soft);
 }
 

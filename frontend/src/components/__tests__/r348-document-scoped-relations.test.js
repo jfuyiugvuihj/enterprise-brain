@@ -53,7 +53,7 @@ const DOC = '差旅费报销制度.pdf'
 const OTHER = '费用科目表.xlsx'
 const THIRD = '员工手册.pdf'
 
-const EMPTY_TITLE = '登记的关联里，没有文档名与这篇相同的'
+const EMPTY_TITLE = '暂无相关制度'
 const brokenError = { response: { status: 503, data: { detail: 'storage_read_only' } }, message: 'Request failed with status code 503' }
 
 /** 后端一行关系的形状（app/knowledge_graph/service.py::Relation.to_dict 的子集）。 */

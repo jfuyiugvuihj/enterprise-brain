@@ -1,0 +1,83 @@
+// Only protocol constants are portable. Each installation supplies its own bindings and identifiers.
+export const erpTemplates=[
+ {category:'跨系统采购',name:'Dolibarr 客户订单转 Odoo 询价',
+  description:'按客户订单查缺货。例如缺 5 件，复核后在 Odoo 建立 5 件询价草稿。',
+  sample:{number:'1'},condition:{left:'order.qty',op:'gt',right:'stock.free'},steps:[
+   {"id":"order","name":"读取客户订单","path":"/api/index.php/orders/{id}","method":"GET","write":false,"format":"json",binding_id:'',
+    inputs:[
+     {"to":"path.id","from":"input.number","type":"string","required":true},
+    ],outputs:[
+     {"as":"number","from":"body.ref_client","type":"string","required":true},
+     {"as":"product","from":"body.lines.0.fk_product","type":"integer","required":true},
+     {"as":"qty","from":"body.lines.0.qty","type":"integer","required":true},
+     {"as":"price","from":"body.lines.0.subprice","type":"number","required":true},
+    ]},
+   {"id":"stock","name":"读取商品库存","path":"/api/index.php/products/{id}","method":"GET","write":false,"format":"json",binding_id:'',
+    inputs:[
+     {"to":"path.id","from":"order.product","type":"string","required":true},
+    ],outputs:[
+     {"as":"code","from":"body.ref","type":"string","required":true},
+     {"as":"free","from":"body.stock_reel","type":"integer","required":true},
+    ]},
+   {"id":"purchase","name":"建立采购询价单","path":"/json/2/purchase.order/create","method":"POST","write":true,"format":"json",binding_id:'',
+    inputs:[
+     {"op":"fixed","to":"body.vals_list[0].partner_id","type":"integer","options":{"value":""},"required":true},
+     {"to":"body.vals_list[0].origin","from":"order.number","type":"string","required":true},
+     {"op":"fixed","to":"body.vals_list[0].order_line[0][0]","type":"integer","options":{"value":"0"},"required":true},
+     {"op":"fixed","to":"body.vals_list[0].order_line[0][1]","type":"integer","options":{"value":"0"},"required":true},
+     {"op":"enum","to":"body.vals_list[0].order_line[0][2].product_id","from":"stock.code","type":"integer","options":{},"required":true},
+     {"op":"subtract","to":"body.vals_list[0].order_line[0][2].product_qty","args":["order.qty","stock.free"],"type":"integer","required":true},
+     {"to":"body.vals_list[0].order_line[0][2].price_unit","op":"fixed","options":{"value":""},"label":"已核准采购单价","type":"number","required":true},
+    ],outputs:[
+     {"as":"id","from":"body.items.0","type":"integer","required":true},
+    ]},
+  ]},
+ {category:'跨系统采购',name:'Odoo 销售明细转 Dolibarr 采购',
+  description:'按相同物料编码查库存。例如订购 8 件、库存 3 件，复核后在 Dolibarr 建立 5 件采购草稿。',
+  sample:{number:'1'},condition:{left:'order.qty',op:'gt',right:'stock.free'},steps:[
+   {"id":"order","name":"读取销售明细","path":"/json/2/sale.order.line/read","method":"POST","write":false,"format":"json",binding_id:'',
+    inputs:[
+     {"to":"body.ids[0]","from":"input.number","type":"integer","required":true},
+     {"op":"fixed","to":"body.fields[0]","type":"string","options":{"value":"order_id"},"required":true},
+     {"op":"fixed","to":"body.fields[1]","type":"string","options":{"value":"product_id"},"required":true},
+     {"op":"fixed","to":"body.fields[2]","type":"string","options":{"value":"product_uom_qty"},"required":true},
+     {"op":"fixed","to":"body.fields[3]","type":"string","options":{"value":"price_unit"},"required":true},
+    ],outputs:[
+     {"as":"number","from":"body.items.0.order_id.1","type":"string","required":true},
+     {"as":"product","from":"body.items.0.product_id.0","type":"integer","required":true},
+     {"as":"qty","from":"body.items.0.product_uom_qty","type":"integer","required":true},
+     {"as":"price","from":"body.items.0.price_unit","type":"number","required":true},
+    ]},
+   {"id":"stock","name":"核对可用库存","path":"/json/2/product.product/read","method":"POST","write":false,"format":"json",binding_id:'',
+    inputs:[
+     {"to":"body.ids[0]","from":"order.product","type":"integer","required":true},
+     {"op":"fixed","to":"body.fields[0]","type":"string","options":{"value":"default_code"},"required":true},
+     {"op":"fixed","to":"body.fields[1]","type":"string","options":{"value":"qty_available"},"required":true},
+    ],outputs:[
+     {"as":"code","from":"body.items.0.default_code","type":"string","required":true},
+     {"as":"free","from":"body.items.0.qty_available","type":"integer","required":true},
+    ]},
+   {"id":"sku","name":"核对供应商商品","path":"/api/index.php/products/ref/{ref}","method":"GET","write":false,"format":"json",binding_id:'',
+    inputs:[
+     {"to":"path.ref","from":"stock.code","type":"string","required":true},
+    ],outputs:[
+     {"as":"product","from":"body.id","type":"integer","required":true},
+     {"as":"code","from":"body.ref","type":"string","required":true},
+     {"as":"label","from":"body.label","type":"string","required":true},
+    ]},
+   {"id":"purchase","name":"生成采购草稿","path":"/api/index.php/supplierorders","method":"POST","write":true,"format":"json",binding_id:'',
+    inputs:[
+     {"op":"fixed","to":"body.socid","type":"integer","options":{"value":""},"required":true},
+     {"to":"body.ref_supplier","from":"order.number","type":"string","required":true},
+     {"to":"body.lines[0].fk_product","from":"sku.product","type":"integer","required":true},
+     {"to":"body.lines[0].desc","from":"sku.label","type":"string","required":true},
+     {"to":"body.lines[0].ref_fourn","from":"sku.code","type":"string","required":true},
+     {"to":"body.lines[0].subprice","op":"fixed","options":{"value":""},"label":"已核准采购单价","type":"number","required":true},
+     {"op":"subtract","to":"body.lines[0].qty","args":["order.qty","stock.free"],"type":"integer","required":true},
+     {"op":"fixed","to":"body.lines[0].tva_tx","type":"integer","options":{"value":"0"},"required":true},
+     {"op":"fixed","to":"body.lines[0].product_type","type":"integer","options":{"value":"0"},"required":true},
+    ],outputs:[
+     {"as":"id","from":"body.value","type":"integer","required":true},
+    ]},
+  ]},
+]

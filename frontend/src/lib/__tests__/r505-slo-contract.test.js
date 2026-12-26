@@ -277,7 +277,7 @@ describe('R505 判据 A 之② · 没量过就是没量过', () => {
 
   it('判据 A 的反面：只有 measured 且真带回数字，屏上才允许出现毫秒', () => {
     const measured = sloNumberView(MEASURED_SLOT)
-    expect(measured.p95Text).toBe('1890 毫秒')
+    expect(measured.p95Text).toBe('1.89 秒')
     expect(sloHasReadableNumber(MEASURED_SLOT)).toBe(true)
     // 「量到了」也不等于「达标」：目标值仍由后端登记状态决定。
     expect(measured.targetText).toBe(SLO_TARGET_LABELS[SLO_TARGET_PENDING])

@@ -1,18 +1,24 @@
 <script setup>
-import { computed, ref, watch } from 'vue'
-import { useRoute } from 'vue-router'
+import { UiButton } from './ui'
+import { computed, nextTick, ref, watch } from 'vue'
+import { useRoute, useRouter } from 'vue-router'
+import UiSearchSuggestions from './ui/UiSearchSuggestions.vue'
+import { sortSuggestions } from '../composables/useSearchSuggestions'
+import { useWorkspaceAccess } from '../composables/useWorkspaceAccess'
 import MarkdownIt from 'markdown-it'
 
 const route = useRoute()
 const menuOpen = ref(false)
 const pages = __USER_GUIDE_PAGES__
-const sections = [
+const access = useWorkspaceAccess()
+const guide = [
   { title: '开始使用', items: [
     { title: '手册首页', slug: '' },
     { title: '登录与权限', slug: 'getting-started' },
     { title: '认识工作台', slug: 'workspace' },
   ] },
   { title: '资料与分析', items: [
+    { title: '查看资料关系', slug: 'administration/graph' },
     { title: '从哪里开始', slug: 'analysis' },
     { title: '上传和查询文档', slug: 'analysis/documents' },
     { title: '上传和分析经营表', slug: 'analysis/datasets' },
@@ -21,7 +27,7 @@ const sections = [
   { title: '异常与待办', items: [
     { title: '从哪里开始', slug: 'tasks' },
     { title: '查看和处理异常', slug: 'tasks/alerts' },
-    { title: '处理待确认操作', slug: 'tasks/approvals' },
+    { title: '确认任务与费用审批', slug: 'tasks/approvals' },
     { title: '查看和清理通知', slug: 'tasks/notifications' },
   ] },
   { title: '成果交付', items: [
@@ -31,26 +37,76 @@ const sections = [
   { title: '账号与系统管理', items: [
     { title: '从哪里开始', slug: 'administration' },
     { title: '查看和修改我的账号', slug: 'administration/profile' },
-    { title: '管理账号与角色', slug: 'administration/accounts' },
+    { title: '管理账号与组织', slug: 'administration/accounts' },
     { title: '查看运行与审计记录', slug: 'administration/diagnostics' },
-    { title: '查看资料关系', slug: 'administration/graph' },
   ] },
   { title: '遇到问题', items: [{ title: '常见问题', slug: 'troubleshooting' }] },
 ]
 
+function visible(path) {
+  if (path === 'administration/accounts') return access.value.admin
+  if (path === 'administration/diagnostics') return access.value.canAudit
+  return true
+}
+const sections = computed(() => guide.map(section => ({
+  ...section, items: section.items.filter(item => visible(item.slug)),
+})))
 const slug = computed(() => {
   const value = route.params.page
   return Array.isArray(value) ? value.join('/') : String(value || '')
 })
 const source = computed(() => {
+  if (!visible(slug.value)) return null
   const key = slug.value ? `${slug.value}.md` : 'README.md'
   if (key in pages) return key
   const index = slug.value ? `${slug.value}/README.md` : 'README.md'
   return index in pages ? index : null
 })
-const currentSection = computed(() => sections.find(section => section.items.some(item => item.slug === slug.value)))
+const currentSection = computed(() => sections.value.find(section => section.items.some(item => item.slug === slug.value)))
 const currentItem = computed(() => currentSection.value?.items.find(item => item.slug === slug.value))
 const guideHref = slug => slug ? `/help/${slug}` : '/help'
+const router = useRouter()
+// The original tab keeps the draft. A help tab sends only a liveness check.
+function sourceTab() {
+  const key = 'help-return-channel'
+  const source = route.query?.source
+  const valid = name => typeof name === 'string' && /^workspace-help-\d{1,10}(?:-\d{1,10}){3}$/.test(name)
+  try {
+    if (valid(source)) sessionStorage.setItem(key, source)
+    const saved = sessionStorage.getItem(key)
+    return valid(saved) ? saved : ''
+  } catch { return valid(source) ? source : '' }
+}
+const returnChannel = sourceTab()
+function exitHelp(event) {
+  if (!returnChannel || !window.BroadcastChannel || event.ctrlKey || event.shiftKey || event.metaKey || event.altKey) return
+  event.preventDefault()
+  const channel = new BroadcastChannel(returnChannel)
+  channel.onmessage = ({ data }) => {
+    if (data === 'available') window.close()
+  }
+  channel.postMessage('return')
+  // Direct visitors and people who have closed the business tab can still leave.
+  window.setTimeout(() => {
+    channel.close()
+    if (!window.closed) window.location.replace('/')
+  }, 500)
+}
+const searchTerm = ref('')
+const searchInput = ref(null)
+const articles = computed(() => sortSuggestions(sections.value.flatMap(section =>
+  section.items.filter(item => {
+    const text = item.title + section.title
+    const term = searchTerm.value.trim()
+    return text.includes(term) || (term.length >= 2 && [...term].every(char => text.includes(char)))
+  }).map(item => ({
+    label: item.title, category: '帮助', detail: section.title, slug: item.slug,
+  }))), searchTerm.value))
+function openArticle(item) {
+  if (!item) return
+  menuOpen.value = false
+  router.push(guideHref(item.slug))
+}
 
 const markdown = new MarkdownIt({ html: false, linkify: true, typographer: true })
 markdown.renderer.rules.link_open = (tokens, index, options, env, self) => {
@@ -60,35 +116,44 @@ markdown.renderer.rules.link_open = (tokens, index, options, env, self) => {
     const resolved = new URL(href, `https://guide.local/${env.source}`)
     const target = decodeURIComponent(resolved.pathname.slice(1))
     const targetSlug = target.replace(/(?:\/)?README\.md$/i, '').replace(/\.md$/i, '')
-    if (target in pages) token.attrSet('href', `${guideHref(targetSlug)}${resolved.hash}`)
+    if (!visible(targetSlug)) {
+      token.attrs = (token.attrs || []).filter(([key]) => key !== 'href')
+    } else if (target in pages) token.attrSet('href', `${guideHref(targetSlug)}${resolved.hash}`)
   }
   return self.renderToken(tokens, index, options)
 }
 const content = computed(() => source.value ? markdown.render(pages[source.value], { source: source.value }) : '')
-watch(slug, () => { menuOpen.value = false })
+watch(slug, async value => {
+  menuOpen.value = false
+  await nextTick()
+  window.scrollTo({ top: 0 })
+  if (!value && searchTerm.value.trim()) searchInput.value?.show()
+})
 </script>
 
 <template>
   <div class="help-page">
     <header class="help-header">
-      <a class="help-brand" href="/help" aria-label="企业智脑操作手册首页"><span class="help-brand__mark">知</span><span>企业智脑 <small>使用帮助</small></span></a>
-      <a class="help-back" href="/">返回企业智脑 <span aria-hidden="true">↗</span></a>
+      <RouterLink class="help-brand" to="/help" aria-label="企业智脑操作手册首页"><span class="help-brand__mark">知</span><span>企业智脑 <small>使用帮助</small></span></RouterLink>
+      <a class="help-back" href="/" @click="exitHelp">返回企业智脑 <span aria-hidden="true">↗</span></a>
     </header>
     <div class="help-layout">
-      <button class="help-menu-toggle" type="button" :aria-expanded="menuOpen" aria-controls="help-navigation" @click="menuOpen = !menuOpen">{{ menuOpen ? '收起目录' : '浏览目录' }} <span aria-hidden="true">{{ menuOpen ? '−' : '+' }}</span></button>
+      <UiButton custom-layout class="help-menu-toggle" type="button" :aria-expanded="menuOpen" aria-controls="help-navigation" @click="menuOpen = !menuOpen">{{ menuOpen ? '收起目录' : '浏览目录' }} <span aria-hidden="true">{{ menuOpen ? '−' : '+' }}</span></UiButton>
       <nav id="help-navigation" class="help-navigation" :class="{ 'help-navigation--open': menuOpen }" aria-label="操作手册目录">
         <div v-for="section in sections" :key="section.title" class="help-nav-section">
           <h2>{{ section.title }}</h2>
-          <a v-for="item in section.items" :key="item.slug" :href="guideHref(item.slug)" :aria-current="slug === item.slug ? 'page' : undefined" @click="menuOpen = false">{{ item.title }}</a>
+          <RouterLink v-for="item in section.items" :key="item.slug" :to="guideHref(item.slug)" :aria-current="slug === item.slug ? 'page' : undefined" @click="menuOpen = false">{{ item.title }}</RouterLink>
         </div>
       </nav>
       <main class="help-main" id="main-content">
+        <UiSearchSuggestions ref="searchInput" v-model="searchTerm" class="help-search" label="搜索帮助" placeholder="搜索帮助，例如上传文档、审批"
+          :items="articles" @select="openArticle" @submit="openArticle(articles[0])" />
         <div v-if="source" class="help-article-wrap">
-          <p class="help-breadcrumb"><a href="/help">使用帮助</a><span v-if="currentSection"> / {{ currentSection.title }}</span><span v-if="currentItem"> / {{ currentItem.title }}</span></p>
+          <p class="help-breadcrumb"><RouterLink to="/help">使用帮助</RouterLink><span v-if="currentSection"> / {{ currentSection.title }}</span><span v-if="currentItem"> / {{ currentItem.title }}</span></p>
           <article class="help-article" v-html="content"></article>
-          <div class="help-article-footer"><a href="/help">返回手册目录</a><a href="/">返回工作台</a></div>
+          <div class="help-article-footer"><RouterLink to="/help">返回手册目录</RouterLink><a href="/" @click="exitHelp">{{ returnChannel ? '返回原页面' : '返回工作台' }}</a></div>
         </div>
-        <div v-else class="help-missing"><h1>没有找到这篇指南</h1><p>请从目录选择要查看的操作。</p><a href="/help">返回手册目录</a></div>
+        <div v-else class="help-missing"><h1>{{ visible(slug) ? '没有找到这篇指南' : '当前账号没有这项管理权限' }}</h1><p>请从目录选择要查看的操作。</p><RouterLink to="/help">返回手册目录</RouterLink></div>
       </main>
     </div>
   </div>
@@ -110,6 +175,7 @@ watch(slug, () => { menuOpen.value = false })
 .help-nav-section a[aria-current="page"] { font-weight: 700; box-shadow: inset 3px 0 #255eda; }
 .help-main { min-width: 0; padding: 42px clamp(24px, 5vw, 76px) 80px; }
 .help-article-wrap { max-width: 840px; }
+.help-search { margin-bottom: 24px; max-width: 840px; }
 .help-breadcrumb { margin: 0 0 28px; color: #60758d; font-size: 13px; }
 .help-breadcrumb a, .help-article-footer a, .help-missing a { color: #2458c7; text-decoration: none; }
 .help-article { font-size: 16px; line-height: 1.85; overflow-wrap: anywhere; }
